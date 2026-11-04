@@ -34,7 +34,10 @@ PTV3_CONFIGS = (
     "tasks/segmentation3d/ptv3/nuscenes/voxel005_b16_50e_nuscenes_51m",
     "tasks/detection3d/ptv3/nuscenes/voxel005_b16_30e_nuscenes_51m",
 )
-SPARSE4D_CONFIGS = ("tasks/multi/sparsedrive/t4dataset/voxel012_b8_24e_t4dataset_122m",)
+SPARSE4D_CONFIGS = (
+    "tasks/multi/sparsedrive/t4dataset/voxel012_b8_24e_t4dataset_122m",
+    "tasks/multi/sparsedrive/t4dataset/voxel012_b8_36e_t4dataset_122m_motion",
+)
 # Every config exporting the PTv3 encoder, with the name its model gives the encoder graph
 ENCODER_CONFIGS = (
     *((name, "ptv3_encoder") for name in PTV3_CONFIGS),
