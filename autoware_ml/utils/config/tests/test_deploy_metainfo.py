@@ -34,18 +34,26 @@ PTV3_CONFIGS = [
     "tasks/detection3d/ptv3/nuscenes/voxel005_b16_30e_nuscenes_51m",
 ]
 DET3D_CONFIGS = [name for name in PTV3_CONFIGS if "segmentation3d" not in name]
+# Every config exporting the PTv3 encoder, with the name its model gives the encoder graph
+ENCODER_CONFIGS = [
+    *((name, "ptv3_encoder") for name in PTV3_CONFIGS),
+    ("tasks/multi/sparsedrive/t4dataset/voxel012_b8_24e_t4dataset_122m", "lidar_encoder"),
+]
+HEAD_GRAPHS = ("ptv3_seg3d_head", "ptv3_det3d_head", "seg3d_head", "det3d_head")
 
 
-@pytest.mark.parametrize("config_name", PTV3_CONFIGS)
-def test_encoder_metainfo_serialization_orders_match_export_order(config_name: str) -> None:
+@pytest.mark.parametrize(("config_name", "encoder_graph"), ENCODER_CONFIGS)
+def test_encoder_metainfo_serialization_orders_match_export_order(
+    config_name: str, encoder_graph: str
+) -> None:
     # The encoder metainfo declares the orders the exported graph is built with;
     # config drift against the code constant must fail loud, never ship.
     cfg = compose_task(config_name)
-    module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, "ptv3_encoder")
+    module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, encoder_graph)
     assert list(module_cfg.metainfo.serialization_orders) == list(PTv3BaseModel.EXPORT_ORDER)
 
 
-@pytest.mark.parametrize("config_name", PTV3_CONFIGS)
+@pytest.mark.parametrize("config_name", [name for name, _ in ENCODER_CONFIGS])
 def test_metainfo_interpolations_resolve_for_every_module(config_name: str) -> None:
     # Every metainfo value must resolve through the production merge path; a
     # broken interpolation must fail at composition, not at deploy time.
@@ -54,7 +62,7 @@ def test_metainfo_interpolations_resolve_for_every_module(config_name: str) -> N
         module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, module_name)
         metainfo = OmegaConf.to_container(module_cfg.metainfo, resolve=True)
         assert metainfo, f"{config_name}: {module_name} has an empty metainfo block"
-        if module_name in ("ptv3_seg3d_head", "ptv3_det3d_head"):
+        if module_name in HEAD_GRAPHS:
             assert len(metainfo["class_names"]) > 0
 
 
@@ -78,13 +86,15 @@ def test_det3d_head_exports_fused_bf16_attention(config_name: str) -> None:
     assert module_cfg.precision == "fp16"
 
 
-@pytest.mark.parametrize("config_name", PTV3_CONFIGS)
-def test_encoder_metainfo_stamps_the_attention_windows(config_name: str) -> None:
+@pytest.mark.parametrize(("config_name", "encoder_graph"), ENCODER_CONFIGS)
+def test_encoder_metainfo_stamps_the_attention_windows(
+    config_name: str, encoder_graph: str
+) -> None:
     # `patch_order` is built from the per-level attention window on both sides of the
     # deployment boundary (exporter and runtime), so the artifact records the windows it
     # was exported with: one per level, straight from the encoder config, never retyped.
     cfg = compose_task(config_name)
-    module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, "ptv3_encoder")
+    module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, encoder_graph)
     patch_sizes = OmegaConf.to_container(module_cfg.metainfo.patch_sizes, resolve=True)
     assert patch_sizes == list(cfg.model.encoder.enc_patch_size)
     assert len(patch_sizes) == len(cfg.model.encoder.stride) + 1

@@ -22,15 +22,27 @@ The model streams the frames of every scenario in order, so it trains and runs o
 | Architecture | PTv3 encoder, Sparse4D detection head and PTv3 segmentation decoder |
 | Datasets     | T4Dataset                                                           |
 
+## Available Configurations
+
+| Config Name                                      | Task                         | Dataset   | Head     | Range | Purpose                                 |
+| ------------------------------------------------ | ---------------------------- | --------- | -------- | ----- | --------------------------------------- |
+| `multi/sparsedrive/t4dataset/base_voxel012_122m` | segmentation3d + detection3d | T4Dataset | Sparse4D | 122 m | Joint segmentation + temporal detection |
+
+The rows are bases. They declare the classes the model trains and require the taxonomy that folds the labels of the database onto them, so an experiment that binds one lives in an external config root, see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists).
+
+The base samples the sparse voxels and one coarse encoder stage projected onto a BEV map. `model.bbox_head.lidar_sampling` selects `sparse`, `bev` or `sparse_bev`, and `model.bbox_head.bev` sets the projected stages. The top level `track_birth_score` is a training setting. In training, only a query scoring at least this score keeps its matched instance in its temporal slot, so the next frame matches that slot to the same object. At inference it is the score from which a query starts a track. The head, its export metadata, which the runtime reads, and every metric suite that scores the tracks take the one value, so an experiment sets it there and a deployment keeps the value it was trained with. The model summary of these experiments lists the modules without FLOPs, since a summary forward pass would feed the instance bank one frame outside its stream.
+
 ## Training
 
 The Sparse4D head starts from k-means anchors of the training boxes. The `anchor_recipe` of every head sets how they are derived, and [Adding Models](../contributing/adding-models.md#key-points) describes how training builds them into the anchor cache and how weights carry them.
+
+Training runs in bf16 mixed precision. Positions, keypoints, matching costs and losses stay in fp32, so far objects keep their metric resolution.
 
 ## Deployment
 
 The `lidar_encoder` and `seg3d_head` graphs are the PTv3 encoder and segmentation head graphs under the SparseDrive names, see [PointTransformerV3](ptv3.md#split-export-module-contract). The other graphs are:
 
-- `det3d_head` - the temporal Sparse4D graph. It consumes the stage features from the finest pyramid stage to the deepest one with the pooling clusters and voxel coordinates in between, and takes the instance memory of the last frame (`temp_instance_feature`, `temp_anchor`, `temp_confidence`) with the continuity gate `temp_valid`, the frame gap `time_interval` and the transform `prev2current` from the last frame into the current one. The runtime opens the gate only for a frame gap within the `min_time_interval` and `max_time_interval` of the `Sparse4DHead` and passes its `default_time_interval` otherwise. Besides the last decoder layer of every query (`classification`, `prediction`, `quality`) it returns the memory of the next frame (`temp_*_out`) and `temp_query_index_out`, the query every memory slot was selected from, which lets the runtime carry the track of a query into its slot. The runtime decodes every query into one box of its best class, scored by the class probability times the centerness, and keeps the top `num_output` boxes, nothing is suppressed, as `Sparse4DHead.decode_outputs` does for the metrics. Every decoder layer samples the stages with one `autoware::SparseDeformableAggregation` node, which reads the keypoints, the sampling weights and the padded features and dense int32 voxel lookups of every stage, and is served by the TensorRT plugin of the same name. With `lidar_sampling: sparse_bev` or `bev` the graph also projects the stages of `model.bbox_head.bev` onto dense BEV maps and reads them with one ONNX `GridSample` per level and decoder layer, and with `bev` it holds no plugin node.
+- `det3d_head` - the temporal Sparse4D graph. It consumes the stage features from the finest pyramid stage to the deepest one with the pooling clusters and voxel coordinates in between, and takes the instance memory of the last frame (`temp_instance_feature`, `temp_anchor`, `temp_confidence`) with the continuity gate `temp_valid`, the frame gap `time_interval` and the transform `prev2current` from the last frame into the current one. The runtime opens the gate only for a frame gap within the `min_time_interval` and `max_time_interval` of the artifact metadata and passes `default_time_interval` otherwise. Besides the last decoder layer of every query (`classification`, `prediction`, `quality`) it returns the memory of the next frame (`temp_*_out`) and `temp_query_index_out`, the query every memory slot was selected from, which lets the runtime carry the track of a query into its slot. The runtime decodes every query into one box of its best class, scored by the class probability times the centerness, and keeps the top `num_output` boxes, nothing is suppressed, as `Sparse4DHead.decode_outputs` does for the metrics. Every decoder layer samples the stages with one `autoware::SparseDeformableAggregation` node, which reads the keypoints, the sampling weights and the padded features and dense int32 voxel lookups of every stage, and is served by the TensorRT plugin of the same name. With `lidar_sampling: sparse_bev` or `bev` the graph also projects the stages of `model.bbox_head.bev` onto dense BEV maps and reads them with one ONNX `GridSample` per level and decoder layer, and with `bev` it holds no plugin node. With `model.bbox_head.use_bf16_attention`, on in every shipped config, the attention cores of the graph run in bf16 as in the PTv3 detection head, so the graph is exported in fp16 and its engine needs an SM80 or newer GPU. The anchors and keypoints stay fp32 in that graph, so `prediction` and `temp_anchor_out` keep their metric resolution, and the aggregation node reads fp32 keypoints and weights and fp16 features.
 
 ## Implementation
 
@@ -42,6 +54,7 @@ The `lidar_encoder` and `seg3d_head` graphs are the PTv3 encoder and segmentatio
 | `autoware_ml/datamodule/anchors/`                 | Anchor recipes of the Sparse4D head                       |
 | `autoware_ml/ops/deformable_aggregation/`         | Sparse4D keypoint sampling export operators               |
 | `autoware_ml/datamodule/streaming_data_module.py` | Datamodule streaming the frames of every scenario         |
+| `autoware_ml/configs/tasks/multi/sparsedrive/`    | SparseDrive experiment configurations                     |
 
 ## Acknowledgment
 
