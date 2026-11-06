@@ -119,7 +119,7 @@ class DatasetParams(BaseModel):
     Parameters for a dataset, for example, sampling steps
     when preprocessing it.
 
-    The last two fields are dataset options: settings that change which records are built
+    The last three fields are dataset options: settings that change which records are built
     from the dataset and what they hold. Only an option that differs from its default enters
     the cache hash (see :meth:`_options_hash_repr`), so a dataset that keeps the defaults keeps
     its record table.
@@ -138,6 +138,10 @@ class DatasetParams(BaseModel):
         specification whose ``sidewalk`` still contains the curbs. The records carry the
         renamed categories. Stored as an immutable copy. Read by the T4Dataset records
         generator only; the other databases reject it.
+      non_key_frames: Also serve the lidar frames between the key frames, without annotations,
+        so a temporal model can run on the full stream of a key frame annotated scene. Every
+        ``sample_steps``-th key frame keeps its annotations, the other key frames are served
+        like the frames between them.
     """
 
     model_config = ConfigDict(frozen=True, strict=True)
@@ -146,10 +150,14 @@ class DatasetParams(BaseModel):
     sample_steps: int = Field(ge=1)
     require_semantic_mask: bool = False
     category_aliases: CategoryAliases = Field(default_factory=CategoryAliases)
+    non_key_frames: bool = False
 
     def __str__(self) -> str:
         """String representation of the database version."""
-        return f"DatasetParams(dataset_name={self.dataset_name}, sample_steps={self.sample_steps})"
+        return (
+            f"DatasetParams(dataset_name={self.dataset_name}, sample_steps={self.sample_steps}, "
+            f"non_key_frames={self.non_key_frames})"
+        )
 
     @property
     def hash_repr(self) -> str:
@@ -219,6 +227,8 @@ class DatasetParams(BaseModel):
             options.append(f", require_semantic_mask={self.require_semantic_mask}")
         if self.category_aliases:
             options.append(f", category_aliases={sorted(self.category_aliases.items())}")
+        if self.non_key_frames:
+            options.append(f", non_key_frames={self.non_key_frames}")
         return "".join(options)
 
 
