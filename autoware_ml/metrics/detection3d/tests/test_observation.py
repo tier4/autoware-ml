@@ -55,10 +55,12 @@ def _frame(
         gt_labels=torch.zeros(len(gt_xs), dtype=torch.long),
         gt_num_points=torch.tensor(num_points, dtype=torch.long),
         gt_instance_ids=torch.tensor(instance_ids, dtype=torch.long),
+        key_frame=True,
         frame_meta=FrameMetaSample(
-            ego2global=torch.eye(4),
+            ego2global=torch.eye(4, dtype=torch.float64),
             scene_token=scene,
             timestamp=0.0,
+            key_frame=True,
         ),
     )
 

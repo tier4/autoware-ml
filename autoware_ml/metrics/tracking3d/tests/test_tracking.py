@@ -105,10 +105,12 @@ def _update(suite: TrackingMetricSuite, frames: list[dict]) -> None:
                         gt_instance_ids=frame["gt_instance_ids"],
                         gt_num_points=frame["gt_num_points"],
                         is_padding=frame.get("is_padding", False),
+                        key_frame=frame.get("key_frame", True),
                         frame_meta=FrameMetaSample(
-                            ego2global=torch.eye(4),
+                            ego2global=torch.eye(4, dtype=torch.float64),
                             scene_token=frame.get("scene", "scene"),
                             timestamp=frame["time"],
+                            key_frame=frame.get("key_frame", True),
                         ),
                     )
                     for frame in frames
@@ -180,18 +182,20 @@ class TestStreams(unittest.TestCase):
         self.assertEqual(report["num_gt"], 4.0)
         self.assertEqual(report["mota"], 1.0)
 
-    def test_padding_frames_leave_the_counts_unchanged(self) -> None:
+    def test_frames_between_key_frames_and_padding_leave_the_counts_unchanged(self) -> None:
         """
-        Input: a stream of two frames followed by track 5, with a padding frame in between
-          whose track 9 on the object would be an ID switch if it were scored.
-        Expected: the padding frame is skipped, the pair of the first frame carries over to the
-          second, and the counts equal those of the stream without it.
+        Input: a stream of two key frames followed by track 5, with a frame between key frames
+          and a padding frame in between whose track 9 on the object would be an ID switch if
+          they were scored.
+        Expected: the unscored frames are skipped, the pair of the first key frame carries over
+          to the second, and the counts equal those of the stream without them.
         """
-        frames = [_frame([0.3], [1], [0.3], [5]), _frame([0.0], [1], [0.0], [5])]
+        key_frames = [_frame([0.3], [1], [0.3], [5]), _frame([0.0], [1], [0.0], [5])]
+        non_key = {**_frame([0.2], [1], [0.2], [9]), "key_frame": False}
         padding = {**_frame([0.1], [1], [0.1], [9]), "is_padding": True}
-        report = _report([frames[0], padding, frames[1]])
+        report = _report([key_frames[0], non_key, padding, key_frames[1]])
 
-        self.assertEqual(report, _report(frames))
+        self.assertEqual(report, _report(key_frames))
         self.assertEqual(report["id_switches"], 0.0)
         self.assertEqual(report["num_gt"], 2.0)
 

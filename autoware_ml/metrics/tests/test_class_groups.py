@@ -214,6 +214,7 @@ class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
             pred=torch.tensor([0]),
             target=torch.tensor([0]),
             scores=torch.tensor([[1.0, 0.0, 0.0, 0.0]]),
+            key_frame=True,
             frame_meta=None,
             gt_boxes=None,
             gt_box_labels=None,
