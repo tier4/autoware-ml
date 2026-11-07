@@ -127,21 +127,24 @@ def read_run_reopened_env() -> bool:
     return value == "true"
 
 
-def generate_scratch_hydra_dir(experiment_name: str, started_at: datetime) -> Path:
+def generate_scratch_hydra_dir(
+    working_dir: Path, experiment_name: str, started_at: datetime
+) -> Path:
     """Return the Hydra output directory of a command that records no run.
 
     Args:
+        working_dir: Root of the experiment outputs, ``working_dir`` of the config.
         experiment_name: Experiment name from :func:`generate_experiment_name`.
         started_at: Start of the command.
 
     Returns:
-        ``mlruns/<experiment_name>/artifacts/_hydra/<date>/<time>`` under the repository.
+        ``<working_dir>/tasks/<experiment_name>/_hydra/<date>/<time>``, the directory
+        ``default_task.yaml`` falls back to.
     """
     return (
-        REPO_ROOT
-        / "mlruns"
+        working_dir
+        / "tasks"
         / experiment_name
-        / "artifacts"
         / "_hydra"
         / started_at.strftime("%Y-%m-%d")
         / started_at.strftime("%H-%M-%S")

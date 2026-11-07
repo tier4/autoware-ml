@@ -232,7 +232,7 @@ def runtime_environment(
             AUTOWARE_ML_RUN_ID_ENV: None,
             AUTOWARE_ML_RUN_REOPENED_ENV: None,
             AUTOWARE_ML_HYDRA_RUN_DIR_ENV: str(
-                generate_scratch_hydra_dir(experiment_name, started_at)
+                generate_scratch_hydra_dir(Path(cfg.working_dir), experiment_name, started_at)
             ),
         }
         return
