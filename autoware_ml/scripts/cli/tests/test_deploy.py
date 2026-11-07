@@ -28,15 +28,15 @@ from omegaconf import DictConfig, OmegaConf
 import pytest
 
 from autoware_ml.builders.tests.conftest import HydraRuntime
-from autoware_ml.scripts.cli import deploy as deploy_script
-from autoware_ml.utils.mlflow_helpers import (
+from autoware_ml.loggers.run import (
     CONFIG_ARTIFACTS_DIRNAME,
     RUN_METADATA_FILENAME,
     generate_run_name,
-    prepare_run_context,
     resolve_deploy_lineage,
     resolve_experiment_name,
 )
+from autoware_ml.utils.mlflow_helpers import prepare_run_context
+from autoware_ml.scripts.cli import deploy as deploy_script
 
 CONFIG_NAME = "detection3d/tiny/tiny_b1_1e_corpus"
 

@@ -22,10 +22,9 @@ from hydra.utils import instantiate
 from lightning.pytorch.loggers import Logger
 from omegaconf import DictConfig
 
+from autoware_ml.loggers.run import write_run_config_artifacts, write_run_metadata
 from autoware_ml.utils.mlflow_helpers import (
     MlflowRunContext,
-    write_run_config_artifacts,
-    write_run_metadata,
     configure_logger,
     build_run_metadata,
 )
