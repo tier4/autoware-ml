@@ -19,15 +19,6 @@ Open [http://localhost:5000](http://localhost:5000) in your browser.
 - `--port`, `-p`: Custom port (default: 5000)
 - `--db-path`: SQLite database path (default: `mlruns/mlflow.db`)
 
-By default, the UI opens the shared tracking DB directly. To isolate a single experiment for sharing or inspection, export it first:
-
-```bash
-autoware-ml mlflow export --config-name segmentation3d/ptv3/nuscenes/voxel005_b16_50e_nuscenes_51m --export-dir /tmp/ptv3_mlflow
-autoware-ml mlflow ui --db-path /tmp/ptv3_mlflow/mlflow.db
-```
-
-This creates an extracted MLflow store for that experiment and lets you open the UI against the exported DB.
-
 For remote access, run MLflow directly with `--host 0.0.0.0`.
 
 If MLflow is running on a remote machine, `0.0.0.0` only makes it listen on that machine. You still need to forward the port to your local machine. A common option is SSH port forwarding:

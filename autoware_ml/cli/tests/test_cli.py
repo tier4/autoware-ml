@@ -28,7 +28,7 @@ import typer.main
 from click.shell_completion import get_completion_class
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 from typer.testing import CliRunner
 
 import __main__
@@ -47,7 +47,6 @@ from autoware_ml.utils.cli.helpers import (
     parse_extra_args,
     resolve_config_reference,
 )
-from autoware_ml.utils.mlflow_store import compose_config_reference
 from autoware_ml.utils.session import SessionCommandError
 
 SAMPLE_CONFIG_NAME = "detection3d/centerpoint/nuscenes/voxel020_second_secfpn_b16_30e_nuscenes_51m"
@@ -72,6 +71,14 @@ def _write_external_root(tmp_path: Path, monkeypatch, config_name: str, content:
     config_file.write_text(content, encoding="utf-8")
     monkeypatch.setattr(helpers, "SETTINGS", Settings(configs_path=root))
     return root
+
+
+def _compose_task_config(config_value: str) -> DictConfig:
+    """Compose the task config a CLI config reference points at."""
+    config_path, config_name, overrides = resolve_config_reference(config_value, "tasks")
+    GlobalHydra.instance().clear()
+    with initialize_config_dir(version_base=None, config_dir=config_path):
+        return compose(config_name=config_name, overrides=overrides)
 
 
 class TestParseExtraArgs:
@@ -185,7 +192,7 @@ class TestResolveConfigReference:
             resolve_config_reference(SAMPLE_CONFIG_NAME, "tasks")
 
     def test_compose_external_config_on_bundled_defaults(self, tmp_path: Path, monkeypatch) -> None:
-        bundled_cfg = compose_config_reference(SAMPLE_CONFIG_NAME, "tasks")
+        bundled_cfg = _compose_task_config(SAMPLE_CONFIG_NAME)
         _write_external_root(
             tmp_path,
             monkeypatch,
@@ -199,7 +206,7 @@ class TestResolveConfigReference:
             "  max_epochs: 3\n",
         )
 
-        cfg = compose_config_reference("detection3d/centerpoint/nuscenes/custom_nuscenes", "tasks")
+        cfg = _compose_task_config("detection3d/centerpoint/nuscenes/custom_nuscenes")
 
         assert cfg.trainer.max_epochs == 3
         assert cfg.model == bundled_cfg.model
@@ -665,23 +672,6 @@ class TestCliCommands:
             host="0.0.0.0",
             port=6000,
             db_path="mlruns/mlflow.db",
-        )
-
-    def test_mlflow_export_runs_script(self) -> None:
-        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
-            result = self.runner.invoke(
-                app, ["mlflow", "export", "--config-name", SAMPLE_CONFIG_NAME]
-            )
-
-        assert result.exit_code == 0
-        run_lazy_script_mock.assert_called_once_with(
-            "autoware_ml.scripts.cli.mlflow_wrapper",
-            "export_experiment_from_db",
-            db_path="mlruns/mlflow.db",
-            experiment_name=None,
-            config_name=SAMPLE_CONFIG_NAME,
-            export_dir=None,
-            override=False,
         )
 
     def test_session_start_runs_script(self) -> None:

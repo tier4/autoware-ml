@@ -19,7 +19,6 @@ Bash completion is installed automatically by the Docker image build and by
 | `visualize`      | Preview data and predictions in the visualization backend |
 | `deploy`         | Export models to ONNX and TensorRT                        |
 | `mlflow ui`      | Launch the MLflow tracking UI                             |
-| `mlflow export`  | Export one experiment into its own MLflow store           |
 | `session start`  | Start a managed background task                           |
 | `session attach` | View live terminal output from a background task          |
 | `session detach` | Disconnect raw tmux clients from a managed session        |
@@ -296,21 +295,6 @@ autoware-ml mlflow ui [--port PORT] [--db-path PATH]
 
 - `--port`, `-p`: Port for the UI (default: 5000)
 - `--db-path`: SQLite database path (default: `mlruns/mlflow.db`)
-
-## mlflow export
-
-Export one experiment from the global MLflow store into an isolated store.
-
-```bash
-autoware-ml mlflow export [--db-path PATH] [--experiment-name NAME | --config-name CONFIG] [--export-dir PATH]
-```
-
-**Options:**
-
-- `--db-path`: SQLite database path (default: `mlruns/mlflow.db`)
-- `--experiment-name`: Exact MLflow experiment name to export
-- `--config-name`: Export the experiment matching this task config path
-- `--export-dir`: Directory for the extracted experiment store
 
 ## session start
 
