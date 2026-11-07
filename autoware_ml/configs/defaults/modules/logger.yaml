@@ -1,5 +1,9 @@
 # @package _global_
 
 logger:
-  _target_: lightning.pytorch.loggers.MLFlowLogger
-  tracking_uri: sqlite:///mlruns/mlflow.db
+  _target_: autoware_ml.loggers.mlflow_logger.MlflowExperimentLogger
+  _convert_: all
+  tags: {}
+  # Arguments of lightning.pytorch.loggers.MLFlowLogger.
+  trainer_logger:
+    tracking_uri: sqlite:///mlruns/mlflow.db

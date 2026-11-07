@@ -14,8 +14,8 @@
 
 """Deployment entrypoint for Autoware-ML models.
 
-This script wires Hydra configuration, Lightning runtime setup, MLflow
-integration, and model deployment execution.
+This script wires Hydra configuration, Lightning runtime setup, the experiment
+logger and model deployment execution.
 """
 
 import logging
@@ -24,14 +24,15 @@ from types import MappingProxyType
 
 import hydra
 from hydra.core.hydra_config import HydraConfig
-from mlflow.entities import RunStatus
-from mlflow.tracking import MlflowClient
 from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
 import torch
 
 from autoware_ml.builders.database_builder import build_datamodule
-from autoware_ml.builders.mlflow_builder import build_mlflow_run_context
+from autoware_ml.builders.experiment_logger_builder import (
+    build_experiment_logger,
+    build_run_context,
+)
 from autoware_ml.builders.model_builder import (
     build_model,
     build_data_preprocessor,
@@ -40,16 +41,7 @@ from autoware_ml.builders.model_builder import (
 from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.deployment.deployment_export import DeploymentExport
 from autoware_ml.models.module_base_model import ModuleBaseModel
-from autoware_ml.loggers.run import (
-    resolve_deploy_lineage,
-    write_run_config_artifacts,
-    write_run_metadata,
-)
-from autoware_ml.utils.mlflow_helpers import (
-    MlflowRunContext,
-    build_run_metadata,
-    log_config_params,
-)
+from autoware_ml.loggers.run import RunContext, resolve_deploy_lineage, write_run_records
 from autoware_ml.utils.onnx_meta import release_to_model_version
 from autoware_ml.utils.deploy import (
     ExportSpec,
@@ -115,51 +107,6 @@ def deploy(
             logger.info("TensorRT engine: %s", path)
 
 
-def record_deploy_run(
-    cfg: DictConfig,
-    run_context: MlflowRunContext,
-    config_name: str,
-    parent_run_id: str | None,
-    checkpoint_path: Path,
-    source_checkpoints: list[dict[str, str | None]],
-) -> None:
-    """Persist what a deploy run was made from into its MLflow artifacts.
-
-    Writes the resolved config and the CLI overrides under ``config/``, the run metadata with
-    the source checkpoints next to them, and logs the config as run parameters. Train and test
-    get the same records from the trainer logger builder. Deploy has no trainer, so it records
-    them here.
-
-    Args:
-        cfg: Hydra configuration.
-        run_context: The deploy run.
-        config_name: User-facing config name.
-        parent_run_id: Source training run the deploy nests under, if any.
-        checkpoint_path: Primary checkpoint the export reads.
-        source_checkpoints: Lineage metadata of every source checkpoint.
-    """
-    write_run_config_artifacts(cfg, run_context.artifact_dir)
-    write_run_metadata(
-        run_context.artifact_dir,
-        build_run_metadata(
-            run_context,
-            config_name,
-            run_context.hydra_dir,
-            "deploy",
-            extra_metadata={
-                "source_run_id": parent_run_id,
-                "checkpoint_path": str(checkpoint_path),
-                "source_checkpoints": source_checkpoints,
-            },
-        ),
-    )
-    log_config_params(
-        MlflowClient(tracking_uri=run_context.tracking_uri),
-        run_context.run_id,
-        OmegaConf.to_container(cfg, resolve=True),
-    )
-
-
 @hydra.main(version_base=None, config_path=_CONFIG_PATH)
 def main(cfg: DictConfig) -> None:
     """Hydra entrypoint of the deployment.
@@ -171,10 +118,11 @@ def main(cfg: DictConfig) -> None:
 
 
 def run_deploy(cfg: DictConfig) -> None:
-    """Export the configured model under its MLflow deploy run.
+    """Export the configured model under its deploy run.
 
-    The MLflow run, when logging is enabled, is marked FAILED if anything after its creation
-    raises and FINISHED otherwise, so a crashed deploy never stays RUNNING.
+    The deploy run, when the config has an experiment logger, records the config and the
+    source checkpoints and is closed as failed if anything after its creation raises and as
+    finished otherwise, so a crashed deploy never stays running.
 
     Args:
         cfg: Hydra configuration
@@ -214,12 +162,16 @@ def run_deploy(cfg: DictConfig) -> None:
     datamodule, model, export_specs = _build(cfg, weights_path)
     validate_onnx_modules_exported(cfg.deploy.onnx, export_specs)
 
-    logger_enabled = cfg.get("logger") is not None
-    run_context = build_mlflow_run_context(
+    experiment_logger = build_experiment_logger(cfg)
+    if experiment_logger is None:
+        _export(cfg, config_name, model, export_specs, release, run=None)
+        return
+
+    run = build_run_context(
         cfg,
+        experiment_logger,
         stage="deploy",
         config_name=config_name,
-        logger_enabled=logger_enabled,
         parent_run_id=parent_run_id,
         extra_tags=MappingProxyType(
             {
@@ -230,29 +182,21 @@ def run_deploy(cfg: DictConfig) -> None:
             }
         ),
     )
-
-    if run_context is None:
-        _export(cfg, config_name, model, export_specs, release, run_context=None)
-        return
-
-    try:
-        record_deploy_run(
+    with experiment_logger.record(run, OmegaConf.to_container(cfg, resolve=True)):
+        write_run_records(
             cfg,
-            run_context,
+            run,
             config_name,
-            parent_run_id=parent_run_id,
-            checkpoint_path=checkpoint_path,
-            source_checkpoints=source_checkpoints,
+            stage="deploy",
+            extra_metadata=MappingProxyType(
+                {
+                    "source_run_id": parent_run_id,
+                    "checkpoint_path": str(checkpoint_path),
+                    "source_checkpoints": source_checkpoints,
+                }
+            ),
         )
-        _export(cfg, config_name, model, export_specs, release, run_context=run_context)
-    except Exception:
-        MlflowClient(tracking_uri=run_context.tracking_uri).set_terminated(
-            run_context.run_id, status=RunStatus.to_string(RunStatus.FAILED)
-        )
-        raise
-    MlflowClient(tracking_uri=run_context.tracking_uri).set_terminated(
-        run_context.run_id, status=RunStatus.to_string(RunStatus.FINISHED)
-    )
+        _export(cfg, config_name, model, export_specs, release, run=run)
 
 
 def _build(
@@ -298,7 +242,7 @@ def _export(
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
     release: str | None,
-    run_context: MlflowRunContext | None,
+    run: RunContext | None,
 ) -> None:
     """Export the built model under the run's exports directory.
 
@@ -308,16 +252,16 @@ def _export(
         model: The built model.
         export_specs: The model's export specifications.
         release: ``vMAJOR.MINOR.PATCH`` of the export, or ``None``.
-        run_context: The deploy run, whose ``exports`` directory receives the outputs. Without
-            one the outputs land in ``experiment_run_dir`` of the config.
+        run: The deploy run, whose ``exports`` directory receives the outputs. Without one the
+            outputs land in ``experiment_run_dir`` of the config.
     """
-    if run_context is not None:
-        output_dir = run_context.exports_dir
+    if run is not None:
+        output_dir = run.exports_dir
     elif cfg.get("experiment_run_dir") is not None:
         output_dir = Path(cfg.experiment_run_dir)
     else:
         raise ValueError(
-            "Output directory must be specified in the configuration or obtained from MLflow run context."
+            "Output directory must be specified in the configuration or obtained from the deploy run."
         )
     logger.info("Output directory for deployment: %s", output_dir)
 
@@ -328,8 +272,8 @@ def _export(
         export_specs=export_specs,
         config_name=config_name,
         release=release,
-        tracker="mlflow" if run_context is not None else None,
-        run_id=run_context.run_id if run_context is not None else None,
+        tracker=run.logger if run is not None else None,
+        run_id=run.run_id if run is not None else None,
     )
 
 

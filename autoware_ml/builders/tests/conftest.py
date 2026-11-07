@@ -14,9 +14,9 @@
 
 """Shared fixtures of the builder tests.
 
-The MLflow and logger builders read the Hydra runtime (``HydraConfig.get()``) for the run
-output directory and the task overrides, so the fixture seeds a structured ``HydraConf`` the
-way ``hydra.main`` would before the entrypoint runs, and clears it afterwards.
+The run builders read the Hydra runtime (``HydraConfig.get()``) for the run output directory
+and the task overrides, so the fixture seeds a structured ``HydraConf`` the way ``hydra.main``
+would before the entrypoint runs, and clears it afterwards.
 """
 
 from __future__ import annotations
