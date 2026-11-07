@@ -27,14 +27,16 @@ import pytest
 
 from autoware_ml.builders.mlflow_builder import build_mlflow_run_context
 from autoware_ml.builders.tests.conftest import HydraRuntime
-from autoware_ml.utils.mlflow_helpers import (
+from autoware_ml.loggers.run import (
     AUTOWARE_ML_RUN_ID_ENV,
+    generate_run_name,
+    resolve_experiment_name,
+)
+from autoware_ml.utils.mlflow_helpers import (
     MLFLOW_PARENT_RUN_ID,
     MLFLOW_RUN_NAME,
     MlflowRunContext,
-    generate_run_name,
     prepare_run_context,
-    resolve_experiment_name,
 )
 
 CONFIG_NAME = "detection3d/tiny/tiny_b1_1e_corpus"

@@ -33,7 +33,7 @@ from autoware_ml.utils.deploy import (
     build_tensorrt_engine,
     engine_path,
 )
-from autoware_ml.utils.mlflow_helpers import get_git_sha
+from autoware_ml.loggers.run import get_git_sha
 from autoware_ml.utils.onnx_meta import stamp_onnx_meta
 from autoware_ml.utils.onnx_precision import (
     convert_onnx_precision,
