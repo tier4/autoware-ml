@@ -17,7 +17,7 @@ hydra:
   run:
     # The CLI sets AUTOWARE_ML_HYDRA_RUN_DIR to the MLflow run's directory. A direct entrypoint
     # run falls back to the same experiment root the MLflow artifacts use, keyed on the
-    # <experiment_group_name>/<experiment_name> experiment, see generate_hydra_run_dir.
+    # <experiment_group_name>/<experiment_name> experiment, see generate_scratch_hydra_dir.
     dir: ${oc.env:AUTOWARE_ML_HYDRA_RUN_DIR,mlruns/${experiment_group_dir}/artifacts/_hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}}
   sweep:
     dir: mlruns/optuna/${experiment_group_dir}/_hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}
