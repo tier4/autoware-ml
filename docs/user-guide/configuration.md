@@ -246,7 +246,8 @@ skip it. The callback fails fit when the datamodule serves no training sample.
 
 ### `logger`
 
-Experiment logger that records the train, test and deploy runs:
+Experiment logger that records the train, test and deploy runs. It is a config group, and
+`default_task.yaml` selects `mlflow`. Every logger config extends `logger/base.yaml`:
 
 ```yaml
 logger:
@@ -260,8 +261,11 @@ logger:
 - `trainer_logger`: arguments of the Lightning logger of the backend, here
   `lightning.pytorch.loggers.MLFlowLogger`. Autoware-ML sets the experiment, the name, the id
   and the tags of every run itself, so the logger refuses them here.
+- Other keys: arguments of the experiment logger itself, specific to its backend.
 
-Remove the node with `~logger` to run without an experiment logger.
+Select another logger with `logger=<name>` on the command line or with
+`override /logger: <name>` in the defaults list of a config. Remove it with `~logger` to run
+without an experiment logger. Task and model configs set nothing about the logger.
 
 ### `deploy`
 
