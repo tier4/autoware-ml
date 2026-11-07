@@ -1,0 +1,9 @@
+# Arguments every experiment logger takes. Each logger config extends it with its _target_, its own
+# arguments and the arguments of its Lightning logger under trainer_logger.
+_target_: ???
+_convert_: all
+# Added to every run the logger creates.
+tags: {}
+# Passed to the Lightning logger of the backend. The experiment logger sets the experiment, the
+# name, the id and the tags of every run itself.
+trainer_logger: {}
