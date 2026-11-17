@@ -40,6 +40,14 @@ from spconv.tools import CUDAKernelTimer
 from torch.autograd import Function
 from torch.onnx.symbolic_helper import _get_tensor_sizes
 
+from autoware_ml.ops.spconv.contract import (
+    GET_INDICE_PAIRS_IMPLICIT_GEMM_OP,
+    GET_INDICE_PAIRS_OP,
+    IMPLICIT_GEMM_OP,
+    INDICE_CONV_OP,
+    qualified,
+)
+
 
 def _kernel_volume(kernel_size: Sequence[int]) -> int:
     """Return the flattened kernel volume."""
@@ -152,7 +160,7 @@ class GetIndicePairs(Function):
             ONNX outputs representing sparse output indices and pairing metadata.
         """
         outputs = g.op(
-            "autoware::GetIndicePairs",
+            qualified(GET_INDICE_PAIRS_OP),
             indices,
             batch_size_i=batch_size,
             spatial_shape_i=spatial_shape,
@@ -281,7 +289,7 @@ class IndiceConvFunction(Function):
         """
 
         output = g.op(
-            "autoware::IndiceConv",
+            qualified(INDICE_CONV_OP),
             features,
             filters,
             indice_pairs,
@@ -408,6 +416,7 @@ class GetIndicePairsImplicitGemm(Function):
         is_train: bool,
         alloc: ThrustSortAllocator | None,
         timer: CUDAKernelTimer,
+        do_sort: bool = SPCONV_DO_SORT,
     ):
         """Register the ONNX symbolic for implicit-GEMM indice generation.
 
@@ -415,7 +424,7 @@ class GetIndicePairsImplicitGemm(Function):
             ONNX outputs representing implicit-GEMM pairing metadata.
         """
         outputs = g.op(
-            "autoware::GetIndicePairsImplicitGemm",
+            qualified(GET_INDICE_PAIRS_IMPLICIT_GEMM_OP),
             indices,
             batch_size_i=batch_size,
             spatial_shape_i=spatial_shape,
@@ -428,8 +437,8 @@ class GetIndicePairsImplicitGemm(Function):
             subm_i=subm,
             transpose_i=transpose,
             is_train_i=is_train,
+            do_sort_i=int(do_sort),
             outputs=5,
-            do_sort_i=int(SPCONV_DO_SORT),
         )
         indices_shape = _get_tensor_sizes(indices)
         if indices_shape is not None:
@@ -458,6 +467,7 @@ class GetIndicePairsImplicitGemm(Function):
         is_train: bool,
         alloc: ThrustSortAllocator | None,
         timer: CUDAKernelTimer,
+        do_sort: bool = SPCONV_DO_SORT,
     ) -> torch.Tensor:
         """Generate implicit-GEMM indice pairs during eager execution.
 
@@ -477,6 +487,7 @@ class GetIndicePairsImplicitGemm(Function):
             is_train: Whether execution happens in training mode.
             alloc: Optional thrust sort allocator.
             timer: CUDA kernel timer.
+            do_sort: Whether the pair masks are sorted, as the plugin does with ``do_sort``.
 
         Returns:
             Tuple of exported implicit-GEMM indice tensors.
@@ -491,7 +502,6 @@ class GetIndicePairsImplicitGemm(Function):
         # The flag only affects tracing, the deployed plugin builds its own tables and
         # training uses the native spconv layers.
         direct_table: bool = False
-        do_sort = SPCONV_DO_SORT
 
         stream = _current_stream_for(indices)
 
@@ -554,7 +564,7 @@ class GetIndicePairsImplicitGemm(Function):
             Tuple of ``None`` gradients for all inputs.
         """
         del ctx, grad_output
-        return _no_gradients(14)
+        return _no_gradients(15)
 
 
 class ImplicitGemm(Function):
@@ -595,7 +605,7 @@ class ImplicitGemm(Function):
         """
 
         output = g.op(
-            "autoware::ImplicitGemm",
+            qualified(IMPLICIT_GEMM_OP),
             features,
             filters,
             pair_fwd,
