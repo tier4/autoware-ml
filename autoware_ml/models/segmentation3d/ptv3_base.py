@@ -40,6 +40,7 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     SerializedPooling,
     SerializedPoolingMeta,
     _pooling_depth,
+    bound_rope_to_grid,
     build_patch_order,
     build_serialized_pooling_meta,
     collect_encoder_stage_points,
@@ -643,6 +644,7 @@ class PTv3EncoderExportModule(ExportModule):
         """
         super().__init__()
         self.encoder = encoder.prepare_for_export(serialization_orders)
+        self.encoder.bound_rope_to_grid(sparse_shape)
         self.voxel_encoder = voxel_encoder
         self.register_buffer("_sparse_shape", sparse_shape.to(dtype=torch.long), persistent=False)
         self.register_buffer("_serialized_depth", serialized_depth, persistent=False)
@@ -824,10 +826,10 @@ class PTv3Seg3DHeadExportModule(ExportModule):
             cumulative_depth += _pooling_depth(int(stride))
             stage_depths.append(cumulative_depth)
         for stage in _block_stage_indices(self.dec_depths):
-            self.register_buffer(
-                f"_sparse_shape_{stage}",
-                pooled_sparse_shape(sparse_shape, stage_depths[stage]),
-                persistent=False,
+            stage_sparse_shape = pooled_sparse_shape(sparse_shape, stage_depths[stage])
+            self.register_buffer(f"_sparse_shape_{stage}", stage_sparse_shape, persistent=False)
+            bound_rope_to_grid(
+                getattr(self.seg3d_head.dec, f"dec{stage}"), int(stage_sparse_shape.max())
             )
 
     def forward(self, *tensors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
