@@ -62,12 +62,14 @@ model:
     topk: [1]
     cal_acc: true
   optimizer: ${optimizer}
+  # Cosine decay per epoch without warmup. A fine-tune of trained weights or a run at a high
+  # learning rate sets warmup_epochs and warmup_start_lr to warm it up over its first epochs.
   scheduler:
-    _target_: torch.optim.lr_scheduler.CosineAnnealingLR
+    _target_: autoware_ml.utils.schedulers.linear_warmup_cosine_annealing.LinearWarmupCosineAnnealingLR
     _partial_: true
-    T_max: ${trainer.max_epochs}
+    warmup_epochs: 0
+    max_epochs: ${trainer.max_epochs}
     eta_min: 1e-8
-    last_epoch: -1
 
 datasets:
   train:
