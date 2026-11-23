@@ -80,16 +80,20 @@ datasets:
 
           filter_attributes: ${filter_attributes}
 
+        # The cameras are downscaled to just cover the image size when they are decoded.
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
+
+          cover_size: ${image_size}
 
         # The reference T4 recipe shuffles the camera order of every training frame.
         - _target_: autoware_ml.transforms.camera.permutation.ShuffleCameraOrder
           _convert_: all
 
         # The polygons are drawn on the raw images, so both run before the image augmentation;
-        # they match the cameras by name, so the shuffle above does not matter. The boxes are
-        # dropped before the 2D projection, so the 2D head does not learn them either.
+        # they are normalized, so the downscale of the loader keeps them on the same pixels. They
+        # match the cameras by name, so the shuffle above does not matter. The boxes are dropped
+        # before the 2D projection, so the 2D head does not learn them either.
         - _target_: autoware_ml.transforms.camera.masking.MaskEgoVehicle
           _convert_: all
 
@@ -100,7 +104,8 @@ datasets:
 
           polygons: ${ego_vehicle_polygons}
 
-        # +-0.02 around the scale at which a camera covers 480x640, whatever its resolution.
+        # +-0.02 around the scale at which a camera covers 480x640, whatever its resolution;
+        # the loader already covers it, so the factor is drawn around one.
         - _target_: autoware_ml.transforms.camera.resize.ResizeCropFlipRotImage
           _convert_: all
 
@@ -154,6 +159,8 @@ datasets:
 
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
+
+          cover_size: ${image_size}
 
         # The deployed node paints the same regions black, so the model is evaluated on the
         # images it is given in the car. The boxes stay: the metrics score every box.
