@@ -71,6 +71,33 @@ model:
     max_epochs: ${trainer.max_epochs}
     eta_min: 1e-8
 
+# Synthetic miscalibration of the training and test samples, shared by both pipelines. Half of the
+# miscalibrated cameras are wrong on one axis, the others on a random subset of axes; 80 % of them by a
+# small error of 0.1-0.3 degrees and 5-15 cm, the others by 0.3-8 degrees and 0.15-1 m, so the classifier
+# learns to catch a single small drift as well as a gross error. An experiment changes the noise here,
+# once for both pipelines.
+calibration_misalignment:
+  _target_: autoware_ml.transforms.camera_lidar.camera_lidar.TieredCalibrationMisalignment
+  _convert_: all
+
+  probability: 0.5
+  single_axis_probability: 0.5
+  subset_axis_probability: 0.5
+  small_tier_probability: 0.8
+  small_tier:
+    _target_: autoware_ml.transforms.camera_lidar.camera_lidar.TierRange
+    min_rotation: 0.1
+    max_rotation: 0.3
+    min_translation: 0.05
+    max_translation: 0.15
+  large_tier:
+    _target_: autoware_ml.transforms.camera_lidar.camera_lidar.TierRange
+    min_rotation: 0.3
+    max_rotation: 8.0
+    min_translation: 0.15
+    max_translation: 1.0
+    log_uniform: true
+
 datasets:
   train:
     camera_sources: ${camera_sources}
@@ -98,50 +125,7 @@ datasets:
 
           alpha: 0.0
 
-        - _target_: autoware_ml.transforms.camera_lidar.camera_lidar.CalibrationMisalignment
-          _convert_: all
-
-          probability: 0.5
-          activate:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.AxisActivation
-            roll: true
-            pitch: true
-            yaw: true
-            x: true
-            y: true
-            z: true
-          roll:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.MagnitudeRange
-            min_neg: 0.2
-            max_neg: 0.4
-            min_pos: 0.2
-            max_pos: 0.4
-          pitch:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.MagnitudeRange
-            min_neg: 0.2
-            max_neg: 0.4
-            min_pos: 0.2
-            max_pos: 0.4
-          yaw:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.MagnitudeRange
-            min_neg: 4.2
-            max_neg: 8.4
-            min_pos: 4.2
-            max_pos: 8.4
-          translation:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.TranslationRange
-            min_x_neg: 0.22
-            max_x_neg: 0.44
-            min_x_pos: 0.22
-            max_x_pos: 0.44
-            min_y_neg: 0.12
-            max_y_neg: 0.24
-            min_y_pos: 0.06
-            max_y_pos: 0.12
-            min_z_neg: 0.24
-            max_z_neg: 0.48
-            min_z_pos: 0.54
-            max_z_pos: 1.08
+        - ${calibration_misalignment}
 
         - _target_: autoware_ml.transforms.camera.resize.CropAndScale
           _convert_: all
@@ -207,50 +191,7 @@ datasets:
 
           alpha: 0.0
 
-        - _target_: autoware_ml.transforms.camera_lidar.camera_lidar.CalibrationMisalignment
-          _convert_: all
-
-          probability: 0.5
-          activate:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.AxisActivation
-            roll: true
-            pitch: true
-            yaw: true
-            x: true
-            y: true
-            z: true
-          roll:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.MagnitudeRange
-            min_neg: 0.2
-            max_neg: 0.4
-            min_pos: 0.2
-            max_pos: 0.4
-          pitch:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.MagnitudeRange
-            min_neg: 0.2
-            max_neg: 0.4
-            min_pos: 0.2
-            max_pos: 0.4
-          yaw:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.MagnitudeRange
-            min_neg: 4.2
-            max_neg: 8.4
-            min_pos: 4.2
-            max_pos: 8.4
-          translation:
-            _target_: autoware_ml.transforms.camera_lidar.camera_lidar.TranslationRange
-            min_x_neg: 0.22
-            max_x_neg: 0.44
-            min_x_pos: 0.22
-            max_x_pos: 0.44
-            min_y_neg: 0.12
-            max_y_neg: 0.24
-            min_y_pos: 0.06
-            max_y_pos: 0.12
-            min_z_neg: 0.24
-            max_z_neg: 0.48
-            min_z_pos: 0.54
-            max_z_pos: 1.08
+        - ${calibration_misalignment}
 
         - _target_: autoware_ml.transforms.camera_lidar.camera_lidar.LidarCameraFusion
           _convert_: all

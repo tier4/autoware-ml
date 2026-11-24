@@ -28,17 +28,26 @@ _LIDAR_AUGMENTATIONS = (
 )
 
 
+def step_target(step: dict | str, config: dict) -> str:
+    """Class path of a pipeline step, written in place or interpolating a node of its config."""
+    if isinstance(step, str):
+        node = config.get(step.removeprefix("${").removesuffix("}"))
+        return node["_target_"] if isinstance(node, dict) else step
+    return step["_target_"]
+
+
 def pipelines() -> list[tuple[str, str, list[str]]]:
     """Transform class paths of every pipeline an experiment config writes, in order."""
     found = []
     for root, path in sorted(
         (root, path) for root in _EXPERIMENT_ROOTS for path in root.rglob("*.yaml")
     ):
-        datasets = (yaml.safe_load(path.read_text()) or {}).get("datasets") or {}
+        config = yaml.safe_load(path.read_text()) or {}
+        datasets = config.get("datasets") or {}
         for split in ("train", "test"):
             transforms = (datasets.get(split) or {}).get("transforms")
             if transforms:
-                steps = [step["_target_"] for step in transforms["pipeline"]]
+                steps = [step_target(step, config) for step in transforms["pipeline"]]
                 found.append((str(path.relative_to(root).with_suffix("")), split, steps))
     return found
 
