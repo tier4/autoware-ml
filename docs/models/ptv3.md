@@ -150,7 +150,7 @@ model:
 deploy:
   onnx:
     modules:
-      ptv3_det3d_head:
+      det3d_head:
         precision: fp16
 ```
 
@@ -163,7 +163,7 @@ autoware-ml deploy \
     --config-name detection3d/ptv3/nuscenes/voxel005_b16_30e_nuscenes_51m \
     --weights <checkpoint> \
     model.bbox_head.use_bf16_cross_attention=false \
-    deploy.onnx.modules.ptv3_det3d_head.precision=fp32
+    deploy.onnx.modules.det3d_head.precision=fp32
 ```
 
 The exported ONNX model returns both `pred_labels` and `pred_probs`. The
@@ -243,12 +243,12 @@ Preprocessing computes the fill into `patch_order` with `build_patch_order`
 The split export produces one graph per `deploy.onnx.modules` entry, declared
 by the model's `deployment_graphs()`:
 
-- `ptv3_encoder` - the encoder; outputs per-stage features `point_feat_0` …
+- `lidar_encoder` - the encoder; outputs per-stage features `point_feat_0` …
   `point_feat_{S-1}` (finest to deepest, `S` encoder stages). It consumes the
   per-stage pooling metadata **except** `serialized_pooling_i_cluster`, which
   only drives head-side unpooling and enters the head graphs as
   `pooling_cluster_i` instead.
-- `ptv3_seg3d_head` - consumes all per-stage features plus the per-pooling
+- `seg3d_head` - consumes all per-stage features plus the per-pooling
   `pooling_cluster_i` tensors (the `serialized_pooling_i_cluster` metadata)
   and outputs `pred_labels`/`pred_probs`. For every decoder stage `i` with
   attention blocks (`dec_depths[i] > 0`) the graph additionally consumes that
@@ -259,7 +259,7 @@ by the model's `deployment_graphs()`:
   `patch_order`, `serialized_inverse` and `grid_coord`). The rule is implemented once in
   `seg3d_head_export_input_names` and must be mirrored by deployment consumers
   from the artifact's `dec_depths`.
-- `ptv3_det3d_head` - consumes `point_feat_{S-2}`, `point_feat_{S-1}`,
+- `det3d_head` - consumes `point_feat_{S-2}`, `point_feat_{S-1}`,
   `pooling_cluster_{S-2}`, and `point_grid_coord_{S-2}` and outputs the raw
   detection head tensors under the names `TransFusionHead.export_output_names`
   declares: `dense_heatmap`, `query_heatmap_score`, `query_labels`, `heatmap`,

@@ -218,7 +218,7 @@ build splits them into two libraries, which `cmake --install` puts under
 `libautoware_tensorrt_plugins.so` holds the ops without external dependencies,
 `SegmentCSR` among them, and `libautoware_tensorrt_plugins_spconv.so`, which links
 spconv, holds the sparse convolutions (`GetIndicePairsImplicitGemm`,
-`ImplicitGemm`). A PTv3 deploy lists both, since `ptv3_encoder` also uses
+`ImplicitGemm`). A PTv3 deploy lists both, since `lidar_encoder` also uses
 `SegmentCSR`; a lidar-only BEVFusion deploy (`bevfusion_lidar`) needs only the spconv
 library:
 

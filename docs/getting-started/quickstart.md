@@ -46,7 +46,7 @@ autoware-ml deploy \
     deploy.tensorrt.enabled=false
 ```
 
-This generates one ONNX file per deployed graph, `ptv3_encoder.onnx` and `ptv3_seg3d_head.onnx`. TensorRT export is disabled because PTv3 requires a runtime with matching sparse convolution plugins.
+This generates one ONNX file per deployed graph, `lidar_encoder.onnx` and `seg3d_head.onnx`. TensorRT export is disabled because PTv3 requires a runtime with matching sparse convolution plugins.
 
 To evaluate a trained checkpoint before deployment:
 

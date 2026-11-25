@@ -77,7 +77,7 @@ class TestEntrypoint(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            for graph in ("ptv3_encoder", "ptv3_seg3d_head", "ptv3_det3d_head"):
+            for graph in ("lidar_encoder", "seg3d_head", "det3d_head"):
                 self.assertTrue((Path(out) / graph / "shapes.txt").is_file(), graph)
 
 
