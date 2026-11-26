@@ -1,0 +1,286 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for the exponential moving average of the model weights."""
+
+from __future__ import annotations
+
+import math
+import tempfile
+import unittest
+from unittest.mock import MagicMock
+
+from lightning.pytorch import LightningModule, Trainer
+from lightning.pytorch.callbacks import ModelCheckpoint
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader, TensorDataset
+
+from autoware_ml.callbacks.ema import ExponentialMovingAverage
+
+
+class _Regression(LightningModule):
+    """One weight fitted to y = x by SGD, recording the weight of every step it runs."""
+
+    def __init__(self) -> None:
+        """Start the weight at 0, with a batch norm for its buffers.
+
+        A non-persistent buffer holding +inf stands for values derived from the
+        configuration, such as the masked anchors of the RT-DETRv2 decoder.
+        """
+        super().__init__()
+        self.layer = nn.Linear(1, 1, bias=False)
+        self.norm = nn.BatchNorm1d(1)
+        self.register_buffer("derived", torch.tensor([0.5, math.inf]), persistent=False)
+        nn.init.zeros_(self.layer.weight)
+        self.train_weights: list[float] = []
+        self.val_weights: list[float] = []
+        self.val_derived: list[torch.Tensor] = []
+
+    def training_step(self, batch: list[torch.Tensor], batch_idx: int) -> torch.Tensor:
+        """Compute the squared error of the prediction.
+
+        Args:
+            batch: Inputs and targets.
+            batch_idx: Index of the batch.
+
+        Returns:
+            The mean squared error.
+        """
+        del batch_idx
+        x, y = batch
+        return ((self.layer(x) - y) ** 2).mean()
+
+    def on_train_batch_end(self, outputs: object, batch: object, batch_idx: int) -> None:
+        """Record the weight after the optimizer step.
+
+        Args:
+            outputs: Outputs of the training step.
+            batch: The batch.
+            batch_idx: Index of the batch.
+        """
+        del outputs, batch, batch_idx
+        self.train_weights.append(self.layer.weight.item())
+
+    def validation_step(self, batch: list[torch.Tensor], batch_idx: int) -> None:
+        """Record the weight and the derived buffer validation runs with.
+
+        Args:
+            batch: Inputs and targets.
+            batch_idx: Index of the batch.
+        """
+        del batch, batch_idx
+        self.val_weights.append(self.layer.weight.item())
+        self.val_derived.append(self.derived.clone())
+
+    def configure_optimizers(self) -> torch.optim.Optimizer:
+        """Build plain SGD, so every step is w <- w - 0.2 * (w - 1).
+
+        Returns:
+            The optimizer.
+        """
+        return torch.optim.SGD(self.parameters(), lr=0.1)
+
+
+class TestExponentialMovingAverage(unittest.TestCase):
+    """The decay, the updates of the average and the weights validation runs with."""
+
+    @staticmethod
+    def _loader() -> DataLoader:
+        """Build four batches of the single sample x = y = 1.
+
+        Returns:
+            The loader.
+        """
+        ones = torch.ones(4, 1)
+        return DataLoader(TensorDataset(ones, ones), batch_size=1)
+
+    def test_decay_rises_from_zero_towards_its_limit(self) -> None:
+        """Test that the decay rises from zero towards its limit.
+
+        Input: the default decay 0.9999 and warmup of 2000 updates.
+        Expected: 0.9999 * (1 - exp(-n / 2000)) at update n, as in RT-DETR: about 5e-4 at the
+        first update, 0.632 * 0.9999 after one warmup, and 0.9999 in the limit.
+        Check: the decay at updates 1, 2000 and 10^6.
+        """
+        ema = ExponentialMovingAverage()
+
+        self.assertAlmostEqual(ema.decay_at(1), 0.9999 * (1 - math.exp(-1 / 2000)))
+        self.assertAlmostEqual(ema.decay_at(2000), 0.9999 * (1 - math.exp(-1)))
+        self.assertAlmostEqual(ema.decay_at(10**6), 0.9999)
+
+    def test_updates_reproduce_the_model_ema_of_rt_detr(self) -> None:
+        """Test that the updates reproduce the averages of the ModelEMA of RT-DETR.
+
+        Input: a weight set to 1, 2, 4 and 8 before four updates, with ``decay=0.5`` and
+        ``warmup_steps=1``; the batch count of the batch norm set to 3, 5, 7 and 9; the bias of
+        the batch norm held at 0.1.
+        Expected: the averaged weights that ``ModelEMA`` of lyuwenyu/RT-DETR@df2a96c gives for
+        a model initialized with the weight 1, whose first update then also gives 1; each
+        batch count is copied, as an integer cannot be averaged; the constant bias stays
+        exactly 0.1 in float32.
+        Check: the averaged weight, batch count and bias after each update.
+        """
+        module = _Regression()
+        with torch.no_grad():
+            module.norm.bias.fill_(0.1)
+        ema = ExponentialMovingAverage(decay=0.5, warmup_steps=1)
+        ema.setup(MagicMock(), module, "fit")
+        average = ema._average_model.module
+        constant = module.norm.bias.clone()
+
+        for weight, count, official in (
+            (1.0, 3, 1.0),
+            (2.0, 5, 1.5676677227020264),
+            (4.0, 7, 2.8443832397460938),
+            (8.0, 9, 5.4694061279296875),
+        ):
+            with self.subTest(weight=weight):
+                with torch.no_grad():
+                    module.layer.weight.fill_(weight)
+                    module.norm.num_batches_tracked.fill_(count)
+
+                ema._average_model.update_parameters(module)
+
+                self.assertAlmostEqual(average.layer.weight.item(), official, places=6)
+                self.assertEqual(average.norm.num_batches_tracked.item(), count)
+                self.assertTrue(torch.equal(average.norm.bias, constant))
+
+    def test_resuming_continues_the_average(self) -> None:
+        """Test that resuming from a checkpoint continues the average where it stopped.
+
+        Input: 4 SGD steps of the regression with ``decay=0.5`` and ``warmup_steps=1`` that
+        save a checkpoint after step 2, as training does; then a second run resumed from that
+        checkpoint up to step 4.
+        Expected: the resumed run ends with the average of the uninterrupted one, its update
+        count restored from the checkpoint, and the non-persistent buffer still 0.5 and +inf.
+        Check: the final averaged weight, the update count and the buffer of both runs.
+        """
+        results = []
+        with tempfile.TemporaryDirectory() as directory:
+            for resume_from in (None, f"{directory}/step=2.ckpt"):
+                module = _Regression()
+                ema = ExponentialMovingAverage(decay=0.5, warmup_steps=1)
+                trainer = Trainer(
+                    accelerator="cpu",
+                    max_steps=4,
+                    callbacks=[
+                        ema,
+                        ModelCheckpoint(
+                            dirpath=directory,
+                            filename="{step}",
+                            every_n_train_steps=2,
+                            save_top_k=-1,
+                        ),
+                    ],
+                    limit_val_batches=0,
+                    num_sanity_val_steps=0,
+                    logger=False,
+                    enable_progress_bar=False,
+                    enable_model_summary=False,
+                )
+
+                trainer.fit(module, self._loader(), ckpt_path=resume_from)
+
+                results.append(
+                    (
+                        ema._average_model.module.layer.weight.item(),
+                        int(ema._average_model.n_averaged),
+                        ema._average_model.module.derived.clone(),
+                    )
+                )
+
+        uninterrupted, resumed = results
+        self.assertEqual(resumed[0], uninterrupted[0])
+        self.assertEqual((uninterrupted[1], resumed[1]), (4, 4))
+        for _, _, derived in results:
+            self.assertTrue(torch.equal(derived, torch.tensor([0.5, math.inf])))
+
+    def test_validation_runs_with_the_average_and_training_with_the_model(self) -> None:
+        """Test that validation runs with the average and training with the model.
+
+        Input: 4 SGD steps of the regression with ``decay=0.5`` and ``warmup_steps=1``, and a
+        validation after the second step.
+        Expected: validation sees the average of the first two weights, d2 * w1 + (1 - d2) *
+        w2, while training continues from w2, so every step stays w <- w - 0.2 * (w - 1).
+        Check: the weights recorded in validation and in training.
+        """
+        module = _Regression()
+        trainer = Trainer(
+            accelerator="cpu",
+            max_steps=4,
+            val_check_interval=2,
+            limit_val_batches=1,
+            num_sanity_val_steps=0,
+            callbacks=[ExponentialMovingAverage(decay=0.5, warmup_steps=1)],
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+
+        trainer.fit(module, self._loader(), self._loader())
+
+        weights = [0.0]
+        for _ in range(4):
+            weights.append(weights[-1] - 0.2 * (weights[-1] - 1))
+        decay = 0.5 * (1 - math.exp(-2))
+        for recorded, expected in zip(module.train_weights, weights[1:], strict=True):
+            self.assertAlmostEqual(recorded, expected, places=6)
+        self.assertAlmostEqual(
+            module.val_weights[0], decay * weights[1] + (1 - decay) * weights[2], places=6
+        )
+
+    def test_derived_buffers_are_copied_rather_than_averaged(self) -> None:
+        """Test that the non-persistent buffers stay those of the model.
+
+        Input: 4 SGD steps of the regression, whose non-persistent buffer holds 0.5 and +inf,
+        with ``decay=0.5`` and ``warmup_steps=1`` and a validation after the second step.
+        Expected: validation and the model after training, which both take the buffers of the
+        average, see 0.5 and +inf, instead of the NaN that the lerp of +inf with itself gives.
+        Check: the buffer recorded in validation and the buffer of the model after training.
+        """
+        module = _Regression()
+        trainer = Trainer(
+            accelerator="cpu",
+            max_steps=4,
+            val_check_interval=2,
+            limit_val_batches=1,
+            num_sanity_val_steps=0,
+            callbacks=[ExponentialMovingAverage(decay=0.5, warmup_steps=1)],
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+
+        trainer.fit(module, self._loader(), self._loader())
+
+        expected = torch.tensor([0.5, math.inf])
+        self.assertTrue(torch.equal(module.val_derived[0], expected))
+        self.assertTrue(torch.equal(module.derived, expected))
+
+    def test_rejects_a_decay_outside_0_to_1_and_a_non_positive_warmup(self) -> None:
+        """Test that a decay outside [0, 1) and a non-positive warmup are refused.
+
+        Input: ``decay=1.0``, ``decay=-0.1`` and ``warmup_steps=0``.
+        Expected: each is refused at construction.
+        Check: a ValueError is raised for each.
+        """
+        for decay, warmup_steps in ((1.0, 2000), (-0.1, 2000), (0.9999, 0)):
+            with (
+                self.subTest(decay=decay, warmup_steps=warmup_steps),
+                self.assertRaises(ValueError),
+            ):
+                ExponentialMovingAverage(decay=decay, warmup_steps=warmup_steps)
