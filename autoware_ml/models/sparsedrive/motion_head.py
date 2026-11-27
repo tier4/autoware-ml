@@ -15,8 +15,9 @@
 
 """SparseDrive agent motion head on top of the Sparse4D detection queries.
 
-The detection queries attend to their own history and to the most confident detections, then
-predict the multi-modal trajectory of every agent (Sun et al., SparseDrive, 2024).
+The detection queries attend to their own history, to the most confident detections and, with a
+map, to the most confident map queries, then predict the multi-modal trajectory of every agent
+(Sun et al., SparseDrive, 2024).
 """
 
 from __future__ import annotations
@@ -75,6 +76,20 @@ MOTION_STATE_INPUT_NAMES = (
 MOTION_STATE_OUTPUT_NAMES = tuple(f"{name}_out" for name in MOTION_STATE_INPUT_NAMES)
 
 
+class MapContext(NamedTuple):
+    """Map queries the motion queries attend to.
+
+    Attributes:
+        feature: Last layer features of the map queries ``(B, Q, C)``.
+        anchor_embed: Embeddings of their polylines ``(B, Q, C)``.
+        scores: Best class score of every map query ``(B, Q)``.
+    """
+
+    feature: Float[torch.Tensor, "batch_size num_map_queries embed_dims"]
+    anchor_embed: Float[torch.Tensor, "batch_size num_map_queries embed_dims"]
+    scores: Float[torch.Tensor, "batch_size num_map_queries"]
+
+
 class AttendedQueries(NamedTuple):
     """Queries of one frame after the attention layers.
 
@@ -127,6 +142,7 @@ class MotionHead(AnchoredModule):
         queue_stride: int = 5,
         loss_motion_cls_weight: float = 0.2,
         loss_motion_reg_weight: float = 0.2,
+        num_map_keys: int = 0,
         detach_detection: bool = False,
         use_bf16_attention: bool = False,
     ) -> None:
@@ -150,8 +166,10 @@ class MotionHead(AnchoredModule):
                 them follows the frame rate.
             loss_motion_cls_weight: Weight of the agent mode classification loss.
             loss_motion_reg_weight: Weight of the agent trajectory loss.
-            detach_detection: Train the head on the detection outputs without passing its
-                gradients back into them and the anchor encoder.
+            num_map_keys: Most confident map queries every query attends to after the agents,
+                0 for a head without a map.
+            detach_detection: Train the head on the detection outputs and the map context
+                without passing its gradients back into them and the anchor encoder.
             use_bf16_attention: Whether the export runs the attention cores in bf16 inside an
                 fp16 graph, as the PTv3 detection head does. The motion graph then needs the fp16
                 export precision and the engine an SM80 or newer GPU.
@@ -214,7 +232,18 @@ class MotionHead(AnchoredModule):
         )
         nn.init.constant_(self.motion_cls[-1].bias, -math.log((1.0 - 0.01) / 0.01))
         self.loss_cls = SigmoidFocalLoss()
+        self.num_map_keys = num_map_keys
         self.detach_detection = detach_detection
+        if num_map_keys > 0:
+            self.map_attention = nn.ModuleList(
+                [
+                    DecoupledInstanceAttention(embed_dims, num_heads, dropout)
+                    for _ in range(num_layers)
+                ]
+            )
+            self.map_attention_norm = nn.ModuleList(
+                [nn.LayerNorm(embed_dims) for _ in range(num_layers)]
+            )
 
     def load_anchors(self, arrays: Mapping[str, Float32[np.ndarray, "..."]]) -> None:
         """Copy the motion anchors of the recipe into the head.
@@ -283,6 +312,7 @@ class MotionHead(AnchoredModule):
         lane_continues: Bool[torch.Tensor, " batch_size"],
         carried_index: Int64[torch.Tensor, "batch_size num_temp_instances"] | None,
         lidar2global: Float[torch.Tensor, "batch_size 4 4"],
+        map_context: MapContext | None = None,
     ) -> MotionHeadOutputs:
         """Predict the agent trajectories of one frame.
 
@@ -295,6 +325,7 @@ class MotionHead(AnchoredModule):
             carried_index: Previous frame query every leading temporal slot comes from
                 ``(B, K)``, None at the first frame.
             lidar2global: Poses of the frames with the augmentations folded in ``(B, 4, 4)``.
+            map_context: Map queries of every frame, exactly for a head with a map.
 
         Returns:
             The agent trajectories of every frame.
@@ -311,6 +342,7 @@ class MotionHead(AnchoredModule):
             lane_continues,
             carried_index,
             prev2current,
+            map_context,
         )
         return outputs
 
@@ -324,6 +356,7 @@ class MotionHead(AnchoredModule):
         lane_continues: Bool[torch.Tensor, " batch_size"],
         carried_index: Int64[torch.Tensor, "batch_size num_temp_instances"],
         prev2current: Float[torch.Tensor, "batch_size 4 4"],
+        map_context: MapContext | None = None,
     ) -> tuple[MotionHeadOutputs, QueueState]:
         """Predict one frame from the history of the last one, the training and export path.
 
@@ -337,6 +370,7 @@ class MotionHead(AnchoredModule):
             carried_index: Previous frame query every leading temporal slot comes from
                 ``(B, K)``.
             prev2current: Transform from the previous to the current frame ``(B, 4, 4)``.
+            map_context: Map queries of every frame, exactly for a head with a map.
 
         Returns:
             The outputs and the history after this frame.
@@ -350,6 +384,7 @@ class MotionHead(AnchoredModule):
             lane_continues,
             carried_index,
             prev2current,
+            map_context,
         )
         agent_mode_logits, agent_trajectories = self._predict_agents(
             attended.feature + attended.anchor_embed, anchor, cls_logits
@@ -369,8 +404,9 @@ class MotionHead(AnchoredModule):
         lane_continues: Bool[torch.Tensor, " batch_size"],
         carried_index: Int64[torch.Tensor, "batch_size num_temp_instances"],
         prev2current: Float[torch.Tensor, "batch_size 4 4"],
+        map_context: MapContext | None,
     ) -> AttendedQueries:
-        """Refine the detection queries over their history and the agents.
+        """Refine the detection queries over their history, the agents and the map.
 
         Args:
             instance_feature: Last layer features of the detection queries ``(B, N, C)``.
@@ -382,13 +418,22 @@ class MotionHead(AnchoredModule):
             carried_index: Previous frame query every leading temporal slot comes from
                 ``(B, K)``.
             prev2current: Transform from the previous to the current frame ``(B, 4, 4)``.
+            map_context: Map queries of every frame, exactly for a head with a map.
 
         Returns:
             The refined queries and the history of the frame.
+
+        Raises:
+            ValueError: If the map context is given to a head without a map or missing for one
+                with a map.
         """
+        if (map_context is None) != (self.num_map_keys == 0):
+            raise ValueError("The map context must be given exactly to a head with a map.")
         if self.detach_detection:
             instance_feature, anchor = instance_feature.detach(), anchor.detach()
             cls_logits, anchor_encoder = cls_logits.detach(), _without_grad(anchor_encoder)
+            if map_context is not None:
+                map_context = MapContext(*(tensor.detach() for tensor in map_context))
         batch_size, num_queries = anchor.shape[:2]
         feature = instance_feature
         anchor_embed = anchor_encoder(anchor)
@@ -405,6 +450,16 @@ class MotionHead(AnchoredModule):
 
         confidence = cls_logits.detach().float().max(dim=-1).values
         agent_keys = confidence.topk(min(self.num_agent_keys, num_queries), dim=1).indices
+        if map_context is not None:
+            map_top = (
+                map_context.scores.detach()
+                .float()
+                .topk(min(self.num_map_keys, map_context.scores.shape[1]), dim=1)
+                .indices[..., None]
+                .expand(-1, -1, self.embed_dims)
+            )
+            map_feature = map_context.feature.gather(1, map_top)
+            map_embed = map_context.anchor_embed.gather(1, map_top)
 
         for layer in range(self.num_layers):
             flat = self.temporal_attention[layer](
@@ -420,6 +475,9 @@ class MotionHead(AnchoredModule):
                 feature, anchor_embed, feature.gather(1, keys), anchor_embed.gather(1, keys)
             )
             feature = self.attention_norm[layer](feature)
+            if map_context is not None:
+                feature = self.map_attention[layer](feature, anchor_embed, map_feature, map_embed)
+                feature = self.map_attention_norm[layer](feature)
             feature = self.ffn_norm[layer](feature + self.ffn[layer](feature))
         return AttendedQueries(
             feature=feature,
@@ -442,6 +500,8 @@ class MotionHead(AnchoredModule):
             *zip(head.temporal_attention, head.temporal_norm, strict=True),
             *zip(head.agent_attention, head.attention_norm, strict=True),
         ]
+        if head.num_map_keys > 0:
+            blocks += zip(head.map_attention, head.map_attention_norm, strict=True)
         for attention_block, norm in blocks:
             attention_block.fold_output_scale(norm)
             attention_block.attn = ExportableMultiheadAttention(
@@ -615,6 +675,8 @@ MOTION_EXPORT_OUTPUT_NAMES = (
 )
 # Detection graph output the motion graph reads besides the frame outputs of the detection head
 MOTION_DETECTION_OUTPUT_NAMES = ("instance_feature",)
+# A motion head with a map also takes the context outputs of the map graph
+MOTION_MAP_INPUT_NAMES = ("map_instance_feature", "map_anchor_embed", "map_score")
 
 
 def check_motion_head(motion_head: MotionHead, bbox_head: Sparse4DHead) -> None:
@@ -639,6 +701,7 @@ def motion_forward(
     bbox_head: Sparse4DHead,
     det3d_outputs: Sparse4DHeadOutputs,
     batch: ModelBatchInputs,
+    map_context: MapContext | None,
 ) -> MotionHeadOutputs:
     """Run the motion head on the last layer queries of the detection head.
 
@@ -648,6 +711,7 @@ def motion_forward(
             stream state of its instance bank.
         det3d_outputs: Outputs of the detection head.
         batch: Model inputs with the frame metadata.
+        map_context: Map queries of every frame, exactly for a motion head with a map.
 
     Returns:
         The motion outputs.
@@ -666,6 +730,7 @@ def motion_forward(
         bbox_head.instance_bank.lane_continues,
         bbox_head.instance_bank.carried_query_index,
         frame_meta.ego2globals,
+        map_context,
     )
 
 
@@ -852,10 +917,11 @@ class MotionHeadExportModule(nn.Module):
             The graph from the detection outputs and the history of the last frame to the
             trajectories and the next history.
         """
+        map_input_names = MOTION_MAP_INPUT_NAMES if self.motion_head.num_map_keys > 0 else ()
         return DeploymentGraph(
             MOTION_HEAD_GRAPH,
             module=self,
-            input_names=MOTION_EXPORT_INPUT_NAMES,
+            input_names=(*MOTION_EXPORT_INPUT_NAMES, *map_input_names),
             output_names=MOTION_EXPORT_OUTPUT_NAMES,
             fp32_inputs=MOTION_FP32_INPUT_NAMES,
         )
@@ -873,8 +939,13 @@ class MotionHeadExportModule(nn.Module):
         carried_index: Int64[torch.Tensor, "batch_size num_temp_instances"],
         temp_valid: Float[torch.Tensor, " batch_size"],
         prev2current: Float[torch.Tensor, "batch_size 4 4"],
+        *map_inputs: Float[torch.Tensor, "..."],
     ) -> tuple[Shaped[torch.Tensor, "..."], ...]:
-        """Predict the trajectories of one frame, see the input names."""
+        """Predict the trajectories of one frame, see the input names.
+
+        The context outputs of the map graph follow the other inputs exactly for a motion head
+        with a map.
+        """
         outputs, state = self.motion_head.step(
             instance_feature,
             prediction,
@@ -884,5 +955,6 @@ class MotionHeadExportModule(nn.Module):
             temp_valid > 0.5,
             carried_index,
             prev2current,
+            MapContext(*map_inputs) if map_inputs else None,
         )
         return (outputs.agent_mode_logits, outputs.agent_trajectories, *state)

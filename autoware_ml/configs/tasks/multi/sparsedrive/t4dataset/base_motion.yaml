@@ -5,8 +5,6 @@ defaults:
   - /metrics/t4dataset/motion@motion_metric_suites: default_motion_metric_suites
   - _self_
 
-metric_suites: ${merge_lists:${detection3d_metric_suites},${observed_detection3d_metric_suites},${segmentation3d_metric_suites},${det3d_seg3d_metric_suites},${tracking_metric_suites},${motion_metric_suites}}
-
 model:
   motion_loss_weight: 1.0
   motion_eval_queries: ${model.bbox_head.num_output}
@@ -32,7 +30,8 @@ model:
     # Past entries every query attends to after its current frame, one every queue_stride frames
     queue_length: 3
     queue_stride: 5
-    detach_detection: true
+    # Most confident map queries every agent attends to after the agents
+    num_map_keys: 10
 
 deploy:
   onnx:

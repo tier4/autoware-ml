@@ -62,6 +62,24 @@ def test_a_self_crossing_ring_keeps_every_lobe(tmp_path) -> None:
     assert sum(polygon.area for polygon in road) == pytest.approx(20.0)
 
 
+def test_an_area_way_cut_by_the_excerpt_is_left_out(tmp_path) -> None:
+    """An area way referencing a node outside the map excerpt is dropped, a complete one kept."""
+    path = tmp_path / "map.osm"
+    path.write_text(
+        _osm(
+            {1: (0.0, 0.0), 2: (4.0, 0.0), 3: (4.0, 4.0), 4: (0.0, 4.0)},
+            """  <way id="100"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+    <tag k="type" v="drivable_area"/></way>
+  <way id="101"><nd ref="1"/><nd ref="2"/><nd ref="99"/><nd ref="1"/>
+    <tag k="type" v="drivable_area"/></way>""",
+        )
+    )
+
+    regions = load_region_polygons(str(path))
+
+    assert [polygon.area for polygon in regions["drivable_area"]] == [pytest.approx(16.0)]
+
+
 def _lanelet_with_speed(speed: str) -> str:
     """A single road lanelet carrying the given raw ``speed_limit`` tag."""
     return _osm(
