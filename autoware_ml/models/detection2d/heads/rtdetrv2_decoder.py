@@ -46,7 +46,7 @@ from autoware_ml.models.common.functional import inverse_sigmoid
 from autoware_ml.models.detection2d.layers.ms_deformable_attention import MSDeformableAttention
 from autoware_ml.models.detection2d.task_modules.denoising import (
     INVERSE_SIGMOID_EPS,
-    DenoisingQueries,
+    ContrastiveDenoisingQueries,
     build_contrastive_denoising_queries,
 )
 
@@ -482,7 +482,7 @@ class RTDETRv2Decoder(nn.Module):
         self,
         memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
         spatial_shapes: list[list[int]],
-        denoising: DenoisingQueries | None = None,
+        denoising: ContrastiveDenoisingQueries | None = None,
     ) -> tuple[
         Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
         Float[Tensor, "batch_size num_decoder_queries 4"],
