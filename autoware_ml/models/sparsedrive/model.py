@@ -13,12 +13,14 @@
 # limitations under the License.
 
 """SparseDrive model: the PTv3 lidar encoder, the Sparse4D detection head, the PTv3
-segmentation head and, attached on demand, the SparseDrive agent motion head.
+segmentation head and, attached on demand, the SparseDrive agent motion head and the online map
+head whose queries the motion head attends to.
 
 The Sparse4D head needs scenario streams, see ``StreamingDataModule``, composed with
 ``/datamodule/streaming@datamodule: default_streaming_datamodule``. Its export carries the
-instance bank state through the inputs and the outputs of the detection graph, and the motion
-graph carries the history of the motion head the same way.
+instance bank state through the inputs and the outputs of the detection graph, the map graph
+carries the state of its own bank and the motion graph the history of the motion head the same
+way.
 """
 
 from __future__ import annotations
@@ -45,9 +47,11 @@ from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentat
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.metrics.motion.eval_output import MotionEvalOutput
+from autoware_ml.metrics.online_map.eval_output import OnlineMapEvalOutput
 from autoware_ml.models.sparsedrive.lidar_stages import PTv3Det3DFeaturePyramid, SparseStage
 from autoware_ml.models.sparsedrive.motion_head import (
     MOTION_DETECTION_OUTPUT_NAMES,
+    MOTION_MAP_INPUT_NAMES,
     MotionHead,
     MotionHeadExportModule,
     check_motion_head,
@@ -55,6 +59,21 @@ from autoware_ml.models.sparsedrive.motion_head import (
     motion_eval_frames,
     motion_forward,
     motion_loss,
+)
+from autoware_ml.models.sparsedrive.online_map_head import (
+    ONLINE_MAP_HEAD_GRAPH,
+    ONLINE_MAP_POLYLINE_OUTPUT_NAMES,
+    ONLINE_MAP_STATE_FP32_INPUT_NAMES,
+    ONLINE_MAP_STATE_INPUT_NAMES,
+    ONLINE_MAP_STATE_OUTPUT_NAMES,
+    OnlineMapHead,
+    check_online_map_head,
+    last_layer_map_context,
+    online_map_context,
+    online_map_deployment_inputs,
+    online_map_eval_frames,
+    online_map_forward,
+    online_map_loss,
 )
 from autoware_ml.models.sparsedrive.sparse4d_head import (
     TEMPORAL_QUERY_INDEX_OUTPUT_NAME,
@@ -107,10 +126,12 @@ class ForwardBranches(NamedTuple):
     """Outputs of the shared encoder pass and the two heads.
 
     Attributes:
+        stages: Fused stages the detection head sampled, which the map head samples too.
         det3d_outputs: Outputs of the Sparse4D head.
         seg3d_logits: Segmentation logits of every voxel.
     """
 
+    stages: list[SparseStage]
     det3d_outputs: Sparse4DHeadOutputs
     seg3d_logits: Float[torch.Tensor, "num_voxels num_classes"]
 
@@ -142,10 +163,13 @@ class FusedExportInputs(NamedTuple):
 
 
 class SparseDriveModel(PTv3BaseModel):
-    """SparseDrive model with the temporal Sparse4D detection head and an optional motion head.
+    """SparseDrive model with the temporal Sparse4D detection head, an optional motion head and
+    an optional online map head.
 
     The motion head reads the last layer queries of the detection head and adds its loss, its
-    eval frames and its export graph. Without it the model detects and segments only.
+    eval frames and its export graph. Without it the model detects and segments only. The map
+    head samples the fused stages of the detection head and its queries are the map the motion
+    head attends to, so it comes exactly with a motion head with map keys.
     """
 
     # The instance bank and the tracker need lane-contiguous batches.
@@ -168,6 +192,9 @@ class SparseDriveModel(PTv3BaseModel):
         motion_head: MotionHead | None = None,
         motion_loss_weight: float = 1.0,
         motion_eval_queries: int = 300,
+        online_map_head: OnlineMapHead | None = None,
+        online_map_loss_weight: float = 1.0,
+        online_map_supervised: bool = True,
         **kwargs: Any,
     ) -> None:
         """Initialize the SparseDrive model.
@@ -191,11 +218,17 @@ class SparseDriveModel(PTv3BaseModel):
             motion_loss_weight: Weight of the motion loss term.
             motion_eval_queries: Most confident detection queries whose trajectories the motion
                 metrics read per frame.
+            online_map_head: Map head over the fused stages, None predicts no map. A motion head
+                with map keys reads its queries.
+            online_map_loss_weight: Weight of the map loss term.
+            online_map_supervised: Whether the batches carry the map elements of the map loss and
+                metrics. Without them the map head only predicts.
             **kwargs: Data preprocessor, optimizer, scheduler and metrics of the base model.
 
         Raises:
             ValueError: If the pyramid and the head disagree on the strides of the sampled
-                levels, or the motion head has anchors of other classes than the detection head.
+                levels, the motion head has anchors of other classes than the detection head or
+                reads a map no map head predicts, or the map head is of another width.
         """
         super().__init__(
             encoder=encoder,
@@ -231,6 +264,10 @@ class SparseDriveModel(PTv3BaseModel):
         self.motion_head = motion_head
         self.motion_loss_weight = float(motion_loss_weight)
         self.motion_eval_queries = motion_eval_queries
+        check_online_map_head(online_map_head, motion_head, bbox_head)
+        self.online_map_head = online_map_head
+        self.online_map_loss_weight = float(online_map_loss_weight)
+        self.online_map_supervised = online_map_supervised
 
     def build_optimizer_groups(self) -> Mapping[str, Sequence[torch.nn.Parameter]]:
         """Group the pretrained encoder parameters apart from the newly initialized heads."""
@@ -248,6 +285,10 @@ class SparseDriveModel(PTv3BaseModel):
         }
         if self.motion_head is not None:
             groups["motion_head"] = [p for p in self.motion_head.parameters() if p.requires_grad]
+        if self.online_map_head is not None:
+            groups["online_map_head"] = [
+                p for p in self.online_map_head.parameters() if p.requires_grad
+            ]
         return groups
 
     def reset_streams(self) -> None:
@@ -255,6 +296,8 @@ class SparseDriveModel(PTv3BaseModel):
         self.bbox_head.reset()
         if self.motion_head is not None:
             self.motion_head.reset()
+        if self.online_map_head is not None:
+            self.online_map_head.reset()
 
     def on_train_epoch_start(self) -> None:
         """Start new streams for the shuffled scenes of the epoch."""
@@ -277,21 +320,34 @@ class SparseDriveModel(PTv3BaseModel):
         self.reset_streams()
 
     def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
-        """Run one shared PTv3 encoder pass, branch into both heads and run the motion head.
+        """Run one shared PTv3 encoder pass, branch into both heads and run the map and motion
+        heads.
 
         Args:
             multi_task_batch_inputs: Model inputs with the voxels, the frame metadata and the
                 detection ground truth.
 
         Returns:
-            The Sparse4D head outputs, the segmentation logits and the motion outputs when a
-            motion head is attached.
+            The Sparse4D head outputs, the segmentation logits and the map and motion outputs of
+            the attached heads.
         """
         branches = self.forward_branches(multi_task_batch_inputs)
+        online_map_outputs = None
+        if self.online_map_head is not None:
+            online_map_outputs = online_map_forward(
+                self.online_map_head, branches.stages, multi_task_batch_inputs
+            )
         motion_outputs = None
         if self.motion_head is not None:
+            map_context = None
+            if self.motion_head.num_map_keys > 0:
+                map_context = last_layer_map_context(self.online_map_head, online_map_outputs)
             motion_outputs = motion_forward(
-                self.motion_head, self.bbox_head, branches.det3d_outputs, multi_task_batch_inputs
+                self.motion_head,
+                self.bbox_head,
+                branches.det3d_outputs,
+                multi_task_batch_inputs,
+                map_context,
             )
         return ModelOutputs(
             detection3d_head_outputs=Detection3DHeadOutputs(
@@ -301,6 +357,7 @@ class SparseDriveModel(PTv3BaseModel):
             ),
             segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=branches.seg3d_logits),
             motion_head_outputs=motion_outputs,
+            online_map_head_outputs=online_map_outputs,
         )
 
     def forward_branches(self, multi_task_batch_inputs: ModelBatchInputs) -> ForwardBranches:
@@ -314,7 +371,7 @@ class SparseDriveModel(PTv3BaseModel):
                 train or evaluate, the detection ground truth.
 
         Returns:
-            The detection outputs and the segmentation logits.
+            The fused stages, the detection outputs and the segmentation logits.
 
         Raises:
             ValueError: If the batch carries no frame metadata.
@@ -333,21 +390,24 @@ class SparseDriveModel(PTv3BaseModel):
             scene_tokens=frame_meta.scene_tokens,
             gt_detections=multi_task_batch_inputs.multi_task_gt_batch.detection3d_gt_batch,
         )
-        return ForwardBranches(det3d_outputs=det3d_outputs, seg3d_logits=seg3d_logits)
+        return ForwardBranches(
+            stages=det3d_stages, det3d_outputs=det3d_outputs, seg3d_logits=seg3d_logits
+        )
 
     def compute_metrics(
         self,
         multi_task_batch_inputs: ModelBatchInputs,
         multi_task_outputs: ModelOutputs,
     ) -> dict[str, Float[torch.Tensor, ""]]:
-        """Compute the segmentation, detection and, with a motion head, motion losses.
+        """Compute the segmentation, detection and, with the attached heads, map and motion losses.
 
         Frames without ground-truth boxes and samples padding a streaming lane skip the
         detection loss, and the motion loss with it, since its targets follow the detection
-        matches.
+        matches. The map loss reads the key frames that pad no lane.
 
         Raises:
-            ValueError: If a motion head is attached and the batch carries no futures.
+            ValueError: If a motion head is attached and the batch carries no futures, or a
+                supervised map head is attached and the batch carries no map elements.
         """
         losses = self.detection_segmentation_metrics(multi_task_batch_inputs, multi_task_outputs)
         metrics = losses.metrics
@@ -363,6 +423,14 @@ class SparseDriveModel(PTv3BaseModel):
             metrics["weighted_motion_loss"] = weighted_motion_loss
             metrics["loss"] = metrics["loss"] + weighted_motion_loss
             metrics.update({f"motion_{name}": value for name, value in motion_metrics.items()})
+        if self.online_map_head is not None and self.online_map_supervised:
+            map_metrics = online_map_loss(
+                self.online_map_head, multi_task_batch_inputs, multi_task_outputs.online_map()
+            )
+            weighted_map_loss = self.online_map_loss_weight * map_metrics["loss"]
+            metrics["weighted_online_map_loss"] = weighted_map_loss
+            metrics["loss"] = metrics["loss"] + weighted_map_loss
+            metrics.update({f"online_map_{name}": value for name, value in map_metrics.items()})
         self.log_step_metrics(metrics, multi_task_batch_inputs)
         return metrics
 
@@ -456,7 +524,7 @@ class SparseDriveModel(PTv3BaseModel):
         )
 
     def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Produce the detection, the current frame segmentation and the motion eval data.
+        """Produce the detection, the current frame segmentation, the motion and the map eval data.
 
         Frames without detection supervision contribute empty predictions. The frames carry
         which boxes were observed in the stream so far and the stream of every frame.
@@ -466,8 +534,8 @@ class SparseDriveModel(PTv3BaseModel):
             outputs: Raw head outputs returned by :meth:`forward`.
 
         Returns:
-            The eval output of the detection and the segmentation suites, and of the motion
-            suites when a motion head is attached.
+            The eval output of the detection and the segmentation suites, and of the motion and
+            the online map suites of the attached heads.
         """
         det3d_mask = detection3d_frame_mask(detection3d_gt_batch(batch))
         predictions = empty_unsupervised_predictions(
@@ -489,10 +557,16 @@ class SparseDriveModel(PTv3BaseModel):
                     self.motion_eval_queries,
                 )
             )
+        online_map = None
+        if self.online_map_head is not None and self.online_map_supervised:
+            online_map = OnlineMapEvalOutput(
+                frames=online_map_eval_frames(self.online_map_head, batch, outputs, detection)
+            )
         return EvalOutput(
             detection3d=detection,
             segmentation3d=segmentation3d_eval_output(outputs.segmentation3d().logits, batch),
             motion=motion,
+            online_map=online_map,
         )
 
     def decode_outputs(
@@ -518,15 +592,17 @@ class SparseDriveModel(PTv3BaseModel):
         )
 
     def deployment_graphs(self) -> Sequence[DeploymentGraph]:
-        """Declare ``lidar_encoder``, ``seg3d_head``, the temporal ``det3d_head`` and, with a
-        motion head, ``motion_head``.
+        """Declare ``lidar_encoder``, ``seg3d_head``, the temporal ``det3d_head`` and, with the
+        attached heads, ``online_map_head`` and ``motion_head``.
 
         The detection graph then also returns the query features the motion graph reads, and the
-        motion graph shares the anchor encoder of the detection graph's export head.
+        motion graph shares the anchor encoder of the detection graph's export head. The map graph
+        samples the stages of the detection graph and returns the polylines, and the map context
+        when the motion graph reads it.
 
         Returns:
             The graphs in that order, the model outputs are the seg head's, then the det head's,
-            then the motion head's.
+            then the map head's and the motion head's.
 
         Raises:
             ValueError: If the grid size or the point cloud range is missing, or a module holds
@@ -565,6 +641,14 @@ class SparseDriveModel(PTv3BaseModel):
             ).build_deployment_graph(),
             det3d_head.build_deployment_graph(),
         )
+        if self.online_map_head is not None:
+            online_map_head = OnlineMapHeadExportModule(
+                self.det_fusion,
+                self.online_map_head.prepare_for_export(),
+                self.motion_head is not None and self.motion_head.num_map_keys > 0,
+                len(self.encoder.stride) + 1,
+            )
+            graphs = (*graphs, online_map_head.build_deployment_graph())
         if self.motion_head is None:
             return graphs
         motion_head = MotionHeadExportModule(
@@ -589,6 +673,8 @@ class SparseDriveModel(PTv3BaseModel):
         tensors.update(zip(TEMPORAL_STATE_INPUT_NAMES, state, strict=True))
         if self.motion_head is not None:
             tensors.update(motion_deployment_inputs(self.motion_head, self.bbox_head, device))
+        if self.online_map_head is not None:
+            tensors.update(online_map_deployment_inputs(self.online_map_head, device))
         return tensors
 
 
@@ -696,4 +782,91 @@ class Sparse4DHeadExportModule(nn.Module):
         fused = fuse_export_stages(self.det_fusion, inputs)
         return self.bbox_head.forward_temporal_export(
             fused.stages, TemporalStateInputs(*fused.rest)
+        )
+
+
+class OnlineMapHeadExportModule(nn.Module):
+    """Export-only online map head consuming the encoder stages the pyramid fuses.
+
+    The graph inputs are those of the det graph with the state of the map bank, the outputs the
+    polylines with their class logits, the context the motion graph attends to when it reads the
+    map, and the next map state.
+    """
+
+    def __init__(
+        self,
+        det_fusion: PTv3Det3DFeaturePyramid,
+        online_map_head: OnlineMapHead,
+        export_context: bool,
+        stage_count: int,
+    ) -> None:
+        """Initialize the export-only map head module.
+
+        Args:
+            det_fusion: Detection feature pyramid (copied internally).
+            online_map_head: Export-ready map head.
+            export_context: Whether the graph also returns the map context of the motion graph.
+            stage_count: Number of encoder stages, the input level included.
+        """
+        super().__init__()
+        self.det_fusion = deepcopy(det_fusion).eval()
+        self.online_map_head = online_map_head
+        self.export_context = export_context
+        self.stage_count = stage_count
+        self.finest_stage = stage_count - det_fusion.num_stages
+
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``online_map_head`` graph.
+
+        Returns:
+            The graph from the fused stages and the map state of the last frame to the polylines,
+            the map context and the next map state.
+        """
+        context = MOTION_MAP_INPUT_NAMES if self.export_context else ()
+        return DeploymentGraph(
+            ONLINE_MAP_HEAD_GRAPH,
+            module=self,
+            input_names=(
+                *det3d_head_export_input_names(self.stage_count, self.finest_stage),
+                *ONLINE_MAP_STATE_INPUT_NAMES,
+            ),
+            output_names=(
+                *ONLINE_MAP_POLYLINE_OUTPUT_NAMES,
+                *context,
+                *ONLINE_MAP_STATE_OUTPUT_NAMES,
+            ),
+            onnx_dynamic_axes=det3d_head_export_dynamic_axes(self.stage_count, self.finest_stage),
+            fp32_inputs=ONLINE_MAP_STATE_FP32_INPUT_NAMES,
+        )
+
+    def forward(
+        self, *inputs: Shaped[torch.Tensor, "..."]
+    ) -> tuple[Shaped[torch.Tensor, "..."], ...]:
+        """Decode the map queries of one frame with the map state of the last one.
+
+        Args:
+            *inputs: Stage features, pooling clusters, voxel coordinates and the map state.
+
+        Returns:
+            The polylines, the map context when exported and the next map state.
+        """
+        fused = fuse_export_stages(self.det_fusion, inputs)
+        frame = self.online_map_head.forward_temporal_export(
+            fused.stages, TemporalStateInputs(*fused.rest)
+        )
+        context = ()
+        if self.export_context:
+            context = online_map_context(
+                self.online_map_head.anchor_encoder,
+                frame.instance_feature,
+                frame.prediction,
+                frame.classification,
+            )
+        return (
+            frame.classification,
+            frame.prediction,
+            *context,
+            frame.temp_instance_feature_out,
+            frame.temp_anchor_out,
+            frame.temp_confidence_out,
         )
