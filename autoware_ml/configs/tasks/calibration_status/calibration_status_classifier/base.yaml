@@ -31,6 +31,18 @@ callbacks:
   # The loss is the training signal here, so validation stays per epoch.
   dynamic_validation: null
 
+# The lidar depth and intensity channels are drawn on the device once a batch arrives,
+# pixel-identical to LidarCameraFusion: drawing them is most of the cost of a sample in the data
+# loader. The images reach it undistorted, so it applies no lens distortion.
+data_preprocessor:
+  preprocessor_modules:
+    - _target_: autoware_ml.preprocessing.camera.lidar_camera_fusion.LidarCameraFusionPreprocessor
+      _convert_: all
+
+      max_depth: 128.0
+      dilation_size: 1
+      ego_box: ${ego.box}
+
 deploy:
   onnx:
     modules:
@@ -148,22 +160,6 @@ datasets:
           saturation: 0.1
           hue: 0.05
 
-        - _target_: autoware_ml.transforms.camera_lidar.camera_lidar.LidarCameraFusion
-          _convert_: all
-
-          max_depth: 128.0
-          dilation_size: 1
-          ego_box: ${ego.box}
-
-        - _target_: autoware_ml.transforms.camera_lidar.camera_lidar.SaveFusionPreview
-          _convert_: all
-
-          probability: 0.00001
-          out_dir: ${hydra:run.dir}/previews
-          max_depth: 128.0
-          alpha: 1.0
-          depth_colormap: jet
-          intensity_colormap: turbo
 
   test:
     camera_sources: ${camera_sources}
@@ -192,13 +188,6 @@ datasets:
           alpha: 0.0
 
         - ${calibration_misalignment}
-
-        - _target_: autoware_ml.transforms.camera_lidar.camera_lidar.LidarCameraFusion
-          _convert_: all
-
-          max_depth: 128.0
-          dilation_size: 1
-          ego_box: ${ego.box}
 
 # The datamodule binds the datasets above to the splits of its sources. Validation and predict
 # read the test dataset.

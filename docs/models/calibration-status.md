@@ -74,7 +74,9 @@ single probability tensor. Class labels can be derived downstream with
 
 ## Data Pipeline
 
-The training pipeline includes image undistortion, synthetic calibration perturbation, LiDAR-camera fusion, and channel-first tensor conversion. Calibration perturbation is used to generate positive training samples representing miscalibrated sensor pairs.
+The training pipeline includes image undistortion, synthetic calibration perturbation and channel-first tensor conversion. Calibration perturbation is used to generate positive training samples representing miscalibrated sensor pairs.
+
+The LiDAR depth and intensity channels are drawn on the device once a batch arrives, by the `LidarCameraFusionPreprocessor` of the base config's `data_preprocessor`, instead of in the data loader workers. The channels are pixel-identical to the `LidarCameraFusion` transform, which drawing them per sample on the CPU made the most expensive step of a sample. The images must be undistorted when they reach it, as the pipelines' `UndistortImage` leaves them.
 
 The perturbation is the `calibration_misalignment` node of the base config, which the training and test pipelines share. It is a `TieredCalibrationMisalignment`: half of the miscalibrated cameras are wrong on one axis and the others on a random subset of axes, 80 % of them by a small error of 0.1-0.3 degrees and 5-15 cm and the others by 0.3-8 degrees and 0.15-1 m, so the classifier learns to catch a single small drift as well as a gross error. An experiment changes the noise once for both pipelines, for example:
 
