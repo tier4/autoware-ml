@@ -130,13 +130,14 @@ class TestRigTieredCalibrationMisalignment(unittest.TestCase):
 
     def test_image_side_error_moves_the_image_and_keeps_the_points(self) -> None:
         """
-        Input: no rig, a single 1 degree rotation error forced to the image side.
+        Input: no rig, a single 1 degree rotation error forced to the image side, a margin of
+            5 px that the 1.7 px turn keeps valid.
         Expected: the extrinsics keep only the translation-free identity, the image moves, the
             label is miscalibrated.
         Check: the projection is unchanged and the spot moved by about f * tan(1 deg) = 1.7 px.
         """
         torch.manual_seed(0)
-        transform = _transform(rig_max_rotation=0.0, image_side_probability=1.0)
+        transform = _transform(rig_max_rotation=0.0, image_side_probability=1.0, valid_margin=5)
         roll_only = torch.tensor([True, False, False, False, False, False])
         with mock.patch.object(transform, "sample_active_axes", return_value=roll_only):
             output = transform.transform(_sample(_image_with_spot())).camera_image_data
@@ -166,6 +167,33 @@ class TestRigTieredCalibrationMisalignment(unittest.TestCase):
         moved = np.abs(_projection(output) - before).max()
         self.assertGreater(moved, 1.0)
         self.assertLess(moved, 3.0)
+
+    def test_image_side_error_breaking_the_margin_goes_to_the_extrinsics(self) -> None:
+        """
+        Input: no rig possible, a single 1 degree rotation error forced to the image side, a
+            margin of 1 px that the 1.7 px turn breaks.
+        Expected: after the failed rig draws the error goes into the extrinsics, exactly as its
+            dots-side draw; the image is not warped.
+        Check: images, extrinsics and noises equal those of the same draw with the image side
+            off, and the spot did not move.
+        """
+        roll_only = torch.tensor([True, False, False, False, False, False])
+        outputs = []
+        for image_side_probability in (1.0, 0.0):
+            torch.manual_seed(0)
+            transform = _transform(
+                rig_max_rotation=0.0, image_side_probability=image_side_probability, valid_margin=1
+            )
+            with mock.patch.object(transform, "sample_active_axes", return_value=roll_only):
+                outputs.append(transform.transform(_sample(_image_with_spot())).camera_image_data)
+        forced, dots_side = outputs
+        torch.testing.assert_close(forced.noises, dots_side.noises, rtol=0, atol=0)
+        torch.testing.assert_close(forced.lidar2cams, dots_side.lidar2cams, rtol=0, atol=0)
+        torch.testing.assert_close(forced.images, dots_side.images, rtol=0, atol=0)
+        np.testing.assert_allclose(
+            _spot_center(forced.images[0]), _spot_center(_image_with_spot()), atol=1e-6
+        )
+        self.assertFalse(torch.equal(forced.noises[0], torch.eye(4, dtype=forced.noises.dtype)))
 
     def test_warp_stays_valid_inside_the_margin(self) -> None:
         """

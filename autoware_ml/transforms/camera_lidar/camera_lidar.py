@@ -648,8 +648,10 @@ class RigTieredCalibrationMisalignment(TieredCalibrationMisalignment):
     capped so the view moves by at most ``rig_max_pixels`` at the image center. It is redrawn,
     up to 20 times and then left at the identity, until the image keeps valid pixels everywhere
     inside ``valid_margin`` of its border, so a crop inside that margin never shows the black
-    border of the warp. A rotated view never covers the whole image, so with a margin of zero
-    the rig stays at the identity.
+    border of the warp. If even the image-side error alone leaves invalid pixels there, the
+    error goes into the extrinsics instead: a border only miscalibrated images had would give
+    their label away. A rotated view never covers the whole image, so with a margin of zero the
+    rig stays at the identity and every error goes into the extrinsics.
 
     ``noises`` holds the full change of the extrinsics, ``noise @ R_rig``.
     """
@@ -732,6 +734,25 @@ class RigTieredCalibrationMisalignment(TieredCalibrationMisalignment):
             return extrinsic.double().numpy(), error.double().numpy().T
         return self.compose_noise_transform(rotation, translation).double().numpy(), None
 
+    @staticmethod
+    def dots_side_noise(
+        extrinsic: npt.NDArray[np.float64], image_turn: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.float64]:
+        """Move an image-side error back into the extrinsics.
+
+        Args:
+            extrinsic: 4x4 extrinsics part of the error, its translation only.
+            image_turn: 3x3 image-side camera turn, the inverse of the rotation error.
+
+        Returns:
+            The 4x4 error with its rotation, rounded to float32 as
+            :meth:`compose_noise_transform` stores it, so it equals the dots-side draw of the
+            same error.
+        """
+        noise = extrinsic.copy()
+        noise[:3, :3] = image_turn.T.astype(np.float32).astype(np.float64)
+        return noise
+
     def sample_rig(
         self,
         camera_matrix: npt.NDArray[np.float64],
@@ -746,7 +767,8 @@ class RigTieredCalibrationMisalignment(TieredCalibrationMisalignment):
             image_size: Height and width of the image.
 
         Returns:
-            The 3x3 rig rotation, the identity when no valid one was drawn.
+            The 3x3 rig rotation, the identity when no valid one was drawn. The caller checks
+            the image-side error alone in that case.
         """
         limits = (
             min(
@@ -822,6 +844,11 @@ class RigTieredCalibrationMisalignment(TieredCalibrationMisalignment):
                 self.sample_split_noise() if miscalibrated else (np.eye(4), None)
             )
             rig = self.sample_rig(intrinsics[index], image_turn, (int(height), int(width)))
+            if image_turn is not None and not self.warp_keeps_margin(
+                intrinsics[index], image_turn @ rig, (int(height), int(width))
+            ):
+                # No rig was found and the error alone breaks the margin too
+                extrinsic, image_turn = self.dots_side_noise(extrinsic, image_turn), None
             rig4 = np.eye(4)
             rig4[:3, :3] = rig
             noises.append(extrinsic @ rig4)
