@@ -885,6 +885,7 @@ class LidarCameraFusion(BaseTransform):
         dilation_size: int = 1,
         ego_box: Sequence[float] | None = None,
         occlusion_adjust_margin: float = 0.01,
+        occlusion_from_drawing_transform: bool = False,
     ) -> None:
         """Initialize the LidarCameraFusion transform.
 
@@ -895,6 +896,9 @@ class LidarCameraFusion(BaseTransform):
                 frame used to drop occluded points, ``None`` to keep every point.
             occlusion_adjust_margin: Distance in meters kept between a camera lying inside the
                 ego box and the box wall moved behind it.
+            occlusion_from_drawing_transform: Place the camera for the ego occlusion with the
+                extrinsics used for drawing, as a deployed node that only knows the stored
+                calibration does, instead of removing the known misalignment noise first.
 
         Raises:
             ValueError: If ``ego_box`` does not hold six values or a bound is not positive.
@@ -911,6 +915,7 @@ class LidarCameraFusion(BaseTransform):
         self.dilation_size = dilation_size
         self.ego_box = None if ego_box is None else tuple(float(value) for value in ego_box)
         self.occlusion_adjust_margin = occlusion_adjust_margin
+        self.occlusion_from_drawing_transform = occlusion_from_drawing_transform
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Write the projected depth and intensity channels of every camera image.
@@ -950,7 +955,7 @@ class LidarCameraFusion(BaseTransform):
         camera_matrices = camera_matrices.astype(np.float64)
         noises = (
             None
-            if camera_image_data.noises is None
+            if camera_image_data.noises is None or self.occlusion_from_drawing_transform
             else camera_image_data.noises.cpu().numpy().astype(np.float64)
         )
 
