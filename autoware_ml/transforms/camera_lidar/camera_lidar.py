@@ -594,12 +594,18 @@ class TieredCalibrationMisalignment(CalibrationMisalignment):
             Rotations in degrees, then translations in meters, exactly zero on the axes that
             are not perturbed.
         """
+        return self.sample_components_and_tier()[0]
+
+    def sample_components_and_tier(self) -> tuple[Float64[torch.Tensor, " 6"], bool]:
+        """Draw the signed perturbation of one camera and say whether it came from the small tier.
+
+        Returns:
+            The components as :meth:`sample_components` returns them, and ``True`` when the
+            camera drew the small tier.
+        """
         mask = self.sample_active_axes()
-        tier = (
-            self.small_tier
-            if torch.rand(1).item() < self.small_tier_probability
-            else self.large_tier
-        )
+        small = torch.rand(1).item() < self.small_tier_probability
+        tier = self.small_tier if small else self.large_tier
         components = torch.zeros(mask.shape, dtype=torch.float64)
         for index in torch.nonzero(mask).flatten().tolist():
             low, high = (
@@ -609,7 +615,7 @@ class TieredCalibrationMisalignment(CalibrationMisalignment):
             )
             sign = 1.0 if torch.rand(1).item() < 0.5 else -1.0
             components[index] = sign * self.sample_magnitude(low, high, tier.log_uniform)
-        return components
+        return components, small
 
     def sample_noise_transform(self) -> Float32[torch.Tensor, "4 4"]:
         """Draw one 4x4 noise transform with the tiered sampling.
@@ -620,6 +626,227 @@ class TieredCalibrationMisalignment(CalibrationMisalignment):
         components = self.sample_components().tolist()
         num_rotations = len(_ROTATION_AXES)
         return self.compose_noise_transform(components[:num_rotations], components[num_rotations:])
+
+
+class RigTieredCalibrationMisalignment(TieredCalibrationMisalignment):
+    """Tiered misalignment on top of a random rig rotation, with part of the error on the image side.
+
+    Every camera, calibrated or not, first gets a random small rotation ``R_rig`` of its whole
+    view: the image is warped as a camera turned by ``R_rig`` would see it and the extrinsics
+    become ``R_rig @ lidar2cam``, so the image and the projected lidar points move together and
+    stay aligned. Where the points fall on the pixel grid then no longer depends on the label.
+
+    A miscalibrated camera then draws the tiered error as :class:`TieredCalibrationMisalignment`
+    does. Its translation always goes into the extrinsics. With probability
+    ``image_side_probability`` a small-tier rotation goes to the image instead: the image shows
+    the view of a camera turned by the inverse error while the extrinsics keep ``R_rig``, as a
+    real camera drift under an unchanged stored calibration would; the relative misalignment is
+    the same as with the error in the extrinsics. Every image is warped once, by the rig and any
+    image-side error together, so both labels go through one resampling.
+
+    The rig is drawn per axis uniformly within ``+-rig_max_rotation`` degrees, with tilt and pan
+    capped so the view moves by at most ``rig_max_pixels`` at the image center. It is redrawn,
+    up to 20 times and then left at the identity, until the image keeps valid pixels everywhere
+    inside ``valid_margin`` of its border, so a crop inside that margin never shows the black
+    border of the warp. A rotated view never covers the whole image, so with a margin of zero
+    the rig stays at the identity.
+
+    ``noises`` holds the full change of the extrinsics, ``noise @ R_rig``.
+    """
+
+    def __init__(
+        self,
+        *,
+        probability: float,
+        single_axis_probability: float,
+        subset_axis_probability: float,
+        small_tier_probability: float,
+        small_tier: TierRange,
+        large_tier: TierRange,
+        rig_max_rotation: float,
+        rig_max_pixels: float,
+        image_side_probability: float,
+        valid_margin: int,
+    ) -> None:
+        """Initialize the RigTieredCalibrationMisalignment transform.
+
+        Args:
+            probability: Probability of a miscalibrated camera.
+            single_axis_probability: See :class:`TieredCalibrationMisalignment`.
+            subset_axis_probability: See :class:`TieredCalibrationMisalignment`.
+            small_tier_probability: See :class:`TieredCalibrationMisalignment`.
+            small_tier: See :class:`TieredCalibrationMisalignment`.
+            large_tier: See :class:`TieredCalibrationMisalignment`.
+            rig_max_rotation: Largest rig rotation about every axis, in degrees.
+            rig_max_pixels: Largest shift of the image center by the rig tilt and pan, in pixels.
+            image_side_probability: Probability that a small-tier rotation goes to the image.
+            valid_margin: Border band, in pixels, outside which every warped image stays valid.
+
+        Raises:
+            ValueError: If a probability is outside [0, 1] or a size is negative.
+        """
+        super().__init__(
+            probability=probability,
+            single_axis_probability=single_axis_probability,
+            subset_axis_probability=subset_axis_probability,
+            small_tier_probability=small_tier_probability,
+            small_tier=small_tier,
+            large_tier=large_tier,
+        )
+        if not 0.0 <= image_side_probability <= 1.0:
+            raise ValueError(
+                f"image_side_probability must be in [0, 1], got {image_side_probability}"
+            )
+        if rig_max_rotation < 0.0 or rig_max_pixels < 0.0 or valid_margin < 0:
+            raise ValueError(
+                "rig_max_rotation, rig_max_pixels and valid_margin must not be negative"
+            )
+        self.rig_max_rotation = rig_max_rotation
+        self.rig_max_pixels = rig_max_pixels
+        self.image_side_probability = image_side_probability
+        self.valid_margin = valid_margin
+
+    def on_skip(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
+        """Apply the rig alone and flag every camera calibrated."""
+        return self._apply(model_gt_sample, miscalibrated=False)
+
+    def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
+        """Apply the rig and the tiered error and flag every camera miscalibrated."""
+        return self._apply(model_gt_sample, miscalibrated=True)
+
+    def sample_split_noise(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64] | None]:
+        """Draw the tiered error of one camera and decide which part goes to the image.
+
+        Returns:
+            The 4x4 error composed into the extrinsics, and the 3x3 rotation of the image-side
+            camera turn (the inverse of the rotation error), ``None`` when the image is left
+            to the rig.
+        """
+        components, small = self.sample_components_and_tier()
+        num_rotations = len(_ROTATION_AXES)
+        rotation = components[:num_rotations].tolist()
+        translation = components[num_rotations:].tolist()
+        if small and any(rotation) and torch.rand(1).item() < self.image_side_probability:
+            error = self.rotation_matrix(*(math.radians(angle) for angle in rotation))
+            extrinsic = self.compose_noise_transform((0.0, 0.0, 0.0), translation)
+            return extrinsic.double().numpy(), error.double().numpy().T
+        return self.compose_noise_transform(rotation, translation).double().numpy(), None
+
+    def sample_rig(
+        self,
+        camera_matrix: npt.NDArray[np.float64],
+        image_turn: npt.NDArray[np.float64] | None,
+        image_size: tuple[int, int],
+    ) -> npt.NDArray[np.float64]:
+        """Draw the rig rotation of one camera, keeping the warped image valid inside the margin.
+
+        Args:
+            camera_matrix: 3x3 intrinsics of the image.
+            image_turn: Image-side error applied after the rig, ``None`` without one.
+            image_size: Height and width of the image.
+
+        Returns:
+            The 3x3 rig rotation, the identity when no valid one was drawn.
+        """
+        limits = (
+            min(
+                self.rig_max_rotation,
+                math.degrees(math.atan(self.rig_max_pixels / camera_matrix[1, 1])),
+            ),
+            min(
+                self.rig_max_rotation,
+                math.degrees(math.atan(self.rig_max_pixels / camera_matrix[0, 0])),
+            ),
+            self.rig_max_rotation,
+        )
+        for _ in range(20):
+            angles = [math.radians((2.0 * torch.rand(1).item() - 1.0) * limit) for limit in limits]
+            rig = self.rotation_matrix(*angles).double().numpy()
+            turn = rig if image_turn is None else image_turn @ rig
+            if self.warp_keeps_margin(camera_matrix, turn, image_size):
+                return rig
+        return np.eye(3)
+
+    def warp_keeps_margin(
+        self,
+        camera_matrix: npt.NDArray[np.float64],
+        rotation: npt.NDArray[np.float64],
+        image_size: tuple[int, int],
+    ) -> bool:
+        """Say whether the image of a camera turned by ``rotation`` is valid inside the margin.
+
+        The warp takes every output pixel from ``K R^T K^-1`` of it. The source of the area
+        inside the margin is the homography of a rectangle, a convex quadrilateral, so it lies
+        inside the image when its four corners do.
+        """
+        height, width = image_size
+        margin = self.valid_margin
+        corners = np.array(
+            [[margin, margin, 1.0], [width - 1 - margin, margin, 1.0],
+             [margin, height - 1 - margin, 1.0], [width - 1 - margin, height - 1 - margin, 1.0]]
+        ).T  # fmt: skip
+        source = camera_matrix @ rotation.T @ np.linalg.inv(camera_matrix) @ corners
+        x, y = source[0] / source[2], source[1] / source[2]
+        return bool(
+            (x >= 0).all() and (x <= width - 1).all() and (y >= 0).all() and (y <= height - 1).all()
+        )
+
+    @staticmethod
+    def warp_image(
+        image: Float32[torch.Tensor, "channels height width"],
+        camera_matrix: npt.NDArray[np.float64],
+        rotation: npt.NDArray[np.float64],
+    ) -> Float32[torch.Tensor, "channels height width"]:
+        """Return the image a camera turned by ``rotation`` sees, black outside the original view."""
+        height, width = image.shape[-2:]
+        homography = camera_matrix @ rotation @ np.linalg.inv(camera_matrix)
+        image_hwc = image.permute(1, 2, 0).contiguous().cpu().numpy()
+        warped = cv2.warpPerspective(
+            image_hwc, homography, (int(width), int(height)), flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+        ).reshape(int(height), int(width), -1)  # fmt: skip
+        return torch.from_numpy(warped).permute(2, 0, 1).to(image)
+
+    def _apply(self, model_gt_sample: ModelGTSample, miscalibrated: bool) -> ModelGTSample:
+        """Warp every image once, compose the extrinsics and write the statuses."""
+        # This is checked in the _validate_required_keys()
+        camera_image_data: BaseImages = (
+            model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
+        )
+        images = camera_image_data.images
+        num_cameras, _, height, width = images.shape
+        intrinsics = camera_image_data.augmented_camera_intrinsics.cpu().numpy().astype(np.float64)
+        warped, noises = [], []
+        for index in range(num_cameras):
+            extrinsic, image_turn = (
+                self.sample_split_noise() if miscalibrated else (np.eye(4), None)
+            )
+            rig = self.sample_rig(intrinsics[index], image_turn, (int(height), int(width)))
+            rig4 = np.eye(4)
+            rig4[:3, :3] = rig
+            noises.append(extrinsic @ rig4)
+            turn = rig if image_turn is None else image_turn @ rig
+            warped.append(self.warp_image(images[index], intrinsics[index], turn))
+        noise_tensor = torch.from_numpy(np.stack(noises)).to(camera_image_data.lidar2cams)
+        lidar2cams = noise_tensor @ camera_image_data.lidar2cams
+        status = CalibrationStatus.MISCALIBRATED if miscalibrated else CalibrationStatus.CALIBRATED
+        return model_gt_sample._replace(
+            camera_image_data=BaseImages.model_validate(
+                camera_image_data.model_copy(
+                    update={
+                        "images": torch.stack(warped, dim=0).to(images),
+                        "lidar2cams": lidar2cams,
+                        "lidar2images": compose_lidar2images(
+                            camera_image_data.augmented_camera_intrinsics, lidar2cams
+                        ),
+                        "noises": noise_tensor,
+                        "calibration_statuses": torch.full(
+                            (num_cameras,), status.value, dtype=torch.int64
+                        ),
+                    }
+                )
+            )
+        )
 
 
 class LidarCameraFusion(BaseTransform):
