@@ -33,7 +33,9 @@ callbacks:
 
 # The lidar depth and intensity channels are drawn on the device once a batch arrives,
 # pixel-identical to LidarCameraFusion: drawing them is most of the cost of a sample in the data
-# loader. The images reach it undistorted, so it applies no lens distortion.
+# loader. The images reach it undistorted, so it applies no lens distortion. In training, the ego
+# occlusion places the camera with the extrinsics the points are drawn with, as a deployed node
+# does; evaluation keeps the noise-free extrinsics.
 data_preprocessor:
   preprocessor_modules:
     - _target_: autoware_ml.preprocessing.camera.lidar_camera_fusion.LidarCameraFusionPreprocessor
@@ -42,6 +44,7 @@ data_preprocessor:
       max_depth: 128.0
       dilation_size: 1
       ego_box: ${ego.box}
+      occlusion_from_drawing_transform: true
 
 deploy:
   onnx:
@@ -110,6 +113,36 @@ calibration_misalignment:
     max_translation: 1.0
     log_uniform: true
 
+# The training samples draw the same tiered error on top of a random rig rotation of every camera,
+# calibrated or not: image and extrinsics turn together, so they stay aligned. Half of the small
+# rotation errors go to the image instead of the extrinsics, as a real camera drift under an
+# unchanged stored calibration would. With the joint crop, where the lidar points fall on the
+# network's pixel grid then no longer depends on the label.
+train_calibration_misalignment:
+  _target_: autoware_ml.transforms.camera_lidar.camera_lidar.RigTieredCalibrationMisalignment
+  _convert_: all
+
+  probability: ${calibration_misalignment.probability}
+  single_axis_probability: ${calibration_misalignment.single_axis_probability}
+  subset_axis_probability: ${calibration_misalignment.subset_axis_probability}
+  small_tier_probability: ${calibration_misalignment.small_tier_probability}
+  small_tier: ${calibration_misalignment.small_tier}
+  large_tier: ${calibration_misalignment.large_tier}
+  rig_max_rotation: 1.0
+  rig_max_pixels: 32.0
+  image_side_probability: 0.5
+  # The warped images stay valid inside the band the joint crop always cuts away.
+  valid_margin: ${joint_crop.margin}
+
+# Every training image is cut to a fixed size at a random position, without rescaling, so its
+# origin on the network's pixel grid is uniform over the jitter.
+joint_crop:
+  _target_: autoware_ml.transforms.camera.resize.JointCrop
+  _convert_: all
+
+  margin: 96
+  jitter: 64
+
 datasets:
   train:
     camera_sources: ${camera_sources}
@@ -137,13 +170,9 @@ datasets:
 
           alpha: 0.0
 
-        - ${calibration_misalignment}
+        - ${train_calibration_misalignment}
 
-        - _target_: autoware_ml.transforms.camera.resize.CropAndScale
-          _convert_: all
-
-          probability: 0.2
-          crop_ratio: 0.8
+        - ${joint_crop}
 
         - _target_: autoware_ml.transforms.camera_lidar.camera_lidar.Affine
           _convert_: all

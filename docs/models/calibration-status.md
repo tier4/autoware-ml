@@ -85,7 +85,13 @@ calibration_misalignment:
   small_tier_probability: 0.9
 ```
 
+Training draws the same tiers through the `train_calibration_misalignment` node, a `RigTieredCalibrationMisalignment`. Before the error, every camera, calibrated or not, is turned by a random rig rotation of up to 1 degree per axis, with tilt and pan capped at 32 pixels: the image is warped as the turned camera would see it and the extrinsics turn with it, so the two stay aligned. Half of the small rotation errors then go to the image instead of the extrinsics, as a real camera drift under an unchanged stored calibration looks. The `joint_crop` node, a `JointCrop`, finally cuts every training image to a fixed size at a random position, 96 pixels from every border plus a jitter of 0-64 pixels, without rescaling. Without the rig and the crop, a fixed sensor layout puts the LiDAR points of every calibrated sample at the same positions on the network's 32-pixel grid, and the classifier can learn that LiDAR-only pattern instead of comparing the points with the image. Validation and test keep the plain perturbation on the full image.
+
+In training, the preprocessor's ego occlusion places the camera with the extrinsics the points are drawn with (`occlusion_from_drawing_transform`), as a deployed node does; evaluation uses the noise-free extrinsics.
+
 `CalibrationMisalignment`, which perturbs every activated axis of a miscalibrated camera at once, remains available as a transform.
+
+`model.channels_last: true` keeps the backbone in the channels-last memory format, which trains faster on recent GPUs. The export copies the backbone back to the default format, so the exported graph does not change.
 
 A fine-tune of trained weights, or a run at a high learning rate, can warm the learning rate up over its first epochs with `model.scheduler.warmup_epochs` and `model.scheduler.warmup_start_lr`.
 
@@ -97,5 +103,6 @@ A fine-tune of trained weights, or a run at a high learning rate, can warm the l
 | `autoware_ml/datamodule/t4dataset/dataset.py`                                 | T4Dataset records as a dataset                   |
 | `autoware_ml/datamodule/nuscenes/dataset.py`                                  | nuScenes dataset                                 |
 | `autoware_ml/transforms/camera_lidar/camera_lidar.py`                         | Calibration perturbation and LiDAR-camera fusion |
+| `autoware_ml/transforms/camera/resize.py`                                     | Joint crop of the training images                |
 | `autoware_ml/configs/datamodule/`                                             | Datamodule, dataset and transform configurations |
 | `autoware_ml/configs/tasks/calibration_status/calibration_status_classifier/` | Experiment configurations                        |
