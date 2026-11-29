@@ -40,8 +40,10 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
     one pass.
 
     It follows ``LidarCameraFusion`` step by step, in float64, so the channels match it pixel for
-    pixel: the camera of the ego occlusion is placed with the misalignment noise of the batch
-    removed, and the camera centers and ego boxes are computed with NumPy as there. Where two
+    pixel: the camera of the ego occlusion is placed as ``LidarCameraFusion`` with the matching
+    ``occlusion_from_drawing_transform`` places it, with the drawing extrinsics or with the
+    misalignment noise of the batch removed, and the camera centers and ego boxes are computed
+    with NumPy as there. Training and evaluation batches each have their own setting. Where two
     points of exactly the same depth paint the same pixel, the brighter one wins instead of the
     one the CPU sort happens to put last. The images must be undistorted: no lens distortion is
     applied.
@@ -57,6 +59,8 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
         dilation_size: int = 1,
         ego_box: Sequence[float] | None = None,
         occlusion_adjust_margin: float = 0.01,
+        occlusion_from_drawing_transform: bool = False,
+        eval_occlusion_from_drawing_transform: bool = False,
         intensity_column: int = 3,
     ) -> None:
         """Initialize the preprocessor.
@@ -68,6 +72,11 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
                 frame used to drop occluded points, ``None`` to keep every point.
             occlusion_adjust_margin: Distance in meters kept between a camera lying inside the
                 ego box and the box wall moved behind it.
+            occlusion_from_drawing_transform: For training batches, place the camera of the ego
+                occlusion with the drawing extrinsics ``lidar2cams`` instead of removing the
+                misalignment noise first, as ``LidarCameraFusion`` does with this option.
+            eval_occlusion_from_drawing_transform: The same for evaluation batches. ``False``
+                reproduces the standard test pipeline.
             intensity_column: Column of the intensity in the points of the batch.
 
         Raises:
@@ -83,6 +92,8 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
         self.dilation_size = dilation_size
         self.ego_box = None if ego_box is None else tuple(float(value) for value in ego_box)
         self.occlusion_adjust_margin = occlusion_adjust_margin
+        self.occlusion_from_drawing_transform = occlusion_from_drawing_transform
+        self.eval_occlusion_from_drawing_transform = eval_occlusion_from_drawing_transform
         self.intensity_column = intensity_column
 
     def __call__(self, batch: ModelBatchInputs, *, is_training: bool) -> ModelBatchInputs:
@@ -90,7 +101,7 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
 
         Args:
             batch: Model inputs holding the images, their calibration and the points.
-            is_training: Unused; the channels are drawn the same way in every mode.
+            is_training: Whether the batch is a training batch; selects the occlusion setting.
 
         Returns:
             The inputs with ``image_data.depth_maps`` filled in.
@@ -98,7 +109,6 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
         Raises:
             ValueError: If the batch carries no points.
         """
-        del is_training
         image_data = batch.image_data
         if image_data is None or image_data.depth_maps is not None:
             return batch
@@ -110,12 +120,17 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
             if image_data.sample_augmented_intrinsics is not None
             else image_data.augmented_camera_intrinsics()
         )
+        from_drawing = (
+            self.occlusion_from_drawing_transform
+            if is_training
+            else self.eval_occlusion_from_drawing_transform
+        )
         depth_maps = self.render_batch(
             points=point_batch.points,
             batch_indices=point_batch.batch_indices,
             lidar2cams=image_data.lidar2cams,
             intrinsics=intrinsics,
-            noises=image_data.noises,
+            noises=None if from_drawing else image_data.noises,
             image_size=(int(image_data.images.shape[-2]), int(image_data.images.shape[-1])),
         )
         return batch.model_copy(
@@ -130,7 +145,7 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
         Args:
             lidar2cams: ``(num_cameras, 4, 4)`` drawing extrinsics.
             noises: ``(num_cameras, 4, 4)`` noise to remove before placing the camera, ``None``
-                when no misalignment ran.
+                to place it with the drawing extrinsics.
 
         Returns:
             Camera centers ``(num_cameras, 3)`` and the lower and upper ego box corners
@@ -178,7 +193,7 @@ class LidarCameraFusionPreprocessor(DataPreprocessorModule):
             lidar2cams: ``(batch_size, num_cameras, 4, 4)`` drawing extrinsics.
             intrinsics: ``(batch_size, num_cameras, 3, 3)`` augmented intrinsics.
             noises: ``(batch_size, num_cameras, 4, 4)`` noise removed to place the camera of the
-                ego occlusion, ``None`` when no misalignment ran.
+                ego occlusion, ``None`` to place it with ``lidar2cams``.
             image_size: Height and width of the channels.
 
         Returns:
