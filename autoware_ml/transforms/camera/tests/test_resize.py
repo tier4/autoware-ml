@@ -27,6 +27,7 @@ from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.transforms.base import TransformsCompose
 from autoware_ml.transforms.camera.resize import (
     CropAndScale,
+    JointCrop,
     PadMultiViewImage,
     ResizeCropFlipRotImage,
     ResizeMultiviewImages,
@@ -1075,6 +1076,96 @@ class TestImageAugmentationMatrices(CameraImageDataTestCase):
                 torch.eye(4, dtype=torch.float32).repeat(self.num_cameras, 1, 1),
             )
         )
+
+
+JOINT_HEIGHT, JOINT_WIDTH = 120, 160
+JOINT_FOCAL = 100.0
+JOINT_POINT = np.array([0.3, -0.2, 2.0])  # a point in the camera frame (lidar2cam = identity)
+
+
+def _joint_crop_sample(image: torch.Tensor | None = None) -> ModelGTSample:
+    intrinsics = torch.tensor(
+        [
+            [JOINT_FOCAL, 0.0, JOINT_WIDTH / 2],
+            [0.0, JOINT_FOCAL, JOINT_HEIGHT / 2],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=torch.float32,
+    )[None]
+    lidar2cams = torch.eye(4, dtype=torch.float32)[None]
+    homogeneous = torch.eye(4, dtype=torch.float32)[None].clone()
+    homogeneous[:, :3, :3] = intrinsics
+    images = torch.ones((1, 3, JOINT_HEIGHT, JOINT_WIDTH)) if image is None else image[None]
+    camera_image_data = BaseImages(
+        images=images,
+        timestamps=torch.zeros(1, dtype=torch.float64),
+        camera_intrinsics=intrinsics,
+        camera_names=["camera0"],
+        lidar2images=homogeneous @ lidar2cams,
+        lidar2cams=lidar2cams,
+        distortion_models=["plumb_bob"],
+        distortion_coefficients=[torch.zeros(5)],
+        augmented_camera_intrinsics=intrinsics.clone(),
+        image_augmentation_matrices=torch.eye(4)[None],
+    )
+    return ModelGTSample(
+        lidar_point_cloud_samples=None,
+        image_samples=None,
+        point_cloud_data=None,
+        camera_image_data=camera_image_data,
+        detection3d_gt_bboxes_3d=None,
+        segmentation3d_gt_sample=None,
+    )
+
+
+def _joint_crop_image_with_spot() -> torch.Tensor:
+    """A black image with a bright 5x5 spot where JOINT_POINT projects."""
+    image = torch.zeros((3, JOINT_HEIGHT, JOINT_WIDTH))
+    u = int(round(JOINT_FOCAL * JOINT_POINT[0] / JOINT_POINT[2] + JOINT_WIDTH / 2))
+    v = int(round(JOINT_FOCAL * JOINT_POINT[1] / JOINT_POINT[2] + JOINT_HEIGHT / 2))
+    image[:, v - 2 : v + 3, u - 2 : u + 3] = 1.0
+    return image
+
+
+def _joint_crop_spot_center(image: torch.Tensor) -> np.ndarray:
+    weight = image[0].numpy()
+    rows, cols = np.nonzero(weight > 0.5)
+    return np.array([cols.mean(), rows.mean()])
+
+
+def _joint_crop_projection(camera_image_data: BaseImages) -> np.ndarray:
+    projected = camera_image_data.lidar2images[0].numpy().astype(np.float64) @ np.append(
+        JOINT_POINT, 1.0
+    )
+    return projected[:2] / projected[2]
+
+
+class TestJointCrop(unittest.TestCase):
+    def test_size_offsets_and_joint_crop_projection(self) -> None:
+        """
+        Input: a 120x160 image, margin 10, jitter 3.
+        Expected: a 97x137 crop; the projection follows the crop; every offset 0..3 occurs.
+        Check: the shape, the projection shift against the crop origin, the set of offsets.
+        """
+        torch.manual_seed(0)
+        crop = JointCrop(margin=10, jitter=3)
+        before = _joint_crop_projection(_joint_crop_sample().camera_image_data)
+        shifts = set()
+        for _ in range(60):
+            output = crop(_joint_crop_sample(_joint_crop_image_with_spot())).camera_image_data
+            self.assertEqual(tuple(output.images.shape[-2:]), (97, 137))
+            shift = before - _joint_crop_projection(output)
+            self.assertTrue(np.allclose(shift, np.round(shift), atol=1e-4))
+            np.testing.assert_allclose(
+                _joint_crop_spot_center(output.images[0]), _joint_crop_projection(output), atol=0.6
+            )
+            shifts.add((int(round(shift[0])) - 10, int(round(shift[1])) - 10))
+        self.assertEqual({x for x, _ in shifts}, {0, 1, 2, 3})
+        self.assertEqual({y for _, y in shifts}, {0, 1, 2, 3})
+
+    def test_rejects_too_large_margins(self) -> None:
+        with self.assertRaises(ValueError):
+            JointCrop(margin=70, jitter=0)(_joint_crop_sample())
 
 
 if __name__ == "__main__":
