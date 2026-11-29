@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import torch
@@ -59,6 +60,7 @@ class CalibrationStatusClassifier(ModuleBaseModel):
         neck: nn.Module,
         head: nn.Module,
         log_dict_configs: LogDictConfigs,
+        channels_last: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the calibration-status classifier.
@@ -68,14 +70,20 @@ class CalibrationStatusClassifier(ModuleBaseModel):
             neck: Intermediate feature aggregation module.
             head: Classification head that computes logits, predictions, and losses.
             log_dict_configs: Logging configuration for training and validation.
+            channels_last: Keep the backbone weights and its input in the channels-last memory
+                format, which convolutions on recent GPUs run faster. The values and the saved
+                weights do not change.
             **kwargs: Keyword arguments forwarded to :class:`ModuleBaseModel`, such as the
                 data preprocessor, the optimizer and the metrics.
         """
         super().__init__(log_dict_configs=log_dict_configs, **kwargs)
 
-        self.backbone = backbone
+        self.backbone = (
+            backbone.to(memory_format=torch.channels_last) if channels_last else backbone
+        )
         self.neck = neck
         self.head = head
+        self.channels_last = channels_last
 
     def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
         """Run the classifier on the fused image of every camera of the batch.
@@ -86,8 +94,10 @@ class CalibrationStatusClassifier(ModuleBaseModel):
         Returns:
             Calibration status head outputs with the classification logits of every image.
         """
-        feats = self.backbone(_image_data(multi_task_batch_inputs).fused_images())
-        feats = self.neck(feats)
+        fused = _image_data(multi_task_batch_inputs).fused_images()
+        if self.channels_last:
+            fused = fused.contiguous(memory_format=torch.channels_last)
+        feats = self.neck(self.backbone(fused))
         logits = self.head(feats)
         return ModelOutputs(
             calibration_status_head_outputs=CalibrationStatusHeadOutputs(logits=logits)
@@ -140,9 +150,16 @@ class CalibrationStatusClassifier(ModuleBaseModel):
         Returns:
             Export specification for deployment.
         """
+        # A channels-last backbone breaks the dynamic height and width of the export; the
+        # exported graph takes a copy in the default memory format, as without channels_last.
+        backbone = (
+            copy.deepcopy(self.backbone).to(memory_format=torch.contiguous_format)
+            if self.channels_last
+            else self.backbone
+        )
         return ExportSpec(
             module=_CalibrationStatusExportModule(
-                backbone=self.backbone,
+                backbone=backbone,
                 neck=self.neck,
                 head=self.head,
             ),
