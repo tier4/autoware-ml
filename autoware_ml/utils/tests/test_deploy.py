@@ -490,6 +490,42 @@ def test_build_tensorrt_engine_names_the_missing_profile_before_building(
         )
 
 
+def test_create_tensorrt_builder_config_refuses_a_missing_plugin_library(tmp_path: Path) -> None:
+    """Test that a configured plugin library that does not exist stops the build by name.
+
+    Input: a ``deploy.tensorrt`` whose ``plugin_libraries`` lists a file that was never built.
+    Expected: a FileNotFoundError naming the library.
+    Check: the error message.
+    """
+    pytest.importorskip("tensorrt")
+    tensorrt_cfg = OmegaConf.create({"plugin_libraries": [str(tmp_path / "missing_plugins.so")]})
+
+    with pytest.raises(FileNotFoundError, match="plugin library not found.*missing_plugins"):
+        deploy.create_tensorrt_builder_config(tensorrt_cfg)
+
+
+def test_create_tensorrt_builder_config_loads_the_plugin_libraries_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that every configured plugin library is loaded, in order, and none by default.
+
+    Input: a ``deploy.tensorrt`` listing two libraries, then the default with an empty list.
+    Expected: the loader is given the two paths in order, and nothing for the empty list.
+    Check: the paths the loader recorded after each call.
+    """
+    pytest.importorskip("tensorrt")
+    loaded: list[str] = []
+    monkeypatch.setattr(deploy, "load_tensorrt_plugin_library", loaded.append)
+
+    deploy.create_tensorrt_builder_config(
+        OmegaConf.create({"plugin_libraries": ["/opt/a/first.so", "/opt/b/second.so"]})
+    )
+    assert loaded == ["/opt/a/first.so", "/opt/b/second.so"]
+
+    deploy.create_tensorrt_builder_config(OmegaConf.create({"plugin_libraries": []}))
+    assert loaded == ["/opt/a/first.so", "/opt/b/second.so"]
+
+
 def test_create_optimization_profile_applies_the_module_entries_resolved() -> None:
     """Test that a module's entries build its profile, resolved, and an incomplete one fails.
 
