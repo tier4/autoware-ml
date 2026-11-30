@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -79,8 +78,21 @@ JOINT_EXPORT_OUTPUT_NAMES = [
 
 
 class _DummyBBoxHead:
-    def decode_outputs(self, outputs: object) -> ModelPredictions:
-        del outputs
+    """A box head that decodes no box and records the head outputs it was asked to decode."""
+
+    def __init__(self) -> None:
+        self.decoded: list[Detection3DHeadOutputs] = []
+
+    def decode_outputs(self, outputs: Detection3DHeadOutputs) -> ModelPredictions:
+        """Record the outputs and decode no box.
+
+        Args:
+            outputs: The detection head outputs.
+
+        Returns:
+            One sample without boxes.
+        """
+        self.decoded.append(outputs)
         return ModelPredictions(
             detection3d_predictions=[
                 Detection3DSamplePredictions(
@@ -90,6 +102,20 @@ class _DummyBBoxHead:
                 )
             ]
         )
+
+
+class _EvalOutputModel:
+    """The parts of the joint model its eval outputs read, around a dummy box head."""
+
+    build_eval_output = PTv3Det3DSeg3DModel.build_eval_output
+    build_deployed_eval_output = PTv3Det3DSeg3DModel.build_deployed_eval_output
+    _joint_eval_output = PTv3Det3DSeg3DModel._joint_eval_output
+    _detection3d_gt_batch = staticmethod(PTv3Det3DSeg3DModel._detection3d_gt_batch)
+    _detection3d_frame_mask = staticmethod(PTv3Det3DSeg3DModel._detection3d_frame_mask)
+    _mask_list = staticmethod(PTv3Det3DSeg3DModel._mask_list)
+
+    def __init__(self) -> None:
+        self.bbox_head = _DummyBBoxHead()
 
 
 def _save_segmentation3d_checkpoint(tmp_path: Path) -> Path:
@@ -173,12 +199,16 @@ def test_ptv3_seg3d_split_export_supports_decoder_blocks() -> None:
 
 
 def test_ptv3_det3d_seg3d_eval_output_scatters_segmentation3d_to_original_points() -> None:
-    model = SimpleNamespace(
-        bbox_head=_DummyBBoxHead(),
-        _detection3d_gt_batch=PTv3Det3DSeg3DModel._detection3d_gt_batch,
-        _detection3d_frame_mask=PTv3Det3DSeg3DModel._detection3d_frame_mask,
-        _mask_list=PTv3Det3DSeg3DModel._mask_list,
-    )
+    """Test that the joint eval output scores every original point, from either kind of output.
+
+    Input: two voxels of two points each with the logits of ``forward()``, and the same
+        predictions under the names of the deployed head graphs.
+    Expected: both eval outputs hold one detection frame and one segmentation frame with the
+        label of every point's voxel; the deployed one decodes the same head outputs.
+    Check: the labels, targets, coordinates and scores of the frame, the frame counts, and
+        the head outputs the box head received.
+    """
+    model = _EvalOutputModel()
     det3d_outputs = build_transfusion_outputs(
         {
             name: torch.zeros((1, channels, 8))
@@ -228,7 +258,7 @@ def test_ptv3_det3d_seg3d_eval_output_scatters_segmentation3d_to_original_points
         ),
     )
 
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, outputs)
+    eval_out = model.build_eval_output(batch, outputs)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     (frame,) = eval_out.segmentation3d.frames
@@ -238,6 +268,21 @@ def test_ptv3_det3d_seg3d_eval_output_scatters_segmentation3d_to_original_points
     assert frame.scores is not None and frame.scores.shape == (4, 2)
     assert frame.gt_boxes is not None and frame.gt_boxes.shape == (0, 9)
     assert len(eval_out.detection3d.frames) == 1
+
+    det3d_names = ["dense_heatmap", "query_heatmap_score", "query_labels"]
+    det3d_names += ["heatmap", "center", "height", "dim", "rot"]
+    logits = outputs.segmentation3d().logits
+    deployed_outputs = {"pred_labels": logits.argmax(dim=1), "pred_probs": logits.softmax(dim=1)}
+    deployed_outputs.update(zip(det3d_names, det3d_outputs.export_tensors(det3d_names)))
+    deployed = model.build_deployed_eval_output(batch, deployed_outputs)
+
+    assert deployed.segmentation3d is not None and deployed.detection3d is not None
+    (deployed_frame,) = deployed.segmentation3d.frames
+    for name in ("coord", "pred", "target", "scores"):
+        assert torch.equal(getattr(deployed_frame, name), getattr(frame, name)), name
+    assert len(deployed.detection3d.frames) == 1
+    from_forward, from_deployed = model.bbox_head.decoded
+    assert from_deployed.transfusion_head() == from_forward.transfusion_head()
 
 
 def _save_detection3d_checkpoint(
@@ -304,7 +349,8 @@ def test_ptv3_det3d_seg3d_deployment_is_the_seg3d_and_det3d_graphs_over_one_enco
     Expected: three graphs named encoder, seg3d head, det3d head, the det head reading nothing
         the seg head emits; each head's outputs match the single-task model's own deployment.
     Check: the graph names and output names, the deployed outputs against the seg-only and
-        det-only deployments, and the derived spec names.
+        det-only deployments, the derived spec names, and that the deployed outputs map to
+        one detection and one segmentation frame.
     """
     segmentation3d_checkpoint = _save_segmentation3d_checkpoint(tmp_path)
     detection3d_model = build_trans_model(freeze_encoder=True)
@@ -346,6 +392,10 @@ def test_ptv3_det3d_seg3d_deployment_is_the_seg3d_and_det3d_graphs_over_one_enco
     specs = model.build_export_specs(batch)
     assert set(specs) == set(graphs)
     assert specs[DET3D_HEAD_GRAPH].output_names == JOINT_EXPORT_OUTPUT_NAMES[2:]
+
+    deployed = model.build_deployed_eval_output(batch, joint)
+    assert deployed.detection3d is not None and deployed.segmentation3d is not None
+    assert len(deployed.detection3d.frames) == len(deployed.segmentation3d.frames) == 1
 
 
 def _joint_tensors(outputs: ModelOutputs) -> dict[str, GraphTensor]:
