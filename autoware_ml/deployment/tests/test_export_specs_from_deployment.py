@@ -357,6 +357,18 @@ class TestModelsWithoutDeploymentGraphs(unittest.TestCase):
         self.assertEqual(list(specs), ["end_to_end"])
         self.assertEqual(specs["end_to_end"].input_names, ["x"])
 
+    def test_a_model_that_does_not_map_its_deployed_outputs_cannot_be_scored(self) -> None:
+        """Test that the eval output of a deployed run needs the model's own mapping.
+
+        Input: a model that does not override ``build_deployed_eval_output()``.
+        Expected: NotImplementedError that names the model class and the method.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(
+            NotImplementedError, "_PlainModel does not implement build_deployed_eval_output"
+        ):
+            _PlainModel().build_deployed_eval_output({"x": torch.tensor([1.0])}, {})
+
 
 if __name__ == "__main__":
     unittest.main()
