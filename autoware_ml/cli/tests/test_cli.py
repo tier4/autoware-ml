@@ -475,6 +475,59 @@ class TestCliCommands:
             config_prefix=cli.TASK_CONFIG_PREFIX,
         )
 
+    def test_quantize_runs_with_weights(self) -> None:
+        """Test that ``quantize`` dispatches to its entrypoint with the weights.
+
+        Input: ``quantize`` with a config name and one ``--weights``.
+        Expected: the quantize entrypoint runs with the weights as a Hydra override and as
+            the checkpoints of the run lineage.
+        Check: the exit code and the arguments of the dispatch.
+        """
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            result = self.runner.invoke(
+                app,
+                ["quantize", "--config-name", SAMPLE_CONFIG_NAME, "--weights", "model.ckpt"],
+            )
+
+        assert result.exit_code == 0
+        run_lazy_script_mock.assert_called_once_with(
+            cli.CLI_RUNTIME_MODULE,
+            "run_hydra_entrypoint",
+            entrypoint_module=cli.QUANTIZE_ENTRYPOINT_MODULE,
+            config_name=SAMPLE_CONFIG_NAME,
+            stage="quantize",
+            extra_args=[],
+            hydra_overrides=["+weights=[model.ckpt]"],
+            checkpoints=["model.ckpt"],
+            config_prefix=cli.TASK_CONFIG_PREFIX,
+        )
+
+    def test_quantize_runs_without_weights_for_a_dry_run(self) -> None:
+        """Test that ``quantize`` does not require weights, which a dry run does not need.
+
+        Input: ``quantize`` with a config name and the dry-run override, no ``--weights``.
+        Expected: the entrypoint runs with the override passed through and no checkpoint.
+        Check: the exit code and the arguments of the dispatch.
+        """
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            result = self.runner.invoke(
+                app,
+                ["quantize", "--config-name", SAMPLE_CONFIG_NAME, "quantization.dry_run=true"],
+            )
+
+        assert result.exit_code == 0
+        run_lazy_script_mock.assert_called_once_with(
+            cli.CLI_RUNTIME_MODULE,
+            "run_hydra_entrypoint",
+            entrypoint_module=cli.QUANTIZE_ENTRYPOINT_MODULE,
+            config_name=SAMPLE_CONFIG_NAME,
+            stage="quantize",
+            extra_args=["quantization.dry_run=true"],
+            hydra_overrides=[],
+            checkpoints=[],
+            config_prefix=cli.TASK_CONFIG_PREFIX,
+        )
+
     def test_deploy_runs_with_multiple_weights(self) -> None:
         with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
             result = self.runner.invoke(
@@ -726,6 +779,14 @@ class TestCliCommands:
         assert "A command is required" in capsys.readouterr().err
 
 
+class _StubRunContext:
+    """The two fields of a prepared run the runtime environment is built from."""
+
+    def __init__(self, run_id: str, hydra_dir: Path) -> None:
+        self.run_id = run_id
+        self.hydra_dir = hydra_dir
+
+
 class TestCliRuntime:
     def test_run_hydra_entrypoint_uses_runtime_script_argv_for_distributed_launches(self) -> None:
         def assert_runtime_context(*args, **kwargs) -> None:
@@ -796,6 +857,39 @@ class TestCliRuntime:
             "seg-run,det-run"
         )
         assert env_updates["AUTOWARE_ML_RUN_ID"] == "deploy-run"
+
+    def test_prepare_runtime_environment_nests_a_quantize_run_under_its_source_run(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """Test that a quantize run takes its lineage from the checkpoints, as deploy does.
+
+        Input: stage ``quantize`` with one checkpoint whose source run is ``train-run``.
+        Expected: the run is created under ``train-run`` and named after the stage.
+        Check: the parent run id, the run name and the returned run id.
+        """
+        config_name = "multi/ptv3/voxel012"
+
+        with (
+            self._patched_logger_config(config_name),
+            patch(
+                "autoware_ml.cli.runtime.resolve_deploy_lineage",
+                return_value=("train-run", [{"run_id": "train-run"}]),
+            ),
+            patch(
+                "autoware_ml.cli.runtime.prepare_run_context",
+                return_value=_StubRunContext("quantize-run", tmp_path / "hydra"),
+            ) as prepare_run_context_mock,
+        ):
+            env_updates = cli_runtime.prepare_runtime_environment(
+                config_name, "tasks", "quantize", checkpoints=["best.ckpt"]
+            )
+
+        assert prepare_run_context_mock.call_args.kwargs["parent_run_id"] == "train-run"
+        assert prepare_run_context_mock.call_args.kwargs["run_name"] == (
+            f"quantize_voxel012_{SAMPLE_EXPERIMENT_UID}"
+        )
+        assert env_updates["AUTOWARE_ML_RUN_ID"] == "quantize-run"
 
     @contextmanager
     def _patched_logger_config(self, config_name: str, logger_enabled: bool = True):
