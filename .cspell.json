@@ -273,6 +273,7 @@
     "polylines",
     "posemb",
     "pread",
+    "precomputes",
     "prefilter",
     "pretraining",
     "pullable",

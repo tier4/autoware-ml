@@ -41,7 +41,7 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.geometry.images import ImageGTBatch
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
-from autoware_ml.deployment.graphs import GraphTensor
+from autoware_ml.deployment.graphs import GraphTensor, run_deployment_in_torch
 from autoware_ml.deployment.onnx.convert import convert_onnx_precision
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
@@ -83,12 +83,18 @@ from autoware_ml.models.detection3d.view_transforms.depth_lss import DepthLSSTra
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
 from autoware_ml.ops.spconv.contract import (
+    GET_INDICE_PAIRS_IMPLICIT_GEMM_OP,
     IMPLICIT_GEMM_OP,
     IMPLICIT_GEMM_WEIGHT_SCALE_SLOT,
     OUTPUT_TYPE_ATTR,
 )
 from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
 from autoware_ml.ops.spconv.onnx_int8 import sparse_int8_transform
+from autoware_ml.ops.spconv.rulebook import (
+    LAYERS_METADATA_KEY,
+    embed_rulebook_metadata,
+    rulebook_input_names,
+)
 from autoware_ml.ops.voxelization.voxelization import VoxelsData
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.quantization.config import QuantizationConfig
@@ -102,6 +108,9 @@ from autoware_ml.utils.deploy import apply_onnx_transforms, export_to_onnx
 from autoware_ml.utils.onnx_precision import OnnxPrecision
 
 if IS_SPCONV_AVAILABLE:
+    from spconv.core import ConvAlgo
+    from spconv.pytorch.conv import SparseConvolution
+
     from autoware_ml.models.detection3d.encoders.sparse.sparse_encoder import SparseEncoder
     from autoware_ml.ops.spconv.sparse_conv import ExportableSparseConv3d, ExportableSubMConv3d
 
@@ -732,6 +741,147 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
                 for module in model.lidar_network.pts_middle_encoder.modules()
             )
         )
+
+    def _build_rulebook_precompute_model(self) -> BEVFusionDetection3DModel:
+        """Build a lidar-only model whose sparse encoder precomputes its rulebooks.
+
+        Returns:
+            The model in eval mode. Its encoder has one submanifold layer group, so
+            ``conv_out`` is the only down-sampling layer; its ``(1, 1, 3)`` kernel collapses
+            the three z cells and keeps the 16x16 BEV grid of the backbone and the head.
+        """
+        lidar_network = self._build_lidar_network()
+        lidar_network.pts_middle_encoder = SparseEncoder(
+            in_channels=self.middle_channels,
+            sparse_shape=[*self.bev_shape, 3],
+            base_channels=8,
+            encoder_channels=((8, 8),),
+            encoder_paddings=((0, 0),),
+            output_channels=self.middle_channels,
+            dense_output_shapes=[*self.bev_shape, 1],
+            export_precompute_rulebooks=True,
+        ).to(self.device)
+        return self._build_model(lidar_network=lidar_network, camera_network=None).eval()
+
+    @unittest.skipUnless(IS_SPCONV_AVAILABLE, "The sparse encoder is built on spconv.")
+    def test_rulebook_precompute_is_an_opt_in_that_adds_graph_inputs(self) -> None:
+        """Test that opting into the rulebook precompute adds the rulebooks as graph inputs.
+
+        Input: a model whose sparse encoder sets ``export_precompute_rulebooks``, and the
+            fixture's model, whose encoder does not.
+        Expected: the first graph takes the rulebook tensors after the three voxel inputs,
+            each with a dynamic axis, and records their metadata as its last transform; the
+            second graph keeps the three inputs and two transforms.
+        Check: the input names, the dynamic axes and the transforms of both graphs.
+        """
+        model = self._build_rulebook_precompute_model()
+
+        (graph,) = model.deployment_graphs()
+        layers = model.lidar_network.pts_middle_encoder.downsample_layers()
+        expected = rulebook_input_names(layers)
+        self.assertEqual(len(expected), 4)
+        self.assertIs(graph.module.rulebook_layers, layers)
+        self.assertEqual(graph.input_names[:3], ("voxels", "coors", "num_points_per_voxel"))
+        self.assertEqual(graph.input_names[3:], expected)
+        self.assertEqual(set(graph.onnx_dynamic_axes), set(graph.input_names))
+        self.assertIs(graph.onnx_transforms[-1].func, embed_rulebook_metadata)
+        self.assertIs(graph.onnx_transforms[-1].keywords["layers"], layers)
+        (plain,) = self.model.eval().deployment_graphs()
+        self.assertEqual(plain.input_names, ("voxels", "coors", "num_points_per_voxel"))
+        self.assertEqual(len(plain.onnx_transforms), 2)
+
+    @unittest.skipUnless(
+        IS_SPCONV_AVAILABLE and torch.cuda.is_available(), "spconv's kernels need a CUDA device"
+    )
+    def test_precomputed_rulebooks_leave_the_graph_outputs_unchanged(self) -> None:
+        """Test that the deployment gives the same outputs with and without the precompute.
+
+        Input: one single-sample batch, run through the deployment of a model that
+            precomputes its rulebooks and again after the opt-in is switched off.
+        Expected: ``bbox_pred``, ``score`` and ``label_pred`` equal bit for bit.
+        Check: equality of the three tensors of the two runs.
+        """
+        model = self._build_rulebook_precompute_model()
+        batch_inputs = self._build_single_sample_batch_inputs()
+
+        with_rulebooks = run_deployment_in_torch(
+            model.deployment_declaration(), batch_inputs, self.device
+        )
+        model.lidar_network.pts_middle_encoder.export_precompute_rulebooks = False
+        plain = run_deployment_in_torch(model.deployment_declaration(), batch_inputs, self.device)
+
+        for key in ("bbox_pred", "score", "label_pred"):
+            torch.testing.assert_close(with_rulebooks[key], plain[key], rtol=0, atol=0)
+
+    @unittest.skipUnless(
+        IS_SPCONV_AVAILABLE and torch.cuda.is_available(), "spconv's kernels need a CUDA device"
+    )
+    def test_precompute_graph_exports_the_rulebook_inputs_and_metadata(self) -> None:
+        """Test that the exported graph takes the rulebooks and records their geometry.
+
+        Input: the spec of a model that precomputes its rulebooks, exported with the base
+            config's ONNX settings and rewritten by the graph's transforms.
+        Expected: the ONNX carries the declared inputs with their dynamic axes, no
+            ``GetIndicePairsImplicitGemm`` node for the down-sampling layer, and the
+            ``rulebook_stages`` metadata.
+        Check: assert_specs_export_onnx_with_the_declared_io(), then the pair-generation
+            nodes against the submanifold indice keys, and the metadata property.
+        """
+        model = self._build_rulebook_precompute_model()
+        batch_inputs = self._build_single_sample_batch_inputs()
+        assert_specs_export_onnx_with_the_declared_io(model, batch_inputs)
+
+        spec = model.build_export_specs(batch_inputs)["bevfusion_lidar"]
+        onnx_cfg = OmegaConf.create(
+            {"opset_version": 17, "dynamo": False, "do_constant_folding": False}
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bevfusion_lidar.onnx"
+            export_to_onnx(spec, onnx_cfg, path)
+            exported = onnx.load(apply_onnx_transforms(path, spec.onnx_transforms))
+
+        pair_generations = [
+            node
+            for node in exported.graph.node
+            if node.op_type == GET_INDICE_PAIRS_IMPLICIT_GEMM_OP
+        ]
+        submanifold_keys = {
+            module.indice_key
+            for module in model.lidar_network.pts_middle_encoder.modules()
+            if isinstance(module, SparseConvolution) and module.subm
+        }
+        self.assertEqual(len(pair_generations), len(submanifold_keys))
+        self.assertIn(LAYERS_METADATA_KEY, {prop.key for prop in exported.metadata_props})
+
+    @unittest.skipUnless(IS_SPCONV_AVAILABLE, "The sparse encoder is built on spconv.")
+    def test_an_export_copy_with_other_rulebook_geometry_is_refused(self) -> None:
+        """Test that an export copy that does not match the model's encoder is refused.
+
+        Input: the encoder of a model that precomputes its rulebooks and its export copy,
+            first as built, then with the sorting flipped, then with another algorithm on
+            its down-sampling layer.
+        Expected: the unchanged copy passes; each change raises ``RuntimeError`` naming what
+            differs.
+        Check: no error for the unchanged copy and the two error messages.
+        """
+        model = self._build_rulebook_precompute_model()
+        live = model.lidar_network.pts_middle_encoder
+        export = live.prepare_for_export(fold_batch_norm=True)
+        live.check_export_geometry(export)
+
+        export.export_do_sort = not live.export_do_sort
+        with self.assertRaisesRegex(RuntimeError, "other rulebook geometry.*export_do_sort"):
+            live.check_export_geometry(export)
+
+        export.export_do_sort = live.export_do_sort
+        (down_layer,) = [
+            module
+            for module in export.modules()
+            if isinstance(module, SparseConvolution) and not module.subm
+        ]
+        down_layer.algo = ConvAlgo.Native
+        with self.assertRaisesRegex(RuntimeError, "other rulebook geometry.*downsample_layers"):
+            live.check_export_geometry(export)
 
     def test_quantization_rules_name_the_towers_of_the_lidar_branch(self) -> None:
         """Test that a lidar-only model declares its sparse encoder, backbone, neck and head.

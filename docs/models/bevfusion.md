@@ -106,6 +106,7 @@ Two settings change only the export, not training:
 
 - `model.bbox_head.fuse_export_attention` exports the decoder's attention in a form TensorRT can fuse into one kernel. The T4 base sets it to `true`; the default `false` keeps the explicit attention graph.
 - `model.lidar_network.pts_middle_encoder.export_do_sort` (default `true`) makes the plugin argsort the pair masks. It only changes memory locality, so it is a latency choice per target.
+- `model.lidar_network.pts_middle_encoder.export_precompute_rulebooks` (default `false`) makes the graph take the rulebooks of the sparse encoder's down-sampling layers as inputs named `rulebook/<indice_key>/<slot>` instead of generating them, which keeps their data-dependent shapes out of the graph (`autoware_ml/ops/spconv/rulebook.py`). The graph then needs a runtime that supplies these inputs, for which it records the layer geometry in its ONNX metadata, and a `deploy.tensorrt.modules.bevfusion_lidar.input_shapes` entry for each of them.
 
 ### INT8
 

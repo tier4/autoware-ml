@@ -60,9 +60,32 @@ from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
 from autoware_ml.ops.spconv.onnx_int8 import sparse_int8_transform
+from autoware_ml.ops.spconv.rulebook import (
+    DownsampleLayer,
+    RulebookTensor,
+    embed_rulebook_metadata,
+    precompute_rulebooks,
+    rulebook_dynamic_axes,
+    rulebook_indice_data,
+    rulebook_input_names,
+)
 from autoware_ml.ops.voxelization.voxelization import VoxelsData
 from autoware_ml.quantization.rules import QuantRules
 from autoware_ml.utils.deploy import ExportSpec
+
+
+def batch_zyx_coords(
+    coors: Int32[torch.Tensor, "num_voxels 3"],
+) -> Int32[torch.Tensor, "num_voxels 4"]:
+    """Prepend the batch column of the only sample to the graph's ``coors``.
+
+    Args:
+        coors: Voxel coordinates in ``(z, y, x)`` order without batch column.
+
+    Returns:
+        The coordinates in ``(batch, z, y, x)`` order, as the sparse middle encoder takes them.
+    """
+    return torch.cat([coors.new_zeros(coors.shape[0], 1), coors], dim=1)
 
 
 class BEVFusionLidarExportModule(nn.Module):
@@ -72,6 +95,8 @@ class BEVFusionLidarExportModule(nn.Module):
     branch and the detection head, and exposes the same single-sample tensor interface as the
     camera-lidar main body without the image inputs. The sparse convolutions of the graph are
     plugin nodes, so the copy of the middle encoder carries its BatchNorm folded into them.
+    With the middle encoder's ``export_precompute_rulebooks`` the graph also takes the
+    rulebooks of its down-sampling layers as inputs.
     """
 
     def __init__(self, lidar_network: BEVFusionLidar, bbox_head: TransFusionHead) -> None:
@@ -86,15 +111,27 @@ class BEVFusionLidarExportModule(nn.Module):
         self.bbox_head = bbox_head.prepare_for_export()
         # The export copy of the middle encoder has no quantizers; the scales are read from
         # the model's own. Held in a partial so that it does not become a submodule.
-        self._sparse_int8_transform = partial(
-            sparse_int8_transform, module=lidar_network.pts_middle_encoder
-        )
+        middle_encoder = lidar_network.pts_middle_encoder
+        self._sparse_int8_transform = partial(sparse_int8_transform, module=middle_encoder)
+        self.rulebook_layers: tuple[DownsampleLayer, ...] = ()
+        self._rulebook_metadata_transform = None
+        if middle_encoder.export_precompute_rulebooks:
+            # The rulebooks are computed with the model's encoder, the graph runs the copy.
+            middle_encoder.check_export_geometry(self.lidar_network.pts_middle_encoder)
+            self.rulebook_layers = middle_encoder.downsample_layers()
+            self._rulebook_metadata_transform = partial(
+                embed_rulebook_metadata,
+                layers=self.rulebook_layers,
+                coors_permutation=middle_encoder.coors_permutation,
+                do_sort=middle_encoder.export_do_sort,
+            )
 
     def forward(
         self,
         voxels: Float32[torch.Tensor, "num_voxels max_num_points num_point_features"],
         coors: Int32[torch.Tensor, "num_voxels 3"],
         num_points_per_voxel: Int32[torch.Tensor, " num_voxels"],
+        *rulebooks: RulebookTensor,
     ) -> tuple[
         Float32[torch.Tensor, "num_box_code num_proposals"],
         Float32[torch.Tensor, " num_proposals"],
@@ -107,18 +144,27 @@ class BEVFusionLidarExportModule(nn.Module):
             coors: Voxel coordinates in ``(z, y, x)`` order without batch column.
                 Must be in this order to align with autoware.
             num_points_per_voxel: Number of points in each voxel.
+            rulebooks: The rulebook tensors of ``rulebook_layers``, in
+                :func:`~autoware_ml.ops.spconv.rulebook.rulebook_input_names` order; none
+                unless the middle encoder precomputes its rulebooks.
 
         Returns:
             Tuple of ``bbox_pred``, ``score``, and ``label_pred``.
         """
-        # The sparse middle encoder consumes ``(batch, z, y, x)`` coordinates; the sample is 0.
-        batch_coords = torch.cat([coors.new_zeros(coors.shape[0], 1), coors], dim=1)
+        precomputed = None
+        if self.rulebook_layers:
+            tensors = dict(zip(rulebook_input_names(self.rulebook_layers), rulebooks, strict=True))
+            precomputed = {
+                layer.indice_key: rulebook_indice_data(layer, tensors)
+                for layer in self.rulebook_layers
+            }
         lidar_bev = self.lidar_network(
             voxels=voxels,
-            coords=batch_coords,
+            coords=batch_zyx_coords(coors),
             num_points=num_points_per_voxel,
             batch_size=1,
             other_bev_features=None,
+            precomputed_rulebooks=precomputed,
         )
         return export_detection3d_outputs(self.bbox_head, self.bbox_head(lidar_bev))
 
@@ -129,17 +175,27 @@ class BEVFusionLidarExportModule(nn.Module):
             The graph from the single sample's voxel tensors to ``bbox_pred``, ``score`` and
             ``label_pred``, bound as the ``autoware_bevfusion`` runtime loads it.
         """
+        dynamic_axes = {
+            "voxels": {0: "voxels_num"},
+            "coors": {0: "voxels_num"},
+            "num_points_per_voxel": {0: "voxels_num"},
+        }
+        dynamic_axes.update(rulebook_dynamic_axes(self.rulebook_layers))
+        transforms = [fuse_sparse_graph, self._sparse_int8_transform]
+        if self._rulebook_metadata_transform is not None:
+            transforms.append(self._rulebook_metadata_transform)
         return DeploymentGraph(
             "bevfusion_lidar",
             module=self,
-            input_names=("voxels", "coors", "num_points_per_voxel"),
+            input_names=(
+                "voxels",
+                "coors",
+                "num_points_per_voxel",
+                *rulebook_input_names(self.rulebook_layers),
+            ),
             output_names=("bbox_pred", "score", "label_pred"),
-            onnx_dynamic_axes={
-                "voxels": {0: "voxels_num"},
-                "coors": {0: "voxels_num"},
-                "num_points_per_voxel": {0: "voxels_num"},
-            },
-            onnx_transforms=(fuse_sparse_graph, self._sparse_int8_transform),
+            onnx_dynamic_axes=dynamic_axes,
+            onnx_transforms=tuple(transforms),
         )
 
 
@@ -606,6 +662,9 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
     ) -> Mapping[str, GraphTensor]:
         """Run ``bevfusion_lidar`` on the voxels of the batch's only sample.
 
+        A graph that takes the rulebooks of the down-sampling layers gets them computed here,
+        from the same coordinates and the geometry of the model's middle encoder.
+
         Args:
             multi_task_batch_inputs: The preprocessed single-sample batch, holding the voxels.
             executors: The executors of this run, one per declared graph, by graph name.
@@ -625,8 +684,17 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
         voxels, coors, num_points_per_voxel = self._first_sample_voxel_inputs(
             multi_task_batch_inputs
         )
+        middle_encoder = self.lidar_network.pts_middle_encoder
+        rulebooks: Mapping[str, RulebookTensor] = {}
+        if middle_encoder.export_precompute_rulebooks:
+            rulebooks = precompute_rulebooks(
+                middle_encoder.conv_coords(batch_zyx_coords(coors)),
+                1,
+                middle_encoder.downsample_layers(),
+                do_sort=middle_encoder.export_do_sort,
+            )
         return executors["bevfusion_lidar"].run(
-            voxels=voxels, coors=coors, num_points_per_voxel=num_points_per_voxel
+            voxels=voxels, coors=coors, num_points_per_voxel=num_points_per_voxel, **rulebooks
         )
 
     def build_export_specs(
