@@ -36,11 +36,14 @@ filter_attributes:
   - [motorcycle, cycle_state.without_rider]
   - [motorcycle, motorcycle_state.without_rider]
 
-# Regions of the raw images where the ego vehicle occludes a camera, for every database (named
-# without its version, e.g. db_j6gen2, or with it, e.g. db_jpntaxigen2_v2, which wins) and camera:
-# flat [x0, y0, x1, y1, ...] polygons in normalized raw-image coordinates. Training paints them black and drops the boxes
-# they hide from every camera that sees them; the experiment sets the polygons of its platforms,
-# and empty, the default, masks nothing.
+# Regions of the raw images where the ego vehicle occludes a camera, for every database and
+# camera: flat [x0, y0, x1, y1, ...] polygons in normalized raw-image coordinates. A database is
+# named without its version (db_j6gen2) or with it (db_j6gen2_v11), which replaces the unversioned
+# one as a whole. Training paints them black and drops the boxes they hide from every camera that
+# sees them; the experiment sets the polygons of its platforms. Empty, the default, leaves the
+# images and boxes as they are, but the two steps still shift the index every later
+# stream-consistent augmentation seeds its draws with, so a run draws other augmentations than one
+# from before them, as with another seed.
 ego_vehicle_polygons: {}
 
 model:
