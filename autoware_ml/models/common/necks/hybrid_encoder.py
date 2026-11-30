@@ -277,7 +277,13 @@ class TransformerEncoder(nn.Module):
 
 
 class HybridEncoder(nn.Module):
-    """RT-DETR hybrid encoder: AIFI on selected levels, then CCFF fusion across levels."""
+    """RT-DETR hybrid encoder: AIFI on selected levels, then CCFF fusion across levels.
+
+    Adjacent input levels must differ by exactly 2x, so the image size must be divisible by
+    the largest stride: the top-down path upsamples by ``scale_factor=2`` before
+    concatenating, and a 65x97 image (9x13, 5x7 and 3x4 through the backbone) fails there.
+    This is RT-DETR's contract (its configs resize to 640x640) and is not checked.
+    """
 
     def __init__(
         self,
