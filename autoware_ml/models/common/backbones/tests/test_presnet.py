@@ -30,7 +30,8 @@ class TestPResNet(unittest.TestCase):
     """The ResNet-vd backbone."""
 
     def test_returns_the_selected_stages_at_strides_8_16_32(self) -> None:
-        """
+        """Test that the backbone returns the default stages at strides 8, 16 and 32.
+
         Input: a 64x64 image through the depth 18 and depth 50 backbones.
         Expected: the default stages (1, 2, 3) at strides 8, 16 and 32, with the channels of
             basic blocks and of bottlenecks.
@@ -55,7 +56,8 @@ class TestPResNet(unittest.TestCase):
                 )
 
     def test_out_indices_select_the_stride_4_stage(self) -> None:
-        """
+        """Test that out_indices can select the stride 4 stage.
+
         Input: a depth 18 backbone with out_indices (0, 3).
         Expected: the first stage at stride 4 and the last at stride 32.
         Check: the output shapes.
@@ -68,7 +70,8 @@ class TestPResNet(unittest.TestCase):
         self.assertEqual([tuple(out.shape) for out in outs], [(1, 64, 16, 16), (1, 512, 2, 2)])
 
     def test_rejects_unsupported_depth_and_stage_indices(self) -> None:
-        """
+        """Test that an unsupported depth or invalid stage indices are refused.
+
         Input: depth 26, empty, out-of-range and decreasing out_indices.
         Expected: each is refused at construction.
         Check: the ValueError.
@@ -83,7 +86,8 @@ class TestPResNet(unittest.TestCase):
                 PResNet(**kwargs)
 
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
-        """
+        """Test that the state dict follows the backbone layout of RT-DETRv2 checkpoints.
+
         Input: the depth 18 backbone and the depth 50 one with frozen batch norms, as
             RT-DETRv2-S and -M train them.
         Expected: the layout of the backbone weights of RT-DETRv2 checkpoints trained with the
@@ -127,7 +131,8 @@ class TestPResNet(unittest.TestCase):
                 self.assertEqual({key: tuple(state[key].shape) for key in shapes}, shapes)
 
     def test_downsampling_shortcut_average_pools_before_the_projection(self) -> None:
-        """
+        """Test that the downsampling shortcut average-pools before its projection.
+
         Input: a ramp through the shortcut of the first block of stage 1, with the 1x1
             convolution copying the 64 input channels and the batch norm in its initial eval
             state.
@@ -147,7 +152,8 @@ class TestPResNet(unittest.TestCase):
         torch.testing.assert_close(out[:, :64], expected)
 
     def test_freezing_matches_the_r50_m_settings(self) -> None:
-        """
+        """Test that freezing matches the settings RT-DETRv2-M trains with.
+
         Input: depth 50 with freeze_at=0 and freeze_norm=True, as RT-DETRv2-M trains it.
         Expected: the stem is frozen, every stage trains, and every batch norm is frozen.
         Check: requires_grad of the parameters and the batch norm types.
@@ -160,7 +166,8 @@ class TestPResNet(unittest.TestCase):
         self.assertTrue(any(isinstance(m, FrozenBatchNorm2d) for m in backbone.modules()))
 
     def test_freeze_at_n_freezes_the_first_n_stages(self) -> None:
-        """
+        """Test that freeze_at N freezes the stem and the first N stages.
+
         Input: depth 18 with freeze_at=2.
         Expected: the stem and stages 0 and 1 are frozen, stages 2 and 3 train.
         Check: requires_grad of the parameters per stage.
@@ -174,7 +181,8 @@ class TestPResNet(unittest.TestCase):
         self.assertEqual(trainable, [False, False, True, True])
 
     def test_gradients_reach_every_parameter_and_the_image(self) -> None:
-        """
+        """Test that gradients reach every parameter and the image.
+
         Input: a trainable depth 18 and depth 50 backbone in train mode, and an image that
             requires gradients.
         Expected: a loss on the selected stages reaches every parameter and the image, so no

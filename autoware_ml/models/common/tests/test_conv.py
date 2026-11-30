@@ -28,7 +28,8 @@ class TestBuildActivation(unittest.TestCase):
     """The activation lookup."""
 
     def test_builds_the_named_activation_in_any_case(self) -> None:
-        """
+        """Test that the named activation is built in any letter case.
+
         Input: the supported names in lower and RT-DETR's capitalized spelling, and None.
         Expected: the matching modules, and the identity for None.
         Check: the module types.
@@ -45,7 +46,8 @@ class TestBuildActivation(unittest.TestCase):
                 self.assertIsInstance(build_activation(name), expected)
 
     def test_rejects_an_unknown_name(self) -> None:
-        """
+        """Test that an unknown activation name is refused.
+
         Input: an activation name that is not supported.
         Expected: refused instead of falling back to another activation.
         Check: the ValueError.
@@ -58,7 +60,8 @@ class TestConvModule(unittest.TestCase):
     """The convolution, batch norm and activation block."""
 
     def test_defaults_are_a_3x3_convolution_and_an_in_place_relu(self) -> None:
-        """
+        """Test that the defaults are a 3x3 convolution and an in-place ReLU.
+
         Input: a block built with the defaults, as the 3D detection models build it.
         Expected: a bias-free same-padded 3x3 convolution, the batch norm settings of SECOND
             and an in-place ReLU, as before kernel_size and act were configurable.
@@ -76,7 +79,8 @@ class TestConvModule(unittest.TestCase):
     def test_same_padding_keeps_the_resolution_at_stride_1_and_halves_it_at_stride_2(
         self,
     ) -> None:
-        """
+        """Test that odd kernels keep the resolution at stride 1 and halve it at stride 2.
+
         Input: 1x1, 3x3 and 7x7 kernels at stride 1 and 2 on a 16x16 map.
         Expected: 16x16 at stride 1 and 8x8 at stride 2 for every kernel size.
         Check: the output shapes.
@@ -93,7 +97,8 @@ class TestConvModule(unittest.TestCase):
                     self.assertEqual(tuple(out.shape), (1, 6, size, size))
 
     def test_act_none_keeps_negative_outputs(self) -> None:
-        """
+        """Test that a block without activation keeps negative outputs.
+
         Input: a block without activation whose batch norm maps the convolution to its
             negation.
         Expected: the output keeps its negative values.
@@ -112,7 +117,8 @@ class TestConvModule(unittest.TestCase):
         torch.testing.assert_close(out, expected)
 
     def test_children_follow_rt_detr(self) -> None:
-        """
+        """Test that the children follow the names of RT-DETR's ConvNormLayer.
+
         Input: a block with an activation.
         Expected: the convolution and batch norm parameters under the names of RT-DETR's
             ConvNormLayer, so its checkpoints load unchanged; the activation has none.

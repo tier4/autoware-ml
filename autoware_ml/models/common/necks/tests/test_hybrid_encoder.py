@@ -35,7 +35,8 @@ class TestHybridEncoder(unittest.TestCase):
     """The hybrid encoder: AIFI on the coarsest level, then CCFF across the levels."""
 
     def test_returns_hidden_dim_maps_at_the_input_resolutions(self) -> None:
-        """
+        """Test that the encoder returns hidden_dim maps at the input resolutions.
+
         Input: three levels of a 64x96 image with different channel counts.
         Expected: three maps of hidden_dim channels at the input resolutions.
         Check: the output shapes and out_channels.
@@ -55,7 +56,8 @@ class TestHybridEncoder(unittest.TestCase):
         )
 
     def test_rejects_a_wrong_number_of_levels(self) -> None:
-        """
+        """Test that a wrong number of input levels is refused.
+
         Input: two feature maps for an encoder of three levels.
         Expected: refused instead of silently dropping a level.
         Check: the ValueError.
@@ -66,7 +68,8 @@ class TestHybridEncoder(unittest.TestCase):
             encoder(_features(64, 64)[:2])
 
     def test_rejects_aifi_levels_out_of_range_or_out_of_order(self) -> None:
-        """
+        """Test that AIFI levels out of range or out of order are refused.
+
         Input: use_encoder_idx past the last of three levels, negative, repeated and
             decreasing.
         Expected: each is refused at construction, instead of an IndexError, a level
@@ -81,7 +84,8 @@ class TestHybridEncoder(unittest.TestCase):
                 HybridEncoder(in_channels=(8, 8, 8), hidden_dim=32, use_encoder_idx=use_encoder_idx)
 
     def test_runs_without_aifi(self) -> None:
-        """
+        """Test that the encoder runs without AIFI.
+
         Input: an encoder with an empty use_encoder_idx.
         Expected: no transformer is built and the CCFF fusion alone returns every level.
         Check: the transformer count and the output shapes.
@@ -97,7 +101,8 @@ class TestHybridEncoder(unittest.TestCase):
         )
 
     def test_cached_position_embedding_matches_the_generated_one(self) -> None:
-        """
+        """Test that the cached position embedding matches the generated one.
+
         Input: an encoder built for a 64x96 input, whose stride-32 level is 2x3.
         Expected: the cached embedding equals the one built on the fly, and it stays out of
             the state dict, so a checkpoint of a model built for another size still loads.
@@ -111,7 +116,8 @@ class TestHybridEncoder(unittest.TestCase):
         self.assertNotIn("pos_embed2", encoder.state_dict())
 
     def test_position_embedding_encodes_the_row_then_the_column_of_each_token(self) -> None:
-        """
+        """Test that the position embedding encodes the row, then the column of each token.
+
         Input: the embedding of a 2x3 map (2 rows, 3 columns) with 8 channels, 2 frequencies
             per quarter.
         Expected: token k, at row k // 3 and column k % 3 as the map is flattened row-major,
@@ -139,7 +145,8 @@ class TestHybridEncoder(unittest.TestCase):
         torch.testing.assert_close(embedding[0], expected)
 
     def test_cached_embedding_is_used_in_eval_at_its_size_only(self) -> None:
-        """
+        """Test that the cached embedding is used in eval at its size only.
+
         Input: an encoder cached for 64x96 whose cached embedding is replaced by a marker,
             next to a plain encoder with the same weights, both run on a 64x96 input.
         Expected: eval reads the cache, so the marker changes the output; training builds
@@ -163,7 +170,8 @@ class TestHybridEncoder(unittest.TestCase):
             torch.testing.assert_close(out, reference, rtol=0, atol=0)
 
     def test_eval_at_another_size_than_the_cached_one(self) -> None:
-        """
+        """Test that eval at another size than the cached one builds the embedding for that size.
+
         Input: an encoder cached for 64x64, run in eval on a 96x160 input.
         Expected: the embedding is built for the actual size, and eval gives the same output
             as an encoder without the cache.
@@ -211,7 +219,8 @@ class TestHybridEncoder(unittest.TestCase):
                 self.assertEqual([out.dtype for out in outs], [torch.bfloat16] * 3)
 
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
-        """
+        """Test that the state dict follows the encoder layout of RT-DETRv2 checkpoints.
+
         Input: the encoders of RT-DETRv2-S and -M, on the R18 and R50 stage channels, with
             the hidden dimension, expansion and feed-forward width of RT-DETRv2.
         Expected: the layout of the encoder weights of RT-DETRv2 checkpoints trained with the
@@ -262,7 +271,8 @@ class TestHybridEncoder(unittest.TestCase):
                 self.assertEqual({key: tuple(state[key].shape) for key in shapes}, shapes)
 
     def test_aifi_runs_on_the_selected_levels_only(self) -> None:
-        """
+        """Test that AIFI runs on the selected levels only.
+
         Input: an encoder with AIFI on levels 1 and 2.
         Expected: one transformer per selected level, each with num_encoder_layers layers.
         Check: the encoder module lists.
@@ -275,7 +285,8 @@ class TestHybridEncoder(unittest.TestCase):
         self.assertEqual([len(stack.layers) for stack in encoder.encoder], [2, 2])
 
     def test_gradients_reach_every_parameter_and_level(self) -> None:
-        """
+        """Test that gradients reach every parameter and every input level.
+
         Input: an encoder in train mode and three levels that require gradients.
         Expected: a loss on the outputs reaches every parameter, the AIFI transformer
             included, and every input level, so no branch of the fusion is cut off.
@@ -298,7 +309,8 @@ class TestHybridEncoder(unittest.TestCase):
             self.assertGreater(feat.grad.abs().sum().item(), 0.0, f"level {level}")
 
     def test_fusing_every_rep_vgg_block_preserves_the_encoder_output(self) -> None:
-        """
+        """Test that fusing every RepVgg block preserves the encoder output.
+
         Input: an encoder in eval with random batch norm statistics, whose RepVgg blocks are
             all fused for deployment by walking its modules.
         Expected: the fused encoder gives the output of the unfused one.
@@ -345,7 +357,8 @@ class TestRepVggBlock(unittest.TestCase):
     """The RepVgg block of the cross-scale fusion."""
 
     def test_fusion_preserves_the_output(self) -> None:
-        """
+        """Test that fusing the block preserves its output.
+
         Input: a block with random batch norm statistics, in eval, fused for deployment.
         Expected: the single 3x3 convolution gives the output of the two branches.
         Check: the outputs before and after fusing.
@@ -361,10 +374,12 @@ class TestRepVggBlock(unittest.TestCase):
         torch.testing.assert_close(fused, expected, rtol=1e-4, atol=1e-5)
 
     def test_fused_state_dict_follows_rt_detr(self) -> None:
-        """
+        """Test that the fused state dict follows RT-DETRv2.
+
         Input: a block fused for deployment.
         Expected: the branches are kept and the fused convolution is named conv, as in
-            RT-DETRv2, so converted checkpoints load in both directions.
+            RT-DETRv2, so the state dict of a converted block loads into another converted
+            block, ours or the official one.
         Check: the state dict keys.
         """
         block = RepVggBlock(8, 8).eval()
@@ -378,7 +393,8 @@ class TestRepVggBlock(unittest.TestCase):
         self.assertIn("conv2.norm.running_var", keys)
 
     def test_fusion_keeps_the_dtype_of_the_block(self) -> None:
-        """
+        """Test that the fused convolution keeps the dtype of the block.
+
         Input: a block cast to float64 (and to float16 on a GPU), then fused.
         Expected: the fused convolution takes the dtype of the block, so the next forward
             runs instead of failing on mixed dtypes.
@@ -401,7 +417,8 @@ class TestRepVggBlock(unittest.TestCase):
                 torch.testing.assert_close(fused, expected, rtol=rtol, atol=atol)
 
     def test_converting_again_refolds_the_current_branches(self) -> None:
-        """
+        """Test that converting again refolds the current branches.
+
         Input: a fused block whose branch batch norm is changed, then converted again.
         Expected: the same fused convolution is updated with the changed branches.
         Check: the fused module identity and the output against the unfused branches.
