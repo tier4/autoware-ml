@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""FP16 cast for exported graphs that carry runtime plugin ops.
+"""FP16 cast for exported graphs that carry Q/DQ nodes or runtime plugin ops.
 
-The graph goes fp16 (the *sea*) except for fp32 *islands*: the ops TensorRT only parses in
-fp32. Each float edge between the two gets one Cast, the plugin inputs a plugin reads as fp32
-stay fp32, and the graph I/O stays fp32.
+The graph goes fp16 (the *sea*) except for fp32 *islands*: the Q/DQ pairs feeding a
+Gemm/MatMul and the ops TensorRT only parses in fp32. Conv-side Q/DQ go fp16 with the sea.
+Each float edge between the two gets one Cast, the plugin inputs a plugin reads as fp32 stay
+fp32, and the graph I/O stays fp32.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import onnx
 from onnx import TensorProto, helper, numpy_helper
 
 from autoware_ml.deployment.onnx.dtypes import is_float, tensor_types
+from autoware_ml.deployment.onnx.inspect import DEQUANTIZE_OPS, QDQ_OPS, QUANTIZE_OPS
 from autoware_ml.ops.spconv.contract import (
     AUTOWARE_DOMAIN,
     IMPLICIT_GEMM_FP32_INPUT_SLOTS,
@@ -36,6 +38,35 @@ from autoware_ml.ops.spconv.contract import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Ops whose Q/DQ stay fp32. TensorRT 10.8 and 10.16 emit NaN from a strongly typed fp16
+#: Q/DQ -> INT8 Gemm when the fp16 combined scale ``s_x * s_w[c]`` is subnormal; fp32-typed
+#: Q/DQ take another kernel and are exact. Conv kernels evaluate identically with fp16 Q/DQ.
+_LINEAR_OPS = frozenset({"Gemm", "MatMul"})
+
+#: Layout ops between a DQ and its linear op (modelopt's FP8 export spells a Linear as weight
+#: DQ -> Transpose -> MatMul). They join the island because a Cast between a DQ and its
+#: consumer defeats TensorRT's Q/DQ fusion.
+_LAYOUT_OPS = frozenset({"Transpose", "Reshape", "Flatten", "Squeeze", "Unsqueeze", "Identity"})
+
+#: Float input slots of the island ops that also read integers (a quantized tensor, a zero
+#: point, a Reshape shape), so that an untyped integer edge is never cast. An island op
+#: without a row is checked on every input.
+_ISLAND_FLOAT_INPUT_SLOTS: dict[str, tuple[int, ...]] = {
+    "QuantizeLinear": (0, 1),
+    "TRT_FP8QuantizeLinear": (0, 1),
+    "DequantizeLinear": (1,),
+    "TRT_FP8DequantizeLinear": (1,),
+    "Transpose": (0,),
+    "Reshape": (0,),
+    "Flatten": (0,),
+    "Squeeze": (0,),
+    "Unsqueeze": (0,),
+    "Identity": (0,),
+}
+
+#: QuantizeLinear / DequantizeLinear accept an fp16 input and scale from opset 19.
+_FP16_QDQ_MIN_OPSET = 19
 
 #: Ops TensorRT's parser rejects in fp16 (``Range``: "only supports int32, int64, fp32");
 #: each is an fp32 island of its own.
@@ -151,19 +182,101 @@ class _Fp16Cast:
             node.name = candidate
             taken.add(candidate)
 
-    @staticmethod
-    def _island_names(graph: onnx.GraphProto) -> set[str]:
+    @classmethod
+    def _island_names(cls, graph: onnx.GraphProto) -> set[str]:
         """Return the names of the nodes that stay fp32.
 
         Args:
             graph: Graph with every node named.
 
         Returns:
-            Names of the standard-domain ``_FP32_ONLY_OPS`` nodes.
+            Names of the standard-domain ``_FP32_ONLY_OPS`` nodes and of the linear islands.
         """
-        return {
+        fp32_only = {
             node.name for node in graph.node if node.op_type in _FP32_ONLY_OPS and not node.domain
         }
+        return fp32_only | cls._linear_island_names(graph)
+
+    @classmethod
+    def _linear_island_names(cls, graph: onnx.GraphProto) -> set[str]:
+        """Return the names of the nodes of the linear Q/DQ islands.
+
+        A linear island is a DQ whose output reaches a Gemm/MatMul, directly or through layout
+        ops, with its Q, the producers of their scales and zero points, the layout ops and the
+        linear op: the pattern TensorRT fuses into one INT8 kernel.
+
+        Args:
+            graph: Graph with every node named.
+
+        Returns:
+            Names of the island nodes.
+        """
+        producer_of = {out: node for node in graph.node for out in node.output}
+        consumers_of: dict[str, list[onnx.NodeProto]] = {}
+        for node in graph.node:
+            for name in node.input:
+                consumers_of.setdefault(name, []).append(node)
+
+        island: set[str] = set()
+        for node in graph.node:
+            if node.op_type not in DEQUANTIZE_OPS or not node.output:
+                continue
+            readers = cls._linear_readers(node.output[0], consumers_of)
+            if not readers:
+                continue
+            pair = [node]
+            quantize = producer_of.get(node.input[0])
+            if quantize is not None and quantize.op_type in QUANTIZE_OPS:
+                pair.append(quantize)
+            for member in pair:
+                readers.extend(
+                    producer_of[name] for name in member.input[1:] if name in producer_of
+                )
+            island.update(member.name for member in pair + readers)
+        return island
+
+    @staticmethod
+    def _linear_readers(
+        name: str, consumers_of: dict[str, list[onnx.NodeProto]]
+    ) -> list[onnx.NodeProto]:
+        """Return the linear ops a DQ output reaches and the layout ops on the way.
+
+        Args:
+            name: Output of a dequantize node.
+            consumers_of: Consumers of every tensor, by tensor name.
+
+        Returns:
+            The Gemm/MatMul nodes reading the tensor, directly or through layout ops, and those
+            layout ops; empty when it reaches no linear op.
+        """
+        hops: list[onnx.NodeProto] = []
+        linear: list[onnx.NodeProto] = []
+        frontier: list[tuple[str, list[onnx.NodeProto]]] = [(name, [])]
+        while frontier:
+            tensor, path = frontier.pop()
+            for consumer in consumers_of.get(tensor, []):
+                if consumer.op_type in _LINEAR_OPS:
+                    linear.append(consumer)
+                    hops.extend(path)
+                elif consumer.op_type in _LAYOUT_OPS and consumer.input[0] == tensor:
+                    frontier.append((consumer.output[0], path + [consumer]))
+        return hops + linear
+
+    def _fp32_input_slots(self, node: onnx.NodeProto) -> list[int]:
+        """Return the input slots a node reads as fp32.
+
+        Args:
+            node: Node of the graph.
+
+        Returns:
+            The float input slots of an island node, the pinned slots of a plugin node, and
+            nothing for another sea node.
+        """
+        if not self._in_island(node):
+            return list(self._plugin_fp32_slots(node))
+        every_slot = range(len(node.input))
+        float_slots = _ISLAND_FLOAT_INPUT_SLOTS.get(node.op_type, every_slot)
+        return [slot for slot in every_slot if slot in float_slots]
 
     @staticmethod
     def _replace_input(node: onnx.NodeProto, old: str, new: str) -> None:
@@ -244,7 +357,8 @@ class _Fp16Cast:
                 f"{node.name!r} ({node.op_type}): it is not a graph input, initializer or "
                 "Constant, and ONNX shape inference does not reach it, typically a "
                 "custom-domain producer without value_info. Declare it with a value_info "
-                "entry; an integer edge taken for FLOAT would be cast."
+                f"entry, or give {node.op_type!r} a row in _ISLAND_FLOAT_INPUT_SLOTS; an "
+                "integer edge taken for FLOAT would be cast."
             )
         return dtype
 
@@ -276,6 +390,7 @@ class _Fp16Cast:
 
         Raises:
             NotImplementedError: For a graph with control flow.
+            ValueError: For conv-side Q/DQ in a graph below opset 19.
         """
         control_flow = sorted(
             {node.op_type for node in self.graph.node if node.op_type in _CONTROL_FLOW_OPS}
@@ -286,14 +401,37 @@ class _Fp16Cast:
                 f"({', '.join(control_flow)} in {onnx_name}): their bodies would keep fp32 "
                 "tensors against the converted fp16 graph."
             )
+        sea_standard_qdq = [
+            node
+            for node in self.graph.node
+            if node.op_type in QDQ_OPS and not node.domain and not self._in_island(node)
+        ]
+        default_opset = next(
+            (o.version for o in self.model.opset_import if o.domain in ("", "ai.onnx")), 0
+        )
+        if sea_standard_qdq and default_opset < _FP16_QDQ_MIN_OPSET:
+            raise ValueError(
+                f"cast_graph_to_fp16 retypes {len(sea_standard_qdq)} conv-side Q/DQ node(s) of "
+                f"{onnx_name} to fp16, which QuantizeLinear/DequantizeLinear only allow from "
+                f"opset {_FP16_QDQ_MIN_OPSET}; the graph is opset {default_opset}. Export with "
+                f"deploy.onnx.opset_version >= {_FP16_QDQ_MIN_OPSET}."
+            )
 
     def retype_initializers(self) -> None:
         """Turn the fp32 initializers the sea reads into fp16.
 
         An initializer read only as fp32 stays; one read both ways keeps its fp32 values and
         gets an fp16 twin for the sea.
+
+        Raises:
+            ValueError: If a Q/DQ scale of the sea underflows to zero in fp16.
         """
         twins = []
+        qdq_scale_names = {
+            node.input[1]
+            for node in self.graph.node
+            if node.op_type in QDQ_OPS and len(node.input) > 1
+        }
         for init in self.graph.initializer:
             if init.data_type != TensorProto.FLOAT:
                 continue
@@ -301,7 +439,18 @@ class _Fp16Cast:
             sea_users = self._sea_users(init.name)
             if not sea_users:
                 continue
-            half_values = numpy_helper.to_array(init).astype("float16")
+            values = numpy_helper.to_array(init)
+            half_values = values.astype("float16")
+            underflows = (values > 0) & (half_values == 0)
+            # A scale under fp16's smallest subnormal (~6e-8) flushes to zero, which is not a
+            # Q/DQ any more; only a recalibration can fix it.
+            if init.name in qdq_scale_names and underflows.any():
+                raise ValueError(
+                    f"Q/DQ scale {init.name!r} has {int(underflows.sum())} positive entries "
+                    "that underflow to zero in fp16 (min "
+                    f"{float(values[values > 0].min()):.3e}). Keep this module fp32 or "
+                    "recalibrate it."
+                )
             if len(sea_users) == len(users):
                 init.CopyFrom(numpy_helper.from_array(half_values, init.name))
                 continue
@@ -331,9 +480,14 @@ class _Fp16Cast:
         """Return the tensors read as fp32: by an island node or in a pinned plugin slot.
 
         Returns:
-            Tensor names; an island node's integer inputs are included.
+            The tensors in the float input slots of the island nodes and in the pinned slots.
         """
-        names = {name for node in self.graph.node if self._in_island(node) for name in node.input}
+        names = {
+            node.input[slot]
+            for node in self.graph.node
+            if self._in_island(node)
+            for slot in self._fp32_input_slots(node)
+        }
         return names | self.pinned_fp32_names
 
     def retarget_sea_casts(self) -> set[str]:
@@ -414,14 +568,13 @@ class _Fp16Cast:
             ValueError: If the graph does not settle the type of an island edge.
         """
         for node in list(self.graph.node):
-            fp32_slots = (
-                range(len(node.input)) if self._in_island(node) else self._plugin_fp32_slots(node)
-            )
-            for slot in fp32_slots:
+            # An op without a row has no declared float slots, so each input must be typed.
+            must_be_typed = self._in_island(node) and node.op_type not in _ISLAND_FLOAT_INPUT_SLOTS
+            for slot in self._fp32_input_slots(node):
                 name = node.input[slot]
                 if not name:
                     continue
-                if self._in_island(node):
+                if must_be_typed:
                     self._settled_type(name, node, f"input {slot}")
                 if name in self.types and not is_float(self.types[name]):
                     continue
@@ -479,14 +632,17 @@ def cast_graph_to_fp16(onnx_path: Path) -> None:
     """Cast a graph to fp16 in place around its fp32 islands, keeping the graph I/O fp32.
 
     Casts are decided per tensor edge, so integer and boolean edges are never cast, and an
-    island edge of unknown type is refused rather than taken for FLOAT.
+    island edge of unknown type is refused rather than taken for FLOAT. The Q/DQ scales should
+    already be initializers (:func:`autoware_ml.deployment.onnx.qdq.fold_qdq_params`): a
+    scale left as a ``Constant`` is not checked for fp16 underflow.
 
     Args:
         onnx_path: ONNX file to rewrite.
 
     Raises:
         NotImplementedError: For a graph with control flow.
-        ValueError: For an island edge of unknown type.
+        ValueError: For conv-side Q/DQ below opset 19, a Q/DQ scale that underflows in fp16,
+            or an island edge of unknown type.
     """
     cast = _Fp16Cast.index(onnx.load(str(onnx_path)))
     cast.check_supported(onnx_path.name)

@@ -29,13 +29,57 @@ from autoware_ml.utils.onnx_precision import OnnxPrecision
 
 
 class TestFp16ConversionDispatch(unittest.TestCase):
-    """The fp16 conversion sends plugin graphs to the plugin-aware cast, others to the plain one."""
+    """The fp16 conversion sends Q/DQ and plugin graphs to the island cast, others to the plain one."""
 
     def setUp(self) -> None:
         """Give each test its own directory for the ONNX file."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.tmp_path = Path(directory.name)
+
+    def test_fp16_conversion_keeps_the_qdq_of_a_quantized_linear_layer_exact(self) -> None:
+        """Test that a graph with Q/DQ nodes is converted by the Q/DQ-aware cast.
+
+        Input: ``QuantizeLinear -> DequantizeLinear -> Gemm`` with a scale of 1e-4, which fp16
+            cannot represent.
+        Expected: the scale and the weight still fp32 with the scale's value unchanged, the
+            ``Gemm`` reading the dequantize directly, fp32 graph I/O.
+        Check: the initializer types and value, the ``Gemm`` input, the I/O element types and
+            the ONNX checker.
+        """
+        graph = helper.make_graph(
+            [
+                helper.make_node("QuantizeLinear", ["x", "s", "zp"], ["q"], name="q"),
+                helper.make_node("DequantizeLinear", ["q", "s", "zp"], ["dq"], name="dq"),
+                helper.make_node("Gemm", ["dq", "w"], ["out"], name="gemm"),
+            ],
+            "qdq_gemm",
+            inputs=[helper.make_tensor_value_info("x", TensorProto.FLOAT, [2, 4])],
+            outputs=[helper.make_tensor_value_info("out", TensorProto.FLOAT, [2, 4])],
+            initializer=[
+                helper.make_tensor("s", TensorProto.FLOAT, [], [np.float32(1e-4)]),
+                helper.make_tensor("zp", TensorProto.INT8, [], [0]),
+                numpy_helper.from_array(np.eye(4, dtype=np.float32), name="w"),
+            ],
+        )
+        onnx_path = self.tmp_path / "qdq.onnx"
+        onnx.save(
+            helper.make_model(graph, opset_imports=[helper.make_opsetid("", 19)]),
+            onnx_path.as_posix(),
+        )
+
+        convert_onnx_precision(onnx_path, OnnxPrecision.FP16)
+
+        model = onnx.load(onnx_path.as_posix())
+        inits = {i.name: i for i in model.graph.initializer}
+        self.assertEqual(inits["s"].data_type, TensorProto.FLOAT)
+        self.assertEqual(numpy_helper.to_array(inits["s"]), np.float32(1e-4))
+        self.assertEqual(inits["w"].data_type, TensorProto.FLOAT)
+        nodes = {n.name: n for n in model.graph.node}
+        self.assertEqual(nodes["gemm"].input[0], nodes["dq"].output[0])
+        for value_info in list(model.graph.input) + list(model.graph.output):
+            self.assertEqual(value_info.type.tensor_type.elem_type, TensorProto.FLOAT)
+        onnx.checker.check_model(model, full_check=True)
 
     def test_fp16_conversion_keeps_the_fp32_slots_of_a_plugin_graph(self) -> None:
         """Test that a graph with a plugin op is converted by the plugin-aware cast.
@@ -87,7 +131,7 @@ class TestFp16ConversionDispatch(unittest.TestCase):
         self.assertEqual(converted.graph.output[0].type.tensor_type.elem_type, TensorProto.FLOAT)
 
     def test_fp16_conversion_of_a_plain_graph_keeps_io_fp32(self) -> None:
-        """Test that a graph without plugin ops is still converted to fp16.
+        """Test that a graph without Q/DQ nodes and plugin ops is still converted to fp16.
 
         Input: a single ``MatMul`` with an fp32 weight.
         Expected: the weight in fp16 and the graph input and output fp32.
