@@ -325,6 +325,14 @@ other on one backend; whoever runs a sequence calls
 `build_export_specs()` resets before and after its tracing run. For a model
 that keeps no state the reset does nothing.
 
+A model whose export is scored on ground truth (see
+[Evaluating the Export](#evaluating-the-export)) also implements
+`build_deployed_eval_output(multi_task_batch_inputs, outputs)`. It maps the
+model outputs `deployment_forward()` returned to the eval output
+`build_eval_output()` gives for `forward()`, with the PyTorch post-processing
+the deployed outputs still need. CenterPoint, the PTv3 models and lidar-only
+BEVFusion implement it.
+
 A model that declares no graphs keeps the hand-written path: it overrides
 `build_export_spec()` and returns one `end_to_end` export module plus example
 tensor inputs, or `build_export_specs()` with one spec per graph, as camera-lidar
@@ -361,8 +369,8 @@ outputs = runner.run(batch)  # the model outputs by name
 The engine's tensor names are the graph's declared `input_names` and
 `output_names`, so an engine built elsewhere (with `trtexec` from the exported
 ONNX, say) loads the same way; `plugin_libraries` lists the plugin libraries it
-was built with. The runner is a Python API for now: the CLI does not verify or
-evaluate an export yet.
+was built with. The [evaluation](#evaluating-the-export) of the deploy command
+runs the engines with this runner.
 
 ## Optional Graph Modification
 
@@ -382,6 +390,69 @@ deploy:
 Use for operator replacement, shape inference fixes, or custom plugin insertion.
 Modifiers run before the precision conversion and the metadata stamp, so the
 shipped file reflects them.
+
+## Evaluating the Export
+
+The evaluation scores the export on ground truth: it runs the model's
+`deployment_forward()` over a split in PyTorch and on the TensorRT engines and
+reports the metrics and the latency of both. It is the last step of the deploy,
+disabled by default:
+
+```yaml
+deploy:
+  tensorrt:
+    enabled: true
+  evaluation:
+    enabled: true
+    split: test        # or val
+    num_samples: -1    # the whole split; a positive number for a quick check
+    num_warmup: 2
+    cpu_threads: 1
+```
+
+The split is run once per backend: first with every graph on its PyTorch
+module, then with every graph on its engine, each pass from a deployment reset
+after its warm-up runs. A model that keeps a state between frames is so scored
+on its own sequence, and the split is loaded twice. The model maps the
+outputs of both passes to its eval output in `build_deployed_eval_output()`, and
+copies of its own metric suites score them, so the two results differ only by
+what ran the graphs. The split is loaded one sample per batch, not at the batch
+size of its dataloader settings, as the deployed functions and the Autoware nodes
+run. The engines are loaded with the plugin libraries the build loaded,
+`deploy.tensorrt.plugin_libraries`.
+
+The evaluation runs the exported TensorRT engines on autoware-ml's preprocessing
+and scores them with the model's own Python post-processing, the same decoding as
+the PyTorch result. It measures how far the engines move the metrics, not what
+the Autoware nodes output: the nodes apply their own thresholds, NMS, class
+remapping and label mapping.
+
+The latency is the wall time of one whole run of `deployment_forward()`, the
+graphs and the PyTorch code between them, without the preprocessing and the
+metrics; there is no time per graph. The first batch is run `num_warmup` times
+on each backend before it is timed. `cpu_threads` caps the PyTorch, BLAS and
+OpenMP thread pools during the evaluation: an engine that synchronizes on the
+host (sparse plugins, for example) waits on its host thread, and idle BLAS
+workers that busy-wait on the same cores inflate its latency. Set it to 0 to keep
+the pools as they are.
+
+The log ends with the headline metrics of the suites (`mAP` and
+`map_based_nds` for detection, `mIoU` and `fwIoU` for segmentation, in every
+range window, filter and view) and the mean latency, one column per backend; a
+metric without a value on either backend is left out. Every metric is logged to
+the deploy run as `{split}/{backend}/{suite}/{metric}`, for example
+`test/tensorrt/det3d/mAP_0m_121m`, with `pytorch` or `tensorrt` as the backend,
+and the mean latency as `latency/{backend}/run_mean_ms`. `evaluation.json`, next
+to the exports, holds the same metric names, the latency statistics of both
+backends and the settings the scores depend on: the warm-up runs, the thread
+cap, the GPU and the TensorRT version.
+
+The config is checked before the MLflow run exists: an unknown key under
+`deploy.evaluation`, a limit of zero samples, the step enabled with
+`deploy.tensorrt` disabled, a model without `deployment_graphs()` or without
+`build_deployed_eval_output()`, a model without a metric suite for the split,
+and a split without dataloader settings or without a dataset source each stop
+the deploy.
 
 ## Overriding at Runtime
 

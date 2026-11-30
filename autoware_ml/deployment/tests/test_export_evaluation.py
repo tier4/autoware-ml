@@ -46,6 +46,7 @@ from autoware_ml.deployment.tests.evaluation_fixtures import (
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.types.dataset import SplitType
+from autoware_ml.utils.runtime import get_config_path
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
 
@@ -184,6 +185,16 @@ class TestEvaluationConfig(unittest.TestCase):
         for section in sections:
             with self.subTest(section=section), self.assertRaises(ValidationError):
                 EvaluationConfig.model_validate(section)
+
+    def test_the_default_deploy_config_parses_as_disabled(self) -> None:
+        """Test that the keys of the bundled default config are the section's fields.
+
+        Input: ``configs/defaults/modules/deploy.yaml``.
+        Expected: the section parses, disabled, with the model's defaults.
+        Check: the parsed section equals the default one.
+        """
+        defaults = OmegaConf.load(Path(get_config_path()) / "defaults/modules/deploy.yaml")
+        self.assertEqual(EvaluationConfig.from_deploy_cfg(defaults.deploy), EvaluationConfig())
 
     def test_enabled_needs_the_tensorrt_engines(self) -> None:
         """Test that the evaluation cannot be enabled without engines to score.
