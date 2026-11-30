@@ -89,7 +89,43 @@ The export produces the ONNX modules for `autoware_universe/perception/autoware_
 
 Every main-body module returns the runtime detection interface: `bbox_pred` with the raw regression channels `(center, height, dim, rot, vel)` per proposal, `score` with per-proposal confidences, and `label_pred` with per-proposal class labels. Metric-space decoding happens in the runtime node. The `height` channel is the z of the box gravity center, which is how `autoware_bevfusion` reads it.
 
-Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/exports/` of a dedicated deploy run linked to the training run. Every module is stamped with its provenance and the `--release` version. Omit `--release` only for throwaway exports, which are stamped `unversioned`. TensorRT engine generation is disabled (`deploy.tensorrt.enabled=false`) because the runtime builds engines itself using the custom sparse-convolution and `bev_pool` plugins.
+Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/exports/` of a dedicated deploy run linked to the training run. Every module is stamped with its provenance and the `--release` version. Omit `--release` only for throwaway exports, which are stamped `unversioned`. The base config leaves TensorRT engine generation off (`deploy.tensorrt.enabled=false`): the runtime builds its engines itself.
+
+### LiDAR-only graph and TensorRT
+
+The LiDAR-only model declares its deployment (`BEVFusionDetection3DModel.deployment_graphs()` and `deployment_forward()`): the single `bevfusion_lidar` graph, run on the voxels of the batch's only sample. Its sparse encoder exports as `autoware::ImplicitGemm` plugin nodes with the BatchNorm, the bias and the ReLU of each layer folded into the node, see [Deployment › Plugin graphs](../user-guide/deployment.md#plugin-graphs-sparse-convolutions). `base.yaml` lists the plugin library under `deploy.tensorrt.plugin_libraries` and the T4 base `t4dataset/bevfusion_lidar/base_lidar_voxel0170_120m` declares the shape ranges of the graph's inputs, so the engine can be built at deploy:
+
+```bash
+autoware-ml deploy \
+    --config-name detection3d/bevfusion/t4dataset/bevfusion_lidar/<experiment> \
+    --weights <best.ckpt> \
+    deploy.onnx.precision=fp16 deploy.tensorrt.enabled=true
+```
+
+Two settings change only the export, not training:
+
+- `model.bbox_head.fuse_export_attention` exports the decoder's attention in a form TensorRT can fuse into one kernel. The T4 base sets it to `true`; the default `false` keeps the explicit attention graph.
+- `model.lidar_network.pts_middle_encoder.export_do_sort` (default `true`) makes the plugin argsort the pair masks. It only changes memory locality, so it is a latency choice per target.
+
+### INT8
+
+Two quantized T4 bases, which an experiment composes in place of `base_lidar_voxel0170_120m`, produce a quantized checkpoint with `autoware-ml quantize` and deploy it like any other `--weights` (see [Quantization](../user-guide/quantization.md)):
+
+- `base_lidar_voxel0170_120m_int8` quantizes the convolutions of the SECOND backbone and the SECONDFPN neck, except the first block of each, and the head's convolutions outside the decoder, as explicit Q/DQ nodes. The sparse encoder and the decoder stay floating point.
+- `base_lidar_voxel0170_120m_int8_sparse` also quantizes the sparse encoder from `encoder_layers.encoder_layer3.1` onwards. Those layers export as INT8 plugin nodes that carry their scales; the earlier, high-resolution layers stay floating point.
+
+Both export at opset 19 with `deploy.onnx.precision: fp16` and build the engine at deploy.
+
+```bash
+autoware-ml quantize \
+    --config-name detection3d/bevfusion/t4dataset/bevfusion_lidar/<experiment>_int8 \
+    --weights <best.ckpt>
+autoware-ml deploy \
+    --config-name detection3d/bevfusion/t4dataset/bevfusion_lidar/<experiment>_int8 \
+    --weights <checkpoints/ptq.ckpt of the quantize run>
+```
+
+Only the LiDAR-only model declares quantization rules. A camera-LiDAR model cannot be quantized yet.
 
 ## Runtime compatibility
 
@@ -136,6 +172,8 @@ The node has to build the depth maps that the graph used to build, with the same
 | `autoware_ml/models/detection3d/backbones/second.py`                         | SECOND backbone                                  |
 | `autoware_ml/models/detection3d/necks/second_fpn.py`                         | SECONDFPN neck                                   |
 | `autoware_ml/models/detection3d/heads/transfusions/transfusion_head.py`      | TransFusion detection head                       |
+| `autoware_ml/ops/spconv/`                                                    | Sparse convolution export, fusion and INT8       |
+| `docker/tensorrt_plugins/`                                                   | Build of the TensorRT plugin library             |
 | `autoware_ml/models/common/backbones/resnet.py`                              | ResNet multiview image backbone                  |
 | `autoware_ml/models/common/necks/lss_fpn.py`                                 | Multiview image neck                             |
 | `autoware_ml/models/detection3d/task_modules/`                               | Shared assigners, costs, coders                  |

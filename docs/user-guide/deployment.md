@@ -168,7 +168,8 @@ shape ranges, stay in `deploy.tensorrt.modules.<module>.input_shapes`.
 
 **precision**: `fp32` exports the model unchanged. `fp16` halves the weights and
 internal tensors but keeps graph inputs and outputs fp32, so consumers keep their
-fp32 buffers either way. Calibrated precisions such as `int8` are out of scope here.
+fp32 buffers either way. INT8 and FP8 layers come from a quantized checkpoint, not from
+this setting, see [Quantization](quantization.md).
 
 An fp16 export only works if the inference engine honors its dtypes instead of
 reassigning them. In Autoware, that means `trt_precision: strongly-typed` on the
@@ -220,6 +221,36 @@ graphs (see `docker/tensorrt_plugins/README.md`); the default image does not.
 Engines are always built strongly typed: the builder uses exactly the precisions
 the ONNX carries and never picks its own. Choose the engine's numerics with
 `deploy.onnx.precision`.
+
+## Plugin graphs (sparse convolutions)
+
+A graph with sparse convolutions (BEVFusion's sparse encoder, PTv3's cpe
+convolutions) exports them as ONNX nodes in the `autoware` domain,
+`autoware::GetIndicePairsImplicitGemm` and `autoware::ImplicitGemm`, which the
+`autoware_tensorrt_plugins` package of `autoware_universe` implements. The image
+builds the library from `docker/tensorrt_plugins/`; its README covers a rebuild
+from another source tree.
+
+The export folds the bias and the ReLU that follow a sparse convolution into its
+plugin node (`autoware_ml/ops/spconv/onnx_fusion.py`), because TensorRT cannot
+fuse standard ops into a plugin node. A node with a bias has seven inputs: the
+five sparse tensors, then a per-channel `weight_scale` and the `bias`, both
+fp32, the `weight_scale` empty on a layer that is not quantized
+(`autoware_ml/ops/spconv/contract.py`). The spconv plugin and t4sparse read the
+same layout.
+
+A sparse convolution with calibrated quantizers exports in the quantized form
+of that layout (`autoware_ml/ops/spconv/onnx_int8.py`): a `QuantizeLinear`
+feeds the node INT8 features, the filters are INT8, `weight_scale` holds the
+per-channel scales, and the attributes `input_scale` and `output_type = "f16"`
+are set. The node writes its output in floating point, so no `DequantizeLinear` follows
+it. See [Quantization](quantization.md).
+
+A graph with plugin nodes or Q/DQ nodes is cast to fp16 by
+`autoware_ml/deployment/onnx/precision.py` instead of the `onnxconverter_common`
+cast other graphs take. It keeps in fp32 the plugin inputs the plugin reads as
+fp32, the Q/DQ pairs of linear layers, the ops TensorRT only parses in fp32
+(`Range`) and the graph inputs and outputs, and never casts an integer tensor.
 
 ## Model-Owned Export Wrappers
 

@@ -90,7 +90,7 @@ autoware-ml deploy \
     --weights <checkpoints/ptq.ckpt of the quantize run>
 ```
 
-`quantization.dry_run=true` logs the placement (which module gets which transform and why) without weights, data or a GPU. The exported `pts_backbone_neck_head_centerpoint.onnx` carries the Q/DQ nodes, from which TensorRT builds the INT8 layers.
+`quantization.dry_run=true` logs the placement (which module gets which transform and why) without weights, data or a GPU; [Quantization](../user-guide/quantization.md) describes the config section. The exported `pts_backbone_neck_head_centerpoint.onnx` carries the Q/DQ nodes, from which TensorRT builds the INT8 layers.
 
 ## Implementation
 
