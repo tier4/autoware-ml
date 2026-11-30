@@ -161,7 +161,7 @@ class BottleNeck(_ResNetVDBlock):
         return self.act(out + (x if self.shortcut else self.short(x)))
 
 
-class Blocks(nn.Module):
+class ResNetStage(nn.Module):
     """One stage: a block with a projection shortcut, then blocks with identity shortcuts."""
 
     def __init__(
@@ -213,8 +213,10 @@ class Blocks(nn.Module):
         return x
 
 
-class PResNet(nn.Module):
+class ResNetVD(nn.Module):
     """ResNet-vd backbone that returns the feature maps of selected stages.
+
+    This is RT-DETR's ``PResNet``, named here after the variant it implements.
 
     Stage ``i`` (``res_layers[i]``) is at stride ``4 * 2**i`` and has ``64 * 2**i`` channels
     with basic blocks (depth 18 and 34) or four times as many with bottlenecks (depth 50 and
@@ -222,7 +224,7 @@ class PResNet(nn.Module):
 
     Example:
         ```python
-        backbone = PResNet(depth=18)
+        backbone = ResNetVD(depth=18)
         c3, c4, c5 = backbone(images)  # 128, 256 and 512 channels at strides 8, 16 and 32
         ```
     """
@@ -286,7 +288,7 @@ class PResNet(nn.Module):
         in_channels = stem_channels
         for i, (width, count) in enumerate(zip(_STAGE_WIDTHS, _STAGE_BLOCKS[depth])):
             self.res_layers.append(
-                Blocks(block, in_channels, width, count, downsample=i != 0, act=act)
+                ResNetStage(block, in_channels, width, count, downsample=i != 0, act=act)
             )
             in_channels = stage_channels[i]
 
@@ -347,7 +349,7 @@ class PResNet(nn.Module):
         if isinstance(module, nn.BatchNorm2d):
             return FrozenBatchNorm2d(module.num_features, eps=module.eps)
         for name, child in module.named_children():
-            frozen = PResNet._freeze_batch_norm(child)
+            frozen = ResNetVD._freeze_batch_norm(child)
             if frozen is not child:
                 setattr(module, name, frozen)
         return module

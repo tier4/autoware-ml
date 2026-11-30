@@ -23,10 +23,10 @@ import torch
 import torch.nn as nn
 from torchvision.ops.misc import FrozenBatchNorm2d
 
-from autoware_ml.models.common.backbones.presnet import PResNet
+from autoware_ml.models.common.backbones.resnet_vd import ResNetVD
 
 
-class TestPResNet(unittest.TestCase):
+class TestResNetVD(unittest.TestCase):
     """The ResNet-vd backbone."""
 
     def test_returns_the_selected_stages_at_strides_8_16_32(self) -> None:
@@ -39,7 +39,7 @@ class TestPResNet(unittest.TestCase):
         """
         for depth, channels in ((18, [128, 256, 512]), (50, [512, 1024, 2048])):
             with self.subTest(depth=depth):
-                backbone = PResNet(depth=depth).eval()
+                backbone = ResNetVD(depth=depth).eval()
 
                 with torch.no_grad():
                     outs = backbone(torch.randn(1, 3, 64, 64))
@@ -62,7 +62,7 @@ class TestPResNet(unittest.TestCase):
         Expected: the first stage at stride 4 and the last at stride 32.
         Check: the output shapes.
         """
-        backbone = PResNet(depth=18, out_indices=(0, 3)).eval()
+        backbone = ResNetVD(depth=18, out_indices=(0, 3)).eval()
 
         with torch.no_grad():
             outs = backbone(torch.randn(1, 3, 64, 64))
@@ -81,7 +81,7 @@ class TestPResNet(unittest.TestCase):
                 self.subTest(depth=depth, out_indices=out_indices),
                 self.assertRaises(ValueError),
             ):
-                PResNet(depth=depth, out_indices=out_indices)
+                ResNetVD(depth=depth, out_indices=out_indices)
 
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
         """Test that the state dict follows the backbone layout of RT-DETRv2 checkpoints.
@@ -96,7 +96,7 @@ class TestPResNet(unittest.TestCase):
         """
         cases = (
             (
-                PResNet(depth=18),
+                ResNetVD(depth=18),
                 {"conv1": 18, "res_layers": 120},
                 {
                     "conv1.conv1_1.conv.weight": (32, 3, 3, 3),
@@ -108,7 +108,7 @@ class TestPResNet(unittest.TestCase):
                 },
             ),
             (
-                PResNet(depth=50, freeze_at=0, freeze_norm=True),
+                ResNetVD(depth=50, freeze_at=0, freeze_norm=True),
                 {"conv1": 15, "res_layers": 260},
                 {
                     "conv1.conv1_1.conv.weight": (32, 3, 3, 3),
@@ -138,7 +138,7 @@ class TestPResNet(unittest.TestCase):
             positions as with a strided 1x1 convolution.
         Check: the copied channels equal the 2x2 average pool, up to the batch norm epsilon.
         """
-        shortcut = PResNet(depth=18).res_layers[1].blocks[0].short.eval()
+        shortcut = ResNetVD(depth=18).res_layers[1].blocks[0].short.eval()
         with torch.no_grad():
             shortcut.conv.conv.weight.copy_(torch.eye(128, 64)[:, :, None, None])
             x = torch.arange(64 * 8 * 8, dtype=torch.float32).reshape(1, 64, 8, 8)
@@ -156,7 +156,7 @@ class TestPResNet(unittest.TestCase):
         Expected: the stem is frozen, every stage trains, and every batch norm is frozen.
         Check: requires_grad of the parameters and the batch norm types.
         """
-        backbone = PResNet(depth=50, freeze_at=0, freeze_norm=True)
+        backbone = ResNetVD(depth=50, freeze_at=0, freeze_norm=True)
 
         self.assertFalse(any(p.requires_grad for p in backbone.conv1.parameters()))
         self.assertTrue(all(p.requires_grad for p in backbone.res_layers.parameters()))
@@ -170,7 +170,7 @@ class TestPResNet(unittest.TestCase):
         Expected: the stem and stages 0 and 1 are frozen, stages 2 and 3 train.
         Check: requires_grad of the parameters per stage.
         """
-        backbone = PResNet(depth=18, freeze_at=2)
+        backbone = ResNetVD(depth=18, freeze_at=2)
 
         trainable = [
             all(p.requires_grad for p in stage.parameters()) for stage in backbone.res_layers
@@ -190,7 +190,7 @@ class TestPResNet(unittest.TestCase):
         for depth in (18, 50):
             with self.subTest(depth=depth):
                 torch.manual_seed(0)
-                backbone = PResNet(depth=depth, out_indices=(0, 1, 2, 3)).train()
+                backbone = ResNetVD(depth=depth, out_indices=(0, 1, 2, 3)).train()
                 image = torch.randn(2, 3, 64, 64, requires_grad=True)
 
                 outs = backbone(image)
