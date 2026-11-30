@@ -208,12 +208,14 @@ class TestStreamPETRConfigs(unittest.TestCase):
 
         Input: the training and test pipelines of every stage.
         Expected: the ego vehicle polygons are drawn on the raw images, so in the T4 training
-        pipelines MaskEgoVehicle and BBoxesEgoVehicleFilter run after the images are loaded and
-        before the image augmentation, and the filter runs before the 2D projection so the 2D
-        head does not learn the hidden boxes either; both read the same polygons, empty in the
-        base. Evaluation sees the raw images the deployed node feeds, and the nuScenes stage has
-        no ego vehicle in view.
-        Check: the order of the steps, the polygons of both, and their absence everywhere else.
+        pipelines MaskEgoVehicle and BBoxesEgoVehicleFilter follow the loaded images with only the
+        camera shuffle between them, which keeps the pixels as they are: a padding or an
+        undistortion there would leave or change the augmentation matrix and paint the wrong
+        pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
+        boxes either, and both read the same polygons, empty in the base. Evaluation sees the raw
+        images the deployed node feeds, and the nuScenes stage has no ego vehicle in view.
+        Check: the steps between the loading and the masking, the order of the rest, the
+        polygons of both, and their absence everywhere else.
         """
         for stage, cfg in self.configs.items():
             for split in ("train", "test"):
@@ -225,10 +227,12 @@ class TestStreamPETRConfigs(unittest.TestCase):
                     self.assertEqual("BBoxesEgoVehicleFilter" in steps, masks)
                     if not masks:
                         continue
+                    load = steps.index("LoadImagesFromFile")
                     paint = steps.index("MaskEgoVehicle")
                     drop = steps.index("BBoxesEgoVehicleFilter")
-                    self.assertLess(steps.index("LoadImagesFromFile"), paint)
-                    self.assertLess(paint, drop)
+                    self.assertLess(load, paint)
+                    self.assertLessEqual(set(steps[load + 1 : paint]), {"ShuffleCameraOrder"})
+                    self.assertEqual(drop, paint + 1)
                     self.assertLess(drop, steps.index("ResizeCropFlipRotImage"))
                     self.assertLess(drop, steps.index("LoadAnnotations2DFromBoxes3D"))
                     self.assertEqual(pipeline[paint].polygons, cfg.ego_vehicle_polygons)
