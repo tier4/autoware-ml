@@ -16,8 +16,9 @@
 
 from __future__ import annotations
 
-import torch
+from jaxtyping import Float
 import torch.nn as nn
+from torch import Tensor
 
 
 def build_activation(name: str | None) -> nn.Module:
@@ -94,7 +95,9 @@ class ConvModule(nn.Module):
         self.norm = nn.BatchNorm2d(out_channels, eps=norm_eps, momentum=norm_momentum)
         self.activation = build_activation(act)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, x: Float[Tensor, "batch_size in_channels height width"]
+    ) -> Float[Tensor, "batch_size out_channels out_height out_width"]:
         """Apply convolution, normalization, and activation.
 
         Args:
