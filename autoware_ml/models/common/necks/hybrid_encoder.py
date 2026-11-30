@@ -89,7 +89,16 @@ class RepVggBlock(nn.Module):
 
     @torch.no_grad()
     def convert_to_deploy(self) -> None:
-        """Fold both branches and their batch norms into a single 3x3 conv named ``conv``."""
+        """Fold both branches and their batch norms into a single 3x3 conv named ``conv``.
+
+        Call it in eval mode, before export, as RT-DETR's ``RTDETR.deploy()`` does: the fused
+        conv is built from the running statistics, and the block is inference-only afterwards,
+        since ``forward`` then uses ``conv`` and the branches no longer receive gradients. The
+        fused state dict is an in-memory export step, not a checkpoint format: it does not load
+        into an unconverted block with ``strict=True``, nor the other way round. The branches
+        are kept, so the checkpoints of the unconverted block stay interchangeable with the
+        official one.
+        """
         kernel3x3, bias3x3 = self._fuse_conv_norm(self.conv1)
         kernel1x1, bias1x1 = self._fuse_conv_norm(self.conv2)
         if self.conv is None:
