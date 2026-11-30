@@ -20,13 +20,25 @@ from collections import Counter
 import math
 import unittest
 
+from jaxtyping import Float32
 import torch
 
 from autoware_ml.models.common.necks.hybrid_encoder import HybridEncoder, RepVggBlock
 
 
-def _features(height: int, width: int, channels: int = 8) -> list[torch.Tensor]:
-    """Three levels at strides 8, 16 and 32 of an image of the given size."""
+def _features(
+    height: int, width: int, channels: int = 8
+) -> list[Float32[torch.Tensor, "batch_size channels level_height level_width"]]:
+    """Build random feature maps of an image at strides 8, 16 and 32.
+
+    Args:
+        height: Image height.
+        width: Image width.
+        channels: Channel count of every level.
+
+    Returns:
+        A batch of 2 maps per level, at ``1 / stride`` of the image size.
+    """
     torch.manual_seed(0)
     return [torch.randn(2, channels, height // s, width // s) for s in (8, 16, 32)]
 
