@@ -21,6 +21,7 @@ import tempfile
 import unittest
 
 from jaxtyping import Float32
+from omegaconf import OmegaConf
 from pydantic import ValidationError
 import torch
 
@@ -35,6 +36,7 @@ from autoware_ml.deployment.verification.export_verification import (
     VerificationConfig,
     verify_export,
 )
+from autoware_ml.utils.runtime import get_config_path
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
 
@@ -144,6 +146,45 @@ class TestVerificationConfig(unittest.TestCase):
         for section in sections:
             with self.subTest(section=section), self.assertRaises(ValidationError):
                 VerificationConfig.model_validate(section)
+
+
+class TestVerificationConfigFromDeployConfig(unittest.TestCase):
+    """The section is read from the ``deploy`` config before anything is built."""
+
+    def test_the_default_deploy_config_parses_as_disabled(self) -> None:
+        """Test that the keys of the bundled default config are the section's fields.
+
+        Input: ``configs/defaults/modules/deploy.yaml``.
+        Expected: the section parses, disabled, with the documented defaults.
+        Check: the parsed fields equal the model's defaults.
+        """
+        defaults = OmegaConf.load(Path(get_config_path()) / "defaults/modules/deploy.yaml")
+        cfg = VerificationConfig.from_deploy_cfg(defaults.deploy)
+        self.assertEqual(cfg, VerificationConfig())
+
+    def test_a_deploy_config_without_the_section_is_disabled(self) -> None:
+        """Test that a ``deploy`` config that predates the section still deploys.
+
+        Input: a ``deploy`` config with the TensorRT stage disabled and no ``verification``.
+        Expected: the section is disabled.
+        Check: ``enabled``.
+        """
+        deploy_cfg = OmegaConf.create({"onnx": {}, "tensorrt": {"enabled": False}})
+        self.assertFalse(VerificationConfig.from_deploy_cfg(deploy_cfg).enabled)
+
+    def test_enabled_needs_the_tensorrt_stage(self) -> None:
+        """Test that the verification cannot be enabled without engines to verify.
+
+        Input: the verification enabled, with the TensorRT stage disabled and then enabled.
+        Expected: ValueError that names both sections; the enabled stage parses.
+        Check: the error message and the parsed tolerance.
+        """
+        section = {"enabled": True, "tolerance": 0.5}
+        disabled = OmegaConf.create({"tensorrt": {"enabled": False}, "verification": section})
+        with self.assertRaisesRegex(ValueError, "deploy.tensorrt is disabled"):
+            VerificationConfig.from_deploy_cfg(disabled)
+        enabled = OmegaConf.create({"tensorrt": {"enabled": True}, "verification": section})
+        self.assertEqual(VerificationConfig.from_deploy_cfg(enabled).tolerance, 0.5)
 
 
 class TestVerifyExportOfAModelWithoutGraphs(unittest.TestCase):

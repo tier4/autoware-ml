@@ -11,3 +11,13 @@ deploy:
     enabled: true
     workspace_size: 4294967296
     plugin_libraries: []
+  # Opt-in check after the export, for a model that declares its deployment graphs: the
+  # model outputs on the TensorRT engines against PyTorch, on the first prediction batches.
+  verification:
+    enabled: false
+    # Largest absolute difference of a float output. TensorRT builds fp32 engines with TF32
+    # too, so set one measured on the model.
+    tolerance: 0.01
+    # Largest share of the elements of an integer or boolean output that may differ; 0: exact.
+    mismatch_tolerance: 0.0
+    num_batches: 1

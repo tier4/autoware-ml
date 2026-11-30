@@ -38,7 +38,11 @@ from autoware_ml.builders.model_builder import (
     build_weight_checkpoint_paths,
 )
 from autoware_ml.datamodule.data_module import DataModule
-from autoware_ml.deployment.deployment_export import DeploymentExport
+from autoware_ml.deployment.deployment_export import DeploymentExport, declared_deployment
+from autoware_ml.deployment.verification.export_verification import (
+    VerificationConfig,
+    verify_export,
+)
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.utils.mlflow_helpers import (
     MlflowRunContext,
@@ -76,6 +80,8 @@ def deploy(
     output_dir: Path,
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
+    datamodule: DataModule,
+    verification_cfg: VerificationConfig,
     config_name: str,
     release: str | None,
     tracker: str | None = None,
@@ -89,6 +95,8 @@ def deploy(
         model: The trained model to be deployed.
         export_specs: The model's export specifications, resolved and checked before the
             deploy run exists.
+        datamodule: Data module the verification reads its prediction batches from.
+        verification_cfg: The ``deploy.verification`` section.
         config_name: User-facing config name stamped into the ONNX metadata.
         release: ``vMAJOR.MINOR.PATCH`` stamped into the ONNX metadata, or ``None``
             for an unversioned export.
@@ -106,6 +114,13 @@ def deploy(
         run_id=run_id,
     )
     export_outputs = deployment_exporter.export()
+    plugin_libraries = (
+        resolve_tensorrt_plugin_libraries(deploy_cfg.tensorrt)
+        if should_export_stage(deploy_cfg.get("tensorrt"))
+        else ()
+    )
+    if verification_cfg.enabled:
+        verify_export(verification_cfg, model, datamodule, output_dir, plugin_libraries)
     logger.info("Deployment completed successfully.")
     for path in export_outputs.onnx_exported_paths:
         if path.exists():
@@ -189,6 +204,7 @@ def run_deploy(cfg: DictConfig) -> None:
     validate_onnx_names_not_configured(cfg.deploy.onnx)  # before the run and the model exist
     if should_export_stage(cfg.deploy.get("tensorrt")):
         resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)  # checked now, loaded by the build
+    verification_cfg = VerificationConfig.from_deploy_cfg(cfg.deploy)
     if release is None:
         logger.warning(
             "Deploying without --release — artifacts will be stamped 'unversioned' "
@@ -215,6 +231,8 @@ def run_deploy(cfg: DictConfig) -> None:
     # deploy.onnx.modules entry, stops the deploy without leaving a FAILED run behind.
     datamodule, model, export_specs = _build(cfg, weights_path)
     validate_onnx_modules_exported(cfg.deploy.onnx, export_specs)
+    if verification_cfg.enabled:
+        declared_deployment(model, "deploy.verification")
 
     logger_enabled = cfg.get("logger") is not None
     run_context = build_mlflow_run_context(
@@ -234,7 +252,16 @@ def run_deploy(cfg: DictConfig) -> None:
     )
 
     if run_context is None:
-        _export(cfg, config_name, model, export_specs, release, run_context=None)
+        _export(
+            cfg,
+            config_name,
+            model,
+            export_specs,
+            datamodule,
+            verification_cfg,
+            release,
+            run_context=None,
+        )
         return
 
     try:
@@ -246,7 +273,16 @@ def run_deploy(cfg: DictConfig) -> None:
             checkpoint_path=checkpoint_path,
             source_checkpoints=source_checkpoints,
         )
-        _export(cfg, config_name, model, export_specs, release, run_context=run_context)
+        _export(
+            cfg,
+            config_name,
+            model,
+            export_specs,
+            datamodule,
+            verification_cfg,
+            release,
+            run_context=run_context,
+        )
     except Exception:
         MlflowClient(tracking_uri=run_context.tracking_uri).set_terminated(
             run_context.run_id, status=RunStatus.to_string(RunStatus.FAILED)
@@ -299,6 +335,8 @@ def _export(
     config_name: str,
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
+    datamodule: DataModule,
+    verification_cfg: VerificationConfig,
     release: str | None,
     run_context: MlflowRunContext | None,
 ) -> None:
@@ -309,6 +347,8 @@ def _export(
         config_name: User-facing config name.
         model: The built model.
         export_specs: The model's export specifications.
+        datamodule: Data module the verification reads its prediction batches from.
+        verification_cfg: The ``deploy.verification`` section.
         release: ``vMAJOR.MINOR.PATCH`` of the export, or ``None``.
         run_context: The deploy run, whose ``exports`` directory receives the outputs. Without
             one the outputs land in ``experiment_run_dir`` of the config.
@@ -328,6 +368,8 @@ def _export(
         output_dir=output_dir,
         model=model,
         export_specs=export_specs,
+        datamodule=datamodule,
+        verification_cfg=verification_cfg,
         config_name=config_name,
         release=release,
         tracker="mlflow" if run_context is not None else None,
