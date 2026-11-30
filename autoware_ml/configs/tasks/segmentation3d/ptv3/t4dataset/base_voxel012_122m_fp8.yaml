@@ -1,0 +1,35 @@
+# @package _global_
+# FP8 (E4M3, per tensor, attention and feed-forward linear layers) variant of the T4 PTv3
+# segmentation base.
+# An experiment composes it in place of `base_voxel012_122m`, then runs `autoware-ml quantize`
+# (writes the PTQ checkpoint) and `autoware-ml deploy` with that checkpoint as `--weights`.
+# The checkpoint carries its quantization: deploy and test do not read the `quantization`
+# section.
+defaults:
+  - base_voxel012_122m
+  - /defaults/modules/quantization
+  - _self_
+
+deploy:
+  onnx:
+    # QuantizeLinear / DequantizeLinear take fp16 from opset 19.
+    opset_version: 19
+    # FP8 where the graph has the TensorRT-domain Q/DQ nodes, fp16 elsewhere, fp32 graph
+    # inputs and outputs.
+    precision: fp16
+  tensorrt:
+    # Building the engines at deploy checks that TensorRT accepts the quantized graphs.
+    enabled: true
+
+quantization:
+  enabled: true
+  mode: ptq
+  default_precision: fp8
+  # The cpe sparse convolutions stay floating point: the plugin has no FP8 path.
+  skip_quantize:
+    - "*cpe.0"
+  ptq:
+    calibrate_samples: 400
+    batch_size: 1
+    calib_seed: 0
+    calib_shuffle: false

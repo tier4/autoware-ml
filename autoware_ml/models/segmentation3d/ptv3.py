@@ -47,6 +47,7 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
     split_block_parameters,
 )
 from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.quantization.rules import QuantRules
 
 
 class PTv3Segmentation3DModel(PTv3BaseModel):
@@ -156,6 +157,24 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
             segmentation3d_predictions=segmentation3d_predict_outputs(
                 outputs.segmentation3d().logits, multi_task_batch_inputs
             )
+        )
+
+    def build_quantization_rules(self) -> QuantRules:
+        """Declare the layers of the segmentation model that can be quantized.
+
+        The linear layers take the config's ``default_precision``. The cpe sparse
+        convolutions deploy as plugin nodes carrying INT8 scales, and the plugin has no FP8
+        path, so their kind is pinned to INT8.
+
+        Returns:
+            The linear layers and the sparse convolutions of the encoder and of the
+            segmentation head.
+        """
+        return QuantRules(
+            quantize_submodules={
+                "encoder": {"linear": None, "spconv": "int8"},
+                "seg3d_head": {"linear": None, "spconv": "int8"},
+            }
         )
 
     def deployment_graphs(self) -> Sequence[DeploymentGraph]:
