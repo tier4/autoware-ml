@@ -385,6 +385,36 @@ def test_metric_eval_mixin_logs_test_map() -> None:
     assert model.logged_metrics[-1]["test/det3d/mAP"] == pytest.approx(1.0)
 
 
+def test_metric_eval_mixin_clones_empty_suites_that_leave_its_own_alone() -> None:
+    """Test that clone_metrics() gives empty copies whose updates stay out of the model's suites.
+
+    Input: a model whose test suite accumulated one frame, and the clones of its test suites,
+        one of them updated with another frame.
+    Expected: one clone, empty before its update; afterwards it holds one frame and reports
+        its mAP, and the model's suite still holds its own single frame.
+    Check: ``frames_seen`` of the clone and of the model's suite, and the clone's mAP.
+    """
+    model = _DummyDetection3DModel(metrics=[_suite(thresholds=(0.5,))])
+    batch = {"gt_boxes": [_boxes([(0.0, 0.0)])], "gt_labels": [torch.tensor([0])]}
+    model.on_test_epoch_start()
+    model.on_test_batch_end([_prediction([(0.0, 0.0)], [0.9], [0])], batch, batch_idx=0)
+
+    (clone,) = model.clone_metrics(EvalStage.TEST)
+    assert int(clone.frames_seen) == 0
+    _update(
+        clone,
+        predictions=[_prediction([(0.0, 0.0)], [0.9], [0])],
+        gt_boxes=batch["gt_boxes"],
+        gt_labels=batch["gt_labels"],
+    )
+
+    (own,) = model._stage_metrics(EvalStage.TEST)
+    assert int(clone.frames_seen) == 1
+    assert int(own.frames_seen) == 1
+    result = clone.result(EvalStage.TEST)
+    assert result.metric_value(MetricKey(name="mAP")) == pytest.approx(1.0)
+
+
 def test_metric_eval_mixin_logs_val_map() -> None:
     model = _DummyDetection3DModel(metrics=[_suite(thresholds=(0.5,))])
     model.on_validation_epoch_start()
