@@ -399,6 +399,115 @@ def test_run_deploy_without_logger_exports_into_the_experiment_run_dir(
     assert not (tmp_path / "mlruns" / "mlflow.db").exists()
 
 
+def test_run_deploy_refuses_verification_without_engines_before_the_run_exists(
+    tmp_path: Path,
+) -> None:
+    """Test that the verification enabled without the TensorRT stage stops the deploy early.
+
+    Input: MLflow enabled, ``deploy.verification.enabled`` with ``deploy.tensorrt`` disabled.
+    Expected: the deploy fails before the checkpoints are resolved, the model is built or
+        the MLflow run is created.
+    Check: the raised error, that nothing after the config checks ran, and the absence of the
+        SQLite store.
+    """
+    cfg = _deploy_cfg(tmp_path)
+    cfg.deploy.tensorrt = {"enabled": False}
+    cfg.deploy.verification = {"enabled": True}
+
+    with (
+        patch.object(deploy_script, "build_weight_checkpoint_paths") as checkpoint_paths_mock,
+        patch.object(deploy_script, "_export") as export_mock,
+        pytest.raises(ValueError, match="deploy.tensorrt is disabled"),
+    ):
+        deploy_script.run_deploy(cfg)
+
+    checkpoint_paths_mock.assert_not_called()
+    export_mock.assert_not_called()
+    assert not (tmp_path / "mlruns" / "mlflow.db").exists()
+
+
+def test_run_deploy_refuses_verifying_a_model_without_graphs_before_the_run_exists(
+    tmp_path: Path, hydra_runtime: HydraRuntime
+) -> None:
+    """Test that the verification of a model without deployment graphs stops the deploy early.
+
+    Input: MLflow enabled, the verification enabled and a built model whose
+        ``deployment_declaration()`` returns ``None``.
+    Expected: the deploy fails after the model is built but before the MLflow run is
+        created, so no FAILED run is left behind.
+    Check: the raised error, the export not running and the absence of the SQLite store.
+    """
+    cfg = _deploy_cfg(tmp_path)
+    cfg.deploy.tensorrt = {"enabled": True}
+    cfg.deploy.verification = {"enabled": True}
+    checkpoint_path = _checkpoint(tmp_path)
+    built = _built()
+    built[1].deployment_declaration.return_value = None
+
+    with (
+        patch.object(
+            deploy_script,
+            "build_weight_checkpoint_paths",
+            return_value=([checkpoint_path], checkpoint_path),
+        ),
+        patch.object(deploy_script, "_build", return_value=built),
+        patch.object(deploy_script, "_export") as export_mock,
+        pytest.raises(ValueError, match="deploy.verification needs the deployment graphs"),
+    ):
+        deploy_script.run_deploy(cfg)
+
+    export_mock.assert_not_called()
+    assert not (tmp_path / "mlruns" / "mlflow.db").exists()
+
+
+def test_deploy_verifies_the_export_only_when_enabled(tmp_path: Path) -> None:
+    """Test that the verification runs after the export, and only when enabled.
+
+    Input: ``deploy()`` with the export stubbed, once with the verification enabled and
+        once disabled.
+    Expected: the enabled deploy verifies the output directory with the model, the data
+        module and the configured plugin libraries after the export; the disabled one does
+        not verify.
+    Check: the order of the two calls and the arguments of the verification.
+    """
+    datamodule, model, export_specs = _built()
+    enabled = deploy_script.VerificationConfig(enabled=True, tolerance=0.5)
+    plugin_library = tmp_path / "plugins.so"
+    plugin_library.touch()
+    calls: list[str] = []
+
+    def export() -> DeploymentExportOutputs:
+        calls.append("export")
+        return DeploymentExportOutputs(onnx_exported_paths=[], tensorrt_exported_paths=[])
+
+    for verification_cfg in (enabled, deploy_script.VerificationConfig()):
+        with (
+            patch.object(deploy_script, "DeploymentExport") as exporter_mock,
+            patch.object(deploy_script, "verify_export") as verify_mock,
+        ):
+            exporter_mock.return_value.export.side_effect = export
+            verify_mock.side_effect = lambda *args: calls.append("verify")
+            deploy_script.deploy(
+                deploy_cfg=OmegaConf.create(
+                    {"tensorrt": {"plugin_libraries": [str(plugin_library)]}}
+                ),
+                output_dir=tmp_path,
+                model=model,
+                export_specs=export_specs,
+                datamodule=datamodule,
+                verification_cfg=verification_cfg,
+                evaluation_cfg=deploy_script.EvaluationConfig(),
+                config_name=CONFIG_NAME,
+                release=None,
+            )
+        if verification_cfg.enabled:
+            verify_mock.assert_called_once_with(
+                enabled, model, datamodule, tmp_path, (str(plugin_library),)
+            )
+
+    assert calls == ["export", "verify", "export"]
+
+
 def _evaluation_results(num_class_metrics: int = 0) -> list[EvaluationResult]:
     """The results of an evaluation: the mAP, per-class values and one latency sample per backend."""
     results = []
@@ -482,14 +591,16 @@ def test_run_deploy_refuses_evaluating_a_model_without_graphs_before_the_run_exi
     assert not (tmp_path / "mlruns" / "mlflow.db").exists()
 
 
-def test_deploy_evaluates_the_export_only_when_enabled(tmp_path: Path) -> None:
-    """Test that the evaluation runs after the export when enabled and its results are returned.
+def test_deploy_evaluates_the_export_after_the_verification_only_when_enabled(
+    tmp_path: Path,
+) -> None:
+    """Test that the evaluation runs last, only when enabled, and its results are returned.
 
-    Input: ``deploy()`` with the export and the evaluation stubbed, once with the evaluation
-        enabled and once disabled.
+    Input: ``deploy()`` with the export, the verification and the evaluation stubbed, once
+        with the evaluation enabled and once disabled; the verification is enabled in both.
     Expected: the enabled deploy evaluates the output directory with the model, the data
-        module and the configured plugin libraries after the export and returns the results;
-        the disabled one returns none.
+        module and the configured plugin libraries after the verification and returns the
+        results; the disabled one returns none.
     Check: the order of the calls, the arguments of the evaluation and the returned lists.
     """
     datamodule, model, export_specs = _built()
@@ -511,9 +622,11 @@ def test_deploy_evaluates_the_export_only_when_enabled(tmp_path: Path) -> None:
     for evaluation_cfg in (enabled, deploy_script.EvaluationConfig()):
         with (
             patch.object(deploy_script, "DeploymentExport") as exporter_mock,
+            patch.object(deploy_script, "verify_export") as verify_mock,
             patch.object(deploy_script, "evaluate_export", side_effect=evaluate) as evaluate_mock,
         ):
             exporter_mock.return_value.export.side_effect = export
+            verify_mock.side_effect = lambda *args: calls.append("verify")
             returned.append(
                 deploy_script.deploy(
                     deploy_cfg=OmegaConf.create(
@@ -523,6 +636,7 @@ def test_deploy_evaluates_the_export_only_when_enabled(tmp_path: Path) -> None:
                     model=model,
                     export_specs=export_specs,
                     datamodule=datamodule,
+                    verification_cfg=deploy_script.VerificationConfig(enabled=True),
                     evaluation_cfg=evaluation_cfg,
                     config_name=CONFIG_NAME,
                     release=None,
@@ -533,7 +647,7 @@ def test_deploy_evaluates_the_export_only_when_enabled(tmp_path: Path) -> None:
                 enabled, model, datamodule, tmp_path, (str(plugin_library),)
             )
 
-    assert calls == ["export", "evaluate", "export"]
+    assert calls == ["export", "verify", "evaluate", "export", "verify"]
     assert returned == [results, []]
 
 
