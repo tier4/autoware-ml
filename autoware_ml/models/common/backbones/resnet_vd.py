@@ -350,7 +350,8 @@ class ResNetVD(nn.Module):
     def _freeze_batch_norm(module: nn.Module) -> nn.Module:
         """Replace every ``BatchNorm2d`` of a module tree with a ``FrozenBatchNorm2d``.
 
-        The frozen batch norms start from the defaults, so freeze before loading a checkpoint.
+        A frozen batch norm keeps the statistics, the affine parameters, the device and the
+        dtype of the one it replaces, so freezing works before or after loading weights.
 
         Args:
             module: Root of the module tree.
@@ -360,7 +361,9 @@ class ResNetVD(nn.Module):
             with its batch norms replaced in place.
         """
         if isinstance(module, nn.BatchNorm2d):
-            return FrozenBatchNorm2d(module.num_features, eps=module.eps)
+            frozen = FrozenBatchNorm2d(module.num_features, eps=module.eps)
+            frozen.load_state_dict(module.state_dict())
+            return frozen.to(module.running_mean)
         for name, child in module.named_children():
             frozen = ResNetVD._freeze_batch_norm(child)
             if frozen is not child:

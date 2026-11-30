@@ -163,6 +163,42 @@ class TestResNetVD(unittest.TestCase):
         self.assertFalse(any(isinstance(m, nn.BatchNorm2d) for m in backbone.modules()))
         self.assertTrue(any(isinstance(m, FrozenBatchNorm2d) for m in backbone.modules()))
 
+    def test_frozen_batch_norms_keep_the_loaded_state(self) -> None:
+        """Test that freezing keeps the state of the batch norms it replaces.
+
+        Input: a batch norm with random statistics and affine parameters, alone and inside a
+            block, cast to float32 or bfloat16, frozen after they were set.
+        Expected: frozen batch norms of the same dtype that give the float32 eval output of the
+            original, within one bfloat16 step at these magnitudes for bfloat16, instead of the
+            identity the defaults would give.
+        Check: the replacement types and dtypes, and the outputs.
+        """
+        torch.manual_seed(0)
+        x = torch.randn(2, 4, 5, 5)
+        norm = nn.BatchNorm2d(4)
+        with torch.no_grad():
+            norm.running_mean.uniform_(-1, 1)
+            norm.running_var.uniform_(0.5, 2)
+            norm.weight.uniform_(0.5, 2)
+            norm.bias.uniform_(-1, 1)
+            expected = norm.eval()(x)
+        for dtype, tolerance in ((torch.float32, 1e-6), (torch.bfloat16, 1.6e-2)):
+            for nested in (False, True):
+                with self.subTest(dtype=dtype, nested=nested):
+                    copy = nn.BatchNorm2d(4)
+                    copy.load_state_dict(norm.state_dict())
+                    module = nn.Sequential(nn.Identity(), copy) if nested else copy
+                    module = module.to(dtype).eval()
+
+                    frozen = ResNetVD._freeze_batch_norm(module)
+
+                    frozen_norm = frozen[1] if nested else frozen
+                    self.assertIsInstance(frozen_norm, FrozenBatchNorm2d)
+                    self.assertEqual(frozen_norm.running_mean.dtype, dtype)
+                    with torch.no_grad():
+                        out = frozen(x.to(dtype)).float()
+                    torch.testing.assert_close(out, expected, rtol=tolerance, atol=tolerance)
+
     def test_freeze_at_n_freezes_the_first_n_stages(self) -> None:
         """Test that freeze_at N freezes the stem and the first N stages.
 
