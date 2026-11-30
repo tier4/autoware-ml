@@ -19,6 +19,7 @@ and the error paths that fire before any TensorRT work."""
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
@@ -116,6 +117,46 @@ class _NoInputsModel(_ExportModel):
     ) -> dict[str, ExportSpec]:
         return {
             "head": ExportSpec(module=self.head, args=(), input_names=[], output_names=["feat"])
+        }
+
+
+class _MoveAside:
+    """An ONNX transform that moves the file it is given to ``head_fused.onnx``."""
+
+    def __init__(self) -> None:
+        self.seen: list[Path] = []
+
+    def __call__(self, path: Path) -> Path:
+        """Move the file and record the path it came from.
+
+        Args:
+            path: The exported file.
+
+        Returns:
+            The path the file was moved to.
+        """
+        self.seen.append(path)
+        return path.rename(path.with_name("head_fused.onnx"))
+
+
+class _TransformModel(_ExportModel):
+    """A model whose export specs carry one ONNX transform."""
+
+    def __init__(self, transform: _MoveAside) -> None:
+        """Build the model around one head.
+
+        Args:
+            transform: The transform every spec of the model declares.
+        """
+        super().__init__()
+        self.transform = transform
+
+    def build_export_specs(
+        self, multi_task_batch_inputs: ModelBatchInputs
+    ) -> dict[str, ExportSpec]:
+        specs = super().build_export_specs(multi_task_batch_inputs)
+        return {
+            name: replace(spec, onnx_transforms=(self.transform,)) for name, spec in specs.items()
         }
 
 
@@ -252,6 +293,25 @@ class TestOutputLayout:
             "encoder.onnx",
             "head.onnx",
         ]
+
+    def test_spec_transforms_rewrite_the_export_before_it_is_stamped(self, tmp_path: Path) -> None:
+        """Test that the transforms of a spec run on the fresh export and their result ships.
+
+        Input: a spec whose one transform moves the exported file to ``head_fused.onnx``.
+        Expected: the transform is given ``head.onnx``, and the file it returned is the one
+            stamped and reported.
+        Check: the path the transform saw, the reported path and its stamped module name.
+        """
+        transform = _MoveAside()
+        exporter = _exporter(
+            tmp_path, _deploy_cfg({"head": {"dynamo": False}}), model=_TransformModel(transform)
+        )
+
+        outputs = exporter.export()
+
+        assert transform.seen == [tmp_path / "exports" / "head.onnx"]
+        assert list(outputs.onnx_exported_paths) == [tmp_path / "exports" / "head_fused.onnx"]
+        assert _metadata(onnx.load(str(outputs.onnx_exported_paths[0])))["module"] == "head"
 
     def test_disabled_stages_export_nothing(self, tmp_path: Path) -> None:
         """
