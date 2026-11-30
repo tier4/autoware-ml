@@ -76,14 +76,12 @@ class TestPResNet(unittest.TestCase):
         Expected: each is refused at construction.
         Check: the ValueError.
         """
-        for kwargs in (
-            {"depth": 26},
-            {"depth": 18, "out_indices": ()},
-            {"depth": 18, "out_indices": (1, 4)},
-            {"depth": 18, "out_indices": (2, 1)},
-        ):
-            with self.subTest(**kwargs), self.assertRaises(ValueError):
-                PResNet(**kwargs)
+        for depth, out_indices in ((26, (1, 2, 3)), (18, ()), (18, (1, 4)), (18, (2, 1))):
+            with (
+                self.subTest(depth=depth, out_indices=out_indices),
+                self.assertRaises(ValueError),
+            ):
+                PResNet(depth=depth, out_indices=out_indices)
 
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
         """Test that the state dict follows the backbone layout of RT-DETRv2 checkpoints.

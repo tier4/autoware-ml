@@ -259,11 +259,13 @@ class TestHybridEncoder(unittest.TestCase):
                     dim_feedforward=1024,
                     eval_spatial_size=(640, 640),
                 )
-                shapes = {
-                    **shared_shapes,
-                    "input_proj.0.conv.weight": (256, in_channels[0], 1, 1),
-                    "input_proj.2.conv.weight": (256, in_channels[2], 1, 1),
-                }
+                shapes = dict(shared_shapes)
+                shapes.update(
+                    {
+                        "input_proj.0.conv.weight": (256, in_channels[0], 1, 1),
+                        "input_proj.2.conv.weight": (256, in_channels[2], 1, 1),
+                    }
+                )
 
                 state = encoder.state_dict()
 
