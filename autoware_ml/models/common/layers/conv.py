@@ -69,8 +69,8 @@ class ConvModule(nn.Module):
             norm_eps: Epsilon used by the batch normalization layer.
             norm_momentum: Momentum used by the batch normalization layer.
             kernel_size: Kernel size of the regular convolution, padded by
-                ``(kernel_size - 1) // 2`` to keep the resolution at stride 1. Ignored when
-                ``transpose`` is set.
+                ``(kernel_size - 1) // 2``, which keeps the resolution at stride 1 for an odd
+                kernel size. Ignored when ``transpose`` is set.
             act: Activation name, see :func:`build_activation`, or ``None`` for none.
         """
         super().__init__()

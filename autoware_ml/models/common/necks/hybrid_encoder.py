@@ -450,11 +450,8 @@ class HybridEncoder(nn.Module):
             raise ValueError(f"Expected {len(self.in_channels)} feature maps, got {len(feats)}.")
         proj_feats = [proj(feat) for proj, feat in zip(self.input_proj, feats)]
 
-        # AIFI: self-attention within each level of use_encoder_idx (the coarsest by
-        # default), written back in place of that level.
         for encoder, idx in zip(self.encoder, self.use_encoder_idx):
             height, width = proj_feats[idx].shape[2:]
-            # (B, C, H, W) -> (B, H * W, C)
             src = proj_feats[idx].flatten(2).permute(0, 2, 1)
             pos_embed = self._position_embedding(idx, height, width).to(src)
             memory = encoder(src, pos_embed=pos_embed)
@@ -462,7 +459,6 @@ class HybridEncoder(nn.Module):
                 memory.permute(0, 2, 1).reshape(-1, self.hidden_dim, height, width).contiguous()
             )
 
-        # CCFF, top-down (FPN): inner_outs[0] is always the finest level fused so far.
         num_levels = len(self.in_channels)
         inner_outs = [proj_feats[-1]]
         for i, idx in enumerate(range(num_levels - 1, 0, -1)):
@@ -473,7 +469,6 @@ class HybridEncoder(nn.Module):
                 0, self.fpn_blocks[i](torch.concat([upsampled, proj_feats[idx - 1]], dim=1))
             )
 
-        # CCFF, bottom-up (PAN).
         outs = [inner_outs[0]]
         for i in range(num_levels - 1):
             downsampled = self.downsample_convs[i](outs[-1])
