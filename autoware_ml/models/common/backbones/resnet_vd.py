@@ -47,7 +47,8 @@ _STAGE_BLOCKS: dict[int, tuple[int, int, int, int]] = {
     101: (3, 4, 23, 3),
 }
 _STAGE_WIDTHS = (64, 128, 256, 512)
-_STAGE_STRIDES = (4, 8, 16, 32)
+_STAGE_OUT_STRIDES = (4, 8, 16, 32)
+_STEM_CHANNELS = 64
 
 
 class _ResNetVDBlock(nn.Module):
@@ -85,7 +86,12 @@ class BasicBlock(_ResNetVDBlock):
     expansion = 1
 
     def __init__(
-        self, in_channels: int, width: int, stride: int, shortcut: bool, act: str = "relu"
+        self,
+        in_channels: int,
+        width: int,
+        stride: int,
+        identity_shortcut: bool,
+        act: str = "relu",
     ) -> None:
         """Initialize the block.
 
@@ -93,12 +99,12 @@ class BasicBlock(_ResNetVDBlock):
             in_channels: Input channel count.
             width: Output channel count.
             stride: Stride of the first convolution.
-            shortcut: Add the input unchanged; otherwise add a projection of it.
+            identity_shortcut: Add the input unchanged; otherwise add a projection of it.
             act: Activation name.
         """
         super().__init__()
-        self.shortcut = shortcut
-        if not shortcut:
+        self.identity_shortcut = identity_shortcut
+        if not identity_shortcut:
             self.short = self._projection_shortcut(in_channels, width, stride)
         self.branch2a = build_conv_norm(in_channels, width, 3, stride, act=act)
         self.branch2b = build_conv_norm(width, width, 3, 1)
@@ -116,7 +122,7 @@ class BasicBlock(_ResNetVDBlock):
             Output feature map, at ``1 / stride`` of the input resolution.
         """
         out = self.branch2b(self.branch2a(x))
-        return self.act(out + (x if self.shortcut else self.short(x)))
+        return self.act(out + (x if self.identity_shortcut else self.short(x)))
 
 
 class BottleNeck(_ResNetVDBlock):
@@ -125,7 +131,12 @@ class BottleNeck(_ResNetVDBlock):
     expansion = 4
 
     def __init__(
-        self, in_channels: int, width: int, stride: int, shortcut: bool, act: str = "relu"
+        self,
+        in_channels: int,
+        width: int,
+        stride: int,
+        identity_shortcut: bool,
+        act: str = "relu",
     ) -> None:
         """Initialize the block.
 
@@ -133,7 +144,7 @@ class BottleNeck(_ResNetVDBlock):
             in_channels: Input channel count.
             width: Width of the 3x3 convolution; the block outputs ``width * 4`` channels.
             stride: Stride of the 3x3 convolution.
-            shortcut: Add the input unchanged; otherwise add a projection of it.
+            identity_shortcut: Add the input unchanged; otherwise add a projection of it.
             act: Activation name.
         """
         super().__init__()
@@ -141,8 +152,8 @@ class BottleNeck(_ResNetVDBlock):
         self.branch2a = build_conv_norm(in_channels, width, 1, 1, act=act)
         self.branch2b = build_conv_norm(width, width, 3, stride, act=act)
         self.branch2c = build_conv_norm(width, out_channels, 1, 1)
-        self.shortcut = shortcut
-        if not shortcut:
+        self.identity_shortcut = identity_shortcut
+        if not identity_shortcut:
             self.short = self._projection_shortcut(in_channels, out_channels, stride)
         self.act = build_activation(act)
 
@@ -158,7 +169,7 @@ class BottleNeck(_ResNetVDBlock):
             Output feature map, at ``1 / stride`` of the input resolution.
         """
         out = self.branch2c(self.branch2b(self.branch2a(x)))
-        return self.act(out + (x if self.shortcut else self.short(x)))
+        return self.act(out + (x if self.identity_shortcut else self.short(x)))
 
 
 class ResNetStage(nn.Module):
@@ -166,7 +177,7 @@ class ResNetStage(nn.Module):
 
     def __init__(
         self,
-        block: type[BasicBlock] | type[BottleNeck],
+        block_type: type[BasicBlock] | type[BottleNeck],
         in_channels: int,
         width: int,
         count: int,
@@ -176,7 +187,7 @@ class ResNetStage(nn.Module):
         """Initialize the stage.
 
         Args:
-            block: Residual block type.
+            block_type: Residual block class.
             in_channels: Input channel count.
             width: Width of the blocks, see the ``width`` of the block type.
             count: Number of blocks.
@@ -187,15 +198,15 @@ class ResNetStage(nn.Module):
         self.blocks = nn.ModuleList()
         for i in range(count):
             self.blocks.append(
-                block(
+                block_type(
                     in_channels,
                     width,
                     stride=2 if i == 0 and downsample else 1,
-                    shortcut=i != 0,
+                    identity_shortcut=i != 0,
                     act=act,
                 )
             )
-            in_channels = width * block.expansion
+            in_channels = width * block_type.expansion
 
     def forward(
         self, x: Float[Tensor, "batch_size in_channels height width"]
@@ -268,33 +279,35 @@ class ResNetVD(nn.Module):
         if any(later <= earlier for earlier, later in zip(indices, indices[1:])):
             raise ValueError(f"out_indices must be strictly increasing, got {indices}.")
 
-        block = BottleNeck if depth >= 50 else BasicBlock
-        stem_channels = _STAGE_WIDTHS[0]
+        block_type = BottleNeck if depth >= 50 else BasicBlock
         self.conv1 = nn.Sequential(
             OrderedDict(
                 [
-                    ("conv1_1", build_conv_norm(3, stem_channels // 2, 3, 2, act=act)),
+                    ("conv1_1", build_conv_norm(3, _STEM_CHANNELS // 2, 3, 2, act=act)),
                     (
                         "conv1_2",
-                        build_conv_norm(stem_channels // 2, stem_channels // 2, 3, 1, act=act),
+                        build_conv_norm(_STEM_CHANNELS // 2, _STEM_CHANNELS // 2, 3, 1, act=act),
                     ),
-                    ("conv1_3", build_conv_norm(stem_channels // 2, stem_channels, 3, 1, act=act)),
+                    (
+                        "conv1_3",
+                        build_conv_norm(_STEM_CHANNELS // 2, _STEM_CHANNELS, 3, 1, act=act),
+                    ),
                 ]
             )
         )
 
-        stage_channels = [width * block.expansion for width in _STAGE_WIDTHS]
+        stage_channels = [width * block_type.expansion for width in _STAGE_WIDTHS]
         self.res_layers = nn.ModuleList()
-        in_channels = stem_channels
+        in_channels = _STEM_CHANNELS
         for i, (width, count) in enumerate(zip(_STAGE_WIDTHS, _STAGE_BLOCKS[depth])):
             self.res_layers.append(
-                ResNetStage(block, in_channels, width, count, downsample=i != 0, act=act)
+                ResNetStage(block_type, in_channels, width, count, downsample=i != 0, act=act)
             )
             in_channels = stage_channels[i]
 
         self.out_indices = indices
         self.out_channels = [stage_channels[i] for i in indices]
-        self.out_strides = [_STAGE_STRIDES[i] for i in indices]
+        self.out_strides = [_STAGE_OUT_STRIDES[i] for i in indices]
 
         if freeze_at >= 0:
             self._freeze_parameters(self.conv1)
