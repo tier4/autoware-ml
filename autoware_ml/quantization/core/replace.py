@@ -17,7 +17,7 @@
 The registry swaps a module's class in place: the module keeps its weights, still passes
 ``isinstance(m, nn.Conv2d)``, and gains ``input_quantizer``, ``weight_quantizer`` and a
 disabled ``output_quantizer``. The ``conv`` kind covers ``Conv2d`` and ``ConvTranspose2d``;
-``Conv1d`` stays un-quantized.
+``Conv1d`` stays un-quantized. The ``spconv`` kind exists when spconv is installed.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from modelopt.torch.quantization.nn import QuantModuleRegistry
 from modelopt.torch.quantization.nn.modules.quant_module import QuantModule
 from torch import nn
 
+from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
 from autoware_ml.quantization.config import Precision
 from autoware_ml.quantization.core.descriptors import (
     conv2d_weight_desc,
@@ -38,6 +39,11 @@ from autoware_ml.quantization.core.descriptors import (
     input_desc,
     linear_weight_desc,
 )
+
+if IS_SPCONV_AVAILABLE:
+    from spconv.pytorch.conv import SparseConvolution
+
+    from autoware_ml.quantization.core.spconv import spconv_weight_desc
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +59,9 @@ _REPLACEMENT_KINDS: dict[str, tuple[ReplacementRule, ...]] = {
     ),
     "linear": ((nn.Linear, linear_weight_desc),),
 }
+
+if IS_SPCONV_AVAILABLE:
+    _REPLACEMENT_KINDS["spconv"] = ((SparseConvolution, spconv_weight_desc),)
 
 # nn.MultiheadAttention reads out_proj.weight itself, so a quantizer there would never run.
 _NEVER_REPLACE = (nn.modules.linear.NonDynamicallyQuantizableLinear,)
@@ -186,7 +195,7 @@ def replace_quantizable_modules(
     if missing:
         raise RuntimeError(
             f"No replacement is available for the module kind(s) {missing}; "
-            f"available: {sorted(_REPLACEMENT_KINDS)}."
+            f"available: {sorted(_REPLACEMENT_KINDS)}. The 'spconv' kind needs spconv installed."
         )
     rules = tuple(rule for kind in kinds for rule in _REPLACEMENT_KINDS[kind])
     _replace_children(model, rules, skip_names, prefix, on_replace, precision, calibrator)
