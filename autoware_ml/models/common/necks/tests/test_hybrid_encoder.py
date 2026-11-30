@@ -23,6 +23,7 @@ import unittest
 from jaxtyping import Float32
 import torch
 
+from autoware_ml.models.common.backbones.resnet_vd import ResNetVD
 from autoware_ml.models.common.necks.hybrid_encoder import HybridEncoder, RepVggBlock
 
 
@@ -65,6 +66,28 @@ class TestHybridEncoder(unittest.TestCase):
         self.assertEqual(encoder.out_channels, [32, 32, 32])
         self.assertEqual(
             [tuple(out.shape) for out in outs], [(2, 32, 8, 12), (2, 32, 4, 6), (2, 32, 2, 3)]
+        )
+
+    def test_runs_on_the_resnet_vd_stages_of_a_non_square_image(self) -> None:
+        """Test that the encoder runs on the ResNet-vd stages of a non-square image.
+
+        Input: a 96x160 image through ResNetVD(18), whose stages (12x20, 6x10 and 3x5) feed
+            the encoder with the channels and strides the backbone reports.
+        Expected: hidden_dim maps at the stage resolutions: the 2x levels line up in the CCFF
+            concatenations and AIFI runs on the non-square 3x5 level.
+        Check: the output shapes.
+        """
+        torch.manual_seed(0)
+        backbone = ResNetVD(depth=18).eval()
+        encoder = HybridEncoder(
+            in_channels=backbone.out_channels, feat_strides=backbone.out_strides, hidden_dim=32
+        ).eval()
+
+        with torch.no_grad():
+            outs = encoder(backbone(torch.randn(2, 3, 96, 160)))
+
+        self.assertEqual(
+            [tuple(out.shape) for out in outs], [(2, 32, 12, 20), (2, 32, 6, 10), (2, 32, 3, 5)]
         )
 
     def test_rejects_a_wrong_number_of_levels(self) -> None:
