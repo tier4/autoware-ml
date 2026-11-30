@@ -21,3 +21,17 @@ deploy:
     # Largest share of the elements of an integer or boolean output that may differ; 0: exact.
     mismatch_tolerance: 0.0
     num_batches: 1
+  # Opt-in scoring after the export, for a model that declares its deployment graphs: the
+  # metrics and the run latency of its deployed function in PyTorch and on the TensorRT engines.
+  evaluation:
+    enabled: false
+    # test, or val.
+    split: test
+    # -1 scores the whole split.
+    num_samples: -1
+    # Runs of the first batch on each backend that are not scored or timed.
+    num_warmup: 2
+    # Cap of the PyTorch, BLAS and OpenMP thread pools during the evaluation, 0 for no cap.
+    # Idle BLAS workers that busy-wait inflate the latency of an engine that synchronizes on
+    # the host.
+    cpu_threads: 1
