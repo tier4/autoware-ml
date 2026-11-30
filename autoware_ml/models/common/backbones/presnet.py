@@ -242,10 +242,16 @@ class PResNet(nn.Module):
             out_indices: Strictly increasing stage indices in ``0`` to ``3`` whose outputs
                 are returned.
             act: Activation name.
-            freeze_at: ``-1`` trains every parameter; ``N >= 0`` freezes the stem and the
-                first ``N`` stages.
+            freeze_at: ``-1`` trains every parameter; ``N >= 0`` stops the gradients of the
+                stem and the first ``N`` stages. As in RT-DETR it freezes gradients only: in
+                train mode the batch norm statistics of those stages still update unless
+                ``freeze_norm`` is set, unlike ``VoVNetMultiScale``, whose ``frozen_stages``
+                also keeps them in eval.
             freeze_norm: Replace every batch norm with a ``FrozenBatchNorm2d``, which keeps
-                the statistics and the affine parameters fixed.
+                the statistics and the affine parameters fixed. The default differs from
+                RT-DETR's ``True``, which no official config uses with ``freeze_at=-1``: the
+                defaults here match its R18 config (``-1`` and ``False``); its R50 configs set
+                ``0`` and ``True``.
 
         Raises:
             ValueError: If the depth is not supported, or ``out_indices`` is empty, out of
