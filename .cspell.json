@@ -314,6 +314,7 @@
     "tensorized",
     "tensorview",
     "thalloc",
+    "threadpoolctl",
     "timonwong",
     "tocsr",
     "tofile",
