@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from types import MappingProxyType
 
 from jaxtyping import Bool, Float32, Int32, Int64
@@ -58,7 +59,9 @@ from autoware_ml.models.detection3d.main_modules.bevfusions.export_wrappers impo
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
+from autoware_ml.ops.spconv.onnx_int8 import sparse_int8_transform
 from autoware_ml.ops.voxelization.voxelization import VoxelsData
+from autoware_ml.quantization.rules import QuantRules
 from autoware_ml.utils.deploy import ExportSpec
 
 
@@ -81,6 +84,11 @@ class BEVFusionLidarExportModule(nn.Module):
         super().__init__()
         self.lidar_network = lidar_network.prepare_for_export(fold_batch_norm=True)
         self.bbox_head = bbox_head.prepare_for_export()
+        # The export copy of the middle encoder has no quantizers; the scales are read from
+        # the model's own. Held in a partial so that it does not become a submodule.
+        self._sparse_int8_transform = partial(
+            sparse_int8_transform, module=lidar_network.pts_middle_encoder
+        )
 
     def forward(
         self,
@@ -131,7 +139,7 @@ class BEVFusionLidarExportModule(nn.Module):
                 "coors": {0: "voxels_num"},
                 "num_points_per_voxel": {0: "voxels_num"},
             },
-            onnx_transforms=(fuse_sparse_graph,),
+            onnx_transforms=(fuse_sparse_graph, self._sparse_int8_transform),
         )
 
 
@@ -553,6 +561,29 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
             outputs=outputs.detection3d_head_outputs
         )
         return multi_task_predictions
+
+    def build_quantization_rules(self) -> QuantRules | None:
+        """Declare the layers of a lidar-only BEVFusion that can be quantized.
+
+        The sparse middle encoder deploys as plugin nodes carrying INT8 scales, and the plugin
+        has no FP8 path, so its kind is pinned to INT8. The head's rule reaches the shared
+        convolution and the heatmap head; its prediction heads are ``Conv1d``.
+
+        Returns:
+            The sparse convolutions of the middle encoder and the convolutions of the
+            backbone, the neck and the head, or ``None`` for camera-only and camera-lidar
+            models, whose export does not write the sparse scales.
+        """
+        if self.camera_network is not None or self.lidar_network is None:
+            return None
+        return QuantRules(
+            quantize_submodules={
+                "lidar_network.pts_middle_encoder": {"spconv": "int8"},
+                "lidar_network.pts_backbone": ("conv",),
+                "lidar_network.pts_neck": ("conv",),
+                "bbox_head": ("conv",),
+            }
+        )
 
     def deployment_graphs(self) -> Sequence[DeploymentGraph] | None:
         """Declare the single-sample lidar-only graph, named and bound as the runtime loads it.

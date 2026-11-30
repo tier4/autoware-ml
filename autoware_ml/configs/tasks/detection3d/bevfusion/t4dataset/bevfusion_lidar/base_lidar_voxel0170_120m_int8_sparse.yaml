@@ -1,0 +1,20 @@
+# @package _global_
+# INT8 variant that also quantizes the last layers of the sparse encoder, whose scales go
+# onto the ImplicitGemm plugin nodes (docker/tensorrt_plugins/README.md, "Sparse INT8").
+# An experiment composes it in place of `base_lidar_voxel0170_120m_int8`, then runs `autoware-ml quantize`
+# (writes the PTQ checkpoint) and `autoware-ml deploy` with that checkpoint as `--weights`.
+defaults:
+  - base_lidar_voxel0170_120m_int8
+  - _self_
+
+quantization:
+  # The early, high-resolution sparse layers stay floating point; the encoder is quantized
+  # from the second block of its third layer group onwards.
+  skip_quantize:
+    - bbox_head.decoder
+    - lidar_network.pts_neck.blocks.0
+    - lidar_network.pts_backbone.blocks.0
+    - lidar_network.pts_middle_encoder.conv_input
+    - lidar_network.pts_middle_encoder.encoder_layers.encoder_layer1
+    - lidar_network.pts_middle_encoder.encoder_layers.encoder_layer2
+    - lidar_network.pts_middle_encoder.encoder_layers.encoder_layer3.0
