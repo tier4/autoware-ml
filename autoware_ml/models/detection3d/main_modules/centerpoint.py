@@ -33,7 +33,10 @@ from torch.optim.lr_scheduler import LRScheduler
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
-from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
+from autoware_ml.dataclasses.models.detection3d.head_outputs import (
+    CenterHeadOutputs,
+    Detection3DHeadOutputs,
+)
 from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule, GraphExecutor
 from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
@@ -315,4 +318,36 @@ class CenterPointDetection3DModel(ModuleBaseModel):
         )
         return executors["pts_backbone_neck_head_centerpoint"].run(
             spatial_features=spatial_features
+        )
+
+    def build_deployed_eval_output(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        outputs: Mapping[str, Float32[torch.Tensor, "batch_size channels height width"]],
+    ) -> EvalOutput:
+        """Decode the deployed head maps as :meth:`build_eval_output` decodes ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from.
+            outputs: The head maps :meth:`deployment_forward` returned, by name; ``vel`` only
+                when the head has a velocity branch.
+
+        Returns:
+            The detections of every sample, paired with its ground truth.
+        """
+        head_outputs = CenterHeadOutputs(
+            heatmap=outputs["heatmap"],
+            reg=outputs["reg"],
+            height=outputs["height"],
+            dim=outputs["dim"],
+            rot=outputs["rot"],
+            vel=outputs.get("vel"),
+        )
+        return self.build_eval_output(
+            multi_task_batch_inputs,
+            ModelOutputs(
+                detection3d_head_outputs=Detection3DHeadOutputs(
+                    center_head_outputs=head_outputs, transfusion_head_outputs=None
+                )
+            ),
         )
