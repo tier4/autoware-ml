@@ -49,9 +49,19 @@ class TestBuildContrastiveDenoisingQueries(unittest.TestCase):
         """Build the queries of images holding the given box counts.
 
         The ground truth is padded as it is collated: labels -1 and zero boxes past the valid
-        count, up to ``pad_width``, by default two rows wider than the largest count. The boxes
-        are 0.2 x 0.1 and centered away from the border, so the noise is never clipped; the
-        labels cycle through the classes. Also returns the valid labels and boxes per image.
+        count. The boxes are 0.2 x 0.1 and centered away from the border, so the noise is never
+        clipped; the labels cycle through the classes.
+
+        Args:
+            box_counts: Number of boxes of every image.
+            pad_width: Padded box count of the ground truth; two more than the largest count
+                when None.
+            num_denoising: Passed to ``build_contrastive_denoising_queries``.
+            label_noise_ratio: Passed to ``build_contrastive_denoising_queries``.
+            box_noise_scale: Passed to ``build_contrastive_denoising_queries``.
+
+        Returns:
+            The queries, and the valid labels and boxes of every image.
         """
         if pad_width is None:
             pad_width = max(box_counts) + 2
