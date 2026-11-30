@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from copy import deepcopy
+import logging
 
 from jaxtyping import Float32
 import torch
@@ -37,6 +38,9 @@ from spconv.pytorch.modules import SparseModule
 
 from autoware_ml.models.detection3d.encoders.bev_middle_encoder import BEVMiddleEncoder
 from autoware_ml.ops.spconv.sparse_conv import ExportableSparseConv3d, ExportableSubMConv3d
+from autoware_ml.utils.bn_fusion import fuse_model_bn
+
+logger = logging.getLogger(__name__)
 
 
 def _copy_sparse_convolution_weights(
@@ -51,8 +55,16 @@ def _copy_sparse_convolution_weights(
         target.bias.data.copy_(source.bias.data)
 
 
-def _convert_sparse_convolution(module: nn.Module) -> nn.Module:
-    """Convert one native spconv layer into the export-aware equivalent."""
+def _convert_sparse_convolution(module: nn.Module, do_sort: bool) -> nn.Module:
+    """Convert one native spconv layer into the export-aware equivalent.
+
+    Args:
+        module: A module of the export copy.
+        do_sort: Whether the wrapper's pair-mask generation argsorts its result.
+
+    Returns:
+        The export wrapper of a native sparse convolution, any other module unchanged.
+    """
     if isinstance(module, SubMConv3d):
         converted = ExportableSubMConv3d(
             module.in_channels,
@@ -69,6 +81,7 @@ def _convert_sparse_convolution(module: nn.Module) -> nn.Module:
             large_kernel_fast_algo=getattr(module, "large_kernel_fast_algo", False),
         )
         _copy_sparse_convolution_weights(module, converted)
+        converted.export_do_sort = do_sort
         return converted.to(device=module.weight.device, dtype=module.weight.dtype)
 
     if isinstance(module, SparseConv3d):
@@ -92,22 +105,54 @@ def _convert_sparse_convolution(module: nn.Module) -> nn.Module:
             large_kernel_fast_algo=getattr(module, "large_kernel_fast_algo", False),
         )
         _copy_sparse_convolution_weights(module, converted)
+        converted.export_do_sort = do_sort
         return converted.to(device=module.weight.device, dtype=module.weight.dtype)
 
     return module
 
 
-def _replace_sparse_convolutions(module: nn.Module) -> None:
+def fold_sparse_encoder_bn(encoder: nn.Module) -> int:
+    """Fold every (sparse convolution, BatchNorm1d) pair of an export copy in place.
+
+    Args:
+        encoder: The export copy, before its convolutions are replaced by the wrappers, which
+            are then built with the bias the fold introduces.
+
+    Returns:
+        Number of folded pairs.
+
+    Raises:
+        RuntimeError: If a BatchNorm1d is left: a norm the module structure does not pair
+            with a convolution (see ``bn_fusion_pairs``).
     """
-    Recursively replace native sparse convolution children
-    in-place on an export copy.
+    fused = len(fuse_model_bn(encoder))
+    remaining = [
+        name for name, module in encoder.named_modules() if isinstance(module, nn.BatchNorm1d)
+    ]
+    if remaining:
+        raise RuntimeError(
+            f"{len(remaining)} BatchNorm1d layer(s) survived the export fold "
+            f"({fused} pair(s) folded): {remaining[:5]}. The deployed sparse graph must "
+            "carry no BatchNormalization node; a convolution and its norm must be adjacent "
+            "children of an in-order container or declared in bn_fusion_pairs."
+        )
+    logger.info("Folded %d sparse Conv-BN pair(s) into the export copy.", fused)
+    return fused
+
+
+def _replace_sparse_convolutions(module: nn.Module, do_sort: bool) -> None:
+    """Replace native sparse convolution children in-place on an export copy.
+
+    Args:
+        module: The export copy, or one of its submodules.
+        do_sort: Whether the wrappers' pair-mask generation argsorts its result.
     """
     for name, child in list(module.named_children()):
-        converted = _convert_sparse_convolution(child)
+        converted = _convert_sparse_convolution(child, do_sort)
         if converted is not child:
             module.add_module(name, converted)
         else:
-            _replace_sparse_convolutions(child)
+            _replace_sparse_convolutions(child, do_sort)
 
 
 def _norm(channels: int, eps: float, momentum: float) -> nn.BatchNorm1d:
@@ -170,6 +215,9 @@ class SparseEncoder(BEVMiddleEncoder):
         dense_output_shapes: Dense output shape ``(Y, X, Z)`` after ``conv_out``.
         norm_eps: BatchNorm epsilon.
         norm_momentum: BatchNorm momentum.
+        export_do_sort: Whether the exported pair-mask generation argsorts its result.
+            Sorting only changes memory locality, so this is a per-target latency choice.
+            Export copy only; training uses spconv's default.
     """
 
     def __init__(
@@ -188,9 +236,11 @@ class SparseEncoder(BEVMiddleEncoder):
         dense_output_shapes: Sequence[int] = (180, 180, 2),
         norm_eps: float = 1e-3,
         norm_momentum: float = 0.01,
+        export_do_sort: bool = True,
     ) -> None:
         super().__init__()
         self.sparse_shape = list(sparse_shape)
+        self.export_do_sort = export_do_sort
         self.output_channels = output_channels
         self.dense_output_shapes = list(dense_output_shapes)
         num_stages = len(encoder_channels)
@@ -303,15 +353,24 @@ class SparseEncoder(BEVMiddleEncoder):
         dense = dense.permute(0, 4, 3, 1, 2).contiguous()
         return dense.view(batch_size, channels * depth, height, width)
 
-    def prepare_for_export(self) -> SparseEncoder:
+    def prepare_for_export(self, fold_batch_norm: bool = False) -> SparseEncoder:
         """Return an export-ready copy with sparse convolution wrappers.
+
+        Args:
+            fold_batch_norm: Fold each BatchNorm into the sparse convolution before it, for a
+                graph whose convolutions become plugin nodes.
 
         Returns:
             Deep copy of the encoder with native spconv layers replaced by the
             deployment-aware wrappers from :mod:`autoware_ml.ops.spconv`.
+
+        Raises:
+            RuntimeError: If ``fold_batch_norm`` leaves a BatchNorm1d in the copy.
         """
         encoder = deepcopy(self)
-        _replace_sparse_convolutions(encoder)
+        if fold_batch_norm:
+            fold_sparse_encoder_bn(encoder)
+        _replace_sparse_convolutions(encoder, self.export_do_sort)
         # eval() last: the freshly constructed export wrappers start in train
         # mode and are inference-only.
         return encoder.eval()

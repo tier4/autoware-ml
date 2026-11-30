@@ -51,6 +51,9 @@ deploy:
       bevfusion_camera_lidar: {}
   tensorrt:
     enabled: false
+    # Implements the lidar graph's autoware:: sparse-convolution ops; built into an image
+    # with BUILD_TENSORRT_PLUGINS=true (docker/tensorrt_plugins/README.md).
+    plugin_libraries: [/opt/plugins/libautoware_tensorrt_plugins.so]
 
 model:
   _target_: autoware_ml.models.detection3d.main_modules.bevfusion.BEVFusionDetection3DModel

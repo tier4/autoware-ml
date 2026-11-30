@@ -64,6 +64,10 @@ deploy:
           class_names: ${taxonomy.segmentation3d.class_names}
   tensorrt:
     enabled: false
+    # Implements the autoware:: sparse-convolution ops (the cpe layers) of the encoder and
+    # head graphs; built into an image with BUILD_TENSORRT_PLUGINS=true
+    # (docker/tensorrt_plugins/README.md).
+    plugin_libraries: [/opt/plugins/libautoware_tensorrt_plugins.so]
 
 model:
   _target_: autoware_ml.models.segmentation3d.ptv3.PTv3Segmentation3DModel
