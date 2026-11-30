@@ -9,7 +9,7 @@ This guide walks you through adding a new model to Autoware-ML. You'll implement
 ## The ModuleBaseModel Interface
 
 New models inherit from `ModuleBaseModel`, the Lightning module every Autoware-ML model shares.
-Two methods are required for training, and one more for each stage the model takes part in:
+Three methods are abstract, and the others are hooks for the stage that needs them:
 
 ```python
 from autoware_ml.models.module_base_model import ModuleBaseModel
@@ -20,11 +20,11 @@ class MyModel(ModuleBaseModel):
 
     def compute_metrics(
         self, multi_task_batch_inputs: ModelBatchInputs, multi_task_outputs: ModelOutputs
-    ) -> Mapping[str, torch.Tensor]:
+    ) -> MappingProxyType[str, Float32[torch.Tensor, " num_losses"]]:
         ...
 
     # Validation and test metrics
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> dict[str, Any]:
+    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
         ...
 
     # Predict step
@@ -42,7 +42,7 @@ class MyModel(ModuleBaseModel):
         multi_task_batch_inputs: ModelBatchInputs,
         executors: Mapping[str, GraphExecutor],
         device: torch.device,
-    ) -> Mapping[str, torch.Tensor]:
+    ) -> Mapping[str, Shaped[torch.Tensor, "*shape"]]:
         ...
 ```
 
@@ -52,10 +52,10 @@ scheduler configuration, metric logging, runtime preprocessing and the deploymen
 the collated batch, and returns a `ModelOutputs` with the head outputs of every task the model
 predicts. `forward()`, `compute_metrics()` and `decode_outputs()` are abstract, so a model
 that lacks one fails at construction. `deployment_graphs()` returns `None` in the base class,
-so a model that never deploys can leave both deployment methods out; a model that deploys
+so a model that never deploys can leave both deployment methods out. A model that deploys
 declares its graphs and writes `deployment_forward()`, the PyTorch code between them (see
 [Deployment](../user-guide/deployment.md#model-owned-export-wrappers)). `build_eval_output()`
-returns an empty dict by default, which is right for a model without metrics.
+returns an empty `EvalOutput` by default, which is right for a model without metrics.
 
 !!! note "Extending `ModuleBaseModel`"
     Specialized models should still use `ModuleBaseModel`. When the shared step path is not
@@ -66,23 +66,33 @@ returns an empty dict by default, which is right for a model without metrics.
     model, in `forward()`, `compute_metrics()`, `build_eval_output()` and `decode_outputs()`,
     not in a separate framework pipeline.
 
+## Requirements
+
+Every model in Autoware-ML meets two requirements:
+
+- **ONNX export** - `autoware-ml deploy` exports the model to ONNX, so every layer and operation
+  stays exportable, see [Deployment](../user-guide/deployment.md).
+- **Stable deployment interface** - The deployed graphs run outside this repository. Describe
+  every change to their inputs or outputs, names, shapes or dtypes, in the pull request.
+
 ## Step 1: Implement the Model
 
 Create a new file in `autoware_ml/models/`:
 
 ```python title="autoware_ml/models/my_task/my_model.py"
-from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 import torch
 import torch.nn as nn
+from jaxtyping import Float32
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
-from autoware_ml.models.module_base_model import ModuleBaseModel
+from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 
 
 class MyModel(ModuleBaseModel):
@@ -108,11 +118,11 @@ class MyModel(ModuleBaseModel):
 
     def compute_metrics(
         self, multi_task_batch_inputs: ModelBatchInputs, multi_task_outputs: ModelOutputs
-    ) -> Mapping[str, torch.Tensor]:
+    ) -> MappingProxyType[str, Float32[torch.Tensor, " num_losses"]]:
         gt_batch = multi_task_batch_inputs.multi_task_gt_batch
         labels = gt_batch.segmentation3d_gt_batch.gt_semantic_masks
         loss = self.loss_fn(multi_task_outputs.segmentation3d().logits, labels)
-        return {"loss": loss}
+        return MappingProxyType({"loss": loss})
 
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
@@ -128,8 +138,9 @@ class MyModel(ModuleBaseModel):
 ### Key Points
 
 1. **`forward()` reads the typed model inputs** - A `ModelBatchInputs` holds the collated
-   `ModelGTBatch` as `multi_task_gt_batch` and one field per kind of feature the preprocessor
-   modules computed (`voxels_data`, `image_data`, `range_view_data`). Read what the network
+   `ModelGTBatch` as `multi_task_gt_batch`, the collated images as `image_data`, and one field
+   per kind of feature the preprocessor modules computed (`voxels_data`, `range_view_data`).
+   Read what the network
    needs from it, for example the points of `multi_task_gt_batch.point_cloud_gt_batch` or the
    voxels of `voxels_data`.
 
@@ -145,8 +156,9 @@ class MyModel(ModuleBaseModel):
    the model predicts, and `decode_outputs()` returns a `ModelPredictions` for the predict
    step. A task the model does not predict stays unset.
 
-5. **Metrics read `build_eval_output()`** - At validation and test the mixin feeds the flat
-   dict it returns into every attached metric suite, see [Metrics](../framework/metrics.md).
+5. **Metrics read `build_eval_output()`** - At validation and test the mixin feeds the typed
+   `EvalOutput` it returns into every attached metric suite, see
+   [Metrics](../framework/metrics.md).
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
    `_partial_: true` in the YAML config. Override `build_optimizer_groups()` to expose parameter
@@ -177,8 +189,10 @@ Models do not bring their own data module. Every task config uses the shared `Da
 (`autoware_ml.datamodule.data_module.DataModule`), which reads the record table of a database,
 splits it by scenario lists and builds one dataset per dataset source of a split. A model picks:
 
-- a database config from `configs/database/`, which names the record table and its vocabulary
-- a datamodule config from `configs/datamodule/<database>/`, which selects the task datasets of
+- a database config from `autoware_ml/configs/database/`, which names the record table and its
+  vocabulary
+- a datamodule config from `autoware_ml/configs/datamodule/<database>/`, which selects the task
+  datasets of
   every split, for example `t4dataset/default_segmentation3d_datamodule`
 - the transforms of every split, written in its own task config
 
@@ -215,7 +229,7 @@ deriving `BaseDatasetTask`, listed under `dataset_tasks` of the dataset config.
 
 Create a task config:
 
-```yaml title="configs/tasks/my_task/my_model/base.yaml"
+```yaml title="autoware_ml/configs/tasks/my_task/my_model/base.yaml"
 # @package _global_
 defaults:
   - /tasks/default_task
@@ -236,10 +250,18 @@ model:
   num_classes: ${class_count:${taxonomy.segmentation3d.class_names}}
   ignore_index: ${taxonomy.segmentation3d.ignore_index}
   metrics: ${metrics}
+  log_dict_configs:
+    _target_: autoware_ml.models.module_base_model.LogDictConfigs
+    _convert_: all
+    on_step: false
+    on_epoch: true
+    prog_bar: true
+    sync_dist: true
 
   encoder:
     _target_: torch.nn.Linear
-    in_features: 5
+    # The four point features LoadPointsFromFile keeps with use_dim: [0, 1, 2, 3]
+    in_features: 4
     out_features: 64
 
   decoder:
@@ -260,8 +282,9 @@ data_preprocessor:
   preprocessor_modules: []
 ```
 
-The dataset base declares the classes the model trains under `taxonomy`, the metric suites from the `metrics` group
-of the evaluated database, and the optimizer from the shared `optimizers` group. The experiment
+The dataset base declares the classes the model trains under `taxonomy` and the metric suites
+from the `metrics` group of the evaluated database. Every model family writes its own optimizer
+in its base, as above. The experiment
 root declares `metrics`, `metric_ranges`, `database` and the experiment name as mandatory, so a
 leaf cannot run until it names them.
 
@@ -269,7 +292,7 @@ Create a range base per database that composes its metric suites and datamodule,
 classes the model trains, requires the taxonomy that folds the labels of the database onto them
 and writes the pipelines under `datasets.train` and `datasets.test`:
 
-```yaml title="configs/tasks/my_task/my_model/t4dataset/base_122m.yaml"
+```yaml title="autoware_ml/configs/tasks/my_task/my_model/t4dataset/base_122m.yaml"
 # @package _global_
 defaults:
   - ../base
@@ -389,7 +412,8 @@ datamodule:
 
 !!! note
     The trainer, callbacks, logger, deploy and path settings come from the modules under
-    `configs/defaults/modules/`, composed by `configs/tasks/default_task.yaml`.
+    `autoware_ml/configs/defaults/modules/`, composed by
+    `autoware_ml/configs/tasks/default_task.yaml`.
 
 Runtime preprocessing lives at the top level of the composed config and is
 attached to the model by the entrypoints.
@@ -422,7 +446,7 @@ class MyAugmentation(BaseTransform):
 
 Add the transform to the training pipeline of your range base:
 
-```yaml title="configs/tasks/my_task/my_model/t4dataset/base_122m.yaml"
+```yaml title="autoware_ml/configs/tasks/my_task/my_model/t4dataset/base_122m.yaml"
 datasets:
   train:
     transforms:
@@ -486,7 +510,7 @@ Output-side shaping (logits -> probabilities, decoder scatter, voxel-to-point ma
 Task configs should follow:
 
 ```text
-<task>/<model>/<variant>_<dataset>
+<task>/<model>/<dataset>/<variant>_<dataset>_<range>
 ```
 
 Use these rules when creating `<variant>`:
@@ -494,7 +518,7 @@ Use these rules when creating `<variant>`:
 - include only future-distinguishing choices such as backbone, modality, voxel size, or range
 - do not encode properties that are inherent to the model family
 - normalize voxel sizes as `voxel020`, `voxel005`
-- encode ranges as human-readable suffixes such as `50m`, `90m`, `102m`, `121m`
+- encode ranges as human-readable suffixes such as `51m`, `54m`, `120m`, `122m`
 - keep dataset names explicit and stable, for example `nuscenes` and `t4dataset`
 
 Examples:
@@ -502,8 +526,11 @@ Examples:
 ```text
 segmentation3d/ptv3/nuscenes/voxel005_b16_50e_nuscenes_51m
 detection3d/centerpoint/nuscenes/voxel020_second_secfpn_b16_30e_nuscenes_51m
-my_task/my_model/my_dataset/my_variant_my_dataset
+my_task/my_model/my_dataset/my_variant_my_dataset_51m
 ```
+
+Deploy needs an entry under `deploy.onnx.modules` for every graph the model exports, see
+[Deployment](../user-guide/deployment.md).
 
 ```bash
 # Train
@@ -530,8 +557,8 @@ def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
 ```
 
 Every input is a field of `ModelBatchInputs`: the voxels come from the voxelizer module of the
-`data_preprocessor`, the images from the collated `ImageGTBatch`. A field the preprocessor did
-not fill is `None`, so a model states its needs by the fields it reads.
+`data_preprocessor`, the images from the collated `ImageGTBatch`. A field nothing filled is
+`None`, so a model states its needs by the fields it reads.
 
 ### Multiple Tasks
 
@@ -549,9 +576,10 @@ def compute_metrics(self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mo
     gt_batch = multi_task_batch_inputs.multi_task_gt_batch
     gt_detections = gt_batch.detection3d_gt_batch
     box_losses = self.bbox_head.loss(
-        outputs.detection3d().transfusion_head(),
-        gt_detections.valid_bboxes_3d(),
-        gt_detections.valid_labels_3d(),
+        outputs=outputs.detection3d(),
+        gt_bboxes_3d=gt_detections.gt_bboxes_3d,
+        gt_labels_3d=gt_detections.gt_labels_3d,
+        gt_valid_bboxes=gt_detections.gt_valid_bboxes,
     )
     seg3d_loss = self.seg3d_loss(
         outputs.segmentation3d().logits, gt_batch.segmentation3d_gt_batch.gt_semantic_masks
