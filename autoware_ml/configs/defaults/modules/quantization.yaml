@@ -1,0 +1,18 @@
+# @package _global_
+
+# Schema: autoware_ml/quantization/config.py.
+quantization:
+  enabled: false
+  mode: ptq
+  default_precision: int8
+  # Modules (glob patterns over named_modules) left un-quantized, whole subtree included.
+  skip_quantize: []
+  dry_run: false
+  # Activation amax method: mse | entropy | percentile | max | smoothquant.
+  calibration:
+    method: mse
+  ptq:
+    calibrate_samples: 400
+    batch_size: 1
+    calib_seed: 0
+    calib_shuffle: false
