@@ -45,6 +45,7 @@ from autoware_ml.deployment.graphs import (
 from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.metrics.eval_mixin import MetricEvalMixin
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+from autoware_ml.quantization.rules import QuantRules
 from autoware_ml.types.dataset import SplitType
 from autoware_ml.utils.deploy import ExportSpec
 from autoware_ml.utils.optimizer import build_lightning_optimizer_config
@@ -475,6 +476,14 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         if graphs is None:
             return None
         return DeploymentDeclaration(tuple(graphs), self.deployment_forward)
+
+    def build_quantization_rules(self) -> QuantRules | None:
+        """Declare the module kinds that may be quantized in each submodule.
+
+        Returns:
+            The rules, or ``None`` when the model does not support quantization.
+        """
+        return None
 
     def build_export_specs(
         self, multi_task_batch_inputs: ModelBatchInputs
