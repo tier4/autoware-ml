@@ -27,67 +27,33 @@ refactor/simplify-transforms
 
 ### 2. PR Title and Commit Messages
 
-Write a clear, concise title and commit message:
-
-```text
-feat: add my model implementation
-fix: handle empty point clouds in projection
-docs: add GPU troubleshooting to installation guide
-```
-
-Use conventional commit prefixes:
-
-| Prefix      | Use Case                 |
-| ----------- | ------------------------ |
-| `feat:`     | New feature              |
-| `fix:`      | Bug fix                  |
-| `docs:`     | Documentation only       |
-| `refactor:` | Code restructuring       |
-| `test:`     | Adding or updating tests |
-| `chore:`    | Maintenance tasks        |
+PR titles and commit messages follow [Conventional Commits](https://www.conventionalcommits.org/),
+for example `feat: add my model implementation`. CI checks the PR title against the types in
+[`semantic-pull-request.yaml`](https://github.com/tier4/autoware-ml/blob/main/.github/workflows/semantic-pull-request.yaml).
 
 ### 3. Signed Commits
 
-We require DCO sign-off for all commits. Use the `-s` flag: `git commit -sm "feat: add my feature"`.
+Sign off every commit with `git commit -s`. CI checks the
+[DCO](https://developercertificate.org/).
 
 ### 4. PR Description
 
-Fill out the PR template completely:
-
-```markdown
-## Summary
-
-Brief description of what this PR does.
-
-## Related Issues
-
-Fixes #123
-Related to #456
-
-## Checklist
-
-- [x] You've checked our [contribution overview](https://tier4.github.io/autoware-ml/main/contributing/contribution-overview/).
-- [x] Your PR follows our [pull request guidelines](https://tier4.github.io/autoware-ml/main/contributing/pull-request-guidelines/).
-
-## Additional Notes
-
-Any context reviewers should know.
-
-## Additional Log and Media
-
-Training logs, performance metrics, images, videos, etc.
-```
+Fill out every section of the
+[PR template](https://github.com/tier4/autoware-ml/blob/main/.github/PULL_REQUEST_TEMPLATE.md).
 
 ## PR Checklist
 
 Before marking your PR as ready:
 
-- [ ] **Pre-commit passes**: `Ctrl+Shift+P` -> `Tasks: Run Task` -> `Pre-commit: Run` in VS Code
-- [ ] **Tests pass**: `Ctrl+Shift+P` -> `Tasks: Run Task` -> `Python: Test` in VS Code
-- [ ] **CSpell passes**: `Ctrl+Shift+P` -> `Tasks: Run Task` -> `CSpell: Check` in VS Code
+- [ ] **Checks pass**: The tests and lint of the [Coding Guidelines](coding-guidelines.md#tests)
 - [ ] **No new warnings**: Check CI output
 - [ ] **Documentation updated**: If you changed behavior
 - [ ] **Commit history clean**: Keep Conventional Commits format
+
+## Review
+
+Answer every review comment, with the fix or the reason for keeping the code. When a commit
+addresses a comment, end the reply with "Addressed in <commit link>."
 
 ## Merging
 
@@ -117,7 +83,18 @@ For significant features:
 
 1. Open an issue
 2. Get buy-in on the approach
-3. Consider breaking into smaller PRs
+3. Split the change into
+   [stacked pull requests](https://docs.github.com/en/pull-requests/how-tos/stacked-pull-requests),
+   each based on the branch of the one before
+
+### Changes That Need Agreement
+
+Agree with a maintainer, in an issue or in the pull request, before you:
+
+- add or upgrade a dependency, or change `pixi.lock`
+- change the dataset schema in `autoware_ml/databases/schemas/`
+- remove or weaken a failing test
+- change a license
 
 ### Breaking Changes
 
@@ -134,39 +111,3 @@ Stuck on something?
 - Ask in the PR comments
 - Open an issue
 - Tag a maintainer (sparingly)
-
-## Examples of Good PRs
-
-A good PR:
-
-- Has a clear title and description
-- Is focused on one change
-- Includes tests
-- Updates documentation
-- Passes CI
-- Responds to feedback promptly
-
-## Quick Reference
-
-```bash
-# Add your remote
-git remote add my-remote https://github.com/my-username/autoware-ml.git
-
-# Start a new feature
-git checkout main
-git pull
-git checkout -b feature/my-feature
-
-# Make changes and commit (with DCO sign-off)
-git add .
-git commit -sm "feat: add my feature"
-
-# Push and create PR
-git push -u my-remote feature/my-feature
-# Open PR on GitHub
-
-# Update after review
-git add .
-git commit -sm "fix: correct array size"
-git push
-```
