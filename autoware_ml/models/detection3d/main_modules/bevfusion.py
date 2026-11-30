@@ -58,6 +58,7 @@ from autoware_ml.models.detection3d.main_modules.bevfusions.bevfusion_camera imp
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.heads.transfusions.transfusion_head import TransFusionHead
 from autoware_ml.models.detection3d.main_modules.bevfusions.export_wrappers import (
+    decode_exported_detection3d_outputs,
     export_detection3d_outputs,
 )
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
@@ -595,6 +596,29 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
         )
         return executors["bevfusion_lidar"].run(
             voxels=voxels, coors=coors, num_points_per_voxel=num_points_per_voxel
+        )
+
+    def build_deployed_eval_output(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> EvalOutput:
+        """Decode the deployed proposals with the head's post-processing, as
+        :meth:`build_eval_output` decodes ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed single-sample batch the run started from.
+            outputs: ``bbox_pred``, ``score`` and ``label_pred`` of the sample, as
+                :meth:`deployment_forward` returned them.
+
+        Returns:
+            The detections of the sample, paired with its ground truth.
+        """
+        return EvalOutput(
+            detection3d=detection3d_eval_output(
+                predictions=decode_exported_detection3d_outputs(
+                    self.bbox_head, outputs["bbox_pred"], outputs["score"], outputs["label_pred"]
+                ),
+                batch_inputs=multi_task_batch_inputs,
+            )
         )
 
     def build_export_specs(

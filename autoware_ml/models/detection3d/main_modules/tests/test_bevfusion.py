@@ -699,6 +699,69 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
         )
         self.assertEqual(list(check.deployment_outputs), ["bbox_pred", "score", "label_pred"])
 
+    def test_deployed_eval_output_equals_the_eval_output_of_forward(self) -> None:
+        """Test that the packed runtime tensors are scored as forward()'s head outputs are.
+
+        Input: forward()'s head outputs of a single-sample batch, packed by
+            ``export_detection3d_outputs``, so the two decodings start from the same proposals.
+        Expected: ``build_deployed_eval_output()`` gives the frame ``build_eval_output()``
+            gives: the same boxes, scores, labels and ground truth.
+        Check: the number of frames, that the frame holds boxes, and every tensor of the
+            frame, exactly.
+        """
+        self.model.eval()
+        batch_inputs = self._build_single_sample_batch_inputs()
+        with torch.no_grad():
+            forward_outputs = self.model(batch_inputs)
+            reference = self.model.build_eval_output(batch_inputs, forward_outputs)
+            deployed = self.model.build_deployed_eval_output(
+                batch_inputs, self._runtime_tensors(forward_outputs)
+            )
+        (frame,) = deployed.detection3d.frames
+        (expected,) = reference.detection3d.frames
+        self.assertGreater(len(frame.predictions.scores_3d), 0)
+        for name in ("bboxes_3d", "scores_3d", "labels_3d"):
+            torch.testing.assert_close(
+                getattr(frame.predictions, name),
+                getattr(expected.predictions, name),
+                rtol=0,
+                atol=0,
+                msg=name,
+            )
+        torch.testing.assert_close(frame.gt_boxes, expected.gt_boxes, rtol=0, atol=0)
+        torch.testing.assert_close(frame.gt_labels, expected.gt_labels, rtol=0, atol=0)
+
+    def test_half_precision_runtime_tensors_decode_in_float32(self) -> None:
+        """Test that the packed tensors of an fp16 engine decode as their float32 values do.
+
+        Input: forward()'s packed ``bbox_pred`` and ``score`` in float16, and the same
+            values in float32.
+        Expected: the same frame from both, its boxes and scores in float32.
+        Check: the dtype of the boxes and scores, and every tensor of the two frames, exactly.
+        """
+        self.model.eval()
+        batch_inputs = self._build_single_sample_batch_inputs()
+        with torch.no_grad():
+            runtime = dict(self._runtime_tensors(self.model(batch_inputs)))
+            half = dict(runtime)
+            for name in ("bbox_pred", "score"):
+                half[name] = runtime[name].half()
+                runtime[name] = half[name].float()
+            (frame,) = self.model.build_deployed_eval_output(batch_inputs, half).detection3d.frames
+            (expected,) = self.model.build_deployed_eval_output(
+                batch_inputs, runtime
+            ).detection3d.frames
+        self.assertEqual(frame.predictions.bboxes_3d.dtype, torch.float32)
+        self.assertEqual(frame.predictions.scores_3d.dtype, torch.float32)
+        for name in ("bboxes_3d", "scores_3d", "labels_3d"):
+            torch.testing.assert_close(
+                getattr(frame.predictions, name),
+                getattr(expected.predictions, name),
+                rtol=0,
+                atol=0,
+                msg=name,
+            )
+
     def test_specs_export_onnx_with_the_declared_io(self) -> None:
         """Test that the lidar graph's spec exports an ONNX with the declared inputs and outputs.
 
