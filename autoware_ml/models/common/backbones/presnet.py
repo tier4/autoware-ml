@@ -50,31 +50,36 @@ _STAGE_WIDTHS = (64, 128, 256, 512)
 _STAGE_STRIDES = (4, 8, 16, 32)
 
 
-def _projection_shortcut(in_channels: int, out_channels: int, stride: int) -> nn.Module:
-    """Build the shortcut of a block that changes the width or the resolution.
+class _ResNetVDBlock(nn.Module):
+    """Base of the ResNet-vd blocks, which share the projection shortcut."""
 
-    Args:
-        in_channels: Input channel count.
-        out_channels: Output channel count.
-        stride: Stride of the block, 1 or 2.
+    @staticmethod
+    def _projection_shortcut(in_channels: int, out_channels: int, stride: int) -> nn.Module:
+        """Build the shortcut of a block that changes the width or the resolution.
 
-    Returns:
-        At stride 1, a 1x1 convolution and batch norm. At stride 2, a 2x2 average pool that
-        halves the resolution, followed by the same 1x1 convolution and batch norm at stride 1.
-    """
-    if stride == 2:
-        return nn.Sequential(
-            OrderedDict(
-                [
-                    ("pool", nn.AvgPool2d(2, 2, 0, ceil_mode=True)),
-                    ("conv", build_conv_norm(in_channels, out_channels, 1, 1)),
-                ]
+        Args:
+            in_channels: Input channel count.
+            out_channels: Output channel count.
+            stride: Stride of the block, 1 or 2.
+
+        Returns:
+            At stride 1, a 1x1 convolution and batch norm. At stride 2, a 2x2 average pool that
+            halves the resolution, followed by the same 1x1 convolution and batch norm at
+            stride 1.
+        """
+        if stride == 2:
+            return nn.Sequential(
+                OrderedDict(
+                    [
+                        ("pool", nn.AvgPool2d(2, 2, 0, ceil_mode=True)),
+                        ("conv", build_conv_norm(in_channels, out_channels, 1, 1)),
+                    ]
+                )
             )
-        )
-    return build_conv_norm(in_channels, out_channels, 1, stride)
+        return build_conv_norm(in_channels, out_channels, 1, stride)
 
 
-class BasicBlock(nn.Module):
+class BasicBlock(_ResNetVDBlock):
     """Two 3x3 convolutions with a residual connection, the block of ResNet-18 and -34."""
 
     expansion = 1
@@ -94,7 +99,7 @@ class BasicBlock(nn.Module):
         super().__init__()
         self.shortcut = shortcut
         if not shortcut:
-            self.short = _projection_shortcut(in_channels, width, stride)
+            self.short = self._projection_shortcut(in_channels, width, stride)
         self.branch2a = build_conv_norm(in_channels, width, 3, stride, act=act)
         self.branch2b = build_conv_norm(width, width, 3, 1)
         self.act = build_activation(act)
@@ -114,7 +119,7 @@ class BasicBlock(nn.Module):
         return self.act(out + (x if self.shortcut else self.short(x)))
 
 
-class BottleNeck(nn.Module):
+class BottleNeck(_ResNetVDBlock):
     """1x1, 3x3 and 1x1 convolutions with a residual connection, the block of ResNet-50+."""
 
     expansion = 4
@@ -138,7 +143,7 @@ class BottleNeck(nn.Module):
         self.branch2c = build_conv_norm(width, out_channels, 1, 1)
         self.shortcut = shortcut
         if not shortcut:
-            self.short = _projection_shortcut(in_channels, out_channels, stride)
+            self.short = self._projection_shortcut(in_channels, out_channels, stride)
         self.act = build_activation(act)
 
     def forward(
@@ -284,11 +289,11 @@ class PResNet(nn.Module):
         self.out_strides = [_STAGE_STRIDES[i] for i in indices]
 
         if freeze_at >= 0:
-            _freeze_parameters(self.conv1)
+            self._freeze_parameters(self.conv1)
             for stage in self.res_layers[:freeze_at]:
-                _freeze_parameters(stage)
+                self._freeze_parameters(stage)
         if freeze_norm:
-            _freeze_batch_norm(self)
+            self._freeze_batch_norm(self)
 
     def forward(
         self, x: Float[Tensor, "batch_size 3 height width"]
@@ -310,33 +315,33 @@ class PResNet(nn.Module):
                 outs.append(x)
         return outs
 
+    @staticmethod
+    def _freeze_parameters(module: nn.Module) -> None:
+        """Stop the gradient of every parameter of a module.
 
-def _freeze_parameters(module: nn.Module) -> None:
-    """Stop the gradient of every parameter of a module.
+        Args:
+            module: The module to freeze.
+        """
+        for parameter in module.parameters():
+            parameter.requires_grad = False
 
-    Args:
-        module: The module to freeze.
-    """
-    for parameter in module.parameters():
-        parameter.requires_grad = False
+    @staticmethod
+    def _freeze_batch_norm(module: nn.Module) -> nn.Module:
+        """Replace every ``BatchNorm2d`` of a module tree with a ``FrozenBatchNorm2d``.
 
+        The frozen batch norms start from the defaults, so freeze before loading a checkpoint.
 
-def _freeze_batch_norm(module: nn.Module) -> nn.Module:
-    """Replace every ``BatchNorm2d`` of a module tree with a ``FrozenBatchNorm2d``.
+        Args:
+            module: Root of the module tree.
 
-    The frozen batch norms start from the defaults, so freeze before loading a checkpoint.
-
-    Args:
-        module: Root of the module tree.
-
-    Returns:
-        The frozen replacement of ``module`` when it is a batch norm itself, else ``module``
-        with its batch norms replaced in place.
-    """
-    if isinstance(module, nn.BatchNorm2d):
-        return FrozenBatchNorm2d(module.num_features, eps=module.eps)
-    for name, child in module.named_children():
-        frozen = _freeze_batch_norm(child)
-        if frozen is not child:
-            setattr(module, name, frozen)
-    return module
+        Returns:
+            The frozen replacement of ``module`` when it is a batch norm itself, else ``module``
+            with its batch norms replaced in place.
+        """
+        if isinstance(module, nn.BatchNorm2d):
+            return FrozenBatchNorm2d(module.num_features, eps=module.eps)
+        for name, child in module.named_children():
+            frozen = PResNet._freeze_batch_norm(child)
+            if frozen is not child:
+                setattr(module, name, frozen)
+        return module

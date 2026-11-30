@@ -90,8 +90,8 @@ class RepVggBlock(nn.Module):
     @torch.no_grad()
     def convert_to_deploy(self) -> None:
         """Fold both branches and their batch norms into a single 3x3 conv named ``conv``."""
-        kernel3x3, bias3x3 = _fuse_conv_norm(self.conv1)
-        kernel1x1, bias1x1 = _fuse_conv_norm(self.conv2)
+        kernel3x3, bias3x3 = self._fuse_conv_norm(self.conv1)
+        kernel1x1, bias1x1 = self._fuse_conv_norm(self.conv2)
         if self.conv is None:
             self.conv = nn.Conv2d(
                 self.in_channels,
@@ -105,18 +105,27 @@ class RepVggBlock(nn.Module):
         self.conv.weight.copy_(kernel3x3 + F.pad(kernel1x1, [1, 1, 1, 1]))
         self.conv.bias.copy_(bias3x3 + bias1x1)
 
+    @staticmethod
+    def _fuse_conv_norm(
+        block: ConvModule,
+    ) -> tuple[
+        Float[Tensor, "out_channels in_channels kernel_height kernel_width"],
+        Float[Tensor, " out_channels"],
+    ]:
+        """Fold the batch norm of a conv-norm block into the kernel and bias of its conv.
 
-def _fuse_conv_norm(
-    block: ConvModule,
-) -> tuple[
-    Float[Tensor, "out_channels in_channels kernel_height kernel_width"],
-    Float[Tensor, " out_channels"],
-]:
-    """Return the kernel and bias of a bias-free conv followed by an eval-mode batch norm."""
-    norm = block.norm
-    std = (norm.running_var + norm.eps).sqrt()
-    scale = norm.weight / std
-    return block.conv.weight * scale.reshape(-1, 1, 1, 1), norm.bias - norm.running_mean * scale
+        Args:
+            block: A bias-free convolution followed by a batch norm, read with its running
+                statistics as in eval mode.
+
+        Returns:
+            The kernel of the convolution scaled by the batch norm, and the bias the batch norm
+            adds, so that one convolution with them gives the output of the block in eval mode.
+        """
+        norm = block.norm
+        std = (norm.running_var + norm.eps).sqrt()
+        scale = norm.weight / std
+        return block.conv.weight * scale.reshape(-1, 1, 1, 1), norm.bias - norm.running_mean * scale
 
 
 class CSPRepLayer(nn.Module):
