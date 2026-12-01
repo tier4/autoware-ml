@@ -77,6 +77,7 @@ session_app = typer.Typer(
 TASK_CONFIG_PREFIX = "tasks"
 TRAIN_ENTRYPOINT_MODULE = "autoware_ml.scripts.cli.train"
 DEPLOY_ENTRYPOINT_MODULE = "autoware_ml.scripts.cli.deploy"
+QUANTIZE_ENTRYPOINT_MODULE = "autoware_ml.scripts.cli.quantize"
 TEST_ENTRYPOINT_MODULE = "autoware_ml.scripts.cli.test"
 VISUALIZE_ENTRYPOINT_MODULE = "autoware_ml.scripts.cli.visualize"
 CLI_RUNTIME_MODULE = "autoware_ml.cli.runtime"
@@ -399,6 +400,61 @@ def deploy(
         extra_args=ctx.args,
         hydra_overrides=hydra_overrides,
         checkpoints=weights,
+        config_prefix=TASK_CONFIG_PREFIX,
+    )
+
+
+@app.command(
+    name="quantize",
+    cls=OptionFirstTyperCommand,
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def quantize(
+    ctx: typer.Context,
+    config_name: Annotated[
+        str,
+        typer.Option(
+            "--config-name",
+            help="Config name or YAML config path (with a `quantization` section)",
+            autocompletion=complete_task_config,
+        ),
+    ],
+    weights: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--weights",
+            help="Floating-point training checkpoint(s) to quantize (repeatable; later "
+            "checkpoints overwrite earlier ones). Not needed with quantization.dry_run=true.",
+            autocompletion=complete_checkpoint_path,
+        ),
+    ] = None,
+) -> None:
+    """Quantize a trained model into a quantized checkpoint.
+
+    Post-training quantization calibrates the model's quantizers on the validation split
+    and writes ``ptq.ckpt``. The checkpoint describes its own quantization, so ``deploy``
+    and ``test`` take it as ``--weights`` without a ``quantization`` config section.
+    ``quantization.dry_run=true`` logs which module gets which transform, without weights,
+    data or a GPU.
+
+    Args:
+        ctx: Typer context containing additional Hydra overrides.
+        config_name: Config name or config file path with a ``quantization`` section.
+        weights: Floating-point checkpoint path(s) whose weights are quantized.
+    """
+    hydra_overrides: list[str] = []
+    if weights:
+        hydra_overrides.append("+weights=[" + ",".join(weights) + "]")
+
+    run_lazy_script(
+        CLI_RUNTIME_MODULE,
+        "run_hydra_entrypoint",
+        entrypoint_module=QUANTIZE_ENTRYPOINT_MODULE,
+        config_name=config_name,
+        stage="quantize",
+        extra_args=ctx.args,
+        hydra_overrides=hydra_overrides,
+        checkpoints=weights or [],
         config_prefix=TASK_CONFIG_PREFIX,
     )
 
