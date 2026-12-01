@@ -42,7 +42,7 @@ from autoware_ml.resume.learning_rate_scaling import (
 _LEARNING_RATE = 0.1
 
 
-class _IndexDataset(Dataset):
+class IndexDataset(Dataset):
     """Dataset whose samples are their own indices."""
 
     def __len__(self) -> int:
@@ -52,11 +52,11 @@ class _IndexDataset(Dataset):
         return index
 
 
-class _Preempted(RuntimeError):
+class Preempted(RuntimeError):
     """Stands in for the kill a requeue delivers without any grace period."""
 
 
-class _RecordingSGD(torch.optim.SGD):
+class RecordingSGD(torch.optim.SGD):
     """SGD that records the learning rate every step trains with."""
 
     def __init__(self, params, lr: float) -> None:
@@ -68,7 +68,7 @@ class _RecordingSGD(torch.optim.SGD):
         return super().step(closure)
 
 
-class _Module(L.LightningModule):
+class TinyModule(L.LightningModule):
     """Tiny model with a constant learning rate."""
 
     def __init__(self) -> None:
@@ -79,10 +79,10 @@ class _Module(L.LightningModule):
         return self.layer(batch.float().unsqueeze(1)).mean()
 
     def configure_optimizers(self) -> torch.optim.Optimizer:
-        return _RecordingSGD(self.parameters(), lr=_LEARNING_RATE)
+        return RecordingSGD(self.parameters(), lr=_LEARNING_RATE)
 
 
-class _DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
+class IndexDataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
     """Index datamodule carrying its loader position through the framework's mixin."""
 
     def __init__(self, batch_size: int) -> None:
@@ -90,7 +90,7 @@ class _DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
         self.batch_size = batch_size
 
     def train_dataloader(self) -> ResumableDataLoader:
-        dataset = _IndexDataset()
+        dataset = IndexDataset()
         sampler = ResumableDistributedSampler(dataset, shuffle=True, seed=5)
         loader = ResumableDataLoader(
             dataset,
@@ -102,7 +102,7 @@ class _DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
         return self._attach_train_loader(loader)
 
 
-class _SaveAndDie(L.Callback):
+class SaveAndDie(L.Callback):
     """Save a checkpoint after a given batch of the first epoch, then die."""
 
     def __init__(self, path: Path, batch_idx: int) -> None:
@@ -112,10 +112,10 @@ class _SaveAndDie(L.Callback):
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
         if (trainer.current_epoch, batch_idx) == (0, self.batch_idx):
             trainer.save_checkpoint(self.path)
-            raise _Preempted(f"killed after batch {batch_idx}")
+            raise Preempted(f"killed after batch {batch_idx}")
 
 
-class _RecordingLogger(Logger):
+class RecordingLogger(Logger):
     """Logger that keeps every logged metric with its step."""
 
     def __init__(self) -> None:
@@ -160,14 +160,14 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
         accumulate_grad_batches: int = 1,
         allow_layout_change: bool = True,
         run_logger: Logger | None = None,
-    ) -> tuple[L.Trainer, _Module]:
+    ) -> tuple[L.Trainer, TinyModule]:
         """Fit two epochs with the scaling callback; kill the run when asked."""
-        module = _Module()
+        module = TinyModule()
         callbacks: list[L.Callback] = [
             BatchSizeLearningRateScaling(rule, allow_layout_change=allow_layout_change)
         ]
         if die_after is not None:
-            callbacks.append(_SaveAndDie(*die_after))
+            callbacks.append(SaveAndDie(*die_after))
         trainer = L.Trainer(
             accelerator="cpu",
             devices=1,
@@ -180,8 +180,8 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
             enable_model_summary=False,
         )
         try:
-            trainer.fit(module, datamodule=_DataModule(batch_size), ckpt_path=resume_from)
-        except _Preempted:
+            trainer.fit(module, datamodule=IndexDataModule(batch_size), ckpt_path=resume_from)
+        except Preempted:
             pass
         return trainer, module
 
@@ -191,17 +191,24 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
 
     def test_first_launch_keeps_the_learning_rate(self) -> None:
         """
+        Test that the first launch of a run keeps the configured learning rate.
+
         Input: a fresh run with batch size 4.
         Expected: every step trains with the configured learning rate.
+        Check: the learning rate of every optimizer step.
         """
         trainer, _ = self._fit(4, "sqrt")
         self.assertEqual(set(self._step_rates(trainer)), {_LEARNING_RATE})
 
     def test_resume_with_a_larger_batch_scales_every_step(self) -> None:
         """
+        Test that a resume with a larger global batch scales every optimizer step.
+
         Input: launched with batch size 4, resumed with batch size 8 under each rule.
         Expected: the resumed steps train with 0.1 times sqrt(2), 2 or 1, while the param
-        group and the next checkpoint hold the tuned 0.1.
+        group holds the tuned 0.1.
+        Check: the number of steps, the learning rate of every step and the param group's
+        learning rate after the run.
         """
         expected = {"sqrt": math.sqrt(2.0), "linear": 2.0, "none": 1.0}
         for rule, factor in expected.items():
@@ -218,8 +225,11 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
 
     def test_accumulation_keeping_the_global_batch_keeps_the_learning_rate(self) -> None:
         """
+        Test that an accumulation keeping the global batch keeps the learning rate.
+
         Input: launched with batch size 8, resumed with batch size 4 and accumulation 2.
         Expected: the global batch is unchanged, so the learning rate is too.
+        Check: the learning rate of every optimizer step.
         """
         checkpoint = self.directory / "killed.ckpt"
         self._fit(8, "linear", die_after=(checkpoint, 1))
@@ -228,10 +238,14 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
 
     def test_relaunches_do_not_compound(self) -> None:
         """
+        Test that successive relaunches do not compound their learning-rate factors.
+
         Input: launched with batch size 4, resumed with batch size 8, killed and resumed
         again with batch size 8.
         Expected: the second relaunch still scales against the first launch's batch size
         (factor 2), not against the previous relaunch (factor 1).
+        Check: the learning rate stored in the second checkpoint and the learning rate of
+        every step of the last relaunch.
         """
         first = self.directory / "first.ckpt"
         second = self.directory / "second.ckpt"
@@ -246,9 +260,12 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
 
     def test_another_global_batch_is_refused_by_default(self) -> None:
         """
+        Test that a resume with another global batch is refused by default.
+
         Input: launched with batch size 8, resumed with batch size 4 and accumulation 1 by a
         callback that does not allow a layout change.
         Expected: the resume fails before training, naming the option.
+        Check: the error message.
         """
         checkpoint = self.directory / "killed.ckpt"
         self._fit(8, "sqrt", die_after=(checkpoint, 1))
@@ -313,11 +330,11 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
         Check: the logged values and steps of the factor metric.
         """
         checkpoint = self.directory / "killed.ckpt"
-        first_logger, second_logger = _RecordingLogger(), _RecordingLogger()
+        first_logger, second_logger = RecordingLogger(), RecordingLogger()
         self._fit(4, "linear", die_after=(checkpoint, 2), run_logger=first_logger)
         self._fit(8, "linear", resume_from=checkpoint, run_logger=second_logger)
 
-        def factors(run_logger: _RecordingLogger) -> list[tuple[float, int | None]]:
+        def factors(run_logger: RecordingLogger) -> list[tuple[float, int | None]]:
             return [
                 (metrics[FACTOR_METRIC], step)
                 for metrics, step in run_logger.metrics
@@ -328,7 +345,14 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
         self.assertEqual(factors(second_logger), [(2.0, 3)])
 
     def test_rule_factors(self) -> None:
-        """Test the factor of every rule for a halved global batch."""
+        """
+        Test that every rule returns its factor and an unknown rule is rejected.
+
+        Input: a halved global batch (ratio 0.5) and the rule name ``cubic``.
+        Expected: sqrt(0.5) for ``sqrt``, 0.5 for ``linear``, 1 for ``none``, and a
+        ValueError for the unknown name.
+        Check: the factor of every rule and the error.
+        """
         self.assertAlmostEqual(LearningRateScalingRule.SQRT.factor(0.5), math.sqrt(0.5))
         self.assertEqual(LearningRateScalingRule.LINEAR.factor(0.5), 0.5)
         self.assertEqual(LearningRateScalingRule.NONE.factor(0.5), 1.0)
