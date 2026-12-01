@@ -24,6 +24,18 @@ DEQUANTIZE_OPS = frozenset({"DequantizeLinear", "TRT_FP8DequantizeLinear"})
 QDQ_OPS = QUANTIZE_OPS | DEQUANTIZE_OPS
 
 
+def has_qdq(model: onnx.ModelProto) -> bool:
+    """Return whether the graph contains quantize / dequantize nodes (INT8 or FP8).
+
+    Args:
+        model: Model to read.
+
+    Returns:
+        ``True`` if any node is a quantize or a dequantize.
+    """
+    return any(node.op_type in QDQ_OPS for node in model.graph.node)
+
+
 def custom_op_domains(model: onnx.ModelProto) -> tuple[str, ...]:
     """Return the domains of the graph's non-standard nodes, such as runtime plugins.
 
