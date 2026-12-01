@@ -12,6 +12,9 @@ defaults:
   - /metrics/t4dataset/detection3d@metric_ranges: default_detection3d_120m_metric_ranges
   - /datamodule@datamodule: t4dataset/default_det3d_seg3d_datamodule
   - /datamodule/streaming@datamodule: default_streaming_datamodule
+  - /datamodule/t4dataset/datasets/online_map@datasets.train.dataset_tasks.online_map: default_online_map
+  - /datamodule/t4dataset/datasets/online_map@datasets.test.dataset_tasks.online_map: default_online_map
+  - /metrics/t4dataset/online_map@online_map_metrics: default_online_map_metric_suites
   - /database/t4dataset/taxonomy@taxonomy: ???
   - /ego@ego: ???
   - _self_
@@ -54,7 +57,15 @@ track_birth_score: 0.2
 # Points a box needs in one frame for the head to supervise and the temporal metrics to count it
 min_observed_points: 2
 
-metrics: ${merge_lists:${detection3d_metrics},${observed_detection3d_metrics},${segmentation3d_metrics},${det3d_seg3d_metrics},${tracking_metrics}}
+# The motion add-on fills its suites
+motion_metrics: []
+metrics: ${merge_lists:${detection3d_metrics},${observed_detection3d_metrics},${segmentation3d_metrics},${det3d_seg3d_metrics},${tracking_metrics},${motion_metrics},${online_map_metrics}}
+
+# Lane markings, road borders and crosswalks of the online map head, the lanelet2 map of every
+# scene only gives the training targets
+online_map_class_names: ${oc.dict.keys:datasets.train.dataset_tasks.online_map.classes}
+# Every scene ships its map, unsupervised trains the scenes without one on the other tasks only
+online_map_missing_maps: supervised
 
 filter_attributes:
   - [bicycle, vehicle_state.parked]
@@ -66,6 +77,42 @@ filter_attributes:
   - [motorcycle, motorcycle_state.without_rider]
 
 model:
+  online_map_loss_weight: 1.0
+  online_map_head:
+    _target_: autoware_ml.models.sparsedrive.online_map_head.OnlineMapHead
+    # Fused bf16 attention in the export, needs the fp16 online_map_head graph and SM80+
+    use_bf16_attention: true
+    num_classes: ${class_count:${online_map_class_names}}
+    embed_dims: ${model.bbox_head.embed_dims}
+    # Polyline anchors from the element centroids of every fifth training record, 8 m segments,
+    # built into the cache before the first training
+    anchor_recipe:
+      _target_: autoware_ml.anchors.polylines.PolylineAnchorRecipe
+      cache_path: ${cache_root_path}/anchors
+      num_anchors: ${model.online_map_head.num_anchor}
+      num_points: ${model.online_map_head.num_points}
+      record_stride: 5
+      segment_length: 8.0
+      iterations: 100
+      seed: 0
+    num_anchor: 100
+    # Best scored query and class pairs kept per frame
+    num_output: 100
+    num_points: ${datasets.train.dataset_tasks.online_map.num_points}
+    roi: ${datasets.train.dataset_tasks.online_map.roi}
+    point_cloud_range: ${point_cloud_range}
+    grid_size: ${grid_size}
+    feature_strides: ${det_feature_strides}
+    # Ground level and half a meter above it, two learned keypoints around every point
+    fix_heights: [0.0, 0.5]
+    num_learnable_pts: 2
+    # A third of the queries carry the map of the last frame, as SparseDrive stage 2, with the
+    # memory timing of the det head
+    num_temp_instances: 33
+    default_time_interval: ${model.bbox_head.default_time_interval}
+    min_time_interval: ${model.bbox_head.min_time_interval}
+    max_time_interval: ${model.bbox_head.max_time_interval}
+    confidence_decay: ${model.bbox_head.confidence_decay}
   bbox_head:
     num_output: 600
     num_temp_instances: 1200
@@ -201,3 +248,23 @@ datamodule:
 
 callbacks:
   early_stopping: null
+
+# The map graph samples the same encoder stages as the det head and carries its own state. A
+# polyline lists x and y of every point, in the lidar frame.
+deploy:
+  onnx:
+    modules:
+      online_map_head:
+        # The bf16 attention cores of the head need an fp16 graph
+        precision: fp16
+        metainfo:
+          class_names: ${online_map_class_names}
+          num_points: ${model.online_map_head.num_points}
+          roi: ${model.online_map_head.roi}
+          num_anchor: ${model.online_map_head.num_anchor}
+          num_output: ${model.online_map_head.num_output}
+          num_temp_instances: ${model.online_map_head.num_temp_instances}
+          default_time_interval: ${model.online_map_head.default_time_interval}
+          min_time_interval: ${model.online_map_head.min_time_interval}
+          max_time_interval: ${model.online_map_head.max_time_interval}
+          confidence_decay: ${model.online_map_head.confidence_decay}

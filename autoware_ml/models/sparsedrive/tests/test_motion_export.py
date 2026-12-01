@@ -38,10 +38,18 @@ from autoware_ml.models.sparsedrive.tests.sparse4d_fixtures import (
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.sparsedrive.instance_queue import QueueState
 from autoware_ml.models.sparsedrive.tests.motion_fixtures import build_motion_head
+from autoware_ml.models.sparsedrive.tests.online_map_fixtures import (
+    build_head as build_online_map_head,
+)
 from autoware_ml.models.sparsedrive.model import SparseDriveModel
 from autoware_ml.models.sparsedrive.motion_head import (
     MOTION_EXPORT_INPUT_NAMES,
     MOTION_EXPORT_OUTPUT_NAMES,
+    MOTION_MAP_INPUT_NAMES,
+)
+from autoware_ml.models.sparsedrive.online_map_head import (
+    ONLINE_MAP_POLYLINE_OUTPUT_NAMES,
+    ONLINE_MAP_STATE_OUTPUT_NAMES,
 )
 from autoware_ml.models.segmentation3d.encoders.voxel import SweepSplitVoxelFeatureEncoder
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
@@ -55,10 +63,19 @@ requires_cuda_spconv = unittest.skipUnless(
 )
 
 
-def build_model(tmp_path: Path) -> SparseDriveModel:
-    """A small model with the agent motion head."""
+def build_model(
+    tmp_path: Path,
+    with_map: bool = False,
+    with_motion: bool = True,
+    online_map_supervised: bool = True,
+) -> SparseDriveModel:
+    """A small model with the agent motion head, the online map head or both, the motion head
+    reading the map."""
+    motion_head = build_motion_head(CLASSES, num_map_keys=3 if with_map else 0)
     return SparseDriveModel(
-        motion_head=build_motion_head(CLASSES),
+        motion_head=motion_head if with_motion else None,
+        online_map_head=build_online_map_head(tmp_path, num_temp_instances=2) if with_map else None,
+        online_map_supervised=online_map_supervised,
         encoder=build_ptv3_encoder(),
         voxel_encoder=SweepSplitVoxelFeatureEncoder(),
         seg3d_head=build_seg3d_head(),
@@ -174,3 +191,57 @@ class TestMotionExport(unittest.TestCase):
                     torch.from_numpy(got), want.cpu(), rtol=1e-4, atol=1e-4, msg=name
                 )
             state = list(expected[2:])
+
+    @requires_cuda_spconv
+    def test_the_map_graph_hands_the_motion_graph_its_context(self) -> None:
+        """
+        Input: a model with the online map head and a motion head reading it.
+        Expected: the map graph returns the polylines, then the context the motion graph takes,
+          the context embeds and scores the polylines and the motion graph runs on it.
+        """
+        device = torch.device("cuda")
+        model = build_model(self.tmp_path, with_map=True).to(device).eval()
+        specs = model.build_export_specs(build_inputs(device=device))
+        map_spec, motion_spec = specs["online_map_head"], specs["motion_head"]
+        self.assertEqual(
+            map_spec.output_names,
+            [
+                *ONLINE_MAP_POLYLINE_OUTPUT_NAMES,
+                *MOTION_MAP_INPUT_NAMES,
+                *ONLINE_MAP_STATE_OUTPUT_NAMES,
+            ],
+        )
+        self.assertEqual(
+            motion_spec.input_names, [*MOTION_EXPORT_INPUT_NAMES, *MOTION_MAP_INPUT_NAMES]
+        )
+
+        with torch.no_grad():
+            named = dict(zip(map_spec.output_names, map_spec.module(*map_spec.args), strict=True))
+            motion_outputs = motion_spec.module(
+                *motion_spec.args[: len(MOTION_EXPORT_INPUT_NAMES)],
+                *(named[name] for name in MOTION_MAP_INPUT_NAMES),
+            )
+            anchor_encoder = map_spec.module.online_map_head.anchor_encoder
+            torch.testing.assert_close(
+                named["map_anchor_embed"], anchor_encoder(named["map_prediction"])
+            )
+        torch.testing.assert_close(
+            named["map_score"], named["map_classification"].sigmoid().max(dim=-1).values
+        )
+        self.assertEqual(len(motion_outputs), len(MOTION_EXPORT_OUTPUT_NAMES))
+
+    @requires_cuda_spconv
+    def test_a_map_graph_without_a_motion_graph_returns_the_polylines(self) -> None:
+        """
+        Input: a model with the online map head and no motion head.
+        Expected: no motion graph, the map graph returns the polylines and its next state only.
+        """
+        device = torch.device("cuda")
+        model = build_model(self.tmp_path, with_map=True, with_motion=False).to(device).eval()
+        specs = model.build_export_specs(build_inputs(device=device))
+
+        self.assertNotIn("motion_head", specs)
+        self.assertEqual(
+            specs["online_map_head"].output_names,
+            [*ONLINE_MAP_POLYLINE_OUTPUT_NAMES, *ONLINE_MAP_STATE_OUTPUT_NAMES],
+        )
