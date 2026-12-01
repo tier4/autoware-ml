@@ -24,21 +24,23 @@ encoder guarantees the detection branch is untouched.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
+from jaxtyping import Bool, Float, Float32, Int64
 
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
+from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.losses.segmentation3d.lovasz import LovaszLoss
 from autoware_ml.metrics.eval_output import Segmentation3DEvalOutput
 from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_frames_eval_output
 from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     Block,
-    Fp32Sublayer,
     PointSequential,
     SerializedUnpooling,
     deepcopy_without_flash,
@@ -47,6 +49,21 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     set_block_serialization_order,
 )
 from autoware_ml.utils.point_cloud.structures import Point
+
+
+@dataclass(frozen=True)
+class SegmentationRowLosses:
+    """Unweighted cross entropy of every row and the targets the Lovasz term scores.
+
+    Attributes:
+        cross_entropy: Cross entropy of every row against its class or label set target, zero
+            where the row is ignored.
+        lovasz_targets: Class target of every row, the ignore index where the row names a
+            label set, because the Lovasz term needs one class per row.
+    """
+
+    cross_entropy: Float[torch.Tensor, " num_rows"]
+    lovasz_targets: Int64[torch.Tensor, " num_rows"]
 
 
 class PTv3Seg3DDecoderHead(nn.Module):
@@ -92,7 +109,6 @@ class PTv3Seg3DDecoderHead(nn.Module):
         class_names: Sequence[str] | None = None,
         class_sets: Mapping[str, Sequence[str]] | None = None,
         activation_checkpointing: bool = False,
-        fp32_sublayers: Sequence[Fp32Sublayer] = (),
     ) -> None:
         """Initialize the PTv3 segmentation decoder head.
 
@@ -132,17 +148,15 @@ class PTv3Seg3DDecoderHead(nn.Module):
                 the summed probability of the set (see :meth:`loss`).
             activation_checkpointing: Recompute the attention and MLP activations of the
                 decoder blocks in the backward pass, see the encoder ``Block``.
-            fp32_sublayers: Sublayers computed in fp32 under autocast, see the encoder
-                ``Fp32Sublayer``. Empty by default.
         """
         super().__init__()
         self.order = list(order)
         self.num_classes = int(num_classes)
         self.ignore_index = int(ignore_index)
-        self.set_membership: torch.Tensor | None
+        self.set_membership: Bool[torch.Tensor, "num_sets num_classes"] | None
         self.register_buffer(
             "set_membership",
-            self.build_set_membership(self.num_classes, class_names, class_sets),
+            self.build_set_membership(self.num_classes, class_names, class_sets, self.ignore_index),
             persistent=False,
         )
         self.dec_depths = list(dec_depths)
@@ -198,7 +212,6 @@ class PTv3Seg3DDecoderHead(nn.Module):
                         enable_attn=self.dec_attn[stage_index],
                         rope_base=self.dec_rope_base[stage_index],
                         activation_checkpointing=activation_checkpointing,
-                        fp32_sublayers=fp32_sublayers,
                     ),
                     name=f"block{block_index}",
                 )
@@ -228,7 +241,10 @@ class PTv3Seg3DDecoderHead(nn.Module):
         return self.classifier(decoded.feat)
 
     def loss(
-        self, seg3d_logits: torch.Tensor, segment: torch.Tensor, weights: torch.Tensor
+        self,
+        seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
+        segment: Int64[torch.Tensor, " num_rows"],
+        weights: Float[torch.Tensor, " num_rows"],
     ) -> dict[str, torch.Tensor]:
         """Compute segmentation losses against the targets of every row.
 
@@ -250,17 +266,18 @@ class PTv3Seg3DDecoderHead(nn.Module):
         Returns:
             Dictionary with ``loss_ce``, ``loss_lovasz``, and their sum ``loss``.
         """
-        is_set = segment >= self.num_classes
+        # The ignore index may lie past the classes too (for example 255), so it names no set
+        is_set = (segment >= self.num_classes) & (segment != self.ignore_index)
         if self.set_membership is None and bool(is_set.any()):
             raise ValueError(
                 "The segmentation targets name label sets, but the head was built without "
                 "class_sets; pass the taxonomy's class_names and class_sets to the head."
             )
-        row_losses, class_targets = self._row_losses(seg3d_logits, segment, is_set)
+        row_losses = self._row_losses(seg3d_logits, segment, is_set)
         # Dividing the weighted sum by the summed weights gives the weighted mean over the
         # supervised rows, and zero instead of nan when a batch has no supervision.
-        loss_ce = (row_losses * weights).sum() / weights.sum().clamp(min=1e-6)
-        loss_lovasz = self.lovasz(seg3d_logits, class_targets)
+        loss_ce = (row_losses.cross_entropy * weights).sum() / weights.sum().clamp(min=1e-6)
+        loss_lovasz = self.lovasz(seg3d_logits, row_losses.lovasz_targets)
         return {
             "loss_ce": loss_ce,
             "loss_lovasz": loss_lovasz,
@@ -268,8 +285,11 @@ class PTv3Seg3DDecoderHead(nn.Module):
         }
 
     def _row_losses(
-        self, seg3d_logits: torch.Tensor, segment: torch.Tensor, is_set: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        self,
+        seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
+        segment: Int64[torch.Tensor, " num_rows"],
+        is_set: Bool[torch.Tensor, " num_rows"],
+    ) -> SegmentationRowLosses:
         """Compute the unweighted cross entropy of every row and the targets of the Lovasz term.
 
         Args:
@@ -278,16 +298,17 @@ class PTv3Seg3DDecoderHead(nn.Module):
             is_set: Whether the target of every row names a label set.
 
         Returns:
-            Cross entropy of every row and the class target of every row, the ignore index
-            where the row names a label set.
+            Cross entropy of every row and the class targets of the Lovasz term.
         """
         if self.set_membership is None:
             return self._plain_row_losses(seg3d_logits, segment)
         return self._set_row_losses(seg3d_logits, segment, is_set)
 
     def _plain_row_losses(
-        self, seg3d_logits: torch.Tensor, segment: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        self,
+        seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
+        segment: Int64[torch.Tensor, " num_rows"],
+    ) -> SegmentationRowLosses:
         """Compute the row losses of a head without label sets, every target being a class.
 
         Args:
@@ -297,15 +318,22 @@ class PTv3Seg3DDecoderHead(nn.Module):
         Returns:
             Cross entropy of every row and the unchanged targets.
         """
-        return self.cross_entropy(seg3d_logits, segment), segment
+        return SegmentationRowLosses(
+            cross_entropy=self.cross_entropy(seg3d_logits, segment), lovasz_targets=segment
+        )
 
     def _set_row_losses(
-        self, seg3d_logits: torch.Tensor, segment: torch.Tensor, is_set: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        self,
+        seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
+        segment: Int64[torch.Tensor, " num_rows"],
+        is_set: Bool[torch.Tensor, " num_rows"],
+    ) -> SegmentationRowLosses:
         """Compute the row losses of a head with label sets.
 
-        The log probability of every set is the logsumexp of the log probabilities of its
-        classes, so one negative log likelihood scores class and set targets alike.
+        A class row scores the negative log probability of its class. A set row scores the
+        negative logsumexp of the log probabilities of its set's classes, the log of their
+        summed probability. The set term is computed for the set rows only, and skipped when
+        a batch has none, as in a batch of a finely annotated dataset.
 
         Args:
             seg3d_logits: Row-wise segmentation logits.
@@ -316,38 +344,49 @@ class PTv3Seg3DDecoderHead(nn.Module):
             Negative log likelihood of every row and the class targets, the ignore index where
             the row names a label set.
         """
-        log_probs = torch.log_softmax(seg3d_logits.float(), dim=1)
-        set_log_probs = torch.logsumexp(
-            log_probs.unsqueeze(1).masked_fill(~self.set_membership, float("-inf")), dim=2
-        )
-        row_losses = nn.functional.nll_loss(
-            torch.cat([log_probs, set_log_probs], dim=1),
-            segment,
-            ignore_index=self.ignore_index,
-            reduction="none",
+        log_probs: Float32[torch.Tensor, "num_rows num_classes"] = torch.log_softmax(
+            seg3d_logits.float(), dim=1
         )
         class_targets = torch.where(is_set, torch.full_like(segment, self.ignore_index), segment)
-        return row_losses, class_targets
+        row_losses = nn.functional.nll_loss(
+            log_probs, class_targets, ignore_index=self.ignore_index, reduction="none"
+        )
+        set_rows: Int64[torch.Tensor, " num_set_rows"] = is_set.nonzero(as_tuple=True)[0]
+        if set_rows.numel():
+            membership = self.set_membership[segment[set_rows] - self.num_classes]
+            set_log_probs = torch.logsumexp(
+                log_probs[set_rows].masked_fill(~membership, float("-inf")), dim=1
+            )
+            row_losses = row_losses.index_put((set_rows,), -set_log_probs)
+        return SegmentationRowLosses(cross_entropy=row_losses, lovasz_targets=class_targets)
 
     @staticmethod
     def build_set_membership(
         num_classes: int,
         class_names: Sequence[str] | None,
         class_sets: Mapping[str, Sequence[str]] | None,
-    ) -> torch.Tensor | None:
+        ignore_index: int,
+    ) -> Bool[torch.Tensor, "num_sets num_classes"] | None:
         """Build the ``[num_sets, num_classes]`` membership table of the label sets.
+
+        The sets are checked like the taxonomy checks them (see
+        :meth:`LabelTaxonomy.validate_class_sets`), so the head accepts exactly the sets a
+        taxonomy does.
 
         Args:
             num_classes: Number of classes of the level.
             class_names: Class names in index order.
             class_sets: Set name to member class names, in set index order.
+            ignore_index: Target of the rows that carry no supervision.
 
         Returns:
             Boolean table with row ``k`` marking the classes of set ``k``, or ``None`` when the
             taxonomy has no label sets.
 
         Raises:
-            ValueError: Raised when sets are given without class names, or name unknown classes.
+            ValueError: Raised when sets are given without class names, a set lists fewer than
+                two distinct classes or an unknown class, a set name collides with a class, or
+                the ignore index collides with a class or set index.
         """
         if not class_sets:
             return None
@@ -357,12 +396,10 @@ class PTv3Seg3DDecoderHead(nn.Module):
                 "class_sets need the class_names of the level to resolve their members, got "
                 f"{num_names} names for {num_classes} classes."
             )
+        LabelTaxonomy.validate_class_sets(class_names, class_sets, ignore_index)
         indices = {name: index for index, name in enumerate(class_names)}
         membership = torch.zeros(len(class_sets), num_classes, dtype=torch.bool)
-        for row, (set_name, members) in enumerate(class_sets.items()):
-            unknown = [member for member in members if member not in indices]
-            if unknown:
-                raise ValueError(f"Label set {set_name!r} names unknown classes {unknown}.")
+        for row, members in enumerate(class_sets.values()):
             membership[row, [indices[member] for member in members]] = True
         return membership
 

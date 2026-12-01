@@ -73,6 +73,36 @@ class TestCheckpointLocator(unittest.TestCase):
 
         self.assertEqual(CheckpointLocator(self.root).find_latest(), good.resolve())
 
+    def test_interrupted_pointer_update_resumes_the_newer_periodic_file(self) -> None:
+        """Test that a kill between a periodic save and the last.ckpt update loses no progress.
+
+        Input: last.ckpt pointing at a complete file of step 6, a newer complete file of step 9
+            that last.ckpt was not moved to, and a best-model file of step 3 written last.
+        Expected: The file of step 9.
+        Check: The path find_latest returns.
+        """
+        now = time.time()
+        self._save("periodic-step6.ckpt", {**_COMPLETE_STATE, "global_step": 6}, now - 30)
+        newer = self._save("periodic-step9.ckpt", {**_COMPLETE_STATE, "global_step": 9}, now - 20)
+        self._save("best.ckpt", {**_COMPLETE_STATE, "global_step": 3}, now - 10)
+        (self.root / "last.ckpt").symlink_to("periodic-step6.ckpt")
+
+        self.assertEqual(CheckpointLocator(self.root).find_latest(), newer.resolve())
+
+    def test_equal_progress_prefers_the_last_target(self) -> None:
+        """Test that last.ckpt's target wins over a newer file of the same step.
+
+        Input: last.ckpt pointing at a file of step 9 and a newer file of the same step.
+        Expected: last.ckpt's target.
+        Check: The path find_latest returns.
+        """
+        now = time.time()
+        linked = self._save("periodic.ckpt", {**_COMPLETE_STATE, "global_step": 9}, now - 20)
+        self._save("other.ckpt", {**_COMPLETE_STATE, "global_step": 9}, now - 10)
+        (self.root / "last.ckpt").symlink_to("periodic.ckpt")
+
+        self.assertEqual(CheckpointLocator(self.root).find_latest(), linked.resolve())
+
     def test_is_loadable(self) -> None:
         """Test whether complete, incomplete and broken files count as loadable."""
         cases = (
@@ -105,21 +135,51 @@ class TestRunPointer(unittest.TestCase):
         with mock.patch.dict(os.environ, {RunPointer.ENV: ""}):
             self.assertIsNone(RunPointer.from_env())
 
-    def test_rank_zero_writes_the_checkpoints_dir(self) -> None:
-        """Test that the first process writes the pointer and leaves no temporary file."""
-        with mock.patch.dict(os.environ, {"LOCAL_RANK": "0"}):
-            os.environ.pop("NODE_RANK", None)
-            self.pointer.write(self.checkpoints_dir)
+    @staticmethod
+    def _environment(ranks: dict[str, str]) -> dict[str, str]:
+        """Return the current environment with only the given rank variables set."""
+        environment = {
+            name: value for name, value in os.environ.items() if name not in RunPointer.RANK_ENVS
+        }
+        return {**environment, **ranks}
 
-        self.assertEqual(self.pointer.path.read_text().strip(), str(self.checkpoints_dir))
-        self.assertEqual([path.name for path in self.pointer.path.parent.iterdir()], ["job.txt"])
+    def test_rank_zero_writes_the_checkpoints_dir(self) -> None:
+        """Test that global rank 0 writes the pointer and leaves no temporary file.
+
+        Input: Rank 0 under each launcher, and a process without any rank variable.
+        Expected: The pointer holds the checkpoint directory, no temporary file is left.
+        Check: The pointer's content and the files of its directory.
+        """
+        cases = ({}, {"LOCAL_RANK": "0"}, {"SLURM_PROCID": "0"}, {"RANK": "0", "LOCAL_RANK": "0"})
+        for ranks in cases:
+            with self.subTest(ranks=ranks):
+                with mock.patch.dict(os.environ, self._environment(ranks), clear=True):
+                    self.pointer.write(self.checkpoints_dir)
+
+                self.assertEqual(self.pointer.path.read_text().strip(), str(self.checkpoints_dir))
+                self.assertEqual(
+                    [path.name for path in self.pointer.path.parent.iterdir()], ["job.txt"]
+                )
+                self.pointer.path.unlink()
 
     def test_non_zero_rank_does_not_write(self) -> None:
-        """Test that no process but local rank 0 of node 0 writes the pointer."""
-        for local_rank, node_rank in (("1", "0"), ("0", "1")):
-            with self.subTest(local_rank=local_rank, node_rank=node_rank):
-                env = {"LOCAL_RANK": local_rank, "NODE_RANK": node_rank}
-                with mock.patch.dict(os.environ, env):
+        """Test that no process but global rank 0 writes the pointer.
+
+        Input: Nonzero ranks of each launcher, among them a slurm task without LOCAL_RANK and
+            NODE_RANK, and a subprocess-launched rank that inherited SLURM_PROCID=0.
+        Expected: No pointer is written.
+        Check: The pointer's directory does not exist.
+        """
+        cases = (
+            {"LOCAL_RANK": "1", "NODE_RANK": "0"},
+            {"LOCAL_RANK": "0", "NODE_RANK": "1"},
+            {"SLURM_PROCID": "3"},
+            {"SLURM_PROCID": "0", "LOCAL_RANK": "2"},
+            {"RANK": "8", "LOCAL_RANK": "0"},
+        )
+        for ranks in cases:
+            with self.subTest(ranks=ranks):
+                with mock.patch.dict(os.environ, self._environment(ranks), clear=True):
                     self.pointer.write(self.checkpoints_dir)
 
                 self.assertFalse(self.pointer.path.parent.exists())

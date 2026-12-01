@@ -81,7 +81,6 @@ one, and a change of only the accumulation cannot be detected for it.
 ```yaml
 defaults:
   - /tasks/multi/ptv3/t4dataset/base_voxel012_122m
-  - /defaults/amp_bf16
   - /defaults/preemption
   - _self_
 ```
@@ -91,8 +90,12 @@ defaults:
   and at the end of every epoch, keeps the newest `keep_last` files (default 2)
   and points `last.ckpt` at the newest one. It also saves when the run is asked to stop
   through the stop file (see [Stopping a run by hand](#stopping-a-run-by-hand)), and on
-  Ctrl-C or Lightning's SIGTERM exception. It does not save after other errors: one rank may
-  fail alone, and a save needs every rank.
+  Ctrl-C or Lightning's SIGTERM exception of a single-process run. It does not save after
+  other errors, nor on Ctrl-C or SIGTERM with several ranks: one rank may stop alone, and a
+  save needs every rank. Every save happens at an optimizer step; with gradient
+  accumulation the gradients of the batches since the last step exist only in memory, so a
+  stop request waits for the next optimizer step, and an exception between two steps saves
+  nothing.
 - `AtomicCheckpointIO` writes every checkpoint to a temporary file and renames it
   into place, so a kill during a write never leaves a truncated file behind.
 
@@ -116,8 +119,10 @@ autoware-ml train --config-name <config> --resume-checkpoint <run>/artifacts/che
 autoware-ml train --config-name <config> --resume-latest <run>/artifacts/checkpoints
 ```
 
-`--resume-latest` tries `last.ckpt` first and then every other checkpoint from
-the newest to the oldest, skipping files that do not load. It is meant for
+`--resume-latest` reads every checkpoint of the directory, skips files that do not
+load, and resumes the one with the most optimizer steps; on a tie `last.ckpt` wins,
+then the newer file. A kill between writing a periodic file and moving `last.ckpt`
+to it therefore still resumes from the newer file. It is meant for
 relaunch scripts: the same command works for the first launch and for every
 relaunch. `--weights` may be given alongside it; the weights initialize the
 fresh start and are ignored once a checkpoint exists.
@@ -135,7 +140,7 @@ A batch-scheduler wrapper (slurm or similar) needs three hooks, all generic:
 - set `AUTOWARE_ML_RUN_POINTER_FILE` to a per-job path, so a relaunch finds the
   checkpoint directory of its own run;
 - set `AUTOWARE_ML_STOP_FILE` and create that file shortly before the time limit: every
-  rank sees it at the next batch boundary, the run saves a checkpoint and exits cleanly, and
+  rank sees it at the next optimizer step, the run saves a checkpoint and exits cleanly, and
   the wrapper requeues the job. A signal handler cannot do this safely in a DDP run because
   it would need a collective. A preemption needs none of it: the relaunch resumes from the
   newest periodic file.
@@ -150,14 +155,15 @@ file instead of killing it:
 touch "$AUTOWARE_ML_STOP_FILE"
 ```
 
-Every rank sees the file at the next batch boundary, `PeriodicCheckpoint` saves a full
+Every rank sees the file at the next optimizer step, `PeriodicCheckpoint` saves a full
 checkpoint at that step and the run exits cleanly. A relaunch with `--resume-latest`
 continues from exactly that step, with the dataloader at the same batch. A slurm wrapper that
 maps a signal to the stop file (as for the time limit above) can be stopped the same way with
 `scancel --signal=USR1 --batch <job id>`.
 
 A plain `scancel` or `kill` sends SIGTERM instead. On one GPU, Lightning turns it into an
-exception at a batch boundary and the callback still saves. With several GPUs, Lightning's
+exception at a batch boundary and the callback still saves when that batch ended with an
+optimizer step. With several GPUs, Lightning's
 SIGTERM handler runs a collective inside the signal handler and can hang until the job is
 killed, so nothing is saved: the relaunch resumes from the newest periodic checkpoint and
 repeats up to `1 / saves_per_epoch` of an epoch. The same holds for a preemption without a

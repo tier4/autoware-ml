@@ -25,6 +25,7 @@ from unittest import mock
 
 import lightning as L
 import torch
+from lightning.pytorch.utilities.exceptions import SIGTERMException
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
@@ -268,6 +269,54 @@ class TestPeriodicCheckpoint(unittest.TestCase):
         self.assertTrue(callback.stop_requested)
         self.assertEqual(_batches_done(files[0]), 7)
 
+    def test_stop_during_gradient_accumulation_saves_at_the_next_optimizer_step(self) -> None:
+        """Test that a stop request between optimizer steps loses no accumulated gradient.
+
+        Input: Ten batches with gradient accumulation over four, the stop file created after
+            batch 5, then a resume of the saved checkpoint to the end of the epoch.
+        Expected: The run saves and stops after batch 8, the optimizer step that commits the
+            accumulated batches, and the resumed run ends with the uninterrupted weights.
+        Check: The step and batch of the checkpoint and the final parameters of both runs.
+        """
+        torch.manual_seed(0)
+        reference = _RecordingModule()
+        initial_state = {key: value.clone() for key, value in reference.state_dict().items()}
+        _trainer(
+            self.root / "ref",
+            PeriodicCheckpoint(dirpath=str(self.root / "ref" / "ckpt"), saves_per_epoch=1),
+            max_epochs=1,
+            accumulate_grad_batches=4,
+        ).fit(reference, datamodule=_DataModule())
+
+        stop_file = self.root / "job.stop"
+        ckpt_dir = self.root / "run" / "ckpt"
+        stopped = _RecordingModule()
+        stopped.load_state_dict(initial_state)
+        trainer = _trainer(
+            self.root / "run",
+            PeriodicCheckpoint(dirpath=str(ckpt_dir), saves_per_epoch=1, stop_file=str(stop_file)),
+            max_epochs=1,
+            accumulate_grad_batches=4,
+        )
+        trainer.callbacks.append(_StopAfter(stop_file, after_batches=5))
+        trainer.fit(stopped, datamodule=_DataModule())
+        self.assertEqual(trainer.global_step, 2)
+        last = ckpt_dir / "last.ckpt"
+        self.assertEqual(_batches_done(last), 8)
+
+        stop_file.unlink()
+        resumed = _RecordingModule()
+        _trainer(
+            self.root / "run",
+            PeriodicCheckpoint(dirpath=str(ckpt_dir), saves_per_epoch=1, stop_file=str(stop_file)),
+            max_epochs=1,
+            accumulate_grad_batches=4,
+        ).fit(resumed, datamodule=_DataModule(), ckpt_path=str(last))
+        self.assertEqual(stopped.seen + resumed.seen, reference.seen)
+        for name, value in reference.state_dict().items():
+            with self.subTest(parameter=name):
+                self.assertTrue(torch.equal(resumed.state_dict()[name], value))
+
     def test_no_batch_end_save_on_the_last_batch_of_an_epoch(self) -> None:
         """Test that the end-of-epoch save replaces a periodic save on the epoch's last batch."""
         # 12 steps an epoch saved every 3: the fourth periodic save would fall on the last
@@ -340,6 +389,59 @@ class TestPeriodicCheckpoint(unittest.TestCase):
         with mock.patch.object(callback, "_stop_requested", return_value=False):
             with self.assertRaisesRegex(RuntimeError, "save period"):
                 callback.on_train_batch_end(trainer, mock.Mock(), None, None, 0)
+
+    def _callback_after_optimizer_step(self, trainer: mock.Mock) -> PeriodicCheckpoint:
+        """Return a callback that just saw optimizer step 1 at a step without a periodic save."""
+        callback = PeriodicCheckpoint(dirpath=str(self.root))
+        callback.stop_file = None
+        callback.every_n_steps = 100
+        callback.on_train_batch_start(trainer, mock.Mock(), None, 0)
+        callback.on_train_batch_end(trainer, mock.Mock(), None, None, 0)
+        return callback
+
+    def test_exception_saves_a_single_process_run_at_an_optimizer_step(self) -> None:
+        """Test that Ctrl-C and SIGTERM of a single-process run save after an optimizer step.
+
+        Input: A one-rank trainer at optimizer step 1, then each of the two exceptions.
+        Expected: One save per exception.
+        Check: The save method is called.
+        """
+        trainer = mock.Mock(global_step=1, world_size=1, num_training_batches=10)
+        for exception in (KeyboardInterrupt(), SIGTERMException()):
+            with self.subTest(exception=type(exception).__name__):
+                callback = self._callback_after_optimizer_step(trainer)
+                with mock.patch.object(callback, "_save") as save:
+                    callback.on_exception(trainer, mock.Mock(), exception)
+                save.assert_called_once_with(trainer)
+
+    def test_exception_between_optimizer_steps_does_not_save(self) -> None:
+        """Test that an exception after a batch started and before its optimizer step saves nothing.
+
+        Input: A one-rank trainer at optimizer step 1 that started the next batch, then Ctrl-C.
+        Expected: No save, the loader position is ahead of the trained state.
+        Check: The save method is not called.
+        """
+        trainer = mock.Mock(global_step=1, world_size=1, num_training_batches=10)
+        callback = self._callback_after_optimizer_step(trainer)
+        callback.on_train_batch_start(trainer, mock.Mock(), None, 1)
+        with mock.patch.object(callback, "_save") as save:
+            callback.on_exception(trainer, mock.Mock(), KeyboardInterrupt())
+        save.assert_not_called()
+
+    def test_exception_of_a_multi_process_run_does_not_save(self) -> None:
+        """Test that Ctrl-C or SIGTERM with several ranks never enters the collective save.
+
+        Input: A two-rank trainer at optimizer step 1, then each of the two exceptions.
+        Expected: No save, the other rank may never reach the save's collective and barrier.
+        Check: The save method is not called.
+        """
+        trainer = mock.Mock(global_step=1, world_size=2, num_training_batches=10)
+        for exception in (KeyboardInterrupt(), SIGTERMException()):
+            with self.subTest(exception=type(exception).__name__):
+                callback = self._callback_after_optimizer_step(trainer)
+                with mock.patch.object(callback, "_save") as save:
+                    callback.on_exception(trainer, mock.Mock(), exception)
+                save.assert_not_called()
 
     def test_state_dict_round_trip(self) -> None:
         """Test that the period is not saved and older checkpoints with it still load."""

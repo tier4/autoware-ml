@@ -41,9 +41,9 @@ import dataclasses
 import logging
 import math
 import os
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Sized
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict, TypeVar
 
 import torch
 import torch.distributed as dist
@@ -79,28 +79,59 @@ class LoaderPosition:
     batch_size: int
     num_replicas: int
 
-    def to_dict(self) -> dict[str, int]:
+    def __post_init__(self) -> None:
+        """Reject counters and layouts no loader can have.
+
+        Raises:
+            TypeError: Raised for a field that is not an integer.
+            ValueError: Raised for a negative counter or a non-positive layout value.
+        """
+        for field in dataclasses.fields(self):
+            value = getattr(self, field.name)
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise TypeError(
+                    f"Loader position field '{field.name}' must be an integer, got {value!r}."
+                )
+        for name in ("epoch", "batches_yielded"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"Loader position {name} must be non-negative, got {self}.")
+        for name in ("batch_size", "num_replicas"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"Loader position {name} must be positive, got {self}.")
+
+    def to_dict(self) -> LoaderPositionState:
         """Return the position as the plain mapping stored in the checkpoint."""
-        return dataclasses.asdict(self)
+        return LoaderPositionState(
+            epoch=self.epoch,
+            batches_yielded=self.batches_yielded,
+            batch_size=self.batch_size,
+            num_replicas=self.num_replicas,
+        )
 
     @classmethod
-    def from_dict(cls, state_dict: Mapping[str, Any]) -> LoaderPosition:
-        """Build a position from the mapping stored in the checkpoint.
+    def from_dict(cls, state_dict: object) -> LoaderPosition:
+        """Build a position from the mapping stored in the checkpoint, validating it.
 
         Args:
-            state_dict: Mapping produced by :meth:`to_dict`.
+            state_dict: Mapping produced by :meth:`to_dict`, as read back from a checkpoint.
 
         Returns:
             The position.
 
         Raises:
+            TypeError: Raised when the state is not a mapping or a field is not an integer.
             KeyError: Raised when the mapping misses a field.
+            ValueError: Raised for a negative counter or a non-positive layout value.
         """
+        if not isinstance(state_dict, Mapping):
+            raise TypeError(
+                f"Resumable dataloader state must be a mapping, got {type(state_dict).__name__}."
+            )
         names = [field.name for field in dataclasses.fields(cls)]
         missing = [name for name in names if name not in state_dict]
         if missing:
             raise KeyError(f"Resumable dataloader state misses {missing}.")
-        return cls(**{name: int(state_dict[name]) for name in names})
+        return cls(**{name: state_dict[name] for name in names})
 
     def has_layout(self, batch_size: int, num_replicas: int) -> bool:
         """Return whether the position was saved with this batch size and rank count.
@@ -133,7 +164,19 @@ class LoaderPosition:
         return consumed // (batch_size * num_replicas)
 
 
-class ResumableDistributedSampler(DistributedSampler):
+class LoaderPositionState(TypedDict):
+    """Checkpoint mapping of a :class:`LoaderPosition`."""
+
+    epoch: int
+    batches_yielded: int
+    batch_size: int
+    num_replicas: int
+
+
+SampleT_co = TypeVar("SampleT_co", covariant=True)
+
+
+class ResumableDistributedSampler(DistributedSampler[int]):
     """Deterministic per epoch sampler that can skip the head of an epoch.
 
     The order of epoch ``e`` depends only on ``seed + e``: a uniform permutation,
@@ -145,7 +188,7 @@ class ResumableDistributedSampler(DistributedSampler):
 
     def __init__(
         self,
-        dataset: Dataset,
+        dataset: Dataset[object],
         *,
         shuffle: bool = True,
         weights: Sequence[float] | None = None,
@@ -167,8 +210,12 @@ class ResumableDistributedSampler(DistributedSampler):
                 epoch divides evenly across ranks.
 
         Raises:
+            TypeError: Raised for a dataset without a length.
             ValueError: Raised for weights of the wrong length or with no mass.
         """
+        if not isinstance(dataset, Sized):
+            raise TypeError(f"ResumableDistributedSampler needs a sized dataset, got {dataset!r}.")
+        self.dataset_size = len(dataset)
         num_replicas, rank = self.distributed_layout()
         super().__init__(
             dataset,
@@ -180,8 +227,10 @@ class ResumableDistributedSampler(DistributedSampler):
         )
         self.weights: torch.Tensor | None = None
         if weights is not None:
-            if len(weights) != len(dataset):
-                raise ValueError(f"Expected {len(dataset)} sampler weights, got {len(weights)}.")
+            if len(weights) != self.dataset_size:
+                raise ValueError(
+                    f"Expected {self.dataset_size} sampler weights, got {len(weights)}."
+                )
             self.weights = torch.as_tensor(weights, dtype=torch.double)
             if torch.any(self.weights < 0):
                 raise ValueError("Sampler weights must be non-negative.")
@@ -219,11 +268,10 @@ class ResumableDistributedSampler(DistributedSampler):
                 self.weights, self.total_size, replacement=self.replacement, generator=generator
             ).tolist()
         else:
-            dataset_size = len(self.dataset)  # type: ignore[arg-type]
             if self.shuffle:
-                indices = torch.randperm(dataset_size, generator=generator).tolist()
+                indices = torch.randperm(self.dataset_size, generator=generator).tolist()
             else:
-                indices = list(range(dataset_size))
+                indices = list(range(self.dataset_size))
             if self.drop_last:
                 indices = indices[: self.total_size]
             elif indices:
@@ -239,7 +287,7 @@ class ResumableDistributedSampler(DistributedSampler):
         return iter(indices[skip:])
 
 
-class ResumableDataLoader(DataLoader):
+class ResumableDataLoader(DataLoader[SampleT_co]):
     """Dataloader whose position in the epoch survives a checkpoint.
 
     The loader counts the batches it has handed to the training loop; a
@@ -250,7 +298,7 @@ class ResumableDataLoader(DataLoader):
 
     def __init__(
         self,
-        dataset: Dataset,
+        dataset: Dataset[SampleT_co],
         *,
         sampler: ResumableDistributedSampler,
         batch_size: int,
@@ -277,6 +325,7 @@ class ResumableDataLoader(DataLoader):
             )
         if kwargs.pop("shuffle", False):
             raise ValueError("Pass shuffle to the sampler, not to the ResumableDataLoader.")
+        self._resumable_sampler = sampler
         super().__init__(dataset, batch_size=batch_size, sampler=sampler, **kwargs)
         self._batches_yielded = 0
         self._resume_position: LoaderPosition | None = None
@@ -290,7 +339,7 @@ class ResumableDataLoader(DataLoader):
     @property
     def resumable_sampler(self) -> ResumableDistributedSampler:
         """Return the sampler drawing the epoch order."""
-        return self.sampler  # type: ignore[return-value]
+        return self._resumable_sampler
 
     @property
     def batches_yielded(self) -> int:
@@ -335,11 +384,11 @@ class ResumableDataLoader(DataLoader):
         self._resume_position = position
         self.resumable_sampler.set_epoch(position.epoch)
 
-    def state_dict(self) -> dict[str, int]:
+    def state_dict(self) -> LoaderPositionState:
         """Return the position of the loader in the current epoch as a plain mapping."""
         return self.position().to_dict()
 
-    def load_state_dict(self, state_dict: Mapping[str, Any]) -> None:
+    def load_state_dict(self, state_dict: object) -> None:
         """Arm the loader to continue from a saved position mapping.
 
         Args:
@@ -347,6 +396,8 @@ class ResumableDataLoader(DataLoader):
 
         Raises:
             KeyError: Raised when the state misses a required key.
+            TypeError: Raised when the state or one of its fields has the wrong type.
+            ValueError: Raised when a field is out of range.
         """
         self.resume_from(LoaderPosition.from_dict(state_dict))
 
@@ -419,7 +470,11 @@ class ResumableDataLoader(DataLoader):
         return start
 
     def __iter__(self) -> Iterator[Any]:  # type: ignore[override]
-        """Iterate the epoch, skipping the batches a loaded position already consumed."""
+        """Iterate the epoch, skipping the batches a loaded position already consumed.
+
+        ``DataLoader.__iter__`` is declared to return torch's private iterator class, which
+        a counting generator cannot be; the batches are whatever ``collate_fn`` returns.
+        """
         self._batches_yielded = self._consume_resume_position()
         for batch in super().__iter__():
             self._batches_yielded += 1
@@ -441,10 +496,12 @@ class ResumableTrainLoaderMixin:
 
     trainer: L.Trainer | None
 
-    _train_loader: ResumableDataLoader | None = None
+    _train_loader: ResumableDataLoader[object] | None = None
     _train_loader_state: LoaderPosition | None = None
 
-    def _attach_train_loader(self, loader: ResumableDataLoader) -> ResumableDataLoader:
+    def _attach_train_loader(
+        self, loader: ResumableDataLoader[SampleT_co]
+    ) -> ResumableDataLoader[SampleT_co]:
         """Track the training loader and arm it with a loaded position.
 
         Args:
@@ -492,7 +549,7 @@ class ResumableTrainLoaderMixin:
         if data_fetcher is not None:
             data_fetcher.fetched = batch
 
-    def state_dict(self) -> dict[str, Any]:
+    def state_dict(self) -> dict[str, LoaderPositionState]:
         """Return the training loader position for the checkpoint.
 
         Returns:
@@ -502,7 +559,7 @@ class ResumableTrainLoaderMixin:
             return {}
         return {"train_dataloader": self._train_loader.state_dict()}
 
-    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+    def load_state_dict(self, state_dict: Mapping[str, object]) -> None:
         """Remember the training loader position of a resumed checkpoint.
 
         Args:
