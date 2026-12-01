@@ -19,3 +19,6 @@ enable_rpe: false
 enable_flash: true
 upcast_attention: false
 upcast_softmax: false
+# Compute the feed-forward network of every block in fp32 under autocast: recovers the
+# accuracy bf16 loses there, at the cost of training speed.
+fp32_mlp: false

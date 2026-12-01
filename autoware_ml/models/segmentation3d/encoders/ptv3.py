@@ -834,6 +834,7 @@ class Block(PointModule):
         enable_conv: bool = True,
         enable_attn: bool = True,
         rope_base: float | None = None,
+        fp32_mlp: bool = False,
     ) -> None:
         """Initialize one PTv3 attention block.
 
@@ -863,6 +864,10 @@ class Block(PointModule):
                 stages.
             rope_base: Frequency base for axis-split 3D rotary embedding, or
                 ``None`` to disable it.
+            fp32_mlp: Whether to compute the feed-forward network in fp32 when autocast
+                is enabled on the device of the features. bf16 loses accuracy in the
+                feed-forward network, fp32 recovers it at the cost of speed. Outside
+                autocast this has no effect.
 
         Raises:
             ValueError: Raised when the block would carry no operation at all.
@@ -871,6 +876,7 @@ class Block(PointModule):
         if not enable_conv and not enable_attn:
             raise ValueError("A block must enable at least one of convolution or attention.")
         self.pre_norm = pre_norm
+        self.fp32_mlp = bool(fp32_mlp)
         self.enable_conv = bool(enable_conv)
         self.enable_attn = bool(enable_attn)
 
@@ -937,12 +943,41 @@ class Block(PointModule):
             shortcut = point.feat
             if self.pre_norm:
                 point = self.norm2(point)
-            point = self.drop_path(self.mlp(point))
+            point.feat = self.feed_forward(point.feat)
+            point = self.drop_path(point)
             point.feat = shortcut + point.feat
             if not self.pre_norm:
                 point = self.norm2(point)
         point.sparse_conv_feat = point.sparse_conv_feat.replace_feature(point.feat)
         return point
+
+    def mlp_runs_in_fp32(self, feat: Float[torch.Tensor, "num_points channels"]) -> bool:
+        """Return whether the feed-forward network of the block computes ``feat`` in fp32.
+
+        Args:
+            feat: Input features of the feed-forward network.
+
+        Returns:
+            ``True`` when ``fp32_mlp`` is set and autocast is enabled on the device of
+            ``feat``, otherwise ``False``.
+        """
+        return self.fp32_mlp and torch.is_autocast_enabled(feat.device.type)
+
+    def feed_forward(
+        self, feat: Float[torch.Tensor, "num_points channels"]
+    ) -> Float[torch.Tensor, "num_points channels"]:
+        """Apply the feed-forward network, in fp32 under autocast when ``fp32_mlp`` is set.
+
+        Args:
+            feat: Input features, in whatever precision autocast produced.
+
+        Returns:
+            Output of the feed-forward network, fp32 when it ran with autocast disabled.
+        """
+        if self.mlp_runs_in_fp32(feat):
+            with torch.autocast(feat.device.type, enabled=False):
+                return self.mlp(feat.float())
+        return self.mlp(feat)
 
 
 class FullPrecisionLinear(nn.Linear):
@@ -1295,6 +1330,7 @@ class PointTransformerV3Encoder(PointModule):
         enc_conv: Sequence[bool] | bool = True,
         enc_attn: Sequence[bool] | bool = True,
         enc_rope_base: Sequence[float | None] | float | None = None,
+        fp32_mlp: bool = False,
     ) -> None:
         """Initialize the PTv3 encoder.
 
@@ -1328,6 +1364,8 @@ class PointTransformerV3Encoder(PointModule):
                 every stage.
             enc_rope_base: Rotary-embedding frequency base, either one value for
                 every stage or one per stage. ``None`` disables RoPE.
+            fp32_mlp: Whether every block computes its feed-forward network in fp32
+                under autocast, see :class:`Block`.
         """
         super().__init__()
         self.in_channels = in_channels
@@ -1380,6 +1418,7 @@ class PointTransformerV3Encoder(PointModule):
                         enable_conv=self.enc_conv[stage_index],
                         enable_attn=self.enc_attn[stage_index],
                         rope_base=self.enc_rope_base[stage_index],
+                        fp32_mlp=fp32_mlp,
                     ),
                     name=f"block{block_index}",
                 )
@@ -1484,6 +1523,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
         enc_conv: Sequence[bool] = (True, True, True, False, False),
         enc_attn: Sequence[bool] = (False, False, False, True, True),
         enc_rope_base: Sequence[float | None] | float | None = 100.0,
+        fp32_mlp: bool = False,
     ) -> None:
         """Initialize the LitePT encoder.
 
@@ -1516,6 +1556,8 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_conv: Per-stage convolution flags.
             enc_attn: Per-stage attention flags.
             enc_rope_base: Rotary-embedding frequency base per stage.
+            fp32_mlp: Whether every block computes its feed-forward network in fp32
+                under autocast, see :class:`Block`.
         """
         super().__init__(
             in_channels=in_channels,
@@ -1542,6 +1584,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_conv=enc_conv,
             enc_attn=enc_attn,
             enc_rope_base=enc_rope_base,
+            fp32_mlp=fp32_mlp,
         )
 
 

@@ -86,6 +86,13 @@ fp32. If `t4sparse` is installed (see
 The two libraries' `indice_key` caches are incompatible, so disable autocast
 around whole stages only.
 
+`model.encoder.fp32_mlp=true` computes the feed-forward network of every
+encoder and decoder block in fp32 under autocast (the decoder follows the
+encoder key). It trades speed for accuracy and is off by default: in a bf16-mixed
+PTv3 ablation, bf16 in the feed-forward network cost about 10% relative mIoU,
+and computing it in fp32 recovered the fp32 result (0.225 vs 0.226 mIoU) at
+about 26% fewer training steps per second. The option also applies to LitePT.
+
 ## Evaluation
 
 ```bash
