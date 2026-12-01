@@ -89,12 +89,18 @@ def build_ptv3_encoder(
 
 
 def build_seg3d_head(
-    num_classes: int = 3, dec_depths: Sequence[int] = (1,)
+    num_classes: int = 3,
+    dec_depths: Sequence[int] = (1,),
+    ignore_index: int = -1,
+    class_names: Sequence[str] | None = None,
+    class_sets: Mapping[str, Sequence[str]] | None = None,
 ) -> PTv3Seg3DDecoderHead:
     """Return a small PTv3 segmentation decoder head matching the test encoder."""
     return PTv3Seg3DDecoderHead(
         num_classes=num_classes,
-        ignore_index=-1,
+        ignore_index=ignore_index,
+        class_names=class_names,
+        class_sets=class_sets,
         order=("z",),
         enc_channels=(8, 16),
         dec_depths=dec_depths,
