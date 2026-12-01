@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -25,13 +26,28 @@ import torch
 logger = logging.getLogger(__name__)
 
 
-class CheckpointLocator:
-    """Newest loadable checkpoint of one checkpoint directory.
+@dataclass(frozen=True)
+class CheckpointCandidate:
+    """Loadable checkpoint file and the training progress it holds.
 
-    ``last.ckpt`` is tried first when it exists (following a symlink), then every
-    other ``*.ckpt`` file from the newest to the oldest by modification time. Files
-    that do not load are skipped, so a checkpoint truncated by a kill never blocks
-    the resume.
+    Attributes:
+        path: Resolved checkpoint file.
+        global_step: Optimizer steps trained when the file was written.
+    """
+
+    path: Path
+    global_step: int
+
+
+class CheckpointLocator:
+    """Most advanced loadable checkpoint of one checkpoint directory.
+
+    Every ``*.ckpt`` file is read and the one with the most optimizer steps wins.
+    On a tie ``last.ckpt``'s target (following a symlink) wins, then the newer file
+    by modification time. Files that do not load are skipped, so a checkpoint
+    truncated by a kill never blocks the resume, and a kill between writing a new
+    periodic file and moving ``last.ckpt`` to it does not send the resume back to
+    the older file.
     """
 
     LAST_NAME = "last.ckpt"
@@ -48,7 +64,7 @@ class CheckpointLocator:
         self.last_name = last_name
 
     def candidates(self) -> list[Path]:
-        """Return the checkpoint files in the order a resume tries them.
+        """Return the checkpoint files in the order that breaks a tie of training progress.
 
         Returns:
             Resolved paths, ``last.ckpt``'s target first and the others newest first;
@@ -70,12 +86,19 @@ class CheckpointLocator:
         return candidates
 
     def find_latest(self) -> Path | None:
-        """Return the newest loadable checkpoint, or ``None`` when there is none."""
-        return next((path for path in self.candidates() if self.is_loadable(path)), None)
+        """Return the loadable checkpoint with the most training, or ``None`` when there is none."""
+        latest: CheckpointCandidate | None = None
+        for path in self.candidates():
+            candidate = self.read(path)
+            if candidate is None:
+                continue
+            if latest is None or candidate.global_step > latest.global_step:
+                latest = candidate
+        return None if latest is None else latest.path
 
     @staticmethod
-    def is_loadable(checkpoint_path: Path) -> bool:
-        """Return whether a checkpoint file holds a complete, readable training state.
+    def read(checkpoint_path: Path) -> CheckpointCandidate | None:
+        """Read the training progress of a checkpoint file holding a complete training state.
 
         A job killed while a file was being written can leave a truncated checkpoint
         behind; this reads it through and checks the keys a resume needs.
@@ -84,18 +107,31 @@ class CheckpointLocator:
             checkpoint_path: Candidate checkpoint file.
 
         Returns:
-            ``True`` when the file loads and carries the training state.
+            The file and its global step, ``None`` when the file does not load or misses
+            the training state.
         """
         try:
             payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False, mmap=True)
         except Exception as error:  # noqa: BLE001 - any read error means "not this file"
             logger.warning("Checkpoint '%s' is not loadable (%s).", checkpoint_path, error)
-            return False
+            return None
         missing = [key for key in CheckpointLocator.REQUIRED_KEYS if key not in payload]
         if missing:
             logger.warning("Checkpoint '%s' misses %s; skipping it.", checkpoint_path, missing)
-            return False
-        return True
+            return None
+        return CheckpointCandidate(path=checkpoint_path, global_step=int(payload.get("global_step", 0)))
+
+    @staticmethod
+    def is_loadable(checkpoint_path: Path) -> bool:
+        """Return whether a checkpoint file holds a complete, readable training state.
+
+        Args:
+            checkpoint_path: Candidate checkpoint file.
+
+        Returns:
+            ``True`` when the file loads and carries the training state.
+        """
+        return CheckpointLocator.read(checkpoint_path) is not None
 
 
 class RunPointer:
@@ -107,6 +143,9 @@ class RunPointer:
     """
 
     ENV = "AUTOWARE_ML_RUN_POINTER_FILE"
+    # Rank variables of the launchers Lightning supports: torchrun (RANK), its own subprocess
+    # launcher (LOCAL_RANK, NODE_RANK), slurm (SLURM_PROCID) and LSF (JSM_NAMESPACE_RANK).
+    RANK_ENVS = ("RANK", "LOCAL_RANK", "NODE_RANK", "SLURM_PROCID", "JSM_NAMESPACE_RANK")
 
     def __init__(self, path: Path) -> None:
         """Initialize the pointer.
@@ -122,10 +161,17 @@ class RunPointer:
         pointer = os.environ.get(cls.ENV)
         return cls(Path(pointer)) if pointer else None
 
-    @staticmethod
-    def is_writer_process() -> bool:
-        """Return whether this process is local rank 0 of node 0."""
-        return os.environ.get("LOCAL_RANK", "0") == "0" and os.environ.get("NODE_RANK", "0") == "0"
+    @classmethod
+    def is_writer_process(cls) -> bool:
+        """Return whether this process is global rank 0.
+
+        The pointer is written before the trainer exists, so the rank comes from the
+        launcher's environment. A process is rank 0 when every rank variable that is set
+        is 0: under slurm the global rank is ``SLURM_PROCID`` while ``LOCAL_RANK`` and
+        ``NODE_RANK`` are absent, and the processes Lightning's subprocess launcher starts
+        inherit the parent's ``SLURM_PROCID`` but carry their own ``LOCAL_RANK``.
+        """
+        return all(int(os.environ.get(name) or 0) == 0 for name in cls.RANK_ENVS)
 
     def write(self, checkpoints_dir: Path) -> None:
         """Write the checkpoint directory of the current run to the pointer file.
@@ -133,9 +179,9 @@ class RunPointer:
         Args:
             checkpoints_dir: Directory the run's checkpoints are written to.
         """
-        # Lightning's subprocess launcher runs this entrypoint once per GPU; only the first
-        # process of the first node writes, and through a temp name of its own: eight ranks
-        # replacing one shared ".tmp" on a network filesystem lost the file under each other.
+        # Every rank runs this entrypoint; only global rank 0 writes, and through a temp name
+        # of its own: eight ranks replacing one shared ".tmp" on a network filesystem lost the
+        # file under each other.
         if not self.is_writer_process():
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)

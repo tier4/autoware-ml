@@ -75,8 +75,10 @@ autoware-ml train --config-name <config> --resume-checkpoint <run>/artifacts/che
 autoware-ml train --config-name <config> --resume-latest <run>/artifacts/checkpoints
 ```
 
-`--resume-latest` tries `last.ckpt` first and then every other checkpoint from
-the newest to the oldest, skipping files that do not load. It is meant for
+`--resume-latest` reads every checkpoint of the directory, skips files that do not
+load, and resumes the one with the most optimizer steps; on a tie `last.ckpt` wins,
+then the newer file. A kill between writing a periodic file and moving `last.ckpt`
+to it therefore still resumes from the newer file. It is meant for
 relaunch scripts: the same command works for the first launch and for every
 relaunch. `--weights` may be given alongside it; the weights initialize the
 fresh start and are ignored once a checkpoint exists.
