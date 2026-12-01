@@ -54,8 +54,8 @@ from autoware_ml.models.detection2d.task_modules.denoising import (
 )
 
 
-class MLP(nn.Module):
-    """Linear layers with a ReLU between each two."""
+class RTDETRv2MLP(nn.Module):
+    """Linear layers with a ReLU between each two, the official ``MLP``."""
 
     def __init__(self, input_dim: int, hidden_dim: int, output_dim: int, num_layers: int) -> None:
         """Initialize the MLP.
@@ -87,8 +87,11 @@ class MLP(nn.Module):
         return self.layers[-1](x)
 
 
-class TransformerDecoderLayer(nn.Module):
-    """Post-norm decoder layer: self-attention, deformable cross-attention, ReLU FFN."""
+class RTDETRv2DecoderLayer(nn.Module):
+    """Post-norm decoder layer: self-attention, deformable cross-attention, ReLU FFN.
+
+    This is the official ``TransformerDecoderLayer``, named apart from ``torch.nn``'s.
+    """
 
     def __init__(
         self,
@@ -132,13 +135,13 @@ class TransformerDecoderLayer(nn.Module):
 
     def forward(
         self,
-        target: Float[Tensor, "batch_size num_queries d_model"],
-        reference_points: Float[Tensor, "batch_size num_queries 1 4"],
+        target: Float[Tensor, "batch_size num_decoder_queries d_model"],
+        reference_points: Float[Tensor, "batch_size num_decoder_queries 1 4"],
         memory: Float[Tensor, "batch_size num_tokens d_model"],
         memory_spatial_shapes: Sequence[Sequence[int]],
-        attn_mask: Bool[Tensor, "num_queries num_queries"] | None = None,
-        query_pos_embed: Float[Tensor, "batch_size num_queries d_model"] | None = None,
-    ) -> Float[Tensor, "batch_size num_queries d_model"]:
+        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
+        query_pos_embed: Float[Tensor, "batch_size num_decoder_queries d_model"] | None = None,
+    ) -> Float[Tensor, "batch_size num_decoder_queries d_model"]:
         """Update the queries.
 
         Args:
@@ -155,12 +158,10 @@ class TransformerDecoderLayer(nn.Module):
         Returns:
             Updated query content.
         """
-        # Self-attention, masked for denoising.
         q = k = target if query_pos_embed is None else target + query_pos_embed
         attended, _ = self.self_attn(q, k, value=target, attn_mask=attn_mask, need_weights=False)
         target = self.norm1(target + self.dropout1(attended))
 
-        # Deformable cross-attention around the reference boxes.
         query = target if query_pos_embed is None else target + query_pos_embed
         attended = self.cross_attn(query, reference_points, memory, memory_spatial_shapes)
         target = self.norm2(target + self.dropout2(attended))
@@ -169,8 +170,8 @@ class TransformerDecoderLayer(nn.Module):
         return self.norm3(target + self.dropout4(ffn))
 
 
-class TransformerDecoder(nn.Module):
-    """Decoder layers with iterative box refinement.
+class RTDETRv2RefinementDecoder(nn.Module):
+    """Decoder layers with iterative box refinement, the official ``TransformerDecoder``.
 
     Every layer predicts a box offset relative to the box of the previous layer. Training
     runs every layer and returns all of their predictions for the auxiliary losses.
@@ -179,7 +180,7 @@ class TransformerDecoder(nn.Module):
     """
 
     def __init__(
-        self, decoder_layer: TransformerDecoderLayer, num_layers: int, eval_idx: int = -1
+        self, decoder_layer: RTDETRv2DecoderLayer, num_layers: int, eval_idx: int = -1
     ) -> None:
         """Initialize the decoder.
 
@@ -203,17 +204,17 @@ class TransformerDecoder(nn.Module):
 
     def forward(
         self,
-        target: Float[Tensor, "batch_size num_queries d_model"],
-        ref_points_unact: Float[Tensor, "batch_size num_queries 4"],
+        target: Float[Tensor, "batch_size num_decoder_queries d_model"],
+        ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"],
         memory: Float[Tensor, "batch_size num_tokens d_model"],
         memory_spatial_shapes: Sequence[Sequence[int]],
         bbox_head: nn.ModuleList,
         score_head: nn.ModuleList,
         query_pos_head: nn.Module,
-        attn_mask: Bool[Tensor, "num_queries num_queries"] | None = None,
+        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
     ) -> tuple[
-        Float[Tensor, "num_outputs batch_size num_queries 4"],
-        Float[Tensor, "num_outputs batch_size num_queries num_classes"],
+        Float[Tensor, "num_outputs batch_size num_decoder_queries 4"],
+        Float[Tensor, "num_outputs batch_size num_decoder_queries num_classes"],
     ]:
         """Run the layers.
 
@@ -239,7 +240,6 @@ class TransformerDecoder(nn.Module):
 
         output = target
         for i, layer in enumerate(self.layers):
-            # Update the queries, then refine the boxes.
             query_pos_embed = query_pos_head(ref_points_detach)
             output = layer(
                 output,
@@ -299,7 +299,7 @@ class RTDETRv2Decoder(nn.Module):
         box_noise_scale: float = 1.0,
         eval_spatial_size: Sequence[int] | None = None,
         eval_idx: int = -1,
-        eps: float = 1e-2,
+        anchor_border_margin: float = 1e-2,
     ) -> None:
         """Initialize the decoder.
 
@@ -329,8 +329,8 @@ class RTDETRv2Decoder(nn.Module):
                 generate the anchors on the fly instead.
             eval_idx: Decoder layer whose prediction inference returns; negative values count
                 from the end.
-            eps: Anchors closer than this to the image border, in normalized coordinates, are
-                masked out.
+            anchor_border_margin: Anchors closer than this to the image border, in normalized
+                coordinates, are masked out (``eps`` in the official code).
 
         Raises:
             ValueError: If ``feat_channels`` and ``feat_strides`` differ in length, or
@@ -348,7 +348,7 @@ class RTDETRv2Decoder(nn.Module):
         self.num_levels = len(feat_channels)
         self.num_classes = num_classes
         self.num_queries = num_queries
-        self.eps = eps
+        self.anchor_border_margin = anchor_border_margin
         self.num_layers = num_layers
 
         self.input_proj = nn.ModuleList(
@@ -363,12 +363,11 @@ class RTDETRv2Decoder(nn.Module):
             for channels in feat_channels
         )
 
-        decoder_layer = TransformerDecoderLayer(
+        decoder_layer = RTDETRv2DecoderLayer(
             hidden_dim, num_heads, dim_feedforward, dropout, self.num_levels, num_points
         )
-        self.decoder = TransformerDecoder(decoder_layer, num_layers, eval_idx)
+        self.decoder = RTDETRv2RefinementDecoder(decoder_layer, num_layers, eval_idx)
 
-        # Denoising label embedding, training only.
         self.num_denoising = num_denoising
         self.label_noise_ratio = label_noise_ratio
         self.box_noise_scale = box_noise_scale
@@ -378,8 +377,7 @@ class RTDETRv2Decoder(nn.Module):
             )
             nn.init.normal_(self.denoising_class_embed.weight[:-1])
 
-        # Reference box to query position embedding.
-        self.query_pos_head = MLP(4, 2 * hidden_dim, hidden_dim, 2)
+        self.query_pos_head = RTDETRv2MLP(4, 2 * hidden_dim, hidden_dim, 2)
 
         self.enc_output = nn.Sequential(
             OrderedDict(
@@ -387,13 +385,13 @@ class RTDETRv2Decoder(nn.Module):
             )
         )
         self.enc_score_head = nn.Linear(hidden_dim, num_classes)
-        self.enc_bbox_head = MLP(hidden_dim, hidden_dim, 4, 3)
+        self.enc_bbox_head = RTDETRv2MLP(hidden_dim, hidden_dim, 4, 3)
 
         self.dec_score_head = nn.ModuleList(
             nn.Linear(hidden_dim, num_classes) for _ in range(num_layers)
         )
         self.dec_bbox_head = nn.ModuleList(
-            MLP(hidden_dim, hidden_dim, 4, 3) for _ in range(num_layers)
+            RTDETRv2MLP(hidden_dim, hidden_dim, 4, 3) for _ in range(num_layers)
         )
 
         # Non-persistent, unlike the official code, so the cache follows eval_spatial_size.
@@ -460,8 +458,9 @@ class RTDETRv2Decoder(nn.Module):
             grid_size: Anchor size on the finest level, relative to the image size.
 
         Returns:
-            The inverse sigmoid of every anchor, +inf for the ones closer than ``eps`` to the
-            border, and the mask of the others, in float32 on the CPU; the caller moves them.
+            The inverse sigmoid of every anchor, +inf for the ones closer than
+            ``anchor_border_margin`` to the border, and the mask of the others, in float32 on
+            the CPU; the caller moves them.
         """
         anchors = []
         for level, (height, width) in enumerate(spatial_shapes):
@@ -476,7 +475,8 @@ class RTDETRv2Decoder(nn.Module):
             anchors.append(torch.concat([grid_xy, wh], dim=-1).reshape(-1, height * width, 4))
 
         anchors = torch.concat(anchors, dim=1)
-        valid_mask = ((anchors > self.eps) * (anchors < 1 - self.eps)).all(-1, keepdim=True)
+        margin = self.anchor_border_margin
+        valid_mask = ((anchors > margin) * (anchors < 1 - margin)).all(-1, keepdim=True)
         anchors = torch.log(anchors / (1 - anchors))
         anchors = torch.where(valid_mask, anchors, torch.inf)
         return anchors, valid_mask
@@ -504,7 +504,6 @@ class RTDETRv2Decoder(nn.Module):
             denoising queries first, both detached from the query selection; and the logits
             and the boxes the query selection gave the selected tokens, for its loss.
         """
-        # Anchors, cached at eval_spatial_size; the border tokens are zeroed.
         if not self.training and spatial_shapes == self._anchor_spatial_shapes:
             anchors, valid_mask = self.anchors, self.valid_mask
         else:
