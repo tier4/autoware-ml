@@ -230,6 +230,69 @@ class TestMSDeformableAttention(unittest.TestCase):
             with self.subTest(**kwargs), self.assertRaises(ValueError):
                 MSDeformableAttention(**kwargs)
 
+    def test_seeded_output_matches_the_official_code(self) -> None:
+        """Test that a seeded attention reproduces the official output in float32 and bfloat16.
+
+        Input: an attention over a 4 x 8 and a 2 x 4 level with 4 and 2 points, every
+            parameter shifted by seeded noise (so the offsets and weights are not their
+            initial zeros), seeded queries and values, three reference boxes and two masked
+            values; run in float32, then with the module and the inputs cast to bfloat16.
+        Expected: the outputs of the first two queries that ``MSDeformableAttention`` of
+            lyuwenyu/RT-DETR@df2a96c gives with the same weights and inputs, in each dtype.
+        Check: the outputs against the official ones, to 1e-6.
+        """
+        torch.manual_seed(0)
+        attention = MSDeformableAttention(embed_dim=8, num_heads=2, num_levels=2, num_points=[4, 2])
+        generator = torch.Generator().manual_seed(4)
+        with torch.no_grad():
+            for _, parameter in sorted(attention.named_parameters()):
+                parameter.add_(0.1 * torch.randn(parameter.shape, generator=generator))
+        shapes = [(HEIGHT, WIDTH), (HEIGHT // 2, WIDTH // 2)]
+        generator = torch.Generator().manual_seed(5)
+        query = torch.randn(1, 3, 8, generator=generator)
+        reference = torch.tensor(
+            [[[[0.3, 0.4, 0.2, 0.3]], [[0.7, 0.6, 0.4, 0.2]], [[0.5, 0.5, 0.1, 0.1]]]]
+        )
+        value = torch.randn(1, 40, 8, generator=generator)
+        mask = torch.ones(1, 40, dtype=torch.bool)
+        mask[0, 6:8] = False
+        cases = (
+            (
+                torch.float32,
+                [
+                    [-0.7195879, -0.9979215, -1.6403658, 0.4397174],
+                    [-0.4261510, 0.9773239, -0.0338956, -0.7563437],
+                    [-0.0885072, -0.1520297, 1.0023755, -0.5526201],
+                    [1.1054429, 0.1625579, 0.7306762, 0.4040165],
+                ],
+            ),
+            (
+                torch.bfloat16,
+                [
+                    [-0.7148438, -0.9921875, -1.6328125, 0.4414062],
+                    [-0.4355469, 0.9687500, -0.0346680, -0.7460938],
+                    [-0.0834961, -0.1533203, 0.9882812, -0.5507812],
+                    [1.1015625, 0.1728516, 0.7382812, 0.3945312],
+                ],
+            ),
+        )
+        for dtype, expected in cases:
+            with self.subTest(dtype=dtype):
+                attention = attention.to(dtype)
+
+                with torch.no_grad():
+                    output = attention(
+                        query.to(dtype), reference.to(dtype), value.to(dtype), shapes, mask
+                    )
+
+                self.assertEqual(output.dtype, dtype)
+                torch.testing.assert_close(
+                    output[0, :2].float().reshape(4, 4),
+                    torch.tensor(expected),
+                    rtol=0,
+                    atol=1e-6,
+                )
+
     def test_matches_a_point_by_point_reference(self) -> None:
         """
         Input: 2 images, 3 queries, 2 heads, a 4 x 8 level of 3 points and a 2 x 4 level of 1,
