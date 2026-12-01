@@ -35,7 +35,7 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.deployment.graphs import GraphTensor, run_deployment_in_torch
 from autoware_ml.models.module_base_model import ModuleBaseModel
-from autoware_ml.utils.deploy import export_to_onnx
+from autoware_ml.utils.deploy import apply_onnx_transforms, export_to_onnx
 
 
 class DeploymentForwardCheck(NamedTuple):
@@ -112,7 +112,7 @@ def assert_specs_export_onnx_with_the_declared_io(
     """Export every spec derived from a model's graphs to ONNX and check it against its graph.
 
     The export runs with the base configs' ONNX settings: the TorchScript exporter, opset 17,
-    no constant folding.
+    no constant folding, followed by the ONNX transforms the graph declares.
 
     Args:
         model: Model in eval mode declaring its deployment graphs.
@@ -131,6 +131,7 @@ def assert_specs_export_onnx_with_the_declared_io(
         for name, spec in model.build_export_specs(multi_task_batch_inputs).items():
             path = Path(directory) / f"{name}.onnx"
             export_to_onnx(spec, onnx_cfg, path)
+            path = apply_onnx_transforms(path, spec.onnx_transforms)
             onnx_graph = onnx.load(path).graph
             declared = graphs[name]
             case.assertEqual(

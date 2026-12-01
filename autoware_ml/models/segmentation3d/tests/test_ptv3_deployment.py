@@ -18,8 +18,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from functools import partial
+from pathlib import Path
+import tempfile
 import unittest
 
+from omegaconf import OmegaConf
+import onnx
 import torch
 
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
@@ -44,6 +48,9 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
     encoder_graph_input_names,
 )
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
+from autoware_ml.ops.spconv.contract import IMPLICIT_GEMM_INPUTS, IMPLICIT_GEMM_OP
+from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
+from autoware_ml.utils.deploy import apply_onnx_transforms, export_to_onnx
 
 REQUIRES_SPARSE_CUDA = unittest.skipUnless(
     IS_SPCONV_AVAILABLE and torch.cuda.is_available(), "PTv3 export needs spconv and CUDA"
@@ -130,6 +137,32 @@ class TestSeg3dDeployment(unittest.TestCase):
             set(SEG3D_HEAD_OUTPUT_NAMES), set(graphs[SEG3D_HEAD_GRAPH].onnx_dynamic_axes)
         )
         assert_specs_export_onnx_with_the_declared_io(self.model, self.batch)
+
+    def test_seg3d_graphs_fold_the_cpe_bias_into_the_plugin_nodes(self) -> None:
+        """Test that the exported encoder and head carry the cpe bias inside the plugin nodes.
+
+        Input: the segmentation model's specs, exported with the base config's ONNX settings
+            and rewritten by the transforms the graphs declare.
+        Expected: both graphs declare the sparse fusion, and every ``ImplicitGemm`` node of
+            both ONNX files takes the seven-input form.
+        Check: the declared transforms, that each file has plugin nodes, and their input count.
+        """
+        onnx_cfg = OmegaConf.create(
+            {"opset_version": 17, "dynamo": False, "do_constant_folding": False}
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for name, spec in self.model.build_export_specs(self.batch).items():
+                self.assertEqual(spec.onnx_transforms, (fuse_sparse_graph,), name)
+                path = Path(directory) / f"{name}.onnx"
+                export_to_onnx(spec, onnx_cfg, path)
+                path = apply_onnx_transforms(path, spec.onnx_transforms)
+                gemm_nodes = [
+                    node for node in onnx.load(path).graph.node if node.op_type == IMPLICIT_GEMM_OP
+                ]
+                self.assertTrue(gemm_nodes, name)
+                self.assertTrue(
+                    all(len(node.input) == IMPLICIT_GEMM_INPUTS for node in gemm_nodes), name
+                )
 
 
 @REQUIRES_SPARSE_CUDA
