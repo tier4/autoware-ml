@@ -94,6 +94,43 @@ class TestLoaderPosition(unittest.TestCase):
         with self.assertRaisesRegex(KeyError, "batches_yielded"):
             LoaderPosition.from_dict({"epoch": 0})
 
+    def test_from_dict_rejects_out_of_range_values(self) -> None:
+        """Test that a checkpoint mapping with an impossible counter or layout is rejected.
+
+        Input: A valid mapping with one field set to a negative counter or a non-positive
+            batch size or rank count.
+        Expected: A ValueError naming the field.
+        Check: The raised error and its message.
+        """
+        valid = {"epoch": 1, "batches_yielded": 2, "batch_size": 4, "num_replicas": 2}
+        cases = (
+            ("epoch", -1),
+            ("batches_yielded", -1),
+            ("batch_size", 0),
+            ("batch_size", -4),
+            ("num_replicas", 0),
+        )
+        for name, value in cases:
+            with self.subTest(name=name, value=value):
+                with self.assertRaisesRegex(ValueError, name):
+                    LoaderPosition.from_dict({**valid, name: value})
+
+    def test_from_dict_rejects_values_that_are_not_integers(self) -> None:
+        """Test that a checkpoint state of the wrong type is rejected instead of coerced.
+
+        Input: A mapping with a float, a string or a bool field, and a state that is not a
+            mapping.
+        Expected: A TypeError.
+        Check: The raised error.
+        """
+        valid = {"epoch": 1, "batches_yielded": 2, "batch_size": 4, "num_replicas": 2}
+        for name, value in (("batch_size", 4.5), ("epoch", "1"), ("num_replicas", True)):
+            with self.subTest(name=name, value=value):
+                with self.assertRaisesRegex(TypeError, name):
+                    LoaderPosition.from_dict({**valid, name: value})
+        with self.assertRaises(TypeError):
+            LoaderPosition.from_dict([1, 2, 4, 2])
+
     def test_batches_to_skip(self) -> None:
         """Test the conversion of a position into batches of another layout."""
         position = LoaderPosition(epoch=0, batches_yielded=3, batch_size=10, num_replicas=2)

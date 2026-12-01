@@ -119,7 +119,9 @@ class CheckpointLocator:
         if missing:
             logger.warning("Checkpoint '%s' misses %s; skipping it.", checkpoint_path, missing)
             return None
-        return CheckpointCandidate(path=checkpoint_path, global_step=int(payload.get("global_step", 0)))
+        return CheckpointCandidate(
+            path=checkpoint_path, global_step=int(payload.get("global_step", 0))
+        )
 
     @staticmethod
     def is_loadable(checkpoint_path: Path) -> bool:
