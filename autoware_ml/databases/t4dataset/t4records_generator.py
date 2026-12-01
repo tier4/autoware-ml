@@ -229,16 +229,44 @@ class T4RecordsGenerator:
             f"sample steps: {self.sample_steps} and max sweeps: {MAX_SWEEPS}"
         )
 
-        # A dataset labelled at a lower rate than it was recorded keeps its labelled samples only
-        require_semantic_mask = self.scenario_data.dataset_params.require_semantic_mask
-        for sample_index in range(0, len(self.t4_devkit_dataset.sample), self.sample_steps):
+        for sample_index in self._sample_indices():
             sample = self.t4_devkit_dataset.sample[sample_index]
-            if require_semantic_mask and not self._has_semantic_mask(sample):
-                continue
             t4_sample_record = self.extract_t4_sample_record(sample, sample_index)
             records.append(t4_sample_record.to_dataset_record())
 
+        if not records:
+            logger.warning(
+                f"Scenario {self.scenario_data.scenario_id} contributes no records "
+                f"(sample steps: {self.sample_steps}, require semantic mask: "
+                f"{self.scenario_data.dataset_params.require_semantic_mask})."
+            )
         return records
+
+    def _sample_indices(self) -> Sequence[int]:
+        """
+        Indices of the samples of the scene a record is built from.
+
+        Every ``sample_steps``-th sample is kept. A dataset with ``require_semantic_mask``,
+        labelled at a lower rate than it was recorded, first keeps its labelled samples and then
+        strides over those, so a stride never misses the labelled frames: of a scene labelled
+        every 10th frame from frame 3, sample steps 2 keep the frames 3, 23, 43 and so on.
+
+        Returns:
+          Sequence[int]: Indices into the samples of the scene, in order.
+
+        Raises:
+          ValueError: If ``require_semantic_mask`` is set and a sample has no frame of the
+            lidar channel of the database.
+        """
+
+        sample_indices = range(len(self.t4_devkit_dataset.sample))
+        if self.scenario_data.dataset_params.require_semantic_mask:
+            sample_indices = [
+                sample_index
+                for sample_index in sample_indices
+                if self._has_semantic_mask(self.t4_devkit_dataset.sample[sample_index])
+            ]
+        return sample_indices[:: self.sample_steps]
 
     def _index_lidarseg(self) -> Mapping[str, LidarSeg]:
         """
@@ -262,16 +290,21 @@ class T4RecordsGenerator:
         """
         Whether the lidar frame of a sample has a semantic mask.
 
-        The frame is looked up like the mask path of the record, by its sample data token.
+        The frame is looked up like the mask path of the record, by its sample data token. A
+        sample without a frame of the lidar channel is malformed input, not an unlabelled frame.
 
         Args:
           sample: Sample to check.
 
         Returns:
           bool: True when the lidar frame of the sample has a semantic mask.
+
+        Raises:
+          ValueError: If the sample has no frame of the lidar channel.
         """
 
-        return sample.data.get(self.lidar_channel) in self.lidarseg_by_sample_data
+        self._check_lidar_channel(sample)
+        return sample.data[self.lidar_channel] in self.lidarseg_by_sample_data
 
     def _extract_sample_basic_metadata(
         self, sample: Sample, sample_index: int

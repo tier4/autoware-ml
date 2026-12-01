@@ -17,10 +17,18 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
-from collections.abc import Sequence, Mapping
+from typing import Annotated, Any
+from collections.abc import Iterator, Sequence, Mapping
 
-from pydantic import BaseModel, ConfigDict, BeforeValidator, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    BeforeValidator,
+    Field,
+    GetCoreSchemaHandler,
+    model_validator,
+)
+from pydantic_core import core_schema
 
 from autoware_ml.types.dataset import SplitType
 
@@ -45,6 +53,67 @@ def path_adapter(path: str | Path) -> Path:
 PathAdapter = Annotated[Path, BeforeValidator(path_adapter)]
 
 
+class CategoryAliases(Mapping[str, str]):
+    """
+    Immutable mapping of raw category names to the names to resolve instead.
+
+    Built from a copy of the given mapping, so changing that mapping afterwards changes neither
+    the aliases nor the hash of the dataset parameters holding them. It has no mutating methods,
+    pickles for the record generation workers and hashes by its entries.
+    """
+
+    def __init__(self, aliases: Mapping[str, str] | None = None) -> None:
+        """
+        Initialize the aliases from a copy of a mapping.
+
+        Args:
+          aliases: Raw category name to the name to resolve instead, none when omitted.
+        """
+
+        self._aliases = dict(aliases or {})
+
+    def __getitem__(self, raw_name: str) -> str:
+        """Name to resolve instead of a raw category name."""
+        return self._aliases[raw_name]
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over the aliased raw category names."""
+        return iter(self._aliases)
+
+    def __len__(self) -> int:
+        """Number of aliased raw category names."""
+        return len(self._aliases)
+
+    def __hash__(self) -> int:
+        """Hash the aliases by their sorted entries."""
+        return hash(tuple(sorted(self._aliases.items())))
+
+    def __repr__(self) -> str:
+        """Representation listing the entries."""
+        return f"{self.__class__.__name__}({self._aliases!r})"
+
+    @classmethod
+    def __get_pydantic_core_schema__(
+        cls, source_type: Any, handler: GetCoreSchemaHandler
+    ) -> core_schema.CoreSchema:
+        """
+        Validate a ``dict[str, str]`` and copy it into the aliases; serialize back to a dict.
+
+        Args:
+          source_type: The annotated type, this class.
+          handler: Handler building the schema of the plain mapping.
+
+        Returns:
+          core_schema.CoreSchema: Schema accepting the aliases or a ``dict[str, str]``.
+        """
+
+        from_dict = core_schema.no_info_after_validator_function(cls, handler(dict[str, str]))
+        return core_schema.union_schema(
+            [core_schema.is_instance_schema(cls), from_dict],
+            serialization=core_schema.plain_serializer_function_ser_schema(dict),
+        )
+
+
 class DatasetParams(BaseModel):
     """
     Parameters for a dataset, for example, sampling steps
@@ -61,12 +130,14 @@ class DatasetParams(BaseModel):
       require_semantic_mask: Keep only the samples whose lidar frame has a semantic
         segmentation mask. For a dataset that is labelled at a lower rate than it was
         recorded, such as one labelled frame in ten, so the records hold the labelled samples
-        only.
+        only. ``sample_steps`` then strides over the labelled samples. Read by the T4Dataset
+        records generator only; the other databases reject it.
       category_aliases: Rename raw mask categories before the vocabulary resolves them, raw
         name to the name to resolve instead. For a dataset whose category names mean
         something else than the same names elsewhere, for example an older annotation
         specification whose ``sidewalk`` still contains the curbs. The records carry the
-        renamed categories.
+        renamed categories. Stored as an immutable copy. Read by the T4Dataset records
+        generator only; the other databases reject it.
     """
 
     model_config = ConfigDict(frozen=True, strict=True)
@@ -74,7 +145,7 @@ class DatasetParams(BaseModel):
     dataset_name: str
     sample_steps: int = Field(ge=1)
     require_semantic_mask: bool = False
-    category_aliases: dict[str, str] = Field(default_factory=dict)
+    category_aliases: CategoryAliases = Field(default_factory=CategoryAliases)
 
     def __str__(self) -> str:
         """String representation of the database version."""
@@ -106,6 +177,31 @@ class DatasetParams(BaseModel):
     def __hash__(self) -> int:
         """Hash the database version by its version and settings."""
         return hash(str(self))
+
+    def reject_dataset_options(self, database_name: str) -> None:
+        """
+        Reject the dataset options for a database whose records generator does not read them.
+
+        Only the T4 records generator reads the dataset options. Another database would accept
+        them silently while they change the cache hash and nothing else.
+
+        Args:
+          database_name: Name of the database, for the error message.
+
+        Raises:
+          ValueError: Raised when an option differs from its default.
+        """
+
+        options = {
+            "require_semantic_mask": self.require_semantic_mask,
+            "category_aliases": self.category_aliases,
+        }
+        set_options = [name for name, value in options.items() if value]
+        if set_options:
+            raise ValueError(
+                f"{database_name} does not read the dataset options {set_options} set for "
+                f"dataset {self.dataset_name!r}; only the T4Dataset records generator does."
+            )
 
     def _options_hash_repr(self) -> str:
         """
