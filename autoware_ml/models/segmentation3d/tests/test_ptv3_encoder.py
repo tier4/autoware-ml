@@ -19,7 +19,6 @@ from __future__ import annotations
 import itertools
 import math
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -47,7 +46,7 @@ from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
 )
 from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     Block,
-    Fp32Sublayer,
+    Cpe,
     Point,
     PointSequential,
     PointTransformerV3Encoder,
@@ -70,10 +69,7 @@ from autoware_ml.models.segmentation3d.heads.ptv3 import (
 from autoware_ml.models.segmentation3d.ptv3 import PTv3Segmentation3DModel
 from autoware_ml.models.segmentation3d.ptv3_base import (
     build_ptv3_encoder_dynamic_axes,
-    build_ptv3_export_context,
     export_patch_sizes,
-    prepare_ptv3_export_inputs,
-    require_single_sample_export_batch,
     validate_serialization_geometry,
 )
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
@@ -1352,24 +1348,26 @@ def test_export_attention_matches_training_on_a_non_identity_second_order(
     torch.testing.assert_close(export_feat, training_feat, atol=1e-5, rtol=1e-5)
 
 
-def test_export_input_builders_reject_a_multi_sample_batch() -> None:
-    """The graphs pad and offset one frame; a second sample fails here, not by attending across."""
-    model = build_seg3d_model().eval()
-    single = build_inputs().voxels_data
-    require_single_sample_export_batch(
-        model.build_encoder_inputs(single.voxels, single.num_points, single.batch_xyz_coords())
-    )
+def test_export_rejects_a_multi_sample_batch() -> None:
+    """Test that the export refuses a batch of more than one sample.
 
+    Input: a two-sample batch, and a two-sample batch whose second sample has no points.
+    Expected: both are refused before the graphs pad and offset them as one frame; the empty
+        sample adds no voxel, so the batch size tells it apart, not the voxels.
+    Check: a ValueError naming ``single-sample`` on each pair.
+    """
+    model = build_seg3d_model().eval()
     points = build_points()
-    double = DataPreprocessor(preprocessor_modules=[build_preprocessor()])(
-        build_batch_inputs(
-            point_cloud=build_point_cloud_batch([points, points], timestamp_difference_dim=4)
-        ).multi_task_gt_batch,
-        is_training=True,
-    )
-    for builder in (prepare_ptv3_export_inputs, build_ptv3_export_context):
+    preprocessor = DataPreprocessor(preprocessor_modules=[build_preprocessor()])
+    for second in (points, points[:0]):
+        double = preprocessor(
+            build_batch_inputs(
+                point_cloud=build_point_cloud_batch([points, second], timestamp_difference_dim=4)
+            ).multi_task_gt_batch,
+            is_training=True,
+        )
         with pytest.raises(ValueError, match="single-sample"):
-            builder(model, double)
+            model.build_export_specs(double)
 
 
 def _jitter_affine_parameters(model: nn.Module) -> None:
@@ -1388,14 +1386,14 @@ def _jitter_affine_parameters(model: nn.Module) -> None:
     not IS_SPCONV_AVAILABLE or not torch.cuda.is_available(),
     reason="PTv3 sparse-convolution export tests require CUDA spconv",
 )
-def test_export_folds_the_cpe_bias_into_the_linear_layer(monkeypatch) -> None:
+def test_export_folds_the_cpe_linear_layer_into_the_convolution(monkeypatch) -> None:
     """
     Input: a small PTv3 segmentation model with every bias and normalization set to a
-    non-trivial value, exported with and without the CPE bias fold.
+    non-trivial value, exported with and without the CPE linear fold.
     Expected: the fold changes no export output and no model parameter, and it removes the
-    bias of every CPE convolution in the encoder and the seg3d head.
+    linear layer of every CPE in the encoder and the seg3d head.
     Check: the float outputs of the encoder and seg3d head export modules match within 1e-5,
-    both export modules hold CPE blocks and none of their convolutions keeps a bias, and the
+    both export modules hold CPE blocks and none of their CPEs keeps a linear layer, and the
     model's state_dict is unchanged.
     """
     torch.manual_seed(0)
@@ -1407,7 +1405,7 @@ def test_export_folds_the_cpe_bias_into_the_linear_layer(monkeypatch) -> None:
     state = {key: value.clone() for key, value in model.state_dict().items()}
 
     folded = model.build_export_specs(batch)
-    monkeypatch.setattr(Block, "fold_cpe_bias", lambda block: None)
+    monkeypatch.setattr(Cpe, "fold_linear", lambda encoding: None)
     reference = model.build_export_specs(batch)
 
     for name in ("ptv3_encoder", "ptv3_seg3d_head"):
@@ -1423,67 +1421,7 @@ def test_export_folds_the_cpe_bias_into_the_linear_layer(monkeypatch) -> None:
             if isinstance(block, Block) and block.cpe is not None
         ]
         assert blocks, name
-        assert all(next(block.cpe.children()).bias is None for block in blocks), name
+        for block in blocks:
+            assert not any(isinstance(module, nn.Linear) for module in block.cpe.modules()), name
     for key, value in model.state_dict().items():
         assert torch.equal(value, state[key]), key
-
-
-def _attention_only_encoder(fp32_sublayers: Any) -> PointTransformerV3Encoder:
-    torch.manual_seed(0)
-    return PointTransformerV3Encoder(
-        in_channels=5,
-        order=("z",),
-        stride=(),
-        enc_depths=(1,),
-        enc_channels=(16,),
-        enc_num_head=(2,),
-        enc_patch_size=(8,),
-        mlp_ratio=2.0,
-        qkv_bias=True,
-        qk_scale=None,
-        attn_drop=0.0,
-        proj_drop=0.0,
-        drop_path=0.0,
-        pre_norm=True,
-        shuffle_orders=False,
-        enable_rpe=False,
-        enable_flash=False,
-        upcast_attention=False,
-        upcast_softmax=False,
-        enc_conv=False,
-        fp32_sublayers=fp32_sublayers,
-    )
-
-
-@pytest.mark.parametrize("fp32_sublayers", [("mlp",), ("attn",), "mlp"])
-def test_fp32_sublayers_rejects_entries_that_are_not_fp32_sublayer(fp32_sublayers: Any) -> None:
-    with pytest.raises(TypeError, match="fp32_sublayers"):
-        _attention_only_encoder(fp32_sublayers)
-
-
-def test_fp32_sublayers_reach_every_block() -> None:
-    encoder = _attention_only_encoder((Fp32Sublayer.MLP,))
-    blocks = [module for module in encoder.modules() if isinstance(module, Block)]
-    assert blocks
-    assert all(block.fp32_sublayers == {Fp32Sublayer.MLP} for block in blocks)
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA autocast required")
-def test_fp32_mlp_runs_the_feed_forward_network_in_fp32_under_autocast() -> None:
-    encoder = _attention_only_encoder((Fp32Sublayer.MLP,)).cuda()
-    mlp_dtypes = []
-    for module in encoder.modules():
-        if isinstance(module, Block) and module.mlp is not None:
-            module.mlp.register_forward_hook(lambda _m, _i, out: mlp_dtypes.append(out.feat.dtype))
-    count = 64
-    inputs = {
-        "feat": torch.randn(count, 5, device="cuda"),
-        "coord": torch.rand(count, 3, device="cuda"),
-        "grid_coord": torch.randint(0, 16, (count, 3), device="cuda"),
-        "offset": torch.tensor([count], device="cuda"),
-        "grid_size": torch.tensor(0.1, device="cuda"),
-    }
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-        point = encoder(inputs)
-    assert mlp_dtypes and all(dtype == torch.float32 for dtype in mlp_dtypes)
-    assert torch.isfinite(point.feat).all()

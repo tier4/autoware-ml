@@ -25,4 +25,3 @@ mixed_voxel_weight: 1.0
 class_names: ${taxonomy.segmentation3d.class_names}
 class_sets: ${oc.select:taxonomy.segmentation3d.class_sets,null}
 activation_checkpointing: ${model.encoder.activation_checkpointing}
-fp32_sublayers: ${model.encoder.fp32_sublayers}
