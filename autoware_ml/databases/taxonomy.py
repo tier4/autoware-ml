@@ -166,7 +166,7 @@ class LabelTaxonomy:
                 f"{sorted(coarsened_names - fine_names)}."
             )
         sets = {name: tuple(members) for name, members in (class_sets or {}).items()}
-        self._validate_class_sets(class_names, sets, ignore_index)
+        self.validate_class_sets(class_names, sets, ignore_index)
         class_set = set(class_names)
         for fine_name, class_name in class_mapping.items():
             if class_name is not None and class_name not in class_set and class_name not in sets:
@@ -186,11 +186,14 @@ class LabelTaxonomy:
         }
 
     @staticmethod
-    def _validate_class_sets(
+    def validate_class_sets(
         class_names: Sequence[str], sets: Mapping[str, Sequence[str]], ignore_index: int
     ) -> None:
         """
         Check the label sets and that the ignore index lies past their indices.
+
+        Shared by every consumer of label sets, the taxonomy and the segmentation head, so both
+        accept exactly the same sets.
 
         Args:
           class_names: Trained classes, in index order.

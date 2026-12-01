@@ -36,7 +36,6 @@ and accumulation, so keep those identical across relaunches.
 ```yaml
 defaults:
   - /tasks/multi/ptv3/t4dataset/base_voxel012_122m
-  - /defaults/amp_bf16
   - /defaults/preemption
   - _self_
 ```

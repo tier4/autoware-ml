@@ -24,7 +24,6 @@ import math
 from copy import deepcopy
 from dataclasses import dataclass
 from collections.abc import Sequence
-from enum import StrEnum, auto
 from functools import partial
 from typing import Any
 
@@ -101,6 +100,8 @@ def replace_submconv3d_for_export(module: nn.Module) -> None:
                 device=child.weight.device, dtype=child.weight.dtype
             )
             exportable_child.load_state_dict(child.state_dict())
+            # A fresh module starts in training mode; the export copy it joins is in eval mode.
+            exportable_child.train(child.training)
             module._modules[name] = exportable_child
             continue
         replace_submconv3d_for_export(child)
@@ -766,15 +767,45 @@ class MLP(nn.Module):
         return self.drop(self.fc2(self.drop(self.act(self.fc1(x)))))
 
 
-class Fp32Sublayer(StrEnum):
-    """
-    Block sublayer that can be computed in fp32 under autocast.
+class Cpe(PointSequential):
+    """Encode point positions conditioned on their sparse neighbourhood.
 
-    Attributes:
-      MLP: The feed-forward network, which recovers the accuracy bf16 loses there.
+    PTv3's conditional positional encoding applies a 3x3x3 submanifold convolution,
+    a linear projection, and layer normalization to the block input.
     """
 
-    MLP = auto()
+    def __init__(self, channels: int, indice_key: str) -> None:
+        """Initialize the positional encoding.
+
+        Args:
+            channels: Input and output feature dimension.
+            indice_key: Sparse convolution indice key for the submanifold convolution.
+        """
+        super().__init__(
+            SubMConv3d(channels, channels, kernel_size=3, bias=True, indice_key=indice_key),
+            nn.Linear(channels, channels),
+            nn.LayerNorm(channels),
+        )
+
+    @torch.no_grad()
+    def fold_linear(self) -> None:
+        """Fold the linear layer into the convolution before it.
+
+        The submanifold convolution is linear in its weights, so ``Linear(W1, b1)(conv_W(x) + b0)``
+        equals ``conv_{W1 W}(x) + W1 b0 + b1``, with ``W1`` applied along the output channels of
+        the KRSC weight ``[C_out, kd, kh, kw, C_in]``. The encoding then runs as the convolution
+        followed by its layer norm. Meant for an export copy, the parameters change in place.
+        """
+        conv, linear, _ = self.children()
+        conv_weight = conv.weight.double()
+        linear_weight = linear.weight.double()
+        folded_conv_weight = (
+            linear_weight @ conv_weight.reshape(conv_weight.shape[0], -1)
+        ).reshape(conv_weight.shape)
+        folded_conv_bias = linear.bias.double() + linear_weight @ conv.bias.double()
+        conv.weight.copy_(folded_conv_weight.to(conv.weight.dtype))
+        conv.bias.copy_(folded_conv_bias.to(conv.bias.dtype))
+        self.add_module("1", nn.Identity())
 
 
 class Block(PointModule):
@@ -806,7 +837,6 @@ class Block(PointModule):
         enable_attn: bool = True,
         rope_base: float | None = None,
         activation_checkpointing: bool = False,
-        fp32_sublayers: Sequence[Fp32Sublayer] = (),
     ) -> None:
         """Initialize one PTv3 attention block.
 
@@ -839,33 +869,20 @@ class Block(PointModule):
             activation_checkpointing: Recompute the attention and MLP activations of the
                 block in the backward pass instead of keeping them, trading roughly a third
                 more compute for most of the block's activation memory. Training only.
-            fp32_sublayers: Sublayers computed in fp32 under autocast, see
-                :class:`Fp32Sublayer`. Empty by default.
 
         Raises:
             ValueError: Raised when the block would carry no operation at all.
-            TypeError: Raised when an entry of ``fp32_sublayers`` is not a ``Fp32Sublayer``.
         """
         super().__init__()
         if not enable_conv and not enable_attn:
             raise ValueError("A block must enable at least one of convolution or attention.")
-        for sublayer in fp32_sublayers:
-            if not isinstance(sublayer, Fp32Sublayer):
-                raise TypeError(
-                    f"fp32_sublayers entries must be Fp32Sublayer, got {type(sublayer).__name__}."
-                )
         self.pre_norm = pre_norm
         self.activation_checkpointing = bool(activation_checkpointing)
-        self.fp32_sublayers = frozenset(fp32_sublayers)
         self.enable_conv = bool(enable_conv)
         self.enable_attn = bool(enable_attn)
 
         if self.enable_conv:
-            self.cpe = PointSequential(
-                SubMConv3d(channels, channels, kernel_size=3, bias=True, indice_key=cpe_indice_key),
-                nn.Linear(channels, channels),
-                nn.LayerNorm(channels),
-            )
+            self.cpe = Cpe(channels, cpe_indice_key)
             self.norm0 = None
         else:
             # No convolution to inject position, so the block normalizes on
@@ -899,20 +916,6 @@ class Block(PointModule):
             self.mlp = None
         self.drop_path = PointSequential(DropPath(drop_path) if drop_path > 0 else nn.Identity())
 
-    @torch.no_grad()
-    def fold_cpe_bias(self) -> None:
-        """Fold the bias of the positional-encoding convolution into the linear layer after it.
-
-        ``Linear(W, b)(conv(x) + c)`` equals ``Linear(W, b + W c)(conv(x))``, so the convolution
-        runs without a bias. Meant for an export copy, the parameters change in place.
-        """
-        if self.cpe is None:
-            return
-        conv, linear, _ = self.cpe.children()
-        bias = linear.bias.double() + linear.weight.double() @ conv.bias.double()
-        linear.bias.copy_(bias.to(linear.bias.dtype))
-        conv.bias = None
-
     def forward(self, point: Point) -> Point:
         """Apply convolutional positional encoding, attention, and MLP.
 
@@ -942,7 +945,9 @@ class Block(PointModule):
         point.sparse_conv_feat = point.sparse_conv_feat.replace_feature(point.feat)
         return point
 
-    def _attention_and_mlp(self, point: Point, feat: torch.Tensor) -> torch.Tensor:
+    def _attention_and_mlp(
+        self, point: Point, feat: Float[torch.Tensor, "num_points channels"]
+    ) -> Float[torch.Tensor, "num_points channels"]:
         """Run the attention and MLP sublayers on ``feat`` and return the new features.
 
         Works on a shallow copy of ``point``: under activation checkpointing this function
@@ -981,7 +986,7 @@ class Block(PointModule):
         return point
 
     def _mlp_sublayer(self, point: Point) -> Point:
-        """Apply the residual MLP sublayer, in fp32 under CUDA autocast when configured.
+        """Apply the residual MLP sublayer.
 
         Args:
             point: Point container processed by the sublayer.
@@ -992,16 +997,7 @@ class Block(PointModule):
         shortcut = point.feat
         if self.pre_norm:
             point = self.norm2(point)
-        if (
-            Fp32Sublayer.MLP in self.fp32_sublayers
-            and point.feat.is_cuda
-            and torch.is_autocast_enabled("cuda")
-        ):
-            with torch.autocast("cuda", enabled=False):
-                point.feat = point.feat.float()
-                point = self.drop_path(self.mlp(point))
-        else:
-            point = self.drop_path(self.mlp(point))
+        point = self.drop_path(self.mlp(point))
         point.feat = shortcut + point.feat
         if not self.pre_norm:
             point = self.norm2(point)
@@ -1283,8 +1279,8 @@ def prepare_point_module_for_export(module: nn.Module) -> None:
     """Switch a PTv3 point-module hierarchy into export mode in place.
 
     Args:
-        module: Module hierarchy whose attention, pooling, sparse-conv, and block
-            children are reconfigured for ONNX export.
+        module: Module hierarchy whose attention, pooling, sparse-conv, and
+            positional-encoding children are reconfigured for ONNX export.
     """
     replace_submconv3d_for_export(module)
     pooling_stage_index = 0
@@ -1298,8 +1294,8 @@ def prepare_point_module_for_export(module: nn.Module) -> None:
             pooling_stage_index += 1
         if hasattr(child, "shuffle_orders"):
             child.shuffle_orders = False
-        if isinstance(child, Block):
-            child.fold_cpe_bias()
+        if isinstance(child, Cpe):
+            child.fold_linear()
 
 
 def deepcopy_without_flash(module: nn.Module) -> nn.Module:
@@ -1359,7 +1355,6 @@ class PointTransformerV3Encoder(PointModule):
         enc_attn: Sequence[bool] | bool = True,
         enc_rope_base: Sequence[float | None] | float | None = None,
         activation_checkpointing: bool = False,
-        fp32_sublayers: Sequence[Fp32Sublayer] = (),
     ) -> None:
         """Initialize the PTv3 encoder.
 
@@ -1395,8 +1390,6 @@ class PointTransformerV3Encoder(PointModule):
                 every stage or one per stage. ``None`` disables RoPE.
             activation_checkpointing: Recompute the attention and MLP activations of every
                 block in the backward pass, see :class:`Block`.
-            fp32_sublayers: Sublayers computed in fp32 under autocast, see
-                :class:`Fp32Sublayer`. Empty by default.
         """
         super().__init__()
         self.in_channels = in_channels
@@ -1450,7 +1443,6 @@ class PointTransformerV3Encoder(PointModule):
                         enable_attn=self.enc_attn[stage_index],
                         rope_base=self.enc_rope_base[stage_index],
                         activation_checkpointing=activation_checkpointing,
-                        fp32_sublayers=fp32_sublayers,
                     ),
                     name=f"block{block_index}",
                 )
@@ -1556,7 +1548,6 @@ class LitePTEncoder(PointTransformerV3Encoder):
         enc_attn: Sequence[bool] = (False, False, False, True, True),
         enc_rope_base: Sequence[float | None] | float | None = 100.0,
         activation_checkpointing: bool = False,
-        fp32_sublayers: Sequence[Fp32Sublayer] = (),
     ) -> None:
         """Initialize the LitePT encoder.
 
@@ -1590,8 +1581,6 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_attn: Per-stage attention flags.
             enc_rope_base: Rotary-embedding frequency base per stage.
             activation_checkpointing: See :class:`PointTransformerV3Encoder`.
-            fp32_sublayers: Sublayers computed in fp32 under autocast, see
-                :class:`Fp32Sublayer`. Empty by default.
         """
         super().__init__(
             in_channels=in_channels,
@@ -1619,7 +1608,6 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_attn=enc_attn,
             enc_rope_base=enc_rope_base,
             activation_checkpointing=activation_checkpointing,
-            fp32_sublayers=fp32_sublayers,
         )
 
 

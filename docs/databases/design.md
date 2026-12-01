@@ -158,6 +158,12 @@ class Scenarios(BaseModel):
         raise NotImplementedError("Subclasses must implement build_scenarios!")
 ```
 
+### Schema
+
+`process_scenario_records()` — Process scenarios/samples from a database to a parquet file and save it. `BaseDatabase.get_polars_schema()` delegates to `DatasetTableSchema` so records can be serialized to Parquet via `DatasetRecord.to_dictionary()`.
+
+The schema is defined in the `autoware_ml/databases/schemas/` package and covers basic frame metadata, nested LiDAR structs, and annotation fields such as category mapping and 3D boxes. The 3D box payload is modeled by `Box3DDataModel` with its struct layout defined in `Box3DDatasetSchema`, and is stored in the top-level `boxes_3d` list column. See [Dataset Schema](schemas.md) for the full column layout, nested data models, and extension guide.
+
 ### Label sets, category aliases and dataset options
 
 A dataset may be annotated at a coarser specification than the classes a model trains: an
@@ -183,7 +189,10 @@ aliases therefore needs a vocabulary that lists them.
 
 `DatasetParams` has one more dataset option, `require_semantic_mask`: keep only the samples
 whose LiDAR frame has a semantic mask, for a dataset labelled at a lower rate than it was
-recorded.
+recorded. The labelled samples are selected first and `sample_steps` strides over them, so a
+stride does not miss the labelled frames. Only the T4Dataset records generator reads the
+dataset options; the nuScenes and Argoverse 2 scenarios reject an option set away from its
+default.
 
 The dataset options and the label sets enter the database hash only when they differ from their
 defaults, so the record tables of every other database keep their hash.
