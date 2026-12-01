@@ -287,6 +287,59 @@ class TestMSDeformableAttention(unittest.TestCase):
 
         torch.testing.assert_close(out, expected, atol=1e-5, rtol=1e-5)
 
+    def test_exports_to_onnx_opset_17_without_a_custom_op(self) -> None:
+        """Test that the attention exports with the repo's default exporter at opset 17.
+
+        Input: an attention over a 4 x 8 and a 2 x 4 level with 4 and 2 points, exported by
+            the dynamo exporter (the default of ``export_to_onnx``) at opset 17, the opset of
+            most task configs.
+        Expected: the export succeeds and samples with the standard GridSample operator, so
+            no custom op is needed; Tensor.split made it fail below opset 18.
+        Check: the export, the GridSample node and the domains of the graph nodes.
+        """
+        shapes = [(HEIGHT, WIDTH), (HEIGHT // 2, WIDTH // 2)]
+
+        class Attention(torch.nn.Module):
+            """The attention with its level shapes fixed, as the exported graph takes them."""
+
+            def __init__(self) -> None:
+                """Initialize the wrapped attention."""
+                super().__init__()
+                self.attention = MSDeformableAttention(
+                    embed_dim=8, num_heads=2, num_levels=2, num_points=[4, 2]
+                )
+
+            def forward(
+                self,
+                query: Float[Tensor, "batch_size num_queries embed_dim"],
+                reference_points: Float[Tensor, "batch_size num_queries 1 4"],
+                value: Float[Tensor, "batch_size num_values embed_dim"],
+            ) -> Float[Tensor, "batch_size num_queries embed_dim"]:
+                """Attend over the fixed levels.
+
+                Args:
+                    query: Queries.
+                    reference_points: Reference box of every query.
+                    value: Values of both levels.
+
+                Returns:
+                    Attended features.
+                """
+                return self.attention(query, reference_points, value, shapes)
+
+        torch.manual_seed(0)
+        args = (
+            torch.randn(1, 3, 8),
+            torch.rand(1, 3, 1, 4),
+            torch.randn(1, sum(height * width for height, width in shapes), 8),
+        )
+
+        program = torch.onnx.export(Attention().eval(), args, dynamo=True, opset_version=17)
+
+        nodes = program.model_proto.graph.node
+        self.assertIn("GridSample", {node.op_type for node in nodes})
+        self.assertEqual({node.domain for node in nodes} - {"", "ai.onnx"}, set())
+
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
         """
         Input: the attention of the RT-DETRv2 decoder layers: 256 channels, 8 heads, 3

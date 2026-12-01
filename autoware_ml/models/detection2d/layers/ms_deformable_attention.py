@@ -26,6 +26,7 @@ method of the official code), which exports to ONNX and TensorRT without a custo
 from __future__ import annotations
 
 from collections.abc import Sequence
+import itertools
 import math
 
 from jaxtyping import Bool, Float
@@ -59,11 +60,17 @@ def deformable_attention_core(
     batch_size, _, num_heads, head_dim = value.shape
     num_queries = sampling_locations.shape[1]
 
-    split_shape = [height * width for height, width in value_spatial_shapes]
-    value_list = value.permute(0, 2, 3, 1).flatten(0, 1).split(split_shape, dim=-1)
+    # Slices rather than Tensor.split: the dynamo ONNX exporter cannot lower
+    # split_with_sizes below opset 18, and the repo's configs export at opset 17.
+    value_starts = [0, *itertools.accumulate(h * w for h, w in value_spatial_shapes)]
+    flat_value = value.permute(0, 2, 3, 1).flatten(0, 1)
+    value_list = [flat_value[..., start:end] for start, end in itertools.pairwise(value_starts)]
     # Map the [0, 1] locations to the [-1, 1] grid of grid_sample.
     sampling_grids = (2 * sampling_locations - 1).permute(0, 2, 1, 3, 4).flatten(0, 1)
-    sampling_grid_list = sampling_grids.split(list(num_points_list), dim=-2)
+    point_starts = [0, *itertools.accumulate(num_points_list)]
+    sampling_grid_list = [
+        sampling_grids[..., start:end, :] for start, end in itertools.pairwise(point_starts)
+    ]
 
     sampled = [
         F.grid_sample(
