@@ -285,6 +285,7 @@
     "pyproject",
     "qint",
     "qkvpacked",
+    "quantizable",
     "randn",
     "randperm",
     "rankdata",
