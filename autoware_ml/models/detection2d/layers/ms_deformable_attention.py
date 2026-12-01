@@ -42,7 +42,7 @@ def deformable_attention_core(
     sampling_locations: Float[Tensor, "batch_size num_queries num_heads total_points 2"],
     attention_weights: Float[Tensor, "batch_size num_queries num_heads total_points"],
     num_points_list: Sequence[int],
-) -> Float[Tensor, "batch_size num_queries embed_dim"]:
+) -> Float[Tensor, "batch_size num_queries channels"]:
     """Sample every level with bilinear interpolation and sum the samples by their weights.
 
     Args:
@@ -65,7 +65,7 @@ def deformable_attention_core(
     value_starts = [0, *itertools.accumulate(h * w for h, w in value_spatial_shapes)]
     flat_value = value.permute(0, 2, 3, 1).flatten(0, 1)
     value_list = [flat_value[..., start:end] for start, end in itertools.pairwise(value_starts)]
-    # Map the [0, 1] locations to the [-1, 1] grid of grid_sample.
+    # grid_sample reads [-1, 1], where -1 and 1 are the outer pixel edges (align_corners=False).
     sampling_grids = (2 * sampling_locations - 1).permute(0, 2, 1, 3, 4).flatten(0, 1)
     point_starts = [0, *itertools.accumulate(num_points_list)]
     sampling_grid_list = [
@@ -167,7 +167,6 @@ class MSDeformableAttention(nn.Module):
         grid_init = torch.stack([thetas.cos(), thetas.sin()], -1)
         grid_init = grid_init / grid_init.abs().max(-1, keepdim=True).values
         grid_init = grid_init.reshape(self.num_heads, 1, 2).tile([1, sum(self.num_points_list), 1])
-        # The k-th point of a level starts k times as far out as the first.
         scaling = torch.concat([torch.arange(1, n + 1) for n in self.num_points_list])
         grid_init *= scaling.reshape(1, -1, 1)
         with torch.no_grad():
@@ -193,9 +192,9 @@ class MSDeformableAttention(nn.Module):
         Args:
             query: Queries.
             reference_points: ``(cx, cy, w, h)`` reference box of every query, normalized by
-                the image size. One box per query, as the RT-DETRv2 decoder passes them; the
-                ``(x, y)`` point form of the official code is not ported, and the shape is not
-                checked.
+                the padded input size, which each level covers exactly. One box per query, as
+                the RT-DETRv2 decoder passes them; the ``(x, y)`` point form of the official
+                code is not ported, and the shape is not checked.
             value: Values of every level, flattened row by row and concatenated level by
                 level.
             value_spatial_shapes: ``(height, width)`` of each of the ``num_levels`` levels, in
