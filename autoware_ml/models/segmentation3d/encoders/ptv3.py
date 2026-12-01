@@ -24,7 +24,6 @@ import math
 from copy import deepcopy
 from dataclasses import dataclass
 from collections.abc import Sequence
-from enum import StrEnum, auto
 from functools import partial
 from typing import Any
 
@@ -766,17 +765,6 @@ class MLP(nn.Module):
         return self.drop(self.fc2(self.drop(self.act(self.fc1(x)))))
 
 
-class Fp32Sublayer(StrEnum):
-    """
-    Block sublayer that can be computed in fp32 under autocast.
-
-    Attributes:
-      MLP: The feed-forward network, which recovers the accuracy bf16 loses there.
-    """
-
-    MLP = auto()
-
-
 class Block(PointModule):
     """Compose positional encoding, attention, and MLP for one PTv3 block.
 
@@ -806,7 +794,6 @@ class Block(PointModule):
         enable_attn: bool = True,
         rope_base: float | None = None,
         activation_checkpointing: bool = False,
-        fp32_sublayers: Sequence[Fp32Sublayer] = (),
     ) -> None:
         """Initialize one PTv3 attention block.
 
@@ -839,24 +826,15 @@ class Block(PointModule):
             activation_checkpointing: Recompute the attention and MLP activations of the
                 block in the backward pass instead of keeping them, trading roughly a third
                 more compute for most of the block's activation memory. Training only.
-            fp32_sublayers: Sublayers computed in fp32 under autocast, see
-                :class:`Fp32Sublayer`. Empty by default.
 
         Raises:
             ValueError: Raised when the block would carry no operation at all.
-            TypeError: Raised when an entry of ``fp32_sublayers`` is not a ``Fp32Sublayer``.
         """
         super().__init__()
         if not enable_conv and not enable_attn:
             raise ValueError("A block must enable at least one of convolution or attention.")
-        for sublayer in fp32_sublayers:
-            if not isinstance(sublayer, Fp32Sublayer):
-                raise TypeError(
-                    f"fp32_sublayers entries must be Fp32Sublayer, got {type(sublayer).__name__}."
-                )
         self.pre_norm = pre_norm
         self.activation_checkpointing = bool(activation_checkpointing)
-        self.fp32_sublayers = frozenset(fp32_sublayers)
         self.enable_conv = bool(enable_conv)
         self.enable_attn = bool(enable_attn)
 
@@ -981,7 +959,7 @@ class Block(PointModule):
         return point
 
     def _mlp_sublayer(self, point: Point) -> Point:
-        """Apply the residual MLP sublayer, in fp32 under CUDA autocast when configured.
+        """Apply the residual MLP sublayer.
 
         Args:
             point: Point container processed by the sublayer.
@@ -992,16 +970,7 @@ class Block(PointModule):
         shortcut = point.feat
         if self.pre_norm:
             point = self.norm2(point)
-        if (
-            Fp32Sublayer.MLP in self.fp32_sublayers
-            and point.feat.is_cuda
-            and torch.is_autocast_enabled("cuda")
-        ):
-            with torch.autocast("cuda", enabled=False):
-                point.feat = point.feat.float()
-                point = self.drop_path(self.mlp(point))
-        else:
-            point = self.drop_path(self.mlp(point))
+        point = self.drop_path(self.mlp(point))
         point.feat = shortcut + point.feat
         if not self.pre_norm:
             point = self.norm2(point)
@@ -1359,7 +1328,6 @@ class PointTransformerV3Encoder(PointModule):
         enc_attn: Sequence[bool] | bool = True,
         enc_rope_base: Sequence[float | None] | float | None = None,
         activation_checkpointing: bool = False,
-        fp32_sublayers: Sequence[Fp32Sublayer] = (),
     ) -> None:
         """Initialize the PTv3 encoder.
 
@@ -1395,8 +1363,6 @@ class PointTransformerV3Encoder(PointModule):
                 every stage or one per stage. ``None`` disables RoPE.
             activation_checkpointing: Recompute the attention and MLP activations of every
                 block in the backward pass, see :class:`Block`.
-            fp32_sublayers: Sublayers computed in fp32 under autocast, see
-                :class:`Fp32Sublayer`. Empty by default.
         """
         super().__init__()
         self.in_channels = in_channels
@@ -1450,7 +1416,6 @@ class PointTransformerV3Encoder(PointModule):
                         enable_attn=self.enc_attn[stage_index],
                         rope_base=self.enc_rope_base[stage_index],
                         activation_checkpointing=activation_checkpointing,
-                        fp32_sublayers=fp32_sublayers,
                     ),
                     name=f"block{block_index}",
                 )
@@ -1556,7 +1521,6 @@ class LitePTEncoder(PointTransformerV3Encoder):
         enc_attn: Sequence[bool] = (False, False, False, True, True),
         enc_rope_base: Sequence[float | None] | float | None = 100.0,
         activation_checkpointing: bool = False,
-        fp32_sublayers: Sequence[Fp32Sublayer] = (),
     ) -> None:
         """Initialize the LitePT encoder.
 
@@ -1590,8 +1554,6 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_attn: Per-stage attention flags.
             enc_rope_base: Rotary-embedding frequency base per stage.
             activation_checkpointing: See :class:`PointTransformerV3Encoder`.
-            fp32_sublayers: Sublayers computed in fp32 under autocast, see
-                :class:`Fp32Sublayer`. Empty by default.
         """
         super().__init__(
             in_channels=in_channels,
@@ -1619,7 +1581,6 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_attn=enc_attn,
             enc_rope_base=enc_rope_base,
             activation_checkpointing=activation_checkpointing,
-            fp32_sublayers=fp32_sublayers,
         )
 
 
