@@ -25,18 +25,20 @@ The sparse grid order is ``(Y, X, Z)`` (= the``SparseEncoder`` "(H, W, D)") so t
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 import logging
 
-from jaxtyping import Float32
+from jaxtyping import Float32, Int32
 import torch
 import torch.nn as nn
 from spconv.pytorch import SparseConvTensor, SparseSequential, SubMConv3d, SparseConv3d
 from spconv.pytorch.conv import SparseConvolution
+from spconv.pytorch.core import ImplicitGemmIndiceData
 from spconv.pytorch.modules import SparseModule
 
 from autoware_ml.models.detection3d.encoders.bev_middle_encoder import BEVMiddleEncoder
+from autoware_ml.ops.spconv.rulebook import DownsampleLayer, downsample_layers
 from autoware_ml.ops.spconv.sparse_conv import ExportableSparseConv3d, ExportableSubMConv3d
 from autoware_ml.utils.bn_fusion import fuse_model_bn
 
@@ -305,18 +307,60 @@ class SparseEncoder(BEVMiddleEncoder):
             _norm(output_channels, norm_eps, norm_momentum),
             nn.ReLU(inplace=True),
         )
+        # Fixed by the layers above, and read on every frame when the rulebooks are precomputed.
+        self._downsample_layers = self.describe_downsample_layers()
+
+    #: Voxel columns ``[batch, z, y, x]`` -> ``[batch, y, x, z]``, the ``sparse_shape`` order.
+    CONV_COORDS_PERMUTATION: tuple[int, ...] = (0, 2, 3, 1)
 
     @property
     def bev_output_shape(self) -> tuple[int, int]:
         """Return the expected ``(height, width)`` of the dense BEV output."""
         return self.dense_output_shapes[0], self.dense_output_shapes[1]
 
+    @property
+    def coors_permutation(self) -> tuple[int, ...]:
+        """For each spatial column of the convolutions, its column in batch-less ``[z, y, x]``."""
+        return tuple(column - 1 for column in self.CONV_COORDS_PERMUTATION[1:])
+
+    def conv_coords(
+        self, coords: Int32[torch.Tensor, "num_voxels 4"]
+    ) -> Int32[torch.Tensor, "num_voxels 4"]:
+        """Reorder voxel coordinates into the column order of the convolutions.
+
+        Args:
+            coords: Voxel coordinates in ``[batch_idx, z, y, x]`` order.
+
+        Returns:
+            The coordinates in ``[batch_idx, y, x, z]`` order, as int32.
+        """
+        return coords[:, list(self.CONV_COORDS_PERMUTATION)].contiguous().int()
+
+    def downsample_layers(self) -> tuple[DownsampleLayer, ...]:
+        """Return the down-sampling layers, described once at construction.
+
+        Returns:
+            The down-sampling layers in forward order, with their input shapes.
+        """
+        return self._downsample_layers
+
+    def describe_downsample_layers(self) -> tuple[DownsampleLayer, ...]:
+        """Describe the down-sampling layers from the layers as they are now.
+
+        Returns:
+            The down-sampling layers in forward order, which is the registration order
+            ``modules()`` yields for this encoder.
+        """
+        layers = [module for module in self.modules() if isinstance(module, SparseConvolution)]
+        return downsample_layers(layers, self.sparse_shape)
+
     def forward(
         self,
         voxel_features: Float32[torch.Tensor, "num_voxels num_voxel_channels"],
-        coords: Float32[torch.Tensor, "num_voxels 4"],
+        coords: Int32[torch.Tensor, "num_voxels 4"],
         batch_size: int,
-    ) -> torch.Tensor:
+        precomputed_rulebooks: Mapping[str, ImplicitGemmIndiceData] | None = None,
+    ) -> Float32[torch.Tensor, "batch_size channels height width"]:
         """Encode voxel features into a dense BEV map.
 
         Args:
@@ -325,14 +369,18 @@ class SparseEncoder(BEVMiddleEncoder):
             coords: Voxel coordinates of shape in `[batch_idx, z, y, x]`. coords must be in this
                 order to align with autoware.
             batch_size: Number of samples in the batch.
+            precomputed_rulebooks: Rulebooks of the down-sampling layers by indice key,
+                generated outside the graph (:mod:`autoware_ml.ops.spconv.rulebook`). Those
+                layers reuse them instead of generating their own.
 
         Returns:
             Dense BEV feature map of shape
             ``(batch_size, output_channels * Z, Y, X)``.
         """
-        # Reorder [batch_idx, z, y, x] -> [batch_idx, y, x, z] to match sparse_shape (Y, X, Z).
-        coords = coords[:, [0, 2, 3, 1]].contiguous().int()
+        coords = self.conv_coords(coords)
         sp_tensor = SparseConvTensor(voxel_features, coords, self.sparse_shape, batch_size)
+        if precomputed_rulebooks is not None:
+            sp_tensor.indice_dict.update(precomputed_rulebooks)
         x = self.conv_input(sp_tensor)
         x = self.encoder_layers(x)
         out = self.conv_out(x)
