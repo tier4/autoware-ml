@@ -868,7 +868,9 @@ class Block(PointModule):
                 ``None`` to disable it.
             activation_checkpointing: Recompute the attention and MLP activations of the
                 block in the backward pass instead of keeping them, trading roughly a third
-                more compute for most of the block's activation memory. Training only.
+                more compute for most of the block's activation memory. Training only. Worth
+                it only when training does not fit in GPU memory otherwise, see
+                ``docs/models/ptv3.md``.
 
         Raises:
             ValueError: Raised when the block would carry no operation at all.
