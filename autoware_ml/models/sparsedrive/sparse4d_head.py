@@ -1294,7 +1294,7 @@ class Sparse4DTargets:
 
 
 @dataclass(frozen=True)
-class DenoisingQueries:
+class Sparse4DDenoisingQueries:
     """Denoising queries of one batch and their fixed targets.
 
     Each group holds noised positives followed by displaced negatives.
@@ -1399,7 +1399,7 @@ def build_denoising_attention_mask(
 
 
 @torch.no_grad()
-def build_denoising_queries(
+def build_sparse4d_denoising_queries(
     gt_boxes: Sequence[Float[torch.Tensor, "_num_gt_boxes box_dim"]],
     gt_labels: Sequence[Integer[torch.Tensor, " _num_gt_boxes"]],
     *,
@@ -1412,7 +1412,7 @@ def build_denoising_queries(
     noise_size: float,
     noise_yaw: float,
     noise_velocity: float,
-) -> DenoisingQueries:
+) -> Sparse4DDenoisingQueries:
     """Build noised ground truth queries with their targets fixed at construction.
 
     Groups follow the DINO budget ``max(query_budget // (2 * max_gt), 1)``. A batch without
@@ -1489,7 +1489,7 @@ def build_denoising_queries(
         cls_weights[sample_index, neg_index] = 1.0
 
     attn_mask = build_denoising_attention_mask(num_query, num_groups, group_width, device)
-    return DenoisingQueries(
+    return Sparse4DDenoisingQueries(
         anchor=anchor,
         cls_targets=cls_targets,
         box_targets=box_targets,
@@ -1780,7 +1780,7 @@ class Sparse4DHead(nn.Module):
         self,
         levels: Sequence[SparseLevel],
         state: BankState,
-        denoising: DenoisingQueries | None,
+        denoising: Sparse4DDenoisingQueries | None,
     ) -> _DecoderOutputs:
         """Run the decoder blocks over the sampled sparse encoder stages.
 
@@ -1905,7 +1905,7 @@ class Sparse4DHead(nn.Module):
                 gt_detections.valid_bboxes_instance_ids(), gt_detections.valid_bboxes_num_points()
             )
             if self.training and self.dn_query_budget > 0:
-                denoising = build_denoising_queries(
+                denoising = build_sparse4d_denoising_queries(
                     [
                         boxes[mask]
                         for boxes, mask in zip(
