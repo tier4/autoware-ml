@@ -49,12 +49,15 @@ class PeriodicCheckpoint(L.Callback):
     optimizer steps in an epoch, so ``saves_per_epoch`` reads the same whatever
     the corpus, the device count or the gradient accumulation. Saves happen from
     ``on_train_batch_end`` right after an optimizer step, at the end of every
-    training epoch, and when the job is asked to stop.
+    training epoch, and when the job is asked to stop. Every save happens at an
+    optimizer step: with gradient accumulation, the gradients of the batches since
+    the last step exist only in memory, and a checkpoint that counted those batches
+    as trained would make the resume skip them.
 
     A stop request is a file: the launcher creates the path named by the
     :attr:`STOP_FILE_ENV` environment variable (or ``stop_file``) when the time
     limit approaches, or a user creates it to stop the run by hand. Every rank
-    checks for it at the end of every batch, the ranks agree on the decision
+    checks for it after every optimizer step, the ranks agree on the decision
     through one all-reduce, save a checkpoint together and set
     ``trainer.should_stop``. Signals are not used for this: Lightning's SIGTERM
     handler broadcasts from inside the signal handler, which deadlocks against the
@@ -106,6 +109,9 @@ class PeriodicCheckpoint(L.Callback):
         self._last_saved_step = -1
         self._last_seen_step = -1
         self._saves_this_run = 0
+        # Whether the trained state matches the loader position: no batch started since the
+        # last optimizer step.
+        self._at_optimizer_step = True
 
     @property
     def last_path(self) -> Path | None:
@@ -129,6 +135,7 @@ class PeriodicCheckpoint(L.Callback):
         steps_per_epoch = math.ceil(num_batches / trainer.accumulate_grad_batches)
         self.every_n_steps = max(1, math.ceil(steps_per_epoch / self.saves_per_epoch))
         self._last_seen_step = trainer.global_step
+        self._at_optimizer_step = True
         if trainer.is_global_zero:
             logger.info(
                 "PeriodicCheckpoint: %d optimizer steps per epoch, saving every %d steps into %s.",
@@ -167,6 +174,19 @@ class PeriodicCheckpoint(L.Callback):
                 for _ in range(missing):
                     scheduler.step()
 
+    def on_train_batch_start(
+        self, trainer: L.Trainer, pl_module: L.LightningModule, batch: Any, batch_idx: int
+    ) -> None:
+        """Mark the trained state as behind the loader until the next optimizer step.
+
+        Args:
+            trainer: The running trainer.
+            pl_module: The trained module.
+            batch: The training batch.
+            batch_idx: Index of the batch in the epoch.
+        """
+        self._at_optimizer_step = False
+
     def on_train_batch_end(
         self,
         trainer: L.Trainer,
@@ -177,8 +197,10 @@ class PeriodicCheckpoint(L.Callback):
     ) -> None:
         """Save after every ``every_n_steps``-th optimizer step, or stop on request.
 
-        A save step on the epoch's last batch is left to the end-of-epoch save, which runs
-        after the epoch's validation and scheduler step.
+        Nothing happens between optimizer steps: a stop request waits for the step that
+        commits the accumulated gradients. A save step on the epoch's last batch is left
+        to the end-of-epoch save, which runs after the epoch's validation and scheduler
+        step.
 
         Args:
             trainer: The running trainer.
@@ -187,13 +209,14 @@ class PeriodicCheckpoint(L.Callback):
             batch: The training batch.
             batch_idx: Index of the batch in the epoch.
         """
+        step = trainer.global_step
+        if step == self._last_seen_step:
+            return  # gradient accumulation, the batch's gradients exist only in memory
+        self._last_seen_step = step
+        self._at_optimizer_step = True
         if self._stop_requested(trainer):
             self._save_and_stop(trainer)
             return
-        step = trainer.global_step
-        if step == self._last_seen_step:
-            return  # gradient accumulation, no optimizer step happened
-        self._last_seen_step = step
         if not self._is_save_step(step):
             return
         if self.save_on_train_epoch_end and batch_idx + 1 >= trainer.num_training_batches:
@@ -274,15 +297,39 @@ class PeriodicCheckpoint(L.Callback):
     def on_exception(
         self, trainer: L.Trainer, pl_module: L.LightningModule, exception: BaseException
     ) -> None:
-        """Save when the job is told to stop; other exceptions are left alone.
+        """Save on Ctrl-C or SIGTERM of a single-process run; other cases are left alone.
 
-        SIGTERM is raised by Lightning at a batch boundary on every rank, so the
-        collective save is safe there. An arbitrary exception may have occurred on
-        one rank only, where a collective save would deadlock.
+        The save is collective, and with several ranks nothing guarantees that every rank
+        reaches it: Ctrl-C or a signal can arrive on one rank only while the others are
+        inside a collective of the training step. Those runs stop through the stop file
+        and otherwise resume from the newest periodic checkpoint. The save is also skipped
+        when the exception arrived between optimizer steps, where the loader position is
+        ahead of the trained state.
+
+        Args:
+            trainer: The running trainer.
+            pl_module: The trained module.
+            exception: The exception that ended the run.
         """
-        if isinstance(
-            exception, (SIGTERMException, KeyboardInterrupt)
-        ) and self._has_unsaved_progress(trainer):
+        if not isinstance(exception, (SIGTERMException, KeyboardInterrupt)):
+            return
+        if trainer.world_size > 1:
+            if trainer.is_global_zero:
+                logger.warning(
+                    "PeriodicCheckpoint: %s with %d ranks, not saving; use the stop file to "
+                    "stop a multi-process run with a checkpoint.",
+                    type(exception).__name__,
+                    trainer.world_size,
+                )
+            return
+        if not self._at_optimizer_step:
+            logger.warning(
+                "PeriodicCheckpoint: %s between optimizer steps, not saving; the relaunch "
+                "resumes from the newest periodic checkpoint.",
+                type(exception).__name__,
+            )
+            return
+        if self._has_unsaved_progress(trainer):
             self._save(trainer)
 
     def state_dict(self) -> dict[str, Any]:
