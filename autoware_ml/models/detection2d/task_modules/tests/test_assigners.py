@@ -25,6 +25,7 @@ from autoware_ml.models.detection2d.task_modules.assigners import (
     AssignResult2D,
     HungarianAssigner2D,
 )
+from autoware_ml.models.detection2d.task_modules.match_costs import Center2DL1Cost
 
 
 IMAGE_HEIGHT, IMAGE_WIDTH = 100, 200
@@ -261,6 +262,49 @@ class TestHungarianAssigner2D(unittest.TestCase):
         self.assertEqual(result.num_gts.tolist(), [3])
         self.assertEqual(result.gt_inds.tolist(), [[3, 1]])
         self.assertEqual(result.labels.tolist(), [[2, 0]])
+
+    def test_without_the_center_cost_the_centers_take_no_part(self) -> None:
+        """Test that an assigner without the center cost matches as one weighting it by 0.
+
+        Input: three proposals near three boxes, with random logits; an assigner with
+        ``centers2d_cost=None`` given no centers, and one with a center cost of weight 0
+        given centers that point elsewhere.
+        Expected: the same assignment, so the centers take no part, and no center is needed.
+        Check: the assigned box and label of every proposal.
+        """
+        boxes, _, centers = self._proposals_at([(50.0, 50.0), (60.0, 55.0), (150.0, 50.0)])
+        logits = torch.randn(1, 3, 3, generator=torch.Generator().manual_seed(0))
+        gt_bboxes = torch.tensor(
+            [[[40.0, 40.0, 60.0, 60.0], [52.0, 45.0, 72.0, 65.0], [140.0, 40.0, 160.0, 60.0]]]
+        )
+        gt_labels = torch.tensor([[0, 1, 2]])
+        valid = torch.ones(1, 3, dtype=torch.bool)
+
+        without = HungarianAssigner2D(centers2d_cost=None).assign(
+            boxes.unsqueeze(0),
+            logits,
+            None,
+            gt_bboxes,
+            gt_labels,
+            None,
+            valid,
+            IMAGE_HEIGHT,
+            IMAGE_WIDTH,
+        )
+        zero_weight = HungarianAssigner2D(centers2d_cost=Center2DL1Cost(weight=0.0)).assign(
+            boxes.unsqueeze(0),
+            logits,
+            centers.flip(0).unsqueeze(0),
+            gt_bboxes,
+            gt_labels,
+            torch.zeros(1, 3, 2),
+            valid,
+            IMAGE_HEIGHT,
+            IMAGE_WIDTH,
+        )
+
+        self.assertEqual(without.gt_inds.tolist(), zero_weight.gt_inds.tolist())
+        self.assertEqual(without.labels.tolist(), zero_weight.labels.tolist())
 
     def test_the_matching_is_globally_optimal(self) -> None:
         """Test that the matching minimizes the total cost, not the cost of every proposal.
