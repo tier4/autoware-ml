@@ -22,6 +22,8 @@ import hydra
 import pytest
 from omegaconf import OmegaConf
 
+from autoware_ml.quantization.config import QuantizationConfig
+from autoware_ml.quantization.plan import prepare_quantized_tree
 from autoware_ml.utils.config.tests.config_roots import compose_task, task_config_names
 from autoware_ml.utils.deploy import validate_onnx_names_not_configured
 
@@ -89,3 +91,26 @@ def test_every_experiment_leaves_the_onnx_tensor_names_to_the_export_spec(config
     Check: ``validate_onnx_names_not_configured`` accepts the ``deploy.onnx`` of the config.
     """
     validate_onnx_names_not_configured(compose_task(config_name).deploy.onnx)
+
+
+@pytest.mark.parametrize("config_name", EXPERIMENT_CONFIGS)
+def test_every_quantization_section_prepares_the_model_it_configures(config_name: str) -> None:
+    """Test that every enabled ``quantization`` section fits the model of its experiment.
+
+    Input: the composed config of every experiment that enables quantization, and its model.
+    Expected: the model declares quantization rules, every ``skip_quantize`` pattern matches a
+    module, and at least one module is converted.
+    Check: ``prepare_quantized_tree`` succeeds and records a ``replace_module`` decision.
+    """
+    cfg = compose_task(config_name)
+    if cfg.get("quantization") is None or not cfg.quantization.enabled:
+        return
+
+    model = hydra.utils.instantiate(
+        cfg.model, data_preprocessor=hydra.utils.instantiate(cfg.data_preprocessor)
+    )
+    config = QuantizationConfig.from_dict(OmegaConf.to_container(cfg.quantization, resolve=True))
+    prepared = prepare_quantized_tree(model, config)
+
+    transforms = {decision.transform for decision in prepared.placement_record.decisions}
+    assert "replace_module" in transforms

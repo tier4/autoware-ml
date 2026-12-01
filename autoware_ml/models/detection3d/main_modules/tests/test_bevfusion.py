@@ -22,11 +22,17 @@ geometry contract between the branches, and the input validation run on any devi
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
+import tempfile
 from types import MappingProxyType
 import unittest
 from unittest import mock
 
 from jaxtyping import Float32, Int32
+import numpy as np
+from omegaconf import OmegaConf
+import onnx
+from onnx import TensorProto, numpy_helper
 import torch
 import torch.nn as nn
 
@@ -36,6 +42,7 @@ from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.geometry.images import ImageGTBatch
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.deployment.graphs import GraphTensor
+from autoware_ml.deployment.onnx.convert import convert_onnx_precision
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
     assert_specs_export_onnx_with_the_declared_io,
@@ -75,9 +82,24 @@ from autoware_ml.models.detection3d.task_modules.match_costs import (
 from autoware_ml.models.detection3d.view_transforms.depth_lss import DepthLSSTransform
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
+from autoware_ml.ops.spconv.contract import (
+    IMPLICIT_GEMM_OP,
+    IMPLICIT_GEMM_WEIGHT_SCALE_SLOT,
+    OUTPUT_TYPE_ATTR,
+)
 from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
+from autoware_ml.ops.spconv.onnx_int8 import sparse_int8_transform
 from autoware_ml.ops.voxelization.voxelization import VoxelsData
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+from autoware_ml.quantization.config import QuantizationConfig
+from autoware_ml.quantization.core.calibration import Calibrator
+from autoware_ml.quantization.core.quantizer_state import (
+    disable_quantizers_in,
+    validate_quantizer_amax,
+)
+from autoware_ml.quantization.plan import prepare_quantized_tree
+from autoware_ml.utils.deploy import apply_onnx_transforms, export_to_onnx
+from autoware_ml.utils.onnx_precision import OnnxPrecision
 
 if IS_SPCONV_AVAILABLE:
     from autoware_ml.models.detection3d.encoders.sparse.sparse_encoder import SparseEncoder
@@ -664,9 +686,10 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
         """Test that the lidar graph carries the sparse encoder with its BatchNorm folded.
 
         Input: the lidar-only model with a real sparse middle encoder.
-        Expected: the graph declares the sparse fusion as its ONNX transform; the encoder of
-            its export module has no BatchNorm1d and only wrappers with a bias, while the
-            model keeps its BatchNorm layers.
+        Expected: the graph declares the sparse fusion and then the INT8 rewrite, which
+            reads the folded bias, on the model's own middle encoder; the encoder of its
+            export module has no BatchNorm1d and only wrappers with a bias, while the model
+            keeps its BatchNorm layers.
         Check: the graph's transforms and the module types and biases of both encoders.
         """
         lidar_network = self._build_lidar_network()
@@ -683,7 +706,16 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
         (graph,) = graphs
         export_encoder = graph.module.lidar_network.pts_middle_encoder
 
-        self.assertEqual(graph.onnx_transforms, (fuse_sparse_graph,))
+        fuse, int8 = graph.onnx_transforms
+        self.assertIs(fuse, fuse_sparse_graph)
+        self.assertIs(int8.func, sparse_int8_transform)
+        self.assertIs(int8.keywords["module"], model.lidar_network.pts_middle_encoder)
+        self.assertFalse(
+            any(
+                module is model.lidar_network.pts_middle_encoder
+                for module in graph.module.modules()
+            )
+        )
         self.assertFalse(
             any(isinstance(module, nn.BatchNorm1d) for module in export_encoder.modules())
         )
@@ -700,6 +732,127 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
                 for module in model.lidar_network.pts_middle_encoder.modules()
             )
         )
+
+    def test_quantization_rules_name_the_towers_of_the_lidar_branch(self) -> None:
+        """Test that a lidar-only model declares its sparse encoder, backbone, neck and head.
+
+        Input: the quantization rules of the lidar-only model and of a camera-lidar model.
+        Expected: the four submodules, each of which the model has, with the sparse
+            convolutions pinned to INT8; no rules for the camera-lidar model.
+        Check: the declared names, that each resolves, the sparse kind and the ``None``.
+        """
+        rules = self.model.build_quantization_rules()
+        self.assertEqual(
+            set(rules.quantize_submodules),
+            {
+                "lidar_network.pts_middle_encoder",
+                "lidar_network.pts_backbone",
+                "lidar_network.pts_neck",
+                "bbox_head",
+            },
+        )
+        self.assertEqual(
+            rules.quantize_submodules["lidar_network.pts_middle_encoder"], {"spconv": "int8"}
+        )
+        for name in rules.quantize_submodules:
+            self.model.get_submodule(name)
+        camera_lidar = self._build_model(
+            lidar_network=self._build_lidar_network(with_fuser=True),
+            camera_network=self._build_camera_network(),
+        )
+        self.assertIsNone(camera_lidar.build_quantization_rules())
+
+    @staticmethod
+    def _run_forward(model: BEVFusionDetection3DModel, batch: ModelBatchInputs) -> None:
+        """Run the model on a preprocessed batch, for calibration.
+
+        Args:
+            model: The model being calibrated.
+            batch: The preprocessed batch.
+        """
+        model(batch)
+
+    @unittest.skipUnless(
+        IS_SPCONV_AVAILABLE and torch.cuda.is_available(), "spconv's kernels need a CUDA device"
+    )
+    def test_calibrated_sparse_encoder_exports_int8_plugin_nodes(self) -> None:
+        """Test that the calibrated sparse convolutions deploy as INT8 plugin nodes.
+
+        Input: a lidar-only model with a real sparse encoder, whose sparse convolutions are
+            quantized except for the input convolution, max-calibrated on one batch,
+            exported at opset 19 with the graph's transforms and cast to fp16.
+        Expected: every plugin node but the input convolution's reads INT8 features from its
+            own QuantizeLinear and INT8 filters, with an fp32 weight scale per output
+            channel after the fp16 cast; the input convolution's node stays floating point.
+        Check: the number of INT8 nodes against the quantized modules, and the producer, the
+            filter type, the ``output_type`` and the weight scale of each node.
+        """
+        lidar_network = self._build_lidar_network()
+        lidar_network.pts_middle_encoder = SparseEncoder(
+            in_channels=self.middle_channels,
+            sparse_shape=[128, 128, 41],
+            output_channels=self.middle_channels // 2,
+            dense_output_shapes=[*self.bev_shape, 2],
+        ).to(self.device)
+        model = self._build_model(lidar_network=lidar_network, camera_network=None).eval()
+        config = QuantizationConfig.from_dict(
+            {
+                "enabled": True,
+                "calibration": "max",
+                "skip_quantize": [
+                    "lidar_network.pts_middle_encoder.conv_input",
+                    "lidar_network.pts_backbone",
+                    "lidar_network.pts_neck",
+                    "bbox_head",
+                ],
+                "ptq": {"calibrate_samples": 1},
+            }
+        )
+        prepared = prepare_quantized_tree(model, config)
+        batch = self._build_single_sample_batch_inputs()
+        Calibrator(model).calibrate(
+            [batch], num_batches=1, calibration=config.calibration, forward_fn=self._run_forward
+        )
+        disable_quantizers_in(model, prepared.skip_names)
+        validate_quantizer_amax(model)
+        quantized = [
+            name
+            for name, module in model.lidar_network.pts_middle_encoder.named_modules()
+            if hasattr(module, "weight_quantizer")
+        ]
+
+        spec = model.build_export_specs(batch)["bevfusion_lidar"]
+        onnx_cfg = OmegaConf.create(
+            {"opset_version": 19, "dynamo": False, "do_constant_folding": False}
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bevfusion_lidar.onnx"
+            export_to_onnx(spec, onnx_cfg, path)
+            path = apply_onnx_transforms(path, spec.onnx_transforms)
+            graph = onnx.load(convert_onnx_precision(path, OnnxPrecision.FP16)).graph
+
+        producers = {output: node for node in graph.node for output in node.output}
+        initializers = {initializer.name: initializer for initializer in graph.initializer}
+        int8_nodes = []
+        for node in graph.node:
+            if node.op_type != IMPLICIT_GEMM_OP:
+                continue
+            attributes = {attribute.name for attribute in node.attribute}
+            if "conv_input" in node.input[1]:
+                self.assertNotIn(OUTPUT_TYPE_ATTR, attributes)
+                self.assertNotEqual(initializers[node.input[1]].data_type, TensorProto.INT8)
+                continue
+            int8_nodes.append(node)
+            self.assertIn(OUTPUT_TYPE_ATTR, attributes, node.name)
+            self.assertEqual(producers[node.input[0]].op_type, "QuantizeLinear", node.name)
+            self.assertEqual(initializers[node.input[1]].data_type, TensorProto.INT8, node.name)
+            weight_scale = numpy_helper.to_array(
+                initializers[node.input[IMPLICIT_GEMM_WEIGHT_SCALE_SLOT]]
+            )
+            self.assertEqual(weight_scale.dtype, np.float32, node.name)
+            self.assertEqual(weight_scale.shape, (initializers[node.input[1]].dims[0],), node.name)
+        self.assertEqual(len(int8_nodes), len(quantized))
+        self.assertGreater(len(quantized), 0)
 
     def test_deployment_refuses_a_multi_sample_batch(self) -> None:
         """Test that a multi-sample batch is refused instead of exporting only its first sample.
