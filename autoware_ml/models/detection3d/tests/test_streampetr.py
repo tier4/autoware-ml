@@ -380,13 +380,13 @@ def test_ground_truth_drops_the_vertical_velocity() -> None:
         [_collated_box(1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4, 0.9)], [torch.tensor([1])]
     )
 
-    gt_boxes, gt_labels = _ground_truth(gt_detections, torch.zeros(1, dtype=torch.bool))
+    gt_boxes, gt_labels, _ = _ground_truth(gt_detections, torch.zeros(1, dtype=torch.bool))
 
     # The head regresses [x, y, z, l, w, h, yaw, vx, vy]; the vertical velocity is dropped.
     torch.testing.assert_close(
-        gt_boxes[0], torch.tensor([[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4]])
+        gt_boxes, torch.tensor([[[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4]]])
     )
-    assert gt_labels[0].dtype == torch.int64
+    assert gt_labels.dtype == torch.int64
 
 
 def test_training_step_runs_with_denoising_queries_and_predicts() -> None:

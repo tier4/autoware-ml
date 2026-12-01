@@ -26,7 +26,9 @@ from __future__ import annotations
 from typing import NamedTuple
 import unittest
 
+from jaxtyping import Float, Int64
 import torch
+from torch.nn.utils.rnn import pad_sequence
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     StreamPETRDenoisingOutputs,
@@ -55,8 +57,9 @@ class _Batch(NamedTuple):
 
     cls_scores: torch.Tensor
     bbox_preds: torch.Tensor
-    gt_boxes: list[torch.Tensor]
-    gt_labels: list[torch.Tensor]
+    gt_boxes: Float[torch.Tensor, "batch_size max_num_boxes 9"]
+    gt_labels: Int64[torch.Tensor, "batch_size max_num_boxes"]
+    gt_valid_bboxes: Int64[torch.Tensor, " batch_size"]
     padding_mask: torch.Tensor
     annotated_class_masks: torch.Tensor
     # The denoising queries, None without boxes: (logits, boxes, labels, samples, slots).
@@ -139,8 +142,9 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
         return _Batch(
             cls_scores=torch.randn(NUM_LAYERS, 3, NUM_QUERIES, NUM_CLASSES, generator=generator),
             bbox_preds=torch.randn(NUM_LAYERS, 3, NUM_QUERIES, 10, generator=generator),
-            gt_boxes=boxes,
-            gt_labels=labels,
+            gt_boxes=pad_sequence(boxes, batch_first=True),
+            gt_labels=pad_sequence(labels, batch_first=True, padding_value=-1),
+            gt_valid_bboxes=torch.tensor([sample_labels.numel() for sample_labels in labels]),
             padding_mask=torch.tensor([False, False, True]),
             annotated_class_masks=annotated_class_masks,
             denoising=denoising,
@@ -167,7 +171,7 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
                 cls_scores=leaves[2],
                 bbox_preds=leaves[3],
                 known_labels=known_labels,
-                known_boxes=torch.cat(batch.gt_boxes).repeat(SCALAR, 1),
+                known_boxes=batch.gt_boxes[batch.gt_labels >= 0].repeat(SCALAR, 1),
                 batch_indices=batch_indices,
                 slot_indices=slot_indices,
             )
@@ -178,6 +182,7 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
             outputs,
             batch.gt_boxes,
             batch.gt_labels,
+            batch.gt_valid_bboxes,
             padding_mask=batch.padding_mask,
             gt_annotated_class_masks=masks,
         )
@@ -195,10 +200,13 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
         weights = supervised[None, :, None, :].repeat(NUM_LAYERS, 1, NUM_QUERIES, 1)
         for layer in range(NUM_LAYERS):
             targets = self.head._get_targets(
-                batch.cls_scores[layer], batch.bbox_preds[layer], batch.gt_boxes, batch.gt_labels
+                batch.cls_scores[layer],
+                batch.bbox_preds[layer],
+                batch.gt_boxes,
+                batch.gt_labels,
+                batch.gt_valid_bboxes,
             )
-            for sample, sample_targets in enumerate(targets):
-                weights[layer, sample, sample_targets.labels >= 0] = 1.0
+            weights[layer][targets.labels >= 0] = 1.0
         if batch.denoising is None:
             return [weights]
         dn_cls_scores, _, known_labels, batch_indices, slot_indices = batch.denoising
@@ -304,6 +312,7 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
                         ),
                         batch.gt_boxes,
                         batch.gt_labels,
+                        batch.gt_valid_bboxes,
                         **arguments,
                     )
 
