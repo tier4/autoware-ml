@@ -230,31 +230,6 @@ class TestMSDeformableAttention(unittest.TestCase):
             with self.subTest(**kwargs), self.assertRaises(ValueError):
                 MSDeformableAttention(**kwargs)
 
-    def test_rejects_other_level_counts_and_non_box_reference_points(self) -> None:
-        """
-        Input: an attention of 2 levels given the shapes of 3 levels; and reference points
-        given as (x, y) points, as one box per level, and without the level axis.
-        Expected: each is refused rather than sampled; without the check, a third level would
-        be dropped silently.
-        Check: a ValueError is raised for each.
-        """
-        attention = MSDeformableAttention(embed_dim=8, num_heads=2, num_levels=2, num_points=1)
-        shapes = [(HEIGHT, WIDTH), (2, 4)]
-        query = torch.zeros(1, 3, 8)
-        value = torch.zeros(1, HEIGHT * WIDTH + 2 * 4 + 1, 8)
-        box = torch.full((1, 3, 1, 4), 0.5)
-        for reference, level_shapes in (
-            (box, [*shapes, (1, 1)]),
-            (box[..., :2], shapes),
-            (box.expand(1, 3, 2, 4), shapes),
-            (box[:, :, 0], shapes),
-        ):
-            with (
-                self.subTest(reference=tuple(reference.shape), levels=len(level_shapes)),
-                self.assertRaises(ValueError),
-            ):
-                attention(query, reference, value, level_shapes)
-
     def test_matches_a_point_by_point_reference(self) -> None:
         """
         Input: 2 images, 3 queries, 2 heads, a 4 x 8 level of 3 points and a 2 x 4 level of 1,

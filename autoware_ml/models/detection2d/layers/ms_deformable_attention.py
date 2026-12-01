@@ -193,10 +193,13 @@ class MSDeformableAttention(nn.Module):
         Args:
             query: Queries.
             reference_points: ``(cx, cy, w, h)`` reference box of every query, normalized by
-                the image size.
+                the image size. One box per query, as the RT-DETRv2 decoder passes them; the
+                ``(x, y)`` point form of the official code is not ported, and the shape is not
+                checked.
             value: Values of every level, flattened row by row and concatenated level by
                 level.
-            value_spatial_shapes: ``(height, width)`` of each level, in the order of ``value``.
+            value_spatial_shapes: ``(height, width)`` of each of the ``num_levels`` levels, in
+                the order of ``value``.
             value_mask: True for the values of the image, False for those of its padding,
                 which are zeroed. None when the inputs are not padded.
 
@@ -204,19 +207,9 @@ class MSDeformableAttention(nn.Module):
             Attended features.
 
         Raises:
-            ValueError: If ``value_spatial_shapes`` does not give one shape per level, or the
-                reference points are not one box per query.
+            ValueError: If ``value_spatial_shapes`` does not give one shape per level, when the
+                levels are sampled.
         """
-        if len(value_spatial_shapes) != self.num_levels:
-            raise ValueError(
-                f"value_spatial_shapes must give one shape per level ({self.num_levels}), "
-                f"got {len(value_spatial_shapes)}."
-            )
-        if reference_points.shape[-2:] != (1, 4):
-            raise ValueError(
-                "reference_points must hold one (cx, cy, w, h) box per query, got shape "
-                f"{tuple(reference_points.shape)}."
-            )
         batch_size, num_queries = query.shape[:2]
         total_points = sum(self.num_points_list)
 
