@@ -431,9 +431,11 @@ def quantize(
 ) -> None:
     """Quantize a trained model into a quantized checkpoint.
 
-    Post-training quantization calibrates the model's quantizers on the validation split
-    and writes ``ptq.ckpt``. The checkpoint describes its own quantization, so ``deploy``
-    and ``test`` take it as ``--weights`` without a ``quantization`` config section.
+    Post-training quantization (``quantization.mode: ptq``) calibrates the model's quantizers
+    on the validation split and writes ``ptq.ckpt``. Quantization-aware training
+    (``quantization.mode: qat``) calibrates the same way and then fine-tunes the weights,
+    writing ``best.ckpt`` and ``last.ckpt``. A checkpoint describes its own quantization, so
+    ``deploy`` and ``test`` take it as ``--weights`` without a ``quantization`` config section.
     ``quantization.dry_run=true`` logs which module gets which transform, without weights,
     data or a GPU.
 
