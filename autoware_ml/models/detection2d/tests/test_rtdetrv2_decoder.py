@@ -157,6 +157,37 @@ class TestRTDETRv2Decoder(unittest.TestCase):
 
                     self.assertEqual(torch.allclose(a, b), same)
 
+    def test_runs_in_bfloat16_with_and_without_the_cached_anchors(self) -> None:
+        """Test that a bfloat16 decoder runs wherever its anchors come from.
+
+        Input: a decoder cast to bfloat16 and cached for 64 x 96, run in training with
+            denoising at 64 x 96 (generated anchors; the ground truth stays float32, as it is
+            collated), and at inference at 64 x 96 (cached anchors) and at 96 x 64 (generated
+            anchors).
+        Expected: every run returns bfloat16 predictions instead of failing on float32 anchors
+            meeting bfloat16 weights.
+        Check: the dtype of the predictions.
+        """
+        decoder = _decoder().to(torch.bfloat16)
+        labels, boxes, counts = _ground_truth()
+        for training, height, width in (
+            (True, HEIGHT, WIDTH),
+            (False, HEIGHT, WIDTH),
+            (False, WIDTH, HEIGHT),
+        ):
+            with self.subTest(training=training, size=(height, width)):
+                decoder.train(training)
+                feats = [feat.to(torch.bfloat16) for feat in _feats(height, width)]
+
+                with torch.no_grad():
+                    if training:
+                        outputs = decoder(feats, labels, boxes, counts)
+                    else:
+                        outputs = decoder(feats)
+
+                self.assertEqual(outputs.all_cls_scores.dtype, torch.bfloat16)
+                self.assertEqual(outputs.all_bbox_preds.dtype, torch.bfloat16)
+
     def test_anchors_sit_on_the_token_centers(self) -> None:
         """
         Input: the anchors of a single 2 x 3 level.

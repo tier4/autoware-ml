@@ -32,7 +32,7 @@ from collections.abc import Sequence
 import copy
 import math
 
-from jaxtyping import Bool, Float, Int
+from jaxtyping import Bool, Float, Float32, Int
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -444,9 +444,7 @@ class RTDETRv2Decoder(nn.Module):
         self,
         spatial_shapes: Sequence[Sequence[int]],
         grid_size: float = 0.05,
-        dtype: torch.dtype = torch.float32,
-        device: torch.device | str = "cpu",
-    ) -> tuple[Float[Tensor, "1 num_tokens 4"], Bool[Tensor, "1 num_tokens 1"]]:
+    ) -> tuple[Float32[Tensor, "1 num_tokens 4"], Bool[Tensor, "1 num_tokens 1"]]:
         """Build one anchor box per memory token.
 
         Each anchor is centered on its token, with a size of ``grid_size`` of the image on
@@ -455,12 +453,10 @@ class RTDETRv2Decoder(nn.Module):
         Args:
             spatial_shapes: ``(height, width)`` of each memory level.
             grid_size: Anchor size on the finest level, relative to the image size.
-            dtype: Anchor dtype.
-            device: Anchor device.
 
         Returns:
             The inverse sigmoid of every anchor, +inf for the ones closer than ``eps`` to the
-            border, and the mask of the others.
+            border, and the mask of the others, in float32 on the CPU; the caller moves them.
         """
         anchors = []
         for level, (height, width) in enumerate(spatial_shapes):
@@ -468,11 +464,13 @@ class RTDETRv2Decoder(nn.Module):
                 torch.arange(height), torch.arange(width), indexing="ij"
             )
             grid_xy = torch.stack([grid_x, grid_y], dim=-1)
-            grid_xy = (grid_xy.unsqueeze(0) + 0.5) / torch.tensor([width, height], dtype=dtype)
+            grid_xy = (grid_xy.unsqueeze(0) + 0.5) / torch.tensor(
+                [width, height], dtype=torch.float32
+            )
             wh = torch.ones_like(grid_xy) * grid_size * (2.0**level)
             anchors.append(torch.concat([grid_xy, wh], dim=-1).reshape(-1, height * width, 4))
 
-        anchors = torch.concat(anchors, dim=1).to(device)
+        anchors = torch.concat(anchors, dim=1)
         valid_mask = ((anchors > self.eps) * (anchors < 1 - self.eps)).all(-1, keepdim=True)
         anchors = torch.log(anchors / (1 - anchors))
         anchors = torch.where(valid_mask, anchors, torch.inf)
@@ -505,7 +503,11 @@ class RTDETRv2Decoder(nn.Module):
         if not self.training and spatial_shapes == self._anchor_spatial_shapes:
             anchors, valid_mask = self.anchors, self.valid_mask
         else:
-            anchors, valid_mask = self._generate_anchors(spatial_shapes, device=memory.device)
+            anchors, valid_mask = self._generate_anchors(spatial_shapes)
+            # Follow the parameters, as the cached buffers do: a bfloat16 decoder needs
+            # bfloat16 anchors, while under autocast they stay float32 as in the official code.
+            anchors = anchors.to(memory.device, self.enc_score_head.weight.dtype)
+            valid_mask = valid_mask.to(memory.device)
         memory = valid_mask.to(memory.dtype) * memory
 
         output_memory = self.enc_output(memory)
@@ -530,7 +532,11 @@ class RTDETRv2Decoder(nn.Module):
         content = enc_topk_memory.detach()
         ref_points_unact = enc_topk_bbox_unact.detach()
         if denoising is not None:
-            ref_points_unact = torch.concat([denoising.boxes_unact, ref_points_unact], dim=1)
+            # The denoising boxes come from the float32 ground truth: follow the parameters,
+            # like the anchors, so the concatenation keeps the official dtypes under autocast.
+            # The content comes from the decoder's own label embedding, so it already does.
+            boxes_unact = denoising.boxes_unact.to(self.enc_score_head.weight.dtype)
+            ref_points_unact = torch.concat([boxes_unact, ref_points_unact], dim=1)
             content = torch.concat([denoising.content, content], dim=1)
 
         return content, ref_points_unact, enc_topk_logits, enc_topk_bboxes
