@@ -21,7 +21,7 @@ import math
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -57,11 +57,13 @@ from autoware_ml.models.detection3d.task_modules.streaming import (
 )
 from autoware_ml.ops.deformable_aggregation.sparse_deformable_aggregation import (
     EMPTY_ROW,
+    SPARSE_DEFORMABLE_AGGREGATION_FP32_INPUTS,
     SparseLevel,
     sparse_deformable_aggregation,
 )
 from autoware_ml.types.geometry import ANCHOR_DIM, AnchorFieldIndex
 from autoware_ml.utils.distributed import reduce_mean_count
+from autoware_ml.utils.onnx_precision import Fp32Module, Fp32Sequential, OpFp32Inputs
 from autoware_ml.utils.point_cloud.batching import offset_to_batch
 
 _X, _Y, _Z, _LN_L, _LN_W, _LN_H, _SIN_YAW, _COS_YAW, _VX, _VY = (
@@ -122,6 +124,8 @@ class Sparse4DFrameOutputs(NamedTuple):
 
 # Instance bank state at the temporal export graph boundary
 TEMPORAL_STATE_INPUT_NAMES = TemporalStateInputs._fields
+# State inputs with metric positions and the frame geometry, an fp16 graph keeps them fp32
+TEMPORAL_STATE_FP32_INPUT_NAMES = ("temp_anchor", "time_interval", "prev2current")
 TEMPORAL_STATE_OUTPUT_NAMES = (
     "temp_instance_feature_out",
     "temp_anchor_out",
@@ -189,7 +193,7 @@ def encode_ground_truth(
     )
 
 
-def _rotate(
+def rotate_2d(
     vectors: Float[torch.Tensor, "batch_size num_vectors 2"],
     linear: Float[torch.Tensor, "batch_size 2 2"],
 ) -> Float[torch.Tensor, "batch_size num_vectors 2"]:
@@ -283,6 +287,8 @@ class InstanceBank(DataAnchored):
     """
 
     anchor_names = ("anchor",)
+    # The anchors are metric positions, an fp16 export keeps them fp32
+    fp32_parameters: ClassVar[tuple[str, ...]] = ("anchor",)
 
     def __init__(
         self,
@@ -423,10 +429,10 @@ class InstanceBank(DataAnchored):
         center = transform_reference_points(center, transform)
 
         heading = torch.stack([anchor[..., _COS_YAW], anchor[..., _SIN_YAW]], dim=-1)
-        heading = _rotate(heading, linear[:, :2, :2])
+        heading = rotate_2d(heading, linear[:, :2, :2])
         heading = F.normalize(heading, dim=-1, eps=1e-6)
 
-        velocity = _rotate(velocity, linear[:, :2, :2])
+        velocity = rotate_2d(velocity, linear[:, :2, :2])
 
         scale = _det3x3(linear).abs().clamp(min=1e-6) ** (1.0 / 3.0)
         sizes = anchor[..., _LN_L : _LN_H + 1] + scale.log()[:, None, None]
@@ -849,7 +855,8 @@ class SparseBox3DEncoder(nn.Module):
             embed_dims: Output embedding dimension.
         """
         super().__init__()
-        self.pos_fc = nn.Sequential(*linear_relu_ln(embed_dims, 1, 2, 3))
+        # Metric positions keep their fp32 resolution, bf16 steps 0.5 m beyond 64 m
+        self.pos_fc = Fp32Sequential(*linear_relu_ln(embed_dims, 1, 2, 3))
         self.size_fc = nn.Sequential(*linear_relu_ln(embed_dims, 1, 2, 3))
         self.yaw_fc = nn.Sequential(*linear_relu_ln(embed_dims, 1, 2, 2))
         self.vel_fc = nn.Sequential(*linear_relu_ln(embed_dims, 1, 2, 2))
@@ -859,17 +866,18 @@ class SparseBox3DEncoder(nn.Module):
         self, anchor: Float[torch.Tensor, "*batch anchor_dim"]
     ) -> Float[torch.Tensor, "*batch embed_dims"]:
         """Encode anchors ``(..., 10)`` into embeddings ``(..., C)``."""
-        # Metric positions keep their fp32 resolution, bf16 steps 0.5 m beyond 64 m
-        with torch.autocast(anchor.device.type, enabled=False):
-            pos_feat = self.pos_fc(anchor[..., _X : _Z + 1].float())
+        pos_feat = self.pos_fc(anchor[..., _X : _Z + 1])
         size_feat = self.size_fc(anchor[..., _LN_L : _LN_H + 1])
         yaw_feat = self.yaw_fc(anchor[..., _SIN_YAW : _COS_YAW + 1])
         vel_feat = self.vel_fc(anchor[..., _VX : _VY + 1])
         return self.output_fc(pos_feat + size_feat + yaw_feat + vel_feat)
 
 
-class SparseBox3DKeyPointsGenerator(nn.Module):
-    """Generate 3D keypoints from anchors in the shared metric frame."""
+class SparseBox3DKeyPointsGenerator(Fp32Module):
+    """Generate 3D keypoints from anchors in the shared metric frame.
+
+    The keypoints stay fp32 in training and export, 16-bit metres would blur far keypoints.
+    """
 
     def __init__(
         self,
@@ -905,16 +913,6 @@ class SparseBox3DKeyPointsGenerator(nn.Module):
         instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"],
     ) -> Float[torch.Tensor, "batch_size num_queries num_points 3"]:
         """Generate keypoints ``(B, N, P, 3)`` from anchors ``(B, N, 10)``."""
-        # The sampling positions stay fp32 under autocast, 16-bit metres would blur far keypoints
-        with torch.autocast(anchor.device.type, enabled=False):
-            return self._key_points(anchor.float(), instance_feature.float())
-
-    def _key_points(
-        self,
-        anchor: Float[torch.Tensor, "batch_size num_queries anchor_dim"],
-        instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"],
-    ) -> Float[torch.Tensor, "batch_size num_queries num_points 3"]:
-        """Keypoints ``(B, N, P, 3)`` of the anchors in the precision of the inputs."""
         batch_size, num_anchor = anchor.shape[:2]
         size = anchor[..., None, _LN_L : _LN_H + 1].exp()
         key_points = self.fix_scale * size
@@ -1026,6 +1024,10 @@ class SparseDeformableAggregation(nn.Module):
     stages and the keypoints of every feature group. Keypoints in empty space read zeros, so the
     weighted sum is divided by the weight that landed on occupied voxels.
     """
+
+    onnx_fp32_op_inputs: ClassVar[tuple[OpFp32Inputs, ...]] = (
+        SPARSE_DEFORMABLE_AGGREGATION_FP32_INPUTS,
+    )
 
     def __init__(
         self,

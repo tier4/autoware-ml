@@ -63,7 +63,8 @@ from autoware_ml.models.sparsedrive.model import (
 from autoware_ml.models.segmentation3d.encoders.voxel import SweepSplitVoxelFeatureEncoder
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
-from autoware_ml.utils.deploy import export_to_onnx
+from autoware_ml.utils.deploy import ExportSpec, export_to_onnx
+from autoware_ml.utils.onnx_precision import OnnxPrecision, convert_onnx_precision, declared_fp32
 
 requires_cuda_spconv = unittest.skipUnless(
     IS_SPCONV_AVAILABLE and torch.cuda.is_available(),
@@ -420,10 +421,65 @@ class TestSparseDriveModel(unittest.TestCase):
                 path = Path(tmp) / "det3d_head.onnx"
                 self._check_det_head_export(path, enc_channels, feature_strides)
 
-    def _check_det_head_export(
-        self, path: Path, enc_channels: tuple[int, ...], feature_strides: tuple[int, ...]
-    ) -> None:
-        """Export the split det head to path and check the ONNX graph."""
+    @requires_cuda_spconv
+    def test_fp16_det_head_keeps_the_positions_and_the_plugin_inputs_fp32(self) -> None:
+        """
+        Input: the split det head exported to ONNX and converted to fp16 with the fp32 declaration
+        of the model.
+        Expected: every aggregation node reads fp32 keypoints and weights, fp16 features and int32
+        grids and returns fp16, every keypoint node is fp32, the anchors leave the graph from fp32
+        values and the decoder runs its matrix products in fp16.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "det3d_head.onnx"
+            _, spec = self._det_head_export_spec((8, 16, 32), (1, 2))
+            export_to_onnx(
+                spec,
+                OmegaConf.create(
+                    {"opset_version": 17, "dynamo": False, "do_constant_folding": False}
+                ),
+                path,
+            )
+            convert_onnx_precision(
+                path, OnnxPrecision.FP16, declared_fp32(spec.module, spec.fp32_inputs)
+            )
+            converted = onnx.load(str(path))
+        graph = onnx.shape_inference.infer_shapes(converted).graph
+        types = {
+            value.name: value.type.tensor_type.elem_type
+            for value in (*graph.value_info, *graph.input, *graph.output)
+        }
+        types.update({init.name: init.data_type for init in converted.graph.initializer})
+        fp32, fp16, int32 = (
+            onnx.TensorProto.FLOAT,
+            onnx.TensorProto.FLOAT16,
+            onnx.TensorProto.INT32,
+        )
+        for node in graph.node:
+            if node.op_type == "SparseDeformableAggregation":
+                self.assertEqual(
+                    [types[name] for name in (*node.input, *node.output)],
+                    [fp32, fp32, fp16, fp16, int32, int32, fp16],
+                )
+        key_point_types = {
+            types[name]
+            for node in graph.node
+            if "/kps_generator/" in node.name
+            for name in node.output
+            if types.get(name) in (fp32, fp16)
+        }
+        self.assertEqual(key_point_types, {fp32})
+        producers = {name: node for node in graph.node for name in node.output}
+        for name in ("prediction", "temp_anchor_out"):
+            self.assertEqual(types[producers[name].input[0]], fp32)
+        self.assertIn(
+            fp16, {types[node.input[0]] for node in graph.node if node.op_type == "MatMul"}
+        )
+
+    def _det_head_export_spec(
+        self, enc_channels: tuple[int, ...], feature_strides: tuple[int, ...]
+    ) -> tuple[SparseDriveModel, ExportSpec]:
+        """Build a SparseDrive model on CUDA and the export spec of its det head."""
         device = torch.device("cuda")
         model = SparseDriveModel(
             encoder=build_ptv3_encoder(enc_channels=enc_channels),
@@ -442,8 +498,14 @@ class TestSparseDriveModel(unittest.TestCase):
         )
         model = model.to(device).eval()
         specs = model.build_export_specs(frame_inputs(device, 100.0))
-        spec = specs["det3d_head"]
         self.assertEqual(list(specs), ["lidar_encoder", "seg3d_head", "det3d_head"])
+        return model, specs["det3d_head"]
+
+    def _check_det_head_export(
+        self, path: Path, enc_channels: tuple[int, ...], feature_strides: tuple[int, ...]
+    ) -> None:
+        """Export the split det head to path and check the ONNX graph."""
+        model, spec = self._det_head_export_spec(enc_channels, feature_strides)
         self.assertEqual(
             spec.input_names[-len(TEMPORAL_STATE_INPUT_NAMES) :], list(TEMPORAL_STATE_INPUT_NAMES)
         )

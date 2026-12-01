@@ -174,6 +174,16 @@ An fp16 export only works if the inference engine honors its dtypes instead of
 reassigning them. In Autoware, that means `trt_precision: strongly-typed` on the
 node.
 
+An fp16 graph keeps the values a model declares in fp32, for example metric
+positions. A submodule of `Fp32Module` computes in fp32, in mixed precision
+training and in the export. A `DeploymentGraph` names fp32 inputs in
+`fp32_inputs`, and a module names fp32 parameters in `fp32_parameters`. Every
+node these values feed stays fp32, except matrix products outside an
+`Fp32Module`, which run in fp16 as under autocast. A module that emits a custom
+op names the inputs its plugin reads in fp32 in `onnx_fp32_op_inputs`. The
+conversion casts at the boundaries and refuses a graph with a node whose inputs
+mix element types, which a strongly typed build rejects.
+
 **fp16_range_share**: before the export, the module runs once on its trace batch and every float tensor it reads or computes, a graph input or an intermediate such as an attention logit, has to stay within this share of the fp16 maximum (65504). An engine that runs a layer in fp16 overflows silently on a larger value, so the export is refused instead, and the error names the module path and the op of the largest offenders. Minus infinity masks and the float32 extremes of empty reductions are sentinels and left out, a positive infinity is an overflow. The check follows the engines, not `precision`: an fp32 ONNX still runs in fp16 when the engine is built with fp16 enabled. A module whose numerics need fp32 declares `required_onnx_precision = "fp32"` and is skipped, and a deployment with fp32 engines sets `fp16_range_share: null` for a module under `deploy.onnx.modules`.
 
 **dynamo**: `true` exports through `torch.export`, which gets one `Dim` per

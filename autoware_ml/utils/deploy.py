@@ -60,6 +60,7 @@ class ExportSpec:
             the input and output names. The model declares them here, not in its config.
             The TorchScript exporter (``dynamo=False``) takes them as its ``dynamic_axes``;
             ``torch.export`` (``dynamo=True``) gets one ``Dim`` per name over the inputs.
+        fp32_inputs: Inputs whose values an fp16 export keeps in fp32, e.g. metric positions.
     """
 
     module: torch.nn.Module
@@ -67,6 +68,7 @@ class ExportSpec:
     input_names: list[str]
     output_names: list[str]
     dynamic_axes: dict[str, dict[int, str]] | None = None
+    fp32_inputs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Refuse a spec that leaves an input or every output unnamed, or an axis of no tensor.
@@ -75,8 +77,8 @@ class ExportSpec:
 
         Raises:
             ValueError: If ``input_names`` is empty or not one name per entry of ``args``,
-                ``output_names`` is empty, or ``dynamic_axes`` names a tensor that is neither
-                an input nor an output.
+                ``output_names`` is empty, ``dynamic_axes`` names a tensor that is neither
+                an input nor an output, or ``fp32_inputs`` names no input.
         """
         if not self.input_names or len(self.input_names) != len(self.args):
             raise ValueError(
@@ -93,6 +95,12 @@ class ExportSpec:
             raise ValueError(
                 f"The export spec declares dynamic_axes for {unknown}, which are not among its "
                 f"inputs {self.input_names} or outputs {self.output_names}."
+            )
+        unknown_fp32 = sorted(set(self.fp32_inputs) - set(self.input_names))
+        if unknown_fp32:
+            raise ValueError(
+                f"The export spec keeps {unknown_fp32} in fp32, which are not among its inputs "
+                f"{self.input_names}."
             )
 
 

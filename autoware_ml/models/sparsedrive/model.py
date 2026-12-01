@@ -46,6 +46,7 @@ from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.sparsedrive.lidar_stages import PTv3Det3DFeaturePyramid, SparseStage
 from autoware_ml.models.sparsedrive.sparse4d_head import (
     TEMPORAL_QUERY_INDEX_OUTPUT_NAME,
+    TEMPORAL_STATE_FP32_INPUT_NAMES,
     TEMPORAL_STATE_INPUT_NAMES,
     TEMPORAL_STATE_OUTPUT_NAMES,
     Sparse4DFrameOutputs,
@@ -583,6 +584,7 @@ class Sparse4DHeadExportModule(nn.Module):
             ),
             output_names=self.output_names,
             onnx_dynamic_axes=det3d_head_export_dynamic_axes(self.stage_count, self.finest_stage),
+            fp32_inputs=TEMPORAL_STATE_FP32_INPUT_NAMES,
         )
 
     def forward(

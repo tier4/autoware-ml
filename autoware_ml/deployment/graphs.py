@@ -61,6 +61,8 @@ class DeploymentGraph:
         onnx_dynamic_axes: Axes dynamic by construction, ``{tensor: {dim: name}}``. They
             become the spec's ``dynamic_axes``, which the TorchScript and the ``torch.export``
             ONNX exporter both take.
+        fp32_inputs: Inputs whose values an fp16 graph keeps in fp32, e.g. metric positions,
+            see :class:`autoware_ml.utils.onnx_precision.Fp32Declaration`.
     """
 
     name: str
@@ -68,6 +70,7 @@ class DeploymentGraph:
     input_names: tuple[str, ...]
     output_names: tuple[str, ...]
     onnx_dynamic_axes: Mapping[str, Mapping[int, str]] = field(default_factory=dict)
+    fp32_inputs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for kind, names in (("input_names", self.input_names), ("output_names", self.output_names)):
@@ -301,6 +304,7 @@ def export_spec_for_graph(graph: DeploymentGraph, args: tuple[GraphTensor, ...])
         input_names=list(graph.input_names),
         output_names=list(graph.output_names),
         dynamic_axes=dynamic_axes,
+        fp32_inputs=graph.fp32_inputs,
     )
 
 

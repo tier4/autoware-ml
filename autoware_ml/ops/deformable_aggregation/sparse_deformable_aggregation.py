@@ -27,8 +27,12 @@ from torch.autograd import Function
 from torch.onnx.symbolic_helper import _get_tensor_sizes
 from torch.utils.checkpoint import checkpoint
 
+from autoware_ml.utils.onnx_precision import OpFp32Inputs
+
 # Row of the zero feature that backs the empty cells, a constant so the lookup exports to ONNX
 EMPTY_ROW = 0
+# The TensorRT plugin reads fp32 keypoints and weights, the features in the graph precision
+SPARSE_DEFORMABLE_AGGREGATION_FP32_INPUTS = OpFp32Inputs("SparseDeformableAggregation", (0, 1))
 
 
 class LevelSamples(NamedTuple):
