@@ -23,6 +23,7 @@ from pathlib import Path
 
 import lightning as L
 import torch
+from lightning.pytorch.loggers import Logger
 from torch import nn
 from torch.utils.data import Dataset
 
@@ -32,8 +33,10 @@ from autoware_ml.resume.data_loader import (
     ResumableTrainLoaderMixin,
 )
 from autoware_ml.resume.learning_rate_scaling import (
+    FACTOR_METRIC,
     BatchSizeLearningRateScaling,
     LearningRateScalingRule,
+    TrainingLayout,
 )
 
 _LEARNING_RATE = 0.1
@@ -112,6 +115,28 @@ class _SaveAndDie(L.Callback):
             raise _Preempted(f"killed after batch {batch_idx}")
 
 
+class _RecordingLogger(Logger):
+    """Logger that keeps every logged metric with its step."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.metrics: list[tuple[dict[str, float], int | None]] = []
+
+    @property
+    def name(self) -> str:
+        return "recording"
+
+    @property
+    def version(self) -> int:
+        return 0
+
+    def log_hyperparams(self, params, *args, **kwargs) -> None:
+        pass
+
+    def log_metrics(self, metrics: dict[str, float], step: int | None = None) -> None:
+        self.metrics.append((dict(metrics), step))
+
+
 class TestBatchSizeLearningRateScaling(unittest.TestCase):
     """A run resumed with another global batch trains with a scaled learning rate."""
 
@@ -134,6 +159,7 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
         die_after: tuple[Path, int] | None = None,
         accumulate_grad_batches: int = 1,
         allow_layout_change: bool = True,
+        run_logger: Logger | None = None,
     ) -> tuple[L.Trainer, _Module]:
         """Fit two epochs with the scaling callback; kill the run when asked."""
         module = _Module()
@@ -148,7 +174,7 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
             max_epochs=2,
             accumulate_grad_batches=accumulate_grad_batches,
             callbacks=callbacks,
-            logger=False,
+            logger=run_logger if run_logger is not None else False,
             enable_checkpointing=False,
             enable_progress_bar=False,
             enable_model_summary=False,
@@ -228,6 +254,78 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
         self._fit(8, "sqrt", die_after=(checkpoint, 1))
         with self.assertRaisesRegex(RuntimeError, "allow_resume_layout_change"):
             self._fit(4, "sqrt", resume_from=checkpoint, allow_layout_change=False)
+
+    def test_relaunch_from_a_resized_checkpoint_checks_its_own_layout(self) -> None:
+        """
+        Test that a relaunch is checked against the layout of the checkpoint it resumes.
+
+        Input: launched with batch size 4, resumed with batch size 8 with the layout change
+        allowed, killed, and resumed again with batch size 8 without allowing it.
+        Expected: the second relaunch keeps the checkpoint's layout, so it is accepted, and it
+        still scales against the first launch's global batch.
+        Check: the stored layouts of the second checkpoint and the learning rate of every
+        step of the last relaunch.
+        """
+        first = self.directory / "first.ckpt"
+        second = self.directory / "second.ckpt"
+        self._fit(4, "linear", die_after=(first, 2))
+        self._fit(8, "linear", resume_from=first, die_after=(second, 2))
+
+        state = torch.load(second, map_location="cpu", weights_only=False)
+        (callback_state,) = state["callbacks"].values()
+        self.assertEqual(callback_state["reference_global_batch"], 4)
+        self.assertEqual(
+            TrainingLayout.from_dict(callback_state["layout"]), TrainingLayout(1, 8, 1)
+        )
+
+        trainer, _ = self._fit(8, "linear", resume_from=second, allow_layout_change=False)
+        self.assertEqual(set(self._step_rates(trainer)), {_LEARNING_RATE * 2.0})
+
+    def test_accumulation_change_is_refused_by_default(self) -> None:
+        """
+        Test that a change of the gradient accumulation alone is refused by default.
+
+        Input: launched with batch size 4 and accumulation 1, resumed with batch size 4 and
+        accumulation 2 by a callback that does not allow a layout change.
+        Expected: the dataloader sees no change, the callback compares the stored layout and
+        fails the resume before training, naming the option.
+        Check: the error message.
+        """
+        checkpoint = self.directory / "killed.ckpt"
+        self._fit(4, "sqrt", die_after=(checkpoint, 1))
+        with self.assertRaisesRegex(RuntimeError, "accumulation 1.*allow_resume_layout_change"):
+            self._fit(
+                4,
+                "sqrt",
+                resume_from=checkpoint,
+                accumulate_grad_batches=2,
+                allow_layout_change=False,
+            )
+
+    def test_factor_is_logged_at_every_launch(self) -> None:
+        """
+        Test that the learning-rate factor is logged as a metric at the start of every launch.
+
+        Input: launched with batch size 4 and killed after 3 steps, resumed with batch size 8
+        under the linear rule, each with a recording logger.
+        Expected: the first launch logs a factor of 1 at step 0, the relaunch a factor of 2 at
+        the step it resumes at.
+        Check: the logged values and steps of the factor metric.
+        """
+        checkpoint = self.directory / "killed.ckpt"
+        first_logger, second_logger = _RecordingLogger(), _RecordingLogger()
+        self._fit(4, "linear", die_after=(checkpoint, 2), run_logger=first_logger)
+        self._fit(8, "linear", resume_from=checkpoint, run_logger=second_logger)
+
+        def factors(run_logger: _RecordingLogger) -> list[tuple[float, int | None]]:
+            return [
+                (metrics[FACTOR_METRIC], step)
+                for metrics, step in run_logger.metrics
+                if FACTOR_METRIC in metrics
+            ]
+
+        self.assertEqual(factors(first_logger), [(1.0, 0)])
+        self.assertEqual(factors(second_logger), [(2.0, 3)])
 
     def test_rule_factors(self) -> None:
         """Test the factor of every rule for a halved global batch."""

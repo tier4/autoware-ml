@@ -61,12 +61,18 @@ that kept it. With the option on, four things keep the training consistent:
   `rule: linear` (SGD), or 1 with `rule: none`. The factor is applied around the
   optimizer step only, so the schedulers, the checkpoints and the logged learning rate
   keep the tuned values, and the first launch's global batch is kept in the checkpoint,
-  so successive relaunches do not compound their factors.
+  so successive relaunches do not compound their factors. The factor is logged as the
+  `learning_rate_scale_factor` metric at the first step of every launch, so the run's
+  record shows which learning rate was actually used.
 
+Every checkpoint stores the layout of the launch that wrote it (GPUs, batch size and
+accumulation), and a relaunch is checked against that layout: a relaunch from a
+checkpoint of an allowed resize needs the option only if it changes the layout again.
 Changing only the per-GPU layout while keeping the global batch (fewer GPUs, more
 accumulation) needs the option as well, but then only the first two points act. A
 checkpoint written before `BatchSizeLearningRateScaling` existed has no tuned global
-batch; its first relaunch takes its own global batch as the tuned one.
+batch and no stored layout; its first relaunch takes its own global batch as the tuned
+one, and a change of only the accumulation cannot be detected for it.
 
 ## Checkpoint cadence
 
