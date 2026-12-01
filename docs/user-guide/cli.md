@@ -18,6 +18,7 @@ Bash completion is installed automatically by the Docker image build and by
 | `test`           | Evaluate models from a checkpoint                         |
 | `visualize`      | Preview data and predictions in the visualization backend |
 | `deploy`         | Export models to ONNX and TensorRT                        |
+| `quantize`       | Quantize a trained model into a quantized checkpoint      |
 | `mlflow ui`      | Launch the MLflow tracking UI                             |
 | `mlflow export`  | Export one experiment into its own MLflow store           |
 | `session start`  | Start a managed background task                           |
@@ -113,6 +114,36 @@ autoware-ml deploy \
     --weights mlruns/ptv3_seg3d/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_50e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt \
     --weights mlruns/ptv3/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_30e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt
 ```
+
+## quantize
+
+Produce a quantized checkpoint from a floating-point one, by post-training quantization or
+quantization-aware training. The checkpoint describes its own quantization: `deploy` and
+`test` rebuild the quantized module tree from it and do not read the `quantization` config
+section.
+
+```bash
+autoware-ml quantize --config-name <config_path> --weights <path> [--weights <path> ...] [options...]
+```
+
+**Arguments:**
+
+- `--config-name`: Path to a config with an enabled `quantization` section, such as an
+  experiment that composes an `_int8` or `_fp8` base
+- `--weights`: One or more floating-point `.ckpt` paths, merged as in `deploy`. Not needed
+  with `quantization.dry_run=true`.
+
+**Options:**
+
+- `quantization.dry_run=true`: Log which module gets which transform and stop, without
+  weights, data or a GPU
+- `quantization.mode=qat`: Quantization-aware training instead of post-training
+  quantization; the config then needs a `quantization.qat` block and no `quantization.ptq`
+  block
+
+The checkpoint is written to the `checkpoints/` directory of the quantize run: `ptq.ckpt`,
+or `best.ckpt` and `last.ckpt` for quantization-aware training. See
+[Quantization](quantization.md).
 
 ## test
 

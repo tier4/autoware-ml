@@ -100,11 +100,15 @@ autoware-ml test \
 
 ## Deployment
 
-PointTransformerV3 ONNX export is available. The PTv3 configs keep
-`deploy.tensorrt.enabled=false`: the engines need the sparse convolution and
+PointTransformerV3 ONNX export is available. The PTv3 base configs keep
+`deploy.tensorrt.enabled=false`. The engines need the sparse convolution and
 `SegmentCSR` plugins (`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`,
-`SegmentCSR`), which the TensorRT builder does not load yet, so enabling the
-stage fails in the TensorRT parser on `ptv3_encoder`.
+`SegmentCSR`); the base configs list the plugin library under
+`deploy.tensorrt.plugin_libraries`, which the engine build loads
+([Deployment › Plugin graphs](../user-guide/deployment.md#plugin-graphs-sparse-convolutions)).
+The segmentation T4 base `segmentation3d/ptv3/t4dataset/base_voxel012_122m`
+declares the TensorRT shape ranges of its two graphs, and its quantized variants
+below enable the engine build.
 
 ```bash
 autoware-ml deploy \
@@ -163,6 +167,37 @@ the `autoware_ptv3` node still undoes that shift with `z = height - box_h * 0.5`
 in `detection3d_postprocess.cu`. A model trained with this release therefore
 needs the node updated to `z = height` (no half-height subtraction) before it is
 deployed. Models trained before this release keep working with the current node.
+
+### INT8 and FP8
+
+Three quantized T4 bases, which an experiment composes in place of
+`base_voxel012_122m`, produce a quantized checkpoint with `autoware-ml quantize`
+and deploy it like any other `--weights` (see
+[Quantization](../user-guide/quantization.md)):
+
+- `base_voxel012_122m_int8` quantizes the linear layers of the encoder and the
+  segmentation head (attention and feed-forward) to INT8, calibrated with
+  SmoothQuant (`smoothquant_alpha: 0.8`). The cpe sparse convolutions (`*cpe.0`,
+  one per block) stay floating point.
+- `base_voxel012_122m_int8_sparse` also quantizes the cpe sparse convolutions,
+  which export as INT8 plugin nodes that carry their scales.
+- `base_voxel012_122m_fp8` quantizes the linear layers to FP8 (E4M3, per tensor)
+  instead. The cpe convolutions stay floating point: the plugin has no FP8 form.
+
+All three export at opset 19 with `deploy.onnx.precision: fp16` and build the
+engines at deploy.
+
+```bash
+autoware-ml quantize \
+    --config-name segmentation3d/ptv3/t4dataset/<experiment>_int8 \
+    --weights <best.ckpt>
+autoware-ml deploy \
+    --config-name segmentation3d/ptv3/t4dataset/<experiment>_int8 \
+    --weights <checkpoints/ptq.ckpt of the quantize run>
+```
+
+The detection model declares quantization rules for its encoder too, but no
+quantized detection config is bundled.
 
 ### ONNX Preprocessing Contract
 
@@ -223,12 +258,12 @@ Preprocessing computes the fill into `patch_order` with `build_patch_order`
 
 The split export produces one graph per `deploy.onnx.modules` entry:
 
-- `encoder` - the encoder; outputs per-stage features `point_feat_0` …
+- `ptv3_encoder` - the encoder; outputs per-stage features `point_feat_0` …
   `point_feat_{S-1}` (finest to deepest, `S` encoder stages). It consumes the
   per-stage pooling metadata **except** `serialized_pooling_i_cluster`, which
   only drives head-side unpooling and enters the head graphs as
   `pooling_cluster_i` instead.
-- `seg3d_head` - consumes all per-stage features plus the per-pooling
+- `ptv3_seg3d_head` - consumes all per-stage features plus the per-pooling
   `pooling_cluster_i` tensors (the `serialized_pooling_i_cluster` metadata)
   and outputs `pred_labels`/`pred_probs`. For every decoder stage `i` with
   attention blocks (`dec_depths[i] > 0`) the graph additionally consumes that
@@ -239,7 +274,7 @@ The split export produces one graph per `deploy.onnx.modules` entry:
   `patch_order`, `serialized_inverse` and `grid_coord`). The rule is implemented once in
   `seg3d_head_export_input_names` and must be mirrored by deployment consumers
   from the artifact's `dec_depths`.
-- `det3d_head` - consumes `point_feat_{S-2}`, `point_feat_{S-1}`,
+- `ptv3_det3d_head` - consumes `point_feat_{S-2}`, `point_feat_{S-1}`,
   `pooling_cluster_{S-2}`, and `point_grid_coord_{S-2}` and outputs the
   detection head tensors.
 
@@ -255,6 +290,7 @@ The split export produces one graph per `deploy.onnx.modules` entry:
 | `autoware_ml/models/segmentation3d/encoders/voxel.py`                   | Voxel feature encoders of single frames and sweeps |
 | `autoware_ml/utils/point_cloud/`                                        | Shared point-cloud utilities and serialization     |
 | `autoware_ml/ops/segment/segment_csr.py`                                | Segment reduction export operator                  |
+| `autoware_ml/ops/spconv/`                                               | Sparse convolution export, fusion and INT8         |
 | `autoware_ml/losses/segmentation3d/`                                    | Segmentation losses used by PTv3                   |
 | `autoware_ml/datamodule/t4dataset/dataset.py`                           | T4Dataset records as a dataset                     |
 | `autoware_ml/datamodule/nuscenes/dataset.py`                            | nuScenes dataset                                   |
