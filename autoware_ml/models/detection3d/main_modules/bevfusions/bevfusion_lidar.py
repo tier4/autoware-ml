@@ -16,8 +16,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from typing import TYPE_CHECKING
 
 from jaxtyping import Float32, Int32
 import torch
@@ -25,6 +26,9 @@ import torch.nn as nn
 
 from autoware_ml.models.detection3d.encoders.bev_middle_encoder import BEVMiddleEncoder
 from autoware_ml.models.detection3d.main_modules.bevfusions.fuser import ConvFuser
+
+if TYPE_CHECKING:
+    from spconv.pytorch.core import ImplicitGemmIndiceData
 
 
 class BEVFusionLidar(nn.Module):
@@ -80,6 +84,7 @@ class BEVFusionLidar(nn.Module):
         batch_size: int,
         other_bev_features: Sequence[Float32[torch.Tensor, "batch_size num_channels height width"]]
         | None,
+        precomputed_rulebooks: Mapping[str, ImplicitGemmIndiceData] | None = None,
     ) -> Float32[torch.Tensor, "batch_size channels height width"]:
         """Encode lidar voxels into a BEV feature map.
 
@@ -90,6 +95,8 @@ class BEVFusionLidar(nn.Module):
                 encoder consumes them.
             batch_size: Explicit batch size.
             other_bev_features: Optional bev features from other modalities.
+            precomputed_rulebooks: Rulebooks of the sparse middle encoder's down-sampling
+                layers by indice key, when the deployed graph takes them as inputs.
 
         Returns:
             BEV feature maps from lidar if fusion is disable, otherwise, BEV feature maps fused
@@ -103,9 +110,17 @@ class BEVFusionLidar(nn.Module):
             num_points=num_points,
             coords=coords,
         )
-        bev_features = self.pts_middle_encoder(
-            voxel_features=voxel_features, coords=coords, batch_size=batch_size
-        )
+        if precomputed_rulebooks is None:
+            bev_features = self.pts_middle_encoder(
+                voxel_features=voxel_features, coords=coords, batch_size=batch_size
+            )
+        else:
+            bev_features = self.pts_middle_encoder(
+                voxel_features=voxel_features,
+                coords=coords,
+                batch_size=batch_size,
+                precomputed_rulebooks=precomputed_rulebooks,
+            )
 
         if other_bev_features is not None:
             if self.fuser is None:

@@ -220,6 +220,11 @@ class SparseEncoder(BEVMiddleEncoder):
         export_do_sort: Whether the exported pair-mask generation argsorts its result.
             Sorting only changes memory locality, so this is a per-target latency choice.
             Export copy only; training uses spconv's default.
+        export_precompute_rulebooks: Whether the deployed graph takes the rulebooks of the
+            down-sampling layers as inputs (``rulebook/<indice_key>/<slot>``) instead of
+            generating them, which keeps their data-dependent shapes out of the graph. The
+            runtime then has to supply them, and
+            ``deploy.tensorrt.modules.<graph>.input_shapes`` needs an entry for each.
     """
 
     def __init__(
@@ -239,10 +244,12 @@ class SparseEncoder(BEVMiddleEncoder):
         norm_eps: float = 1e-3,
         norm_momentum: float = 0.01,
         export_do_sort: bool = True,
+        export_precompute_rulebooks: bool = False,
     ) -> None:
         super().__init__()
         self.sparse_shape = list(sparse_shape)
         self.export_do_sort = export_do_sort
+        self.export_precompute_rulebooks = export_precompute_rulebooks
         self.output_channels = output_channels
         self.dense_output_shapes = list(dense_output_shapes)
         num_stages = len(encoder_channels)
@@ -353,6 +360,38 @@ class SparseEncoder(BEVMiddleEncoder):
         """
         layers = [module for module in self.modules() if isinstance(module, SparseConvolution)]
         return downsample_layers(layers, self.sparse_shape)
+
+    def check_export_geometry(self, export: SparseEncoder) -> None:
+        """Check that an export copy's layers describe the rulebooks of this encoder.
+
+        The deployed function precomputes the rulebooks from this encoder's geometry, sorting
+        and coordinate order, while the exported graph runs the layers of the export copy.
+
+        Args:
+            export: The export copy of this encoder.
+
+        Raises:
+            RuntimeError: When the layers, the sorting or the coordinate order of the export
+                copy differ from this encoder's.
+        """
+        differences = {
+            name: (expected, actual)
+            for name, expected, actual in (
+                (
+                    "downsample_layers",
+                    self.downsample_layers(),
+                    export.describe_downsample_layers(),
+                ),
+                ("export_do_sort", self.export_do_sort, export.export_do_sort),
+                ("coors_permutation", self.coors_permutation, export.coors_permutation),
+            )
+            if expected != actual
+        }
+        if differences:
+            raise RuntimeError(
+                "The export copy of the sparse encoder describes other rulebook geometry than "
+                f"the encoder the rulebooks are precomputed with: {differences}."
+            )
 
     def forward(
         self,

@@ -29,6 +29,10 @@ class BEVMiddleEncoder(nn.Module, ABC):
     attributes an encoder happens to have.
     """
 
+    #: Whether the deployed graph takes the rulebooks of the encoder's down-sampling layers as
+    #: inputs instead of generating them. Only the sparse encoder can.
+    export_precompute_rulebooks: bool = False
+
     @property
     @abstractmethod
     def bev_output_shape(self) -> tuple[int, int]:
