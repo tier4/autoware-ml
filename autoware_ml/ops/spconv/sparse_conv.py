@@ -130,6 +130,11 @@ class SparseConvolution(SparseConvolutionBase):
     the custom ONNX-friendly sparse functional bridges defined by autoware-ml.
     """
 
+    #: Whether pair-mask generation argsorts its result. Baked into the exported
+    #: ``GetIndicePairsImplicitGemm`` and used by the eager path too, so PyTorch matches the
+    #: engine; the encoder that owns the convolution sets it.
+    export_do_sort: bool = True
+
     def _validate_export_configuration(
         self,
         input_tensor: SparseConvTensor,
@@ -380,6 +385,7 @@ class SparseConvolution(SparseConvolutionBase):
                         not self.subm,
                         input_tensor.thrust_allocator,
                         input_tensor._timer,
+                        self.export_do_sort,
                     )
                 )
             except Exception as exc:
