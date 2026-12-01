@@ -176,3 +176,25 @@ def test_stamp_rejects_reserved_metainfo_keys(tmp_path) -> None:
             export_git_sha="be5b967",
             metainfo={"release": "v9.9.9"},
         )
+
+
+def test_stamp_keeps_metadata_written_before_it(tmp_path) -> None:
+    """Test that the stamp keeps the metadata an earlier export pass wrote.
+
+    Input: a module file that already carries the property ``runtime_contract``.
+    Expected: the property survives the stamp next to the stamped keys.
+    Check: the ``runtime_contract`` and ``module`` properties of the stamped file.
+    """
+    path = tmp_path / "ptv3_encoder.onnx"
+    _tiny_model(path)
+    model = onnx.load(str(path))
+    helper.set_model_props(model, {"runtime_contract": "[]"})
+    onnx.save(model, str(path))
+
+    stamp_onnx_meta(
+        path, config_name="cfg", module="ptv3_encoder", release=None, export_git_sha="be5b967"
+    )
+
+    props = {p.key: p.value for p in onnx.load(str(path)).metadata_props}
+    assert props["runtime_contract"] == "[]"
+    assert props["module"] == "ptv3_encoder"
