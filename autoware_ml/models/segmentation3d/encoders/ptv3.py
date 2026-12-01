@@ -920,7 +920,9 @@ class Block(PointModule):
         point.sparse_conv_feat = point.sparse_conv_feat.replace_feature(point.feat)
         return point
 
-    def _attention_and_mlp(self, point: Point, feat: torch.Tensor) -> torch.Tensor:
+    def _attention_and_mlp(
+        self, point: Point, feat: Float[torch.Tensor, "num_points channels"]
+    ) -> Float[torch.Tensor, "num_points channels"]:
         """Run the attention and MLP sublayers on ``feat`` and return the new features.
 
         Works on a shallow copy of ``point``: under activation checkpointing this function
