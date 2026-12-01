@@ -21,8 +21,11 @@ boxes, and refines the boxes through deformable-attention decoder layers. In tra
 contrastive denoising queries run next to them. Only the configuration every official
 RT-DETRv2 config uses is kept: class-aware query selection, no learned query content, and one
 decoder level per encoder output. The attention samples with ``grid_sample``; the "discrete"
-sampling of the ``*_dsp`` configs is not ported. Module names match the official code, so
-its checkpoints load unchanged.
+sampling of the ``*_dsp`` configs is not ported.
+
+Parameter names match the official code, so its checkpoints load with ``strict=True`` once the
+``decoder.`` prefix is stripped and the two anchor buffers, ``anchors`` and ``valid_mask``, are
+dropped: they are generated from ``eval_spatial_size`` here instead of being saved.
 """
 
 from __future__ import annotations
@@ -321,7 +324,9 @@ class RTDETRv2Decoder(nn.Module):
             box_noise_scale: Box noise of the denoising queries, relative to half the box
                 size.
             eval_spatial_size: Input ``(height, width)`` whose anchors are cached for
-                inference. Other sizes, and training, generate them on the fly.
+                inference, a multiple of the largest stride: the cache is used when the levels
+                are ``eval_spatial_size / stride`` large, so other sizes, and training,
+                generate the anchors on the fly instead.
             eval_idx: Decoder layer whose prediction inference returns; negative values count
                 from the end.
             eps: Anchors closer than this to the image border, in normalized coordinates, are
@@ -551,7 +556,8 @@ class RTDETRv2Decoder(nn.Module):
         """Predict the boxes and class logits of the queries.
 
         Args:
-            feats: Encoder output of every level of ``feat_channels``.
+            feats: Encoder output of every level of ``feat_channels``, exactly one per level
+                and with at least ``num_queries`` tokens in all (neither is checked).
             gt_labels: Class index of every box of every image, padded past the valid count;
                 required in training with denoising.
             gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
