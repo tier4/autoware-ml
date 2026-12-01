@@ -39,6 +39,7 @@ from autoware_ml.utils.onnx_meta import stamp_onnx_meta
 from autoware_ml.utils.onnx_precision import (
     OnnxPrecision,
     convert_onnx_precision,
+    declared_fp32,
     declared_onnx_precisions,
     resolve_onnx_precision,
     should_convert_precision,
@@ -131,7 +132,9 @@ class DeploymentExport:
                 # on the fp32 export they were written against.
                 if should_convert_precision(module_onnx_cfg):
                     module_onnx_path = convert_onnx_precision(
-                        module_onnx_path, resolve_onnx_precision(module_onnx_cfg)
+                        module_onnx_path,
+                        resolve_onnx_precision(module_onnx_cfg),
+                        declared_fp32(export_spec.module, export_spec.fp32_inputs),
                     )
 
                 # Stamp the final ONNX so the shipped file carries its own provenance.
