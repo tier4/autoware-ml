@@ -24,7 +24,7 @@ from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.models.sparsedrive.sparse4d_head import (
     ANCHOR_DIM,
     build_denoising_attention_mask,
-    build_denoising_queries,
+    build_sparse4d_denoising_queries,
 )
 from autoware_ml.models.sparsedrive.lidar_stages import SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import normalize_boxes3d
@@ -80,7 +80,7 @@ class TestSparse4DDenoising(unittest.TestCase):
     def test_denoising_queries_targets_and_layout(self) -> None:
         gt_boxes, gt_labels = _build_gt()
         torch.manual_seed(0)
-        denoising = build_denoising_queries(
+        denoising = build_sparse4d_denoising_queries(
             gt_boxes,
             gt_labels,
             num_query=8,
@@ -132,7 +132,7 @@ class TestSparse4DDenoising(unittest.TestCase):
             )
             self.assertTrue(torch.all(delta_yaw.abs() <= 0.39 + 1e-6))
 
-        empty = build_denoising_queries(
+        empty = build_sparse4d_denoising_queries(
             [torch.zeros((0, 9))],
             [torch.zeros((0,), dtype=torch.long)],
             num_query=8,
@@ -260,7 +260,7 @@ class TestSparse4DDenoising(unittest.TestCase):
     def test_denoising_masks_unknown_velocity(self) -> None:
         gt_boxes, gt_labels = _build_gt()
         gt_boxes[1][0, 7:9] = float("nan")
-        denoising = build_denoising_queries(
+        denoising = build_sparse4d_denoising_queries(
             gt_boxes,
             gt_labels,
             num_query=8,
