@@ -43,12 +43,15 @@ import math
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.distributed as dist
 from torch.utils.data import DataLoader, Dataset
 from torch.utils.data.distributed import DistributedSampler
+
+if TYPE_CHECKING:
+    import lightning as L
 
 logger = logging.getLogger(__name__)
 
@@ -429,8 +432,14 @@ class ResumableTrainLoaderMixin:
     Lightning restores the datamodule state before any dataloader is built, so a
     loaded position is kept until :meth:`_attach_train_loader` hands it to the
     training loader. Mix it into a :class:`~lightning.LightningDataModule` before
-    the Lightning base class.
+    the Lightning base class, which provides ``trainer``.
+
+    Attributes:
+        trainer: Trainer the datamodule is attached to, None before it is attached; set by
+            :class:`~lightning.LightningDataModule`.
     """
+
+    trainer: L.Trainer | None
 
     _train_loader: ResumableDataLoader | None = None
     _train_loader_state: LoaderPosition | None = None
@@ -465,9 +474,11 @@ class ResumableTrainLoaderMixin:
         Args:
             batch: Index of the first batch the resumed iterator yields.
         """
-        trainer = getattr(self, "trainer", None)
+        trainer = self.trainer
         if trainer is None:
             return
+        # Private Lightning API (lightning==2.6.1): the batch progress counters and the data
+        # fetcher's fetch count are loop internals. Guarded by test_resume_layout_change.py.
         current = trainer.fit_loop.epoch_loop.batch_progress.current
         if current.ready != batch:
             logger.warning(
