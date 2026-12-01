@@ -10,8 +10,9 @@ trainer:
 
 callbacks:
   # A 16-bit run that overflows does not crash: the epoch runs on with skipped steps and ends
-  # on NaN. Abort after 20 consecutive non-finite losses (or a dead loss scaler) instead.
+  # on NaN. Abort after 20 consecutive non-finite losses instead, or, when a task overrides the
+  # precision to 16-mixed, after 50 optimizer steps in a row skipped by the gradient scaler.
   non_finite_guard:
     _target_: autoware_ml.callbacks.non_finite_guard.NonFiniteGuard
-    max_consecutive: 20
-    min_scale: 1.0
+    max_consecutive_non_finite: 20
+    max_consecutive_skipped_steps: 50
