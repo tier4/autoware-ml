@@ -245,6 +245,33 @@ class TestResumeWithAnotherBatchSize(unittest.TestCase):
         self.assertEqual(scheduler.last_epoch, 40)
         self.assertAlmostEqual(_learning_rate(trainer), _learning_rate(reference))
 
+    def test_one_cycle_refit_at_an_equal_horizon_moves_to_the_resumed_position(self) -> None:
+        """
+        Test that a converted loader position refits a scheduler whose horizon is unchanged.
+
+        Input: OneCycleLR over 2 epochs of batch size 10 (8 steps), killed after the first
+        step, resumed with batch size 12 (also 8 steps). The 10 trained samples are less than
+        one batch of 12, so the loader restarts the epoch at batch 0.
+        Expected: the scheduler, restored at step 1, is moved back to step 0 and ends on step 8
+        with the final learning rate instead of raising on a ninth step.
+        Check: the scheduler's horizon and last step, and the final learning rate against an
+        uninterrupted run with batch size 12.
+        """
+        reference = _fit(_Module("step"), batch_size=12, max_epochs=2, callbacks=[])
+        self._kill("step", batch_size=10, max_epochs=2, epoch=0, batch=0)
+
+        trainer = _fit(
+            _Module("step"),
+            12,
+            max_epochs=2,
+            callbacks=[SchedulerHorizon(allow_layout_change=True)],
+            ckpt_path=self.checkpoint,
+        )
+
+        scheduler = trainer.lr_scheduler_configs[0].scheduler
+        self.assertEqual((scheduler.total_steps, scheduler.last_epoch), (8, 8))
+        self.assertAlmostEqual(_learning_rate(trainer), _learning_rate(reference))
+
     def test_same_layout_keeps_the_restored_scheduler(self) -> None:
         """
         Input: OneCycleLR killed after step 5 and resumed with the same batch size.

@@ -362,6 +362,21 @@ class ResumableDataLoader(DataLoader):
             return 0
         return position.batches_to_skip(self.samples_per_batch, self.resumable_sampler.num_replicas)
 
+    def pending_position_converted(self, epoch: int) -> bool:
+        """Return whether a pending resume position of epoch ``epoch`` has another layout.
+
+        Args:
+            epoch: Epoch the trainer is about to iterate.
+
+        Returns:
+            ``True`` when the next iterator converts a position saved with another batch size
+            or number of ranks.
+        """
+        position = self._resume_position
+        if position is None or position.epoch != epoch:
+            return False
+        return not position.has_layout(self.samples_per_batch, self.resumable_sampler.num_replicas)
+
     def _consume_resume_position(self) -> int:
         """Apply a pending resume position to the sampler, once.
 

@@ -29,6 +29,7 @@ import logging
 
 import lightning as L
 from lightning.pytorch.core.optimizer import _init_optimizers_and_lr_schedulers
+from torch.optim.lr_scheduler import LRScheduler
 
 from autoware_ml.resume.data_loader import LAYOUT_CHANGE_HINT, ResumableDataLoader
 
@@ -39,7 +40,8 @@ class SchedulerHorizon(L.Callback):
     """Refit the restored step schedulers of a resumed run to its optimizer steps.
 
     For every step-interval scheduler whose restored ``total_steps`` differs from the one the
-    module sizes for this run, the scheduler state is rebuilt for this run and moved to the
+    module sizes for this run, or whose restored step does not match the position the
+    dataloader converted from another layout, the scheduler state is rebuilt for this run and moved to the
     step that leaves exactly the optimizer steps the resumed run still takes: the rest of the
     interrupted epoch from the dataloader's resume position, and every later epoch. The
     schedule then ends on the run's last step, as an uninterrupted run in the new layout
@@ -63,6 +65,10 @@ class SchedulerHorizon(L.Callback):
         Args:
             trainer: Trainer of the run.
             pl_module: Trained module, asked for schedulers sized for this run.
+
+        Raises:
+            RuntimeError: Raised when a scheduler needs a refit and the callback does not
+                allow a layout change.
         """
         if trainer.ckpt_path is None:
             return
@@ -73,23 +79,32 @@ class SchedulerHorizon(L.Callback):
         ]
         if not sized:
             return
+        # Private Lightning API (lightning==2.6.1): builds the schedulers the module configures
+        # for this run without installing them. Guarded by test_resume_layout_change.py.
         _, fresh_configs = _init_optimizers_and_lr_schedulers(pl_module)
+        remaining = self._remaining_steps(trainer)
+        converted = self._loader_position_converted(trainer)
         stale = [
             index
             for index in sized
-            if trainer.lr_scheduler_configs[index].scheduler.total_steps
-            != fresh_configs[index].scheduler.total_steps
+            if self._needs_refit(
+                trainer.lr_scheduler_configs[index].scheduler,
+                fresh_configs[index].scheduler,
+                remaining,
+                converted,
+            )
         ]
         if not stale:
             return
         if not self.allow_layout_change:
-            sizes = [trainer.lr_scheduler_configs[index].scheduler.total_steps for index in stale]
+            restored = [
+                trainer.lr_scheduler_configs[index].scheduler.total_steps for index in stale
+            ]
             raise RuntimeError(
-                f"The checkpoint's schedulers were sized for {sizes} optimizer steps, this run "
-                f"takes {[fresh_configs[index].scheduler.total_steps for index in stale]}. "
+                f"The checkpoint's schedulers were sized for {restored} optimizer steps, this "
+                f"run takes {[fresh_configs[index].scheduler.total_steps for index in stale]}. "
                 f"{LAYOUT_CHANGE_HINT}"
             )
-        remaining = self._remaining_steps(trainer)
         if remaining is None:
             logger.warning(
                 "The restored schedulers were sized for another number of optimizer steps "
@@ -100,7 +115,7 @@ class SchedulerHorizon(L.Callback):
             scheduler = trainer.lr_scheduler_configs[index].scheduler
             fresh = fresh_configs[index].scheduler
             restored_total, restored_step = scheduler.total_steps, scheduler.last_epoch
-            position = max(fresh.total_steps - remaining, 0)
+            position = self._position(fresh.total_steps, remaining)
             state = fresh.state_dict()
             # step() below advances to the position and writes its learning rate
             state["last_epoch"] = position - 1
@@ -117,6 +132,63 @@ class SchedulerHorizon(L.Callback):
                 fresh.total_steps,
                 remaining,
             )
+
+    @classmethod
+    def _needs_refit(
+        cls,
+        restored: LRScheduler,
+        fresh: LRScheduler,
+        remaining: int | None,
+        converted: bool,
+    ) -> bool:
+        """Return whether a restored step scheduler does not fit the resumed run.
+
+        Args:
+            restored: Scheduler with the checkpoint's state.
+            fresh: Scheduler the module sizes for this run.
+            remaining: Optimizer steps the resumed run still takes, None when unknown.
+            converted: Whether the dataloader converts a position saved in another layout.
+
+        Returns:
+            ``True`` when the horizons differ, or when the loader continues at a converted
+            position and the restored step is not the one that leaves ``remaining`` steps.
+            The step is only compared after a conversion: with an unchanged layout a scheduler
+            whose ``total_steps`` was set by hand is not tied to the run length.
+        """
+        if restored.total_steps != fresh.total_steps:
+            return True
+        if not converted or remaining is None:
+            return False
+        return restored.last_epoch != cls._position(fresh.total_steps, remaining)
+
+    @staticmethod
+    def _position(total_steps: int, remaining: int) -> int:
+        """Return the scheduler step that leaves ``remaining`` of ``total_steps`` steps.
+
+        Args:
+            total_steps: Horizon of the scheduler.
+            remaining: Optimizer steps the resumed run still takes.
+
+        Returns:
+            Step to resume the scheduler at, at least 0.
+        """
+        return max(total_steps - remaining, 0)
+
+    @staticmethod
+    def _loader_position_converted(trainer: L.Trainer) -> bool:
+        """Return whether the training loader converts a position saved in another layout.
+
+        Args:
+            trainer: Trainer of the run, with its training dataloader built.
+
+        Returns:
+            ``True`` when a resumable loader continues the current epoch from a position
+            saved with another batch size or number of ranks.
+        """
+        loader = trainer.train_dataloader
+        if not isinstance(loader, ResumableDataLoader):
+            return False
+        return loader.pending_position_converted(trainer.current_epoch)
 
     @staticmethod
     def _remaining_steps(trainer: L.Trainer) -> int | None:

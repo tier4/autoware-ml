@@ -51,9 +51,10 @@ that kept it. With the option on, four things keep the training consistent:
   run (`OneCycleLR` and every scheduler whose `total_steps` the framework fills). The
   checkpoint restores the horizon of the old layout: with a larger global batch the
   schedule would never reach its end, with a smaller one `OneCycleLR` raises once it
-  steps past it. The callback rebuilds the scheduler for the new layout and moves it
-  to the step that leaves exactly the optimizer steps the resumed run still takes, so
-  it ends on the run's last step.
+  steps past it. Even at an equal horizon the restored step can be off, when the
+  dataloader continues at a converted position. The callback rebuilds the scheduler
+  for the new layout and moves it to the step that leaves exactly the optimizer steps
+  the resumed run still takes, so it ends on the run's last step.
 - `BatchSizeLearningRateScaling` multiplies the learning rate of every optimizer step
   by a factor of the ratio of the global batch to the one of the run's first launch:
   its square root by default (`rule: sqrt`, the rule for AdamW), the ratio itself with
