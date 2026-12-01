@@ -56,5 +56,13 @@ callbacks:
     _target_: autoware_ml.callbacks.grad_norm_monitor.GradNormMonitor
     norm_type: l2
 
+  # Raises NonFiniteTrainingError after 20 batches in a row whose loss is non-finite on any
+  # rank, or, under 16-mixed, after 50 optimizer steps in a row skipped by the gradient scaler,
+  # so a run that can no longer learn stops instead of training on to a NaN checkpoint.
+  non_finite_guard:
+    _target_: autoware_ml.callbacks.non_finite_guard.NonFiniteGuard
+    max_consecutive_non_finite: 20
+    max_consecutive_skipped_steps: 50
+
   model_summary_example_input:
     _target_: autoware_ml.callbacks.model_summary_example_input.ModelSummaryExampleInput

@@ -14,12 +14,13 @@
 
 """Abort a run that can no longer learn instead of finishing the epoch on NaN.
 
-A mixed precision run that overflows keeps going: the gradient scaler skips every
-step, the weights never change, BatchNorm running statistics turn NaN and the
-epoch ends hours later with a NaN loss that ``EarlyStopping`` then reports as a
-normal end of training. This callback watches every training batch on every
-rank and raises as soon as the run is dead, so the job exits non-zero within
-minutes and a dependent job does not start from the poisoned checkpoint.
+A run whose loss goes non-finite keeps going: the weights or BatchNorm running statistics turn
+NaN, and the epoch ends hours later with a NaN loss that ``EarlyStopping`` then reports as a
+normal end of training. This happens in any precision, from an activation overflow, a model bug
+or a learning rate the model cannot take, and under ``16-mixed`` the gradient scaler can also
+skip every step so that the weights never change. This callback watches every training batch
+on every rank and raises as soon as the run is dead, so the job exits non-zero within minutes
+and a dependent job does not start from the poisoned checkpoint.
 """
 
 from __future__ import annotations
@@ -73,8 +74,8 @@ class NonFiniteGuard(Callback):
             )
         self.max_consecutive_non_finite = max_consecutive_non_finite
         self.max_consecutive_skipped_steps = max_consecutive_skipped_steps
-        self.consecutive_non_finite = 0
-        self.consecutive_skipped_steps = 0
+        self._consecutive_non_finite = 0
+        self._consecutive_skipped_steps = 0
         self._scale_before_step: float | None = None
 
     @staticmethod
@@ -164,14 +165,14 @@ class NonFiniteGuard(Callback):
         # One rank overflowing poisons the all-reduced gradients of every rank, so the
         # decision has to be shared; otherwise the ranks would disagree on stopping.
         non_finite_on_any_rank = float(trainer.strategy.reduce(non_finite, reduce_op="sum")) > 0
-        self.consecutive_non_finite = (
-            self.consecutive_non_finite + 1 if non_finite_on_any_rank else 0
+        self._consecutive_non_finite = (
+            self._consecutive_non_finite + 1 if non_finite_on_any_rank else 0
         )
-        if self.consecutive_non_finite >= self.max_consecutive_non_finite:
+        if self._consecutive_non_finite >= self.max_consecutive_non_finite:
             raise NonFiniteTrainingError(
-                f"NonFiniteGuard: the training loss was non-finite on {self.consecutive_non_finite} "
+                f"NonFiniteGuard: the training loss was non-finite on {self._consecutive_non_finite} "
                 f"consecutive batches (last batch {batch_idx}, epoch {trainer.current_epoch}); "
-                "the run cannot recover. Typical causes are fp16 activation overflow or a "
+                "the run cannot recover. Typical causes are an activation overflow, a model bug or a "
                 "learning rate the model cannot take."
             )
 
@@ -199,10 +200,10 @@ class NonFiniteGuard(Callback):
                 f"at batch {batch_idx} of epoch {trainer.current_epoch}; it can never grow back."
             )
         skipped = scale < scale_before_step
-        self.consecutive_skipped_steps = self.consecutive_skipped_steps + 1 if skipped else 0
-        if self.consecutive_skipped_steps >= self.max_consecutive_skipped_steps:
+        self._consecutive_skipped_steps = self._consecutive_skipped_steps + 1 if skipped else 0
+        if self._consecutive_skipped_steps >= self.max_consecutive_skipped_steps:
             raise NonFiniteTrainingError(
-                f"NonFiniteGuard: the gradient scaler skipped {self.consecutive_skipped_steps} "
+                f"NonFiniteGuard: the gradient scaler skipped {self._consecutive_skipped_steps} "
                 f"consecutive optimizer steps (scale now {scale:g}, batch {batch_idx}, epoch "
                 f"{trainer.current_epoch}); the weights no longer change. The backward pass "
                 "overflows fp16."

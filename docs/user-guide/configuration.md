@@ -244,21 +244,13 @@ module's example input at fit start, so the model summary reports the FLOPs of o
 summary runs that forward pass once on every rank. Set `model_summary_example_input: null` to
 skip it. The callback fails fit when the datamodule serves no training sample.
 
-The `NonFiniteGuard` callback is not on by default. A task turns it on with the
-`/defaults/amp_bf16` preset, which also sets `trainer.precision: bf16-mixed`:
-
-```yaml
-defaults:
-  - /tasks/default_task
-  - /defaults/amp_bf16
-  - _self_
-```
-
-The guard raises `NonFiniteTrainingError`, so the run exits non-zero instead of training on
-with a NaN loss, after `max_consecutive_non_finite` (20) batches in a row whose loss is
-non-finite on any rank. Under `16-mixed` it also raises when the gradient scaler skips
-`max_consecutive_skipped_steps` (50) optimizer steps in a row or its scale reaches zero; a low
-scale alone is not fatal, since the scaler grows it back after clean steps.
+The root also turns on the `NonFiniteGuard` callback for every task. It raises
+`NonFiniteTrainingError`, so the run exits non-zero instead of training on with a NaN loss,
+after `max_consecutive_non_finite` (20) batches in a row whose loss is non-finite on any rank;
+this catches overflows and model bugs in any precision. Under `16-mixed` it also raises when the
+gradient scaler skips `max_consecutive_skipped_steps` (50) optimizer steps in a row or its scale
+reaches zero; a low scale alone is not fatal, since the scaler grows it back after clean steps.
+Set `non_finite_guard: null` to turn it off.
 
 ### `logger`
 

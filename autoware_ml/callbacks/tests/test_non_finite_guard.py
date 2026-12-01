@@ -101,7 +101,7 @@ class TestNonFiniteLoss(unittest.TestCase):
         for batch_idx, value in enumerate(losses):
             guard.on_train_batch_end(trainer, None, {"loss": torch.tensor(value)}, None, batch_idx)
 
-        self.assertEqual(guard.consecutive_non_finite, 0)
+        self.assertEqual(guard._consecutive_non_finite, 0)
 
     def test_consecutive_non_finite_losses_abort(self) -> None:
         """Test that max_consecutive_non_finite non-finite losses in a row abort the run.
@@ -130,7 +130,7 @@ class TestNonFiniteLoss(unittest.TestCase):
         for batch_idx, outputs in enumerate((None, {"other": 1})):
             with self.subTest(outputs=outputs):
                 guard.on_train_batch_end(build_trainer(), None, outputs, None, batch_idx)
-                self.assertEqual(guard.consecutive_non_finite, 0)
+                self.assertEqual(guard._consecutive_non_finite, 0)
 
     def test_limits_below_one_are_rejected(self) -> None:
         """Test that a limit below 1 is rejected at construction.
@@ -163,7 +163,7 @@ class TestGradientScaler(unittest.TestCase):
         for batch_idx in range(5, 10):
             training.step(batch_idx, overflow=False)
 
-        self.assertEqual(training.guard.consecutive_skipped_steps, 0)
+        self.assertEqual(training.guard._consecutive_skipped_steps, 0)
         self.assertGreater(training.scaler.get_scale(), 1.0)
 
     def test_scaler_that_skips_every_step_aborts(self) -> None:
@@ -208,7 +208,7 @@ class TestGradientScaler(unittest.TestCase):
             training.trainer, None, {"loss": torch.tensor(1.0)}, None, 2
         )
 
-        self.assertEqual(training.guard.consecutive_skipped_steps, 2)
+        self.assertEqual(training.guard._consecutive_skipped_steps, 2)
 
     def test_trainer_without_scaler_skips_the_scaler_check(self) -> None:
         """Test that bf16 and fp32 training, which have no gradient scaler, pass the scaler check.
@@ -224,7 +224,7 @@ class TestGradientScaler(unittest.TestCase):
         guard.on_before_optimizer_step(trainer, None, optimizer)
         guard.on_train_batch_end(trainer, None, {"loss": torch.tensor(1.0)}, None, 0)
 
-        self.assertEqual(guard.consecutive_skipped_steps, 0)
+        self.assertEqual(guard._consecutive_skipped_steps, 0)
 
 
 if __name__ == "__main__":
