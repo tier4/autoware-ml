@@ -16,15 +16,26 @@
 
 from __future__ import annotations
 
+import tempfile
+import unittest
+from pathlib import Path
+
 import numpy as np
 import onnx
 import pytest
+import torch
+import torch.nn as nn
 from omegaconf import OmegaConf
 from onnx import TensorProto, helper, numpy_helper
 
 from autoware_ml.utils.onnx_precision import (
+    DeclaredPrecision,
+    Fp32Declaration,
+    Fp32Sequential,
     OnnxPrecision,
+    OpFp32Inputs,
     convert_onnx_precision,
+    declared_onnx_precisions,
     resolve_onnx_precision,
     should_convert_precision,
     validate_module_onnx_precision,
@@ -85,6 +96,28 @@ def test_validate_module_precision_requirement() -> None:
     validate_module_onnx_precision(module, OmegaConf.create({"precision": "fp16"}))
     with pytest.raises(ValueError, match="requires deploy.onnx.precision='fp16'"):
         validate_module_onnx_precision(module, OmegaConf.create({"precision": "fp32"}))
+
+
+class _Fp32Attention(nn.Module):
+    """A submodule that declares fp32 numerics."""
+
+    required_onnx_precision = "fp32"
+
+
+def test_declared_precisions_name_every_declaring_submodule() -> None:
+    """
+    Input: a module with a submodule declaring fp32 next to one declaring nothing, then the
+      declaration changed to a precision outside OnnxPrecision.
+    Expected: one fp32 entry naming the declaring class, then a ValueError.
+    """
+    module = nn.Sequential(nn.Linear(2, 2), _Fp32Attention())
+
+    assert declared_onnx_precisions(module) == [
+        DeclaredPrecision("_Fp32Attention", OnnxPrecision.FP32)
+    ]
+    module[1].required_onnx_precision = "int8"
+    with pytest.raises(ValueError, match="int8"):
+        declared_onnx_precisions(module)
 
 
 def test_fp16_conversion(tmp_path) -> None:
@@ -148,3 +181,158 @@ def test_fp16_conversion_rejects_subgraphs(tmp_path) -> None:
 
     with pytest.raises(NotImplementedError, match="if0"):
         convert_onnx_precision(onnx_path, OnnxPrecision.FP16)
+
+
+class TestFp16ConversionOfInputCasts(unittest.TestCase):
+    def test_noop_cast_of_an_input_with_two_consumers(self) -> None:
+        """
+        Input: an fp32 graph input read by a Cast(to=FLOAT), the export of ``x.float()``, whose
+          output feeds a Shape and a MatMul.
+        Expected: the conversion succeeds, the cast is gone, the MatMul reads fp16 and the graph
+          I/O stays fp32.
+        """
+        weight = numpy_helper.from_array(np.eye(4, dtype=np.float32), name="weight")
+        nodes = [
+            helper.make_node("Cast", ["x"], ["x_float"], name="noop_cast", to=TensorProto.FLOAT),
+            helper.make_node("Shape", ["x_float"], ["shape"], name="shape"),
+            helper.make_node("MatMul", ["x_float", "weight"], ["out"], name="mm"),
+        ]
+        graph = helper.make_graph(
+            nodes,
+            "input_cast",
+            inputs=[helper.make_tensor_value_info("x", TensorProto.FLOAT, [None, 4])],
+            outputs=[
+                helper.make_tensor_value_info("shape", TensorProto.INT64, [2]),
+                helper.make_tensor_value_info("out", TensorProto.FLOAT, [None, 4]),
+            ],
+            initializer=[weight],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+
+        with tempfile.TemporaryDirectory() as directory:
+            onnx_path = Path(directory) / "input_cast.onnx"
+            onnx.save(model, onnx_path.as_posix())
+            converted = onnx.load(convert_onnx_precision(onnx_path, OnnxPrecision.FP16).as_posix())
+
+        onnx.checker.check_model(converted)
+        self.assertNotIn("noop_cast", [node.name for node in converted.graph.node])
+        producers = {output: node for node in converted.graph.node for output in node.output}
+        matmul = next(node for node in converted.graph.node if node.name == "mm")
+        input_cast = producers[matmul.input[0]]
+        self.assertEqual(input_cast.input[0], "x")
+        self.assertEqual(helper.get_node_attr_value(input_cast, "to"), TensorProto.FLOAT16)
+        self.assertEqual(converted.graph.input[0].type.tensor_type.elem_type, TensorProto.FLOAT)
+        self.assertEqual(converted.graph.output[1].type.tensor_type.elem_type, TensorProto.FLOAT)
+
+
+class TestFp32Module(unittest.TestCase):
+    def test_an_fp32_module_runs_in_fp32_under_autocast(self) -> None:
+        """
+        Input: one linear layer in an ``Fp32Sequential`` and in a plain ``nn.Sequential``, run on
+          bf16 inputs under CPU autocast.
+        Expected: the fp32 module returns fp32 and the plain one bf16, with the same parameter
+          names.
+        """
+        layer = nn.Linear(4, 4)
+        fp32 = Fp32Sequential(layer)
+        plain = nn.Sequential(layer)
+        inputs = torch.randn(2, 4).bfloat16()
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            self.assertEqual(fp32(inputs).dtype, torch.float32)
+            self.assertEqual(plain(inputs).dtype, torch.bfloat16)
+        self.assertEqual(
+            [name for name, _ in fp32.named_parameters()],
+            [name for name, _ in plain.named_parameters()],
+        )
+
+
+def _positions_model() -> onnx.ModelProto:
+    """An fp32 graph with a position flow, a feature flow and a custom op reading both.
+
+    ``anchor`` moves by an initializer offset into the custom op and an output, and goes through
+    a matrix product of the module ``enc.pos``, called twice. ``feat`` goes through a matrix
+    product and a softmax into the weights of the custom op, and into its features.
+    """
+    eye = np.eye(4, dtype=np.float32)
+    nodes = [
+        helper.make_node("Add", ["anchor", "offset"], ["moved"], name="/Add"),
+        helper.make_node("MatMul", ["anchor", "pos_weight"], ["pos"], name="/enc/pos/MatMul"),
+        helper.make_node("MatMul", ["pos", "pos_weight"], ["pos_out"], name="/enc_1/pos/MatMul"),
+        helper.make_node("MatMul", ["feat", "weight"], ["proj"], name="/proj/MatMul"),
+        helper.make_node("Softmax", ["proj"], ["weights"], name="/Softmax", axis=-1),
+        helper.make_node(
+            "Plug", ["moved", "weights", "feat"], ["plugged"], name="/Plug", domain="test.ops"
+        ),
+    ]
+    float_values = [
+        helper.make_tensor_value_info(name, TensorProto.FLOAT, [2, 4])
+        for name in ("anchor", "feat", "moved", "pos_out", "plugged")
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "positions",
+        inputs=float_values[:2],
+        outputs=float_values[2:],
+        initializer=[
+            numpy_helper.from_array(np.full((2, 4), 0.25, dtype=np.float32), name="offset"),
+            numpy_helper.from_array(eye, name="pos_weight"),
+            numpy_helper.from_array(eye, name="weight"),
+        ],
+    )
+    return helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", 17), helper.make_opsetid("test.ops", 1)]
+    )
+
+
+class TestFp32Conversion(unittest.TestCase):
+    DECLARATION = Fp32Declaration(
+        scopes=("model.enc.pos",),
+        inputs=("anchor",),
+        op_inputs=(OpFp32Inputs("Plug", (0, 1)),),
+    )
+
+    def _convert(self, declaration: Fp32Declaration) -> onnx.ModelProto:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "positions.onnx"
+            onnx.save(_positions_model(), path.as_posix())
+            convert_onnx_precision(path, OnnxPrecision.FP16, declaration)
+            return onnx.load(path.as_posix())
+
+    def test_the_declared_values_stay_fp32_in_an_fp16_graph(self) -> None:
+        """
+        Input: the positions graph converted to fp16 with ``anchor`` as fp32 input, ``enc.pos``
+          as fp32 scope and the first two inputs of ``Plug`` as fp32.
+        Expected: the move of the anchor, its offset and the matrix products of the scope, both
+          calls, stay fp32. The feature product runs in fp16. ``Plug`` reads the fp32 move with no
+          cast in between, the weights cast up and fp16 features, and the graph I/O stays fp32.
+        """
+        model = self._convert(self.DECLARATION)
+        graph = onnx.shape_inference.infer_shapes(model).graph
+        types = {
+            value.name: value.type.tensor_type.elem_type
+            for value in (*graph.value_info, *graph.input, *graph.output)
+        }
+        types.update({init.name: init.data_type for init in model.graph.initializer})
+        nodes = {node.name: node for node in graph.node}
+        self.assertEqual(types["offset"], TensorProto.FLOAT)
+        self.assertEqual(types[nodes["/Add"].output[0]], TensorProto.FLOAT)
+        for name in ("/enc/pos/MatMul", "/enc_1/pos/MatMul"):
+            self.assertEqual({types[value] for value in nodes[name].input}, {TensorProto.FLOAT})
+        self.assertEqual(types[nodes["/proj/MatMul"].input[0]], TensorProto.FLOAT16)
+        plug = nodes["/Plug"]
+        producers = {value: node.name for node in graph.node for value in node.output}
+        self.assertEqual(producers[plug.input[0]], "/Add")
+        self.assertEqual(
+            [types[value] for value in plug.input],
+            [TensorProto.FLOAT, TensorProto.FLOAT, TensorProto.FLOAT16],
+        )
+        for value in (*model.graph.input, *model.graph.output):
+            self.assertEqual(value.type.tensor_type.elem_type, TensorProto.FLOAT)
+
+    def test_a_declared_input_the_graph_lacks_is_refused(self) -> None:
+        """
+        Input: a declaration naming an fp32 input the graph does not have.
+        Expected: a ValueError naming it.
+        """
+        with self.assertRaisesRegex(ValueError, "missing_input"):
+            self._convert(Fp32Declaration(inputs=("missing_input",)))
