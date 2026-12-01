@@ -135,6 +135,83 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         torch.testing.assert_close(inferred.all_cls_scores[0], trained.all_cls_scores[1])
         torch.testing.assert_close(inferred.all_bbox_preds[0], trained.all_bbox_preds[1])
 
+    def test_seeded_outputs_match_the_official_code(self) -> None:
+        """Test that a seeded decoder reproduces the outputs of the official code.
+
+        Input: the test decoder with every parameter shifted by seeded noise (so the box heads
+            are not zero), the test features and ground truth, and seed 3 for the denoising
+            noise, in training and at inference.
+        Expected: the logits and boxes of the first two queries of image 0 that
+            ``RTDETRTransformerv2`` of lyuwenyu/RT-DETR@df2a96c gives with the same weights:
+            the last layer and the query selection in training, the last layer of the
+            denoising queries, and the last layer at inference.
+        Check: the values against the official ones, to 1e-6.
+        """
+        decoder = _decoder()
+        generator = torch.Generator().manual_seed(4)
+        with torch.no_grad():
+            for _, parameter in sorted(decoder.named_parameters()):
+                parameter.add_(0.1 * torch.randn(parameter.shape, generator=generator))
+        feats = _feats()
+        with torch.no_grad():
+            torch.manual_seed(3)
+            trained = decoder.train()(feats, *_ground_truth())
+            inferred = decoder.eval()(feats)
+
+        cases = (
+            (
+                "training logits",
+                trained.all_cls_scores[-1, 0, :2],
+                [
+                    [-5.0926685, -4.9046388, -5.2710462, -5.0450602],
+                    [-4.7463284, -3.9926560, -4.1864467, -4.4937391],
+                ],
+            ),
+            (
+                "training boxes",
+                trained.all_bbox_preds[-1, 0, :2],
+                [
+                    [0.4188611, 0.0577909, 0.0821474, 0.0321054],
+                    [0.3950585, 0.7353254, 0.0599515, 0.0315369],
+                ],
+            ),
+            (
+                "query selection boxes",
+                trained.encoder_bbox_preds[0, :2],
+                [
+                    [0.4326125, 0.0729205, 0.0471016, 0.0489068],
+                    [0.3951642, 0.6692883, 0.0482494, 0.0455886],
+                ],
+            ),
+            (
+                "denoising boxes",
+                trained.denoising.bbox_preds[-1, 0, :2],
+                [
+                    [0.4867300, 0.6324940, 0.1384946, 0.1885727],
+                    [0.1841097, 0.5447372, 0.0290585, 0.1913008],
+                ],
+            ),
+            (
+                "inference logits",
+                inferred.all_cls_scores[-1, 0, :2],
+                [
+                    [-4.7585688, -5.2980542, -5.0616765, -4.9846096],
+                    [-5.3978415, -4.2620835, -2.7276504, -4.0416360],
+                ],
+            ),
+            (
+                "inference boxes",
+                inferred.all_bbox_preds[-1, 0, :2],
+                [
+                    [0.4107333, 0.0586121, 0.0880483, 0.0368593],
+                    [0.7347142, 0.4303443, 0.0477703, 0.0337800],
+                ],
+            ),
+        )
+        for name, actual, expected in cases:
+            with self.subTest(name=name):
+                torch.testing.assert_close(actual, torch.tensor(expected), rtol=0, atol=1e-6)
+
     def test_cached_anchors_are_used_at_their_size_only(self) -> None:
         """
         Input: a decoder cached for 64 x 96 whose cached anchors are replaced by a marker,
