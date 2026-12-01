@@ -24,7 +24,7 @@ import torch
 from autoware_ml.callbacks.non_finite_guard import NonFiniteGuard, NonFiniteTrainingError
 
 
-class _Scaler:
+class FixedScaleGradScaler:
     """Gradient scaler stand-in with a fixed scale."""
 
     def __init__(self, scale: float) -> None:
@@ -38,7 +38,7 @@ def _trainer(scale: float | None = 65536.0) -> SimpleNamespace:
     """Single-process trainer stand-in, with a gradient scaler unless scale is None."""
     strategy = SimpleNamespace(
         reduce=lambda tensor, reduce_op="sum": tensor,
-        precision_plugin=SimpleNamespace(scaler=None if scale is None else _Scaler(scale)),
+        precision_plugin=SimpleNamespace(scaler=None if scale is None else FixedScaleGradScaler(scale)),
     )
     return SimpleNamespace(strategy=strategy, current_epoch=0)
 
