@@ -345,13 +345,14 @@ class TestHybridEncoder(unittest.TestCase):
         for level, feat in enumerate(feats):
             self.assertGreater(feat.grad.abs().sum().item(), 0.0, f"level {level}")
 
-    def test_fusing_every_rep_vgg_block_preserves_the_encoder_output(self) -> None:
-        """Test that fusing every RepVgg block preserves the encoder output.
+    def test_export_copy_fuses_every_rep_vgg_block_and_keeps_the_output(self) -> None:
+        """Test that the export copy fuses every RepVgg block and keeps the encoder output.
 
-        Input: an encoder in eval with random batch norm statistics, whose RepVgg blocks are
-            all fused for deployment by walking its modules.
-        Expected: the fused encoder gives the output of the unfused one.
-        Check: the outputs before and after fusing, and the number of fused blocks.
+        Input: an encoder in training mode with random batch norm statistics, and the copy
+            ``prepare_for_export()`` returns.
+        Expected: the copy is in eval, holds no RepVgg block and gives the eval output of the
+            encoder, whose 12 RepVgg blocks, mode and state dict stay as they were.
+        Check: the modules and mode of both, the state dict keys and the outputs.
         """
         torch.manual_seed(0)
         encoder = HybridEncoder(in_channels=(8, 8, 8), hidden_dim=32)
@@ -362,17 +363,19 @@ class TestHybridEncoder(unittest.TestCase):
                     module.running_var.uniform_(0.5, 2)
                     module.weight.uniform_(0.5, 2)
                     module.bias.uniform_(-1, 1)
-        encoder.eval()
+        keys = list(encoder.state_dict())
         feats = _features(64, 64)
 
-        with torch.no_grad():
-            expected = encoder(feats)
-            blocks = [m for m in encoder.modules() if isinstance(m, RepVggBlock)]
-            for block in blocks:
-                block.convert_to_deploy()
-            fused = encoder(feats)
+        exported = encoder.prepare_for_export()
 
-        self.assertEqual(len(blocks), 12)
+        self.assertTrue(encoder.training)
+        with torch.no_grad():
+            fused = exported(feats)
+            expected = encoder.eval()(feats)
+        self.assertFalse(exported.training)
+        self.assertFalse(any(isinstance(m, RepVggBlock) for m in exported.modules()))
+        self.assertEqual(sum(isinstance(m, RepVggBlock) for m in encoder.modules()), 12)
+        self.assertEqual(list(encoder.state_dict()), keys)
         for out, reference in zip(fused, expected):
             torch.testing.assert_close(out, reference, rtol=1e-4, atol=1e-4)
 
@@ -396,46 +399,41 @@ class TestRepVggBlock(unittest.TestCase):
     def test_fusion_preserves_the_output(self) -> None:
         """Test that fusing the block preserves its output.
 
-        Input: a block with random batch norm statistics, in eval, fused for deployment.
+        Input: a block with random batch norm statistics, in eval, and its fused replacement.
         Expected: the single 3x3 convolution gives the output of the two branches.
-        Check: the outputs before and after fusing.
+        Check: the outputs of the block and of the replacement.
         """
         block = _random_rep_vgg_block()
         x = torch.randn(2, 8, 6, 6)
 
         with torch.no_grad():
             expected = block(x)
-            block.convert_to_deploy()
-            fused = block(x)
+            fused = block.prepare_for_export()(x)
 
         torch.testing.assert_close(fused, expected, rtol=1e-4, atol=1e-5)
 
-    def test_fused_state_dict_follows_rt_detr(self) -> None:
-        """Test that the fused state dict follows RT-DETRv2.
+    def test_export_replacement_holds_only_the_fused_convolution(self) -> None:
+        """Test that the fused replacement holds only the fused convolution.
 
-        Input: a block fused for deployment.
-        Expected: the branches are kept and the fused convolution is named conv, as in
-            RT-DETRv2, so the state dict of a converted block loads into another converted
-            block, ours or the official one.
-        Check: the state dict keys.
+        Input: a block and its fused replacement.
+        Expected: the replacement holds the conv weight and bias alone, while the block keeps
+            the two branches the RT-DETRv2 checkpoints hold.
+        Check: the state dict keys of both.
         """
         block = RepVggBlock(8, 8).eval()
 
-        block.convert_to_deploy()
+        replacement = block.prepare_for_export()
 
-        keys = set(block.state_dict())
-        self.assertIn("conv.weight", keys)
-        self.assertIn("conv.bias", keys)
-        self.assertIn("conv1.conv.weight", keys)
-        self.assertIn("conv2.norm.running_var", keys)
+        self.assertEqual(sorted(replacement.state_dict()), ["conv.bias", "conv.weight"])
+        self.assertEqual({key.split(".")[0] for key in block.state_dict()}, {"conv1", "conv2"})
 
     def test_fusion_keeps_the_dtype_of_the_block(self) -> None:
         """Test that the fused convolution keeps the dtype of the block.
 
         Input: a block cast to float64 (and to float16 on a GPU), then fused.
-        Expected: the fused convolution takes the dtype of the block, so the next forward
-            runs instead of failing on mixed dtypes.
-        Check: the fused weight dtype and the output against the unfused block.
+        Expected: the fused convolution takes the dtype of the block, so the replacement runs
+            instead of failing on mixed dtypes.
+        Check: the fused weight dtype and the output against the block.
         """
         cases = [(torch.float64, "cpu", 1e-7, 1e-10)]
         if torch.cuda.is_available():
@@ -447,29 +445,8 @@ class TestRepVggBlock(unittest.TestCase):
 
                 with torch.no_grad():
                     expected = block(x)
-                    block.convert_to_deploy()
-                    fused = block(x)
+                    replacement = block.prepare_for_export()
+                    fused = replacement(x)
 
-                self.assertEqual(block.conv.weight.dtype, dtype)
+                self.assertEqual(replacement.conv.weight.dtype, dtype)
                 torch.testing.assert_close(fused, expected, rtol=rtol, atol=atol)
-
-    def test_converting_again_refolds_the_current_branches(self) -> None:
-        """Test that converting again refolds the current branches.
-
-        Input: a fused block whose branch batch norm is changed, then converted again.
-        Expected: the same fused convolution is updated with the changed branches.
-        Check: the fused module identity and the output against the unfused branches.
-        """
-        block = _random_rep_vgg_block()
-        block.convert_to_deploy()
-        fused = block.conv
-        x = torch.randn(2, 8, 6, 6)
-
-        with torch.no_grad():
-            block.conv1.norm.running_mean.add_(0.5)
-            expected = block.act(block.conv1(x) + block.conv2(x))
-            block.convert_to_deploy()
-            out = block(x)
-
-        self.assertIs(block.conv, fused)
-        torch.testing.assert_close(out, expected, rtol=1e-4, atol=1e-5)

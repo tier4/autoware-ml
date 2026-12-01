@@ -22,6 +22,7 @@ Module names match the source ("v2" input projection), so its checkpoints load u
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Sequence
 import copy
 
@@ -41,9 +42,10 @@ from autoware_ml.models.common.layers.conv import (
 class RepVggBlock(nn.Module):
     """Parallel 3x3 and 1x1 conv-norm branches, fusable into one 3x3 conv for deployment.
 
-    The block as trained, and after ``convert_to_deploy()`` folds both branches into ``conv``::
+    The block as trained, and the replacement ``prepare_for_export()`` returns, which folds
+    both branches into ``conv``::
 
-        training                               after convert_to_deploy()
+        training                               prepare_for_export()
 
         x ---------------+                     x
         |                |                     |
@@ -69,7 +71,6 @@ class RepVggBlock(nn.Module):
         self.out_channels = out_channels
         self.conv1 = build_conv_norm(in_channels, out_channels, 3, 1)
         self.conv2 = build_conv_norm(in_channels, out_channels, 1, 1)
-        self.conv: nn.Conv2d | None = None
         self.act = build_activation(act)
 
     def forward(
@@ -81,38 +82,35 @@ class RepVggBlock(nn.Module):
             x: Input feature map.
 
         Returns:
-            Output feature map, from the fused convolution once the block is converted.
+            Output feature map.
         """
-        if self.conv is not None:
-            return self.act(self.conv(x))
         return self.act(self.conv1(x) + self.conv2(x))
 
     @torch.no_grad()
-    def convert_to_deploy(self) -> None:
-        """Fold both branches and their batch norms into a single 3x3 conv named ``conv``.
+    def prepare_for_export(self) -> nn.Sequential:
+        """Return the fused replacement of the block for export.
 
-        Call it in eval mode, before export, as RT-DETR's ``RTDETR.deploy()`` does: the fused
-        conv is built from the running statistics, and the block is inference-only afterwards,
-        since ``forward`` then uses ``conv`` and the branches no longer receive gradients. The
-        fused state dict is an in-memory export step, not a checkpoint format: it does not load
-        into an unconverted block with ``strict=True``, nor the other way round. The branches
-        are kept, so the checkpoints of the unconverted block stay interchangeable with the
-        official one.
+        The batch norms are folded with their running statistics, as in eval mode; the block
+        itself is left unchanged.
+
+        Returns:
+            A 3x3 convolution named ``conv``, whose kernel and bias are the sum of both folded
+            branches, followed by a copy of the activation named ``act``.
         """
         kernel3x3, bias3x3 = self._fuse_conv_norm(self.conv1)
         kernel1x1, bias1x1 = self._fuse_conv_norm(self.conv2)
-        if self.conv is None:
-            self.conv = nn.Conv2d(
-                self.in_channels,
-                self.out_channels,
-                3,
-                1,
-                padding=1,
-                device=kernel3x3.device,
-                dtype=kernel3x3.dtype,
-            )
-        self.conv.weight.copy_(kernel3x3 + F.pad(kernel1x1, [1, 1, 1, 1]))
-        self.conv.bias.copy_(bias3x3 + bias1x1)
+        conv = nn.Conv2d(
+            self.in_channels,
+            self.out_channels,
+            3,
+            1,
+            padding=1,
+            device=kernel3x3.device,
+            dtype=kernel3x3.dtype,
+        )
+        conv.weight.copy_(kernel3x3 + F.pad(kernel1x1, [1, 1, 1, 1]))
+        conv.bias.copy_(bias3x3 + bias1x1)
+        return nn.Sequential(OrderedDict([("conv", conv), ("act", copy.deepcopy(self.act))]))
 
     @staticmethod
     def _fuse_conv_norm(
@@ -434,6 +432,24 @@ class HybridEncoder(nn.Module):
         return self.build_2d_sincos_position_embedding(
             width, height, self.hidden_dim, self.pe_temperature
         )
+
+    def prepare_for_export(self) -> HybridEncoder:
+        """Return an export-ready copy of the encoder.
+
+        Every RepVgg block of the copy is replaced by its fused 3x3 convolution, so the export
+        carries neither the two branches nor their batch norms; the encoder itself is left
+        unchanged.
+
+        Returns:
+            Deep copy of the encoder with fused RepVgg blocks, in evaluation mode.
+        """
+        encoder = copy.deepcopy(self)
+        for layer in (*encoder.fpn_blocks, *encoder.pan_blocks):
+            layer.bottlenecks = nn.Sequential(
+                *(block.prepare_for_export() for block in layer.bottlenecks)
+            )
+        # eval() last, since the fused blocks are built in training mode.
+        return encoder.eval()
 
     def forward(
         self, feats: Sequence[Float[Tensor, "batch_size channels height width"]]
