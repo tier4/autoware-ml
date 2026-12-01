@@ -33,74 +33,109 @@ from autoware_ml.models.detection2d.layers.ms_deformable_attention import (
 HEIGHT, WIDTH = 4, 8
 
 
-def _ramp(height: int = HEIGHT, width: int = WIDTH) -> Float[Tensor, "1 num_values 1 2"]:
-    """Values of a level whose two channels are the column and the row of each pixel.
+class _DeformableAttentionTestCase(unittest.TestCase):
+    """The fixtures shared by the deformable attention tests."""
 
-    Bilinear sampling inside the map then returns the sampled pixel coordinates exactly.
-    """
-    rows, cols = torch.meshgrid(
-        torch.arange(height, dtype=torch.float32),
-        torch.arange(width, dtype=torch.float32),
-        indexing="ij",
-    )
-    return torch.stack([cols, rows], dim=-1).reshape(1, height * width, 1, 2)
+    @staticmethod
+    def _ramp(height: int = HEIGHT, width: int = WIDTH) -> Float[Tensor, "1 num_values 1 2"]:
+        """Build the values of a level whose two channels are the column and row of each pixel.
+
+        Bilinear sampling inside the map then returns the sampled pixel coordinates exactly.
+
+        Args:
+            height: Level height.
+            width: Level width.
+
+        Returns:
+            The values of one image and one head, flattened row by row.
+        """
+        rows, cols = torch.meshgrid(
+            torch.arange(height, dtype=torch.float32),
+            torch.arange(width, dtype=torch.float32),
+            indexing="ij",
+        )
+        return torch.stack([cols, rows], dim=-1).reshape(1, height * width, 1, 2)
+
+    @staticmethod
+    def _bilinear(
+        level: Float[Tensor, "channels height width"], x: float, y: float
+    ) -> Float[Tensor, " channels"]:
+        """Sample a level at normalized ``(x, y)`` pixel by pixel, zero outside the map.
+
+        Args:
+            level: The level to sample.
+            x: Normalized column coordinate.
+            y: Normalized row coordinate.
+
+        Returns:
+            The bilinear sample of every channel.
+        """
+        channels, height, width = level.shape
+        col, row = x * width - 0.5, y * height - 0.5
+        col0, row0 = math.floor(col), math.floor(row)
+        sample = torch.zeros(channels)
+        for r, c in ((row0, col0), (row0, col0 + 1), (row0 + 1, col0), (row0 + 1, col0 + 1)):
+            if 0 <= r < height and 0 <= c < width:
+                sample += level[:, r, c] * (1 - abs(row - r)) * (1 - abs(col - c))
+        return sample
+
+    @staticmethod
+    def _reference_attention(
+        attention: MSDeformableAttention,
+        query: Float[Tensor, "batch_size num_queries embed_dim"],
+        reference_points: Float[Tensor, "batch_size num_queries 1 4"],
+        value: Float[Tensor, "batch_size num_values embed_dim"],
+        shapes: list[tuple[int, int]],
+        value_mask: Bool[Tensor, "batch_size num_values"],
+    ) -> Float[Tensor, "batch_size num_queries embed_dim"]:
+        """Compute the attention one batch entry, query, head and point at a time.
+
+        Args:
+            attention: The attention whose weights are used.
+            query: Queries.
+            reference_points: Reference box of every query.
+            value: Values of every level.
+            shapes: ``(height, width)`` of each level.
+            value_mask: True for the values that are kept.
+
+        Returns:
+            The attended features.
+        """
+        batch_size, num_queries, _ = query.shape
+        num_heads, head_dim = attention.num_heads, attention.head_dim
+        points = attention.num_points_list
+        projected = attention.value_proj(value) * value_mask[..., None]
+        offsets = attention.sampling_offsets(query).reshape(
+            batch_size, num_queries, num_heads, sum(points), 2
+        )
+        weights = attention.attention_weights(query).reshape(
+            batch_size, num_queries, num_heads, sum(points)
+        )
+        weights = weights.softmax(-1)
+        starts = [0, *itertools.accumulate(height * width for height, width in shapes)]
+        out = torch.zeros(batch_size, num_queries, num_heads * head_dim)
+        for b, q, h in itertools.product(range(batch_size), range(num_queries), range(num_heads)):
+            center, size = reference_points[b, q, 0, :2], reference_points[b, q, 0, 2:]
+            point = 0
+            for level, ((height, width), count) in enumerate(zip(shapes, points, strict=True)):
+                channels = slice(h * head_dim, (h + 1) * head_dim)
+                level_value = projected[b, starts[level] : starts[level + 1], channels]
+                level_value = level_value.T.reshape(head_dim, height, width)
+                for _ in range(count):
+                    x, y = center + offsets[b, q, h, point] / count * size * attention.offset_scale
+                    out[b, q, channels] += weights[
+                        b, q, h, point
+                    ] * _DeformableAttentionTestCase._bilinear(level_value, x, y)
+                    point += 1
+        return attention.output_proj(out)
 
 
-def _bilinear(
-    level: Float[Tensor, "channels height width"], x: float, y: float
-) -> Float[Tensor, " channels"]:
-    """Sample a level at normalized ``(x, y)`` pixel by pixel, zero outside the map."""
-    channels, height, width = level.shape
-    col, row = x * width - 0.5, y * height - 0.5
-    col0, row0 = math.floor(col), math.floor(row)
-    sample = torch.zeros(channels)
-    for r, c in ((row0, col0), (row0, col0 + 1), (row0 + 1, col0), (row0 + 1, col0 + 1)):
-        if 0 <= r < height and 0 <= c < width:
-            sample += level[:, r, c] * (1 - abs(row - r)) * (1 - abs(col - c))
-    return sample
-
-
-def _reference_attention(
-    attention: MSDeformableAttention,
-    query: Float[Tensor, "batch_size num_queries embed_dim"],
-    reference_points: Float[Tensor, "batch_size num_queries 1 4"],
-    value: Float[Tensor, "batch_size num_values embed_dim"],
-    shapes: list[tuple[int, int]],
-    value_mask: Bool[Tensor, "batch_size num_values"],
-) -> Float[Tensor, "batch_size num_queries embed_dim"]:
-    """The attention computed one batch entry, query, head and point at a time."""
-    batch_size, num_queries, _ = query.shape
-    num_heads, head_dim = attention.num_heads, attention.head_dim
-    points = attention.num_points_list
-    projected = attention.value_proj(value) * value_mask[..., None]
-    offsets = attention.sampling_offsets(query).reshape(
-        batch_size, num_queries, num_heads, sum(points), 2
-    )
-    weights = attention.attention_weights(query).reshape(
-        batch_size, num_queries, num_heads, sum(points)
-    )
-    weights = weights.softmax(-1)
-    starts = [0, *itertools.accumulate(height * width for height, width in shapes)]
-    out = torch.zeros(batch_size, num_queries, num_heads * head_dim)
-    for b, q, h in itertools.product(range(batch_size), range(num_queries), range(num_heads)):
-        center, size = reference_points[b, q, 0, :2], reference_points[b, q, 0, 2:]
-        point = 0
-        for level, ((height, width), count) in enumerate(zip(shapes, points, strict=True)):
-            channels = slice(h * head_dim, (h + 1) * head_dim)
-            level_value = projected[b, starts[level] : starts[level + 1], channels]
-            level_value = level_value.T.reshape(head_dim, height, width)
-            for _ in range(count):
-                x, y = center + offsets[b, q, h, point] / count * size * attention.offset_scale
-                out[b, q, channels] += weights[b, q, h, point] * _bilinear(level_value, x, y)
-                point += 1
-    return attention.output_proj(out)
-
-
-class TestDeformableAttentionCore(unittest.TestCase):
+class TestDeformableAttentionCore(_DeformableAttentionTestCase):
     """The sampling and weighting of the deformable attention."""
 
     def test_samples_x_along_the_width_and_y_along_the_height(self) -> None:
-        """
+        """Test that x samples along the width and y along the height.
+
         Input: the coordinate ramp of a 4 x 8 level, sampled at normalized (x, y) =
         (0.6, 0.45) with weight 1.
         Expected: column 0.6 * 8 - 0.5 = 4.3 and row 0.45 * 4 - 0.5 = 1.3, since pixel centers
@@ -108,7 +143,7 @@ class TestDeformableAttentionCore(unittest.TestCase):
         Check: the two output channels.
         """
         out = deformable_attention_core(
-            _ramp(),
+            self._ramp(),
             [(HEIGHT, WIDTH)],
             torch.tensor([0.6, 0.45]).reshape(1, 1, 1, 1, 2),
             torch.ones(1, 1, 1, 1),
@@ -118,7 +153,8 @@ class TestDeformableAttentionCore(unittest.TestCase):
         torch.testing.assert_close(out, torch.tensor([[[4.3, 1.3]]]))
 
     def test_points_outside_the_map_sample_zeros(self) -> None:
-        """
+        """Test that points outside the map sample zeros.
+
         Input: a level of ones, sampled at a point beyond its right edge with weight 1.
         Expected: zero, as with the zero padding of ``grid_sample``.
         Check: the output.
@@ -134,7 +170,8 @@ class TestDeformableAttentionCore(unittest.TestCase):
         torch.testing.assert_close(out, torch.zeros(1, 1, 2))
 
     def test_each_level_takes_its_own_points_and_weights(self) -> None:
-        """
+        """Test that each level takes its own points and weights.
+
         Input: the coordinate ramps of a 4 x 8 and a 2 x 4 level, 2 points on the first at
         (0.6, 0.45) and (0.3, 0.6), 1 on the second at (0.5, 0.75), with weights 0.2, 0.3 and
         0.5.
@@ -143,7 +180,7 @@ class TestDeformableAttentionCore(unittest.TestCase):
         weights are all split by level.
         Check: the output.
         """
-        value = torch.concat([_ramp(), _ramp(2, 4)], dim=1)
+        value = torch.concat([self._ramp(), self._ramp(2, 4)], dim=1)
         locations = torch.tensor([[0.6, 0.45], [0.3, 0.6], [0.5, 0.75]]).reshape(1, 1, 1, 3, 2)
 
         out = deformable_attention_core(
@@ -157,11 +194,12 @@ class TestDeformableAttentionCore(unittest.TestCase):
         torch.testing.assert_close(out, torch.tensor([[[2.18, 1.33]]]))
 
 
-class TestMSDeformableAttention(unittest.TestCase):
+class TestMSDeformableAttention(_DeformableAttentionTestCase):
     """The deformable attention module."""
 
     def test_offsets_scale_with_the_box_and_the_point_count(self) -> None:
-        """
+        """Test that the offsets scale with the box size and the point count.
+
         Input: a single-head attention over the coordinate ramp with identity projections and
         two points, whose offsets are set to (1, -1) and (-2, 2). The weights select one
         point at a time. The reference box is (0.5, 0.5, 0.4, 0.2).
@@ -187,14 +225,15 @@ class TestMSDeformableAttention(unittest.TestCase):
                     out = attention(
                         torch.zeros(1, 1, 2),
                         reference,
-                        _ramp().reshape(1, -1, 2),
+                        self._ramp().reshape(1, -1, 2),
                         [(HEIGHT, WIDTH)],
                     )
 
                 torch.testing.assert_close(out, torch.tensor([[expected]]))
 
     def test_initial_points_spread_outwards_with_uniform_weights(self) -> None:
-        """
+        """Test that the initial points spread outwards with uniform weights.
+
         Input: a fresh attention of 8 heads with 2 points on the first level and 1 on the
         second.
         Expected: head h points along angle 2 pi h / 8, scaled so that its larger coordinate
@@ -218,17 +257,28 @@ class TestMSDeformableAttention(unittest.TestCase):
         self.assertEqual(attention.attention_weights.bias.abs().sum().item(), 0.0)
 
     def test_rejects_wrong_point_counts_and_channels_not_divisible_by_heads(self) -> None:
-        """
+        """Test that wrong point counts and channels not divisible by heads are refused.
+
         Input: two point counts for three levels; and 30 channels for 8 heads.
         Expected: each is refused at construction.
         Check: a ValueError is raised for each.
         """
-        for kwargs in (
-            {"num_levels": 3, "num_points": [4, 4]},
-            {"embed_dim": 30, "num_heads": 8},
-        ):
-            with self.subTest(**kwargs), self.assertRaises(ValueError):
-                MSDeformableAttention(**kwargs)
+        for embed_dim, num_heads, num_levels, num_points in ((8, 2, 3, [4, 4]), (30, 8, 4, 4)):
+            with (
+                self.subTest(
+                    embed_dim=embed_dim,
+                    num_heads=num_heads,
+                    num_levels=num_levels,
+                    num_points=num_points,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                MSDeformableAttention(
+                    embed_dim=embed_dim,
+                    num_heads=num_heads,
+                    num_levels=num_levels,
+                    num_points=num_points,
+                )
 
     def test_seeded_output_matches_the_official_code(self) -> None:
         """Test that a seeded attention reproduces the official output in float32 and bfloat16.
@@ -294,7 +344,8 @@ class TestMSDeformableAttention(unittest.TestCase):
                 )
 
     def test_matches_a_point_by_point_reference(self) -> None:
-        """
+        """Test that the attention matches a point-by-point reference.
+
         Input: 2 images, 3 queries, 2 heads, a 4 x 8 level of 3 points and a 2 x 4 level of 1,
         ``offset_scale=0.7``, random weights including the biases of the projections, and a
         random ``value_mask``.
@@ -321,7 +372,9 @@ class TestMSDeformableAttention(unittest.TestCase):
 
         with torch.no_grad():
             out = attention(query, reference, value, shapes, value_mask)
-            expected = _reference_attention(attention, query, reference, value, shapes, value_mask)
+            expected = self._reference_attention(
+                attention, query, reference, value, shapes, value_mask
+            )
 
         torch.testing.assert_close(out, expected, atol=1e-5, rtol=1e-5)
 
@@ -379,7 +432,8 @@ class TestMSDeformableAttention(unittest.TestCase):
         self.assertEqual({node.domain for node in nodes} - {"", "ai.onnx"}, set())
 
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
-        """
+        """Test that the state dict follows the attention layout of RT-DETRv2 checkpoints.
+
         Input: the attention of the RT-DETRv2 decoder layers: 256 channels, 8 heads, 3
         levels of 4 points.
         Expected: the entries and shapes of the cross-attention in RT-DETRv2 checkpoints of
@@ -404,7 +458,8 @@ class TestMSDeformableAttention(unittest.TestCase):
         )
 
     def test_value_mask_zeroes_the_padding(self) -> None:
-        """
+        """Test that the value mask zeroes the padding.
+
         Input: a fresh attention over two levels and random values, the right half of every
         level marked as padding by ``value_mask``.
         Expected: the output equals that of values whose padding is zero, since the fresh value
@@ -428,7 +483,8 @@ class TestMSDeformableAttention(unittest.TestCase):
         self.assertFalse(torch.allclose(masked, attention(query, reference, value, shapes)))
 
     def test_gradients_reach_every_parameter_the_queries_and_the_values(self) -> None:
-        """
+        """Test that gradients reach every parameter, the queries and the values.
+
         Input: an attention with 3 points on the first level and 1 on the second, and random
         queries, boxes and values that require gradients. The offset and weight layers are
         randomized: freshly initialized, their weights are zero, so they ignore the queries.
