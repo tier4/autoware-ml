@@ -33,74 +33,104 @@ STRIDES = (8, 16, 32)
 HEIGHT, WIDTH = 64, 96
 
 
-def _decoder(**kwargs: object) -> RTDETRv2Decoder:
-    """Build a small seeded decoder of 3 layers over three 32-channel levels."""
-    torch.manual_seed(0)
-    config = {
-        "num_classes": NUM_CLASSES,
-        "hidden_dim": HIDDEN_DIM,
-        "num_queries": NUM_QUERIES,
-        "feat_channels": (HIDDEN_DIM,) * 3,
-        "feat_strides": STRIDES,
-        "num_heads": 4,
-        "num_layers": 3,
-        "dim_feedforward": 64,
-        "num_denoising": 12,
-        "eval_spatial_size": (HEIGHT, WIDTH),
-    }
-    config.update(kwargs)
-    return RTDETRv2Decoder(**config)
-
-
-def _feats(
-    height: int = HEIGHT, width: int = WIDTH, batch_size: int = 2
-) -> list[Float[Tensor, "batch_size channels height width"]]:
-    """Random encoder outputs of an input of the given size."""
-    generator = torch.Generator().manual_seed(1)
-    return [
-        torch.randn(batch_size, HIDDEN_DIM, height // s, width // s, generator=generator)
-        for s in STRIDES
-    ]
-
-
-def _ground_truth(
-    box_counts: tuple[int, ...] = (3, 1),
-) -> tuple[
-    Int32[Tensor, "batch_size max_num_boxes"],
-    Float[Tensor, "batch_size max_num_boxes 4"],
-    Int32[Tensor, " batch_size"],
-]:
-    """Labels and normalized (cx, cy, w, h) boxes of images holding the given box counts.
-
-    Padded as the ground truth is collated: two rows past the largest count, labels -1 and
-    zero boxes past the valid count of each image.
-    """
-    generator = torch.Generator().manual_seed(2)
-    width = max(box_counts) + 2
-    labels = torch.full((len(box_counts), width), -1, dtype=torch.int32)
-    boxes = torch.zeros(len(box_counts), width, 4)
-    for image, count in enumerate(box_counts):
-        labels[image, :count] = torch.randint(0, NUM_CLASSES, (count,), generator=generator)
-        boxes[image, :count] = torch.rand(count, 4, generator=generator) * torch.tensor(
-            [0.5, 0.5, 0.2, 0.2]
-        ) + torch.tensor([0.25, 0.25, 0.05, 0.05])
-    return labels, boxes, torch.tensor(box_counts, dtype=torch.int32)
-
-
 class TestRTDETRv2Decoder(unittest.TestCase):
     """The query selection, decoder layers and outputs of the RT-DETRv2 decoder."""
 
-    def test_training_returns_every_layer_the_query_selection_and_the_denoising(self) -> None:
+    @staticmethod
+    def _decoder(
+        feat_strides: tuple[int, ...] = STRIDES,
+        num_denoising: int = 12,
+        eval_spatial_size: tuple[int, int] | None = (HEIGHT, WIDTH),
+        eval_idx: int = -1,
+    ) -> RTDETRv2Decoder:
+        """Build a small seeded decoder of 3 layers over three 32-channel levels.
+
+        Args:
+            feat_strides: Stride of each encoder output level.
+            num_denoising: Target number of positive denoising queries; 0 disables them.
+            eval_spatial_size: Input size whose anchors are cached, or None for no cache.
+            eval_idx: Decoder layer whose prediction inference returns.
+
+        Returns:
+            The decoder, built after seeding the global generator with 0.
         """
+        torch.manual_seed(0)
+        return RTDETRv2Decoder(
+            num_classes=NUM_CLASSES,
+            hidden_dim=HIDDEN_DIM,
+            num_queries=NUM_QUERIES,
+            feat_channels=(HIDDEN_DIM,) * 3,
+            feat_strides=feat_strides,
+            num_heads=4,
+            num_layers=3,
+            dim_feedforward=64,
+            num_denoising=num_denoising,
+            eval_spatial_size=eval_spatial_size,
+            eval_idx=eval_idx,
+        )
+
+    @staticmethod
+    def _feats(
+        height: int = HEIGHT, width: int = WIDTH, batch_size: int = 2
+    ) -> list[Float[Tensor, "batch_size channels level_height level_width"]]:
+        """Build random encoder outputs of an input of the given size.
+
+        Args:
+            height: Input height.
+            width: Input width.
+            batch_size: Number of images.
+
+        Returns:
+            One seeded feature map per level of ``STRIDES``.
+        """
+        generator = torch.Generator().manual_seed(1)
+        return [
+            torch.randn(batch_size, HIDDEN_DIM, height // s, width // s, generator=generator)
+            for s in STRIDES
+        ]
+
+    @staticmethod
+    def _ground_truth(
+        box_counts: tuple[int, ...] = (3, 1),
+    ) -> tuple[
+        Int32[Tensor, "batch_size max_num_boxes"],
+        Float[Tensor, "batch_size max_num_boxes 4"],
+        Int32[Tensor, " batch_size"],
+    ]:
+        """Build labels and normalized (cx, cy, w, h) boxes of images with the given box counts.
+
+        Padded as the ground truth is collated: two rows past the largest count, labels -1 and
+        zero boxes past the valid count of each image.
+
+        Args:
+            box_counts: Number of boxes of every image.
+
+        Returns:
+            The padded labels and boxes, and the valid box count of every image.
+        """
+        generator = torch.Generator().manual_seed(2)
+        width = max(box_counts) + 2
+        labels = torch.full((len(box_counts), width), -1, dtype=torch.int32)
+        boxes = torch.zeros(len(box_counts), width, 4)
+        for image, count in enumerate(box_counts):
+            labels[image, :count] = torch.randint(0, NUM_CLASSES, (count,), generator=generator)
+            boxes[image, :count] = torch.rand(count, 4, generator=generator) * torch.tensor(
+                [0.5, 0.5, 0.2, 0.2]
+            ) + torch.tensor([0.25, 0.25, 0.05, 0.05])
+        return labels, boxes, torch.tensor(box_counts, dtype=torch.int32)
+
+    def test_training_returns_every_layer_the_query_selection_and_the_denoising(self) -> None:
+        """Test that training returns every layer, the query selection and the denoising outputs.
+
         Input: a 3-layer decoder in training, ``num_denoising=12``, two images with 3 and 1 boxes.
         Expected: the logits and boxes of all 3 layers for the 12 matching queries, the query
         selection outputs for the same queries, and 12 // 3 = 4 groups of 6 denoising
         queries; every box is within [0, 1].
         Check: the output shapes, the group count and the box range.
         """
-        decoder = _decoder().train()
+        decoder = self._decoder().train()
 
-        out = decoder(_feats(), *_ground_truth())
+        out = decoder(self._feats(), *self._ground_truth())
 
         self.assertEqual(tuple(out.all_cls_scores.shape), (3, 2, NUM_QUERIES, NUM_CLASSES))
         self.assertEqual(tuple(out.all_bbox_preds.shape), (3, 2, NUM_QUERIES, 4))
@@ -111,7 +141,8 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertTrue(((out.all_bbox_preds >= 0) & (out.all_bbox_preds <= 1)).all())
 
     def test_inference_returns_the_eval_idx_layer_of_training(self) -> None:
-        """
+        """Test that inference returns the eval_idx layer of training.
+
         Input: a 3-layer decoder with ``eval_idx=1``, run in training with denoising and at
         inference. Its input projection batch norms stay in eval mode in both.
         Expected: inference returns only the second layer, equal to the second layer of
@@ -120,12 +151,12 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         Check: the inference shapes, the absent training outputs, and the predictions
         against the training ones.
         """
-        decoder = _decoder(eval_idx=1)
-        feats = _feats()
+        decoder = self._decoder(eval_idx=1)
+        feats = self._feats()
         decoder.train()
         decoder.input_proj.eval()
         with torch.no_grad():
-            trained = decoder(feats, *_ground_truth())
+            trained = decoder(feats, *self._ground_truth())
 
             inferred = decoder.eval()(feats)
 
@@ -147,15 +178,15 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             denoising queries, and the last layer at inference.
         Check: the values against the official ones, to 1e-6.
         """
-        decoder = _decoder()
+        decoder = self._decoder()
         generator = torch.Generator().manual_seed(4)
         with torch.no_grad():
             for _, parameter in sorted(decoder.named_parameters()):
                 parameter.add_(0.1 * torch.randn(parameter.shape, generator=generator))
-        feats = _feats()
+        feats = self._feats()
         with torch.no_grad():
             torch.manual_seed(3)
-            trained = decoder.train()(feats, *_ground_truth())
+            trained = decoder.train()(feats, *self._ground_truth())
             inferred = decoder.eval()(feats)
 
         cases = (
@@ -213,21 +244,22 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                 torch.testing.assert_close(actual, torch.tensor(expected), rtol=0, atol=1e-6)
 
     def test_cached_anchors_are_used_at_their_size_only(self) -> None:
-        """
+        """Test that the cached anchors are used at their size only.
+
         Input: a decoder cached for 64 x 96 whose cached anchors are replaced by a marker,
         next to a decoder without cache, both run at 64 x 96 and at 96 x 64.
         Expected: at 64 x 96 the marker changes the prediction; at 96 x 64 the anchors are
         generated, so both decoders agree.
         Check: the predictions of both decoders at both sizes.
         """
-        cached = _decoder().eval()
-        plain = _decoder(eval_spatial_size=None).eval()
+        cached = self._decoder().eval()
+        plain = self._decoder(eval_spatial_size=None).eval()
         plain.load_state_dict(cached.state_dict())
         with torch.no_grad():
             cached.anchors.fill_(0.0)
             for height, width, same in ((HEIGHT, WIDTH, False), (WIDTH, HEIGHT, True)):
                 with self.subTest(size=(height, width)):
-                    feats = _feats(height, width)
+                    feats = self._feats(height, width)
 
                     a = cached(feats).all_bbox_preds
                     b = plain(feats).all_bbox_preds
@@ -245,8 +277,8 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             meeting bfloat16 weights.
         Check: the dtype of the predictions.
         """
-        decoder = _decoder().to(torch.bfloat16)
-        labels, boxes, counts = _ground_truth()
+        decoder = self._decoder().to(torch.bfloat16)
+        labels, boxes, counts = self._ground_truth()
         for training, height, width in (
             (True, HEIGHT, WIDTH),
             (False, HEIGHT, WIDTH),
@@ -254,7 +286,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         ):
             with self.subTest(training=training, size=(height, width)):
                 decoder.train(training)
-                feats = [feat.to(torch.bfloat16) for feat in _feats(height, width)]
+                feats = [feat.to(torch.bfloat16) for feat in self._feats(height, width)]
 
                 with torch.no_grad():
                     if training:
@@ -266,14 +298,15 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                 self.assertEqual(outputs.all_bbox_preds.dtype, torch.bfloat16)
 
     def test_anchors_sit_on_the_token_centers(self) -> None:
-        """
+        """Test that the anchors sit on the token centers.
+
         Input: the anchors of a single 2 x 3 level.
         Expected: token k, at row k // 3 and column k % 3, is centered on
         ((column + 0.5) / 3, (row + 0.5) / 2) with size 0.05. None is within 0.01 of the
         border, so all are valid and finite.
         Check: the sigmoid of the anchors and the mask.
         """
-        decoder = _decoder(eval_spatial_size=None)
+        decoder = self._decoder(eval_spatial_size=None)
 
         anchors, valid_mask = decoder._generate_anchors([[2, 3]])
 
@@ -284,13 +317,14 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertTrue(valid_mask.all())
 
     def test_anchors_near_the_border_are_masked_out(self) -> None:
-        """
+        """Test that the anchors near the border are masked out.
+
         Input: the anchors of a 1 x 60 level, whose first token is centered at x = 0.5 / 60.
         Expected: that token is within 0.01 of the border, so it is masked and its anchor is
         +inf; its neighbor is valid.
         Check: the mask and the anchors of the first two tokens.
         """
-        decoder = _decoder(eval_spatial_size=None)
+        decoder = self._decoder(eval_spatial_size=None)
 
         anchors, valid_mask = decoder._generate_anchors([[1, 60]])
 
@@ -299,16 +333,17 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertTrue(torch.isfinite(anchors[0, 1]).all())
 
     def test_box_loss_of_a_layer_also_trains_the_previous_box_head(self) -> None:
-        """
+        """Test that the box loss of a layer also trains the previous box head.
+
         Input: a decoder in training without denoising, and a loss on the boxes of its
         second layer only.
         Expected: the loss reaches the box heads of the first and second layers (look
         forward twice) but not of the third.
         Check: the gradients of the three box heads.
         """
-        decoder = _decoder(num_denoising=0).train()
+        decoder = self._decoder(num_denoising=0).train()
 
-        out = decoder(_feats())
+        out = decoder(self._feats())
         out.all_bbox_preds[1].sum().backward()
 
         reached = [
@@ -318,7 +353,8 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertEqual(reached, [True, True, False])
 
     def test_gradients_reach_every_parameter_even_without_boxes(self) -> None:
-        """
+        """Test that gradients reach every parameter, even without boxes.
+
         Input: a decoder in training with denoising, once for images with boxes and once for
         a batch without any box.
         Expected: a loss on every output reaches every parameter in both cases, so
@@ -327,9 +363,9 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         """
         for box_counts in ((3, 1), (0, 0)):
             with self.subTest(box_counts=box_counts):
-                decoder = _decoder().train()
+                decoder = self._decoder().train()
 
-                out = decoder(_feats(), *_ground_truth(box_counts))
+                out = decoder(self._feats(), *self._ground_truth(box_counts))
                 tensors = [
                     out.all_cls_scores,
                     out.all_bbox_preds,
@@ -344,43 +380,45 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                     self.assertIsNotNone(param.grad, name)
 
     def test_ground_truth_is_required_only_with_denoising(self) -> None:
-        """
+        """Test that the ground truth is required only with denoising.
+
         Input: a decoder with denoising and one without, both trained without ground truth.
         Expected: the first raises a ValueError; the second runs and returns no denoising
         outputs.
         Check: the ValueError and the absent denoising outputs.
         """
         with self.assertRaises(ValueError):
-            _decoder().train()(_feats())
+            self._decoder().train()(self._feats())
 
-        out = _decoder(num_denoising=0).train()(_feats())
+        out = self._decoder(num_denoising=0).train()(self._feats())
 
         self.assertIsNone(out.denoising)
         self.assertIsNotNone(out.encoder_cls_scores)
 
     def test_rejects_mismatched_levels_and_an_eval_idx_beyond_the_layers(self) -> None:
-        """
+        """Test that mismatched levels and an eval_idx beyond the layers are refused.
+
         Input: three channel counts with two strides; and ``eval_idx=3`` and ``eval_idx=-4`` with 3
         layers.
         Expected: each is refused at construction.
         Check: a ValueError is raised for each.
         """
-        for kwargs in (
-            {"feat_strides": (8, 16)},
-            {"eval_idx": 3},
-            {"eval_idx": -4},
-        ):
-            with self.subTest(**kwargs), self.assertRaises(ValueError):
-                _decoder(**kwargs)
+        for feat_strides, eval_idx in (((8, 16), -1), (STRIDES, 3), (STRIDES, -4)):
+            with (
+                self.subTest(feat_strides=feat_strides, eval_idx=eval_idx),
+                self.assertRaises(ValueError),
+            ):
+                self._decoder(feat_strides=feat_strides, eval_idx=eval_idx)
 
     def test_initial_scores_are_1_percent_and_boxes_start_at_their_reference(self) -> None:
-        """
+        """Test that the initial scores are 1% and the boxes start at their reference.
+
         Input: a fresh decoder.
         Expected: every score head starts at a 1% probability and every box head at a zero
         offset, so the initial boxes are the anchors of the selected tokens.
         Check: the score biases and the last box layer of every head.
         """
-        decoder = _decoder()
+        decoder = self._decoder()
 
         for head in [decoder.enc_score_head, *decoder.dec_score_head]:
             torch.testing.assert_close(torch.sigmoid(head.bias), torch.full((NUM_CLASSES,), 0.01))
@@ -389,7 +427,8 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             self.assertEqual(head.layers[-1].bias.abs().sum().item(), 0.0)
 
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
-        """
+        """Test that the state dict follows the decoder layout of RT-DETRv2 checkpoints.
+
         Input: the decoders of RT-DETRv2-S (3 layers) and -M (6 layers) as trained on T4
         data: 8 classes, 256 channels, 300 queries, 3 levels of 4 points, cached anchors.
         Expected: the same entry count per submodule and the same shapes of sampled entries

@@ -100,9 +100,17 @@ class TestRTDETRv2HeadOutputs(unittest.TestCase):
         num_denoising_layers: int = 2,
         num_positive_images: int = 4,
     ) -> RTDETRv2HeadOutputs:
-        """The outputs of 2 layers, 4 images, 5 queries and 3 classes, with 6 denoising queries.
+        """Build the outputs of 2 layers, 4 images, 5 queries, 3 classes and 6 denoising queries.
 
-        One field can be changed from the valid ones.
+        Args:
+            num_box_queries: Query count of the boxes of every layer.
+            encoder: Whether the query selection logits are given.
+            num_encoder_classes: Class count of the query selection logits.
+            num_denoising_layers: Layer count of the denoising predictions.
+            num_positive_images: Image count of the denoising positive indices.
+
+        Returns:
+            The outputs; the defaults give valid ones.
         """
         denoising = RTDETRv2DenoisingOutputs(
             cls_scores=torch.zeros(num_denoising_layers, 4, 6, 3),
@@ -119,7 +127,8 @@ class TestRTDETRv2HeadOutputs(unittest.TestCase):
         )
 
     def test_valid_outputs_are_accepted(self) -> None:
-        """
+        """Test that consistent RT-DETRv2 outputs are accepted.
+
         Input: outputs whose predictions describe the same layers, images, queries and
         classes.
         Expected: built without error.
@@ -128,7 +137,8 @@ class TestRTDETRv2HeadOutputs(unittest.TestCase):
         self.assertEqual(self.build().denoising.num_groups, 1)
 
     def test_inconsistent_predictions_are_refused(self) -> None:
-        """
+        """Test that inconsistent RT-DETRv2 predictions are refused.
+
         Input: five outputs, each with one field that does not fit: boxes of 4 queries for
         logits of 5; query selection boxes without logits; query selection logits of 2
         classes instead of 3; denoising predictions of 1 layer instead of 2; positives of
@@ -137,12 +147,27 @@ class TestRTDETRv2HeadOutputs(unittest.TestCase):
         each is rejected when the outputs are built.
         Check: a ValidationError is raised for each.
         """
-        for kwargs in (
-            {"num_box_queries": 4},
-            {"encoder": False},
-            {"num_encoder_classes": 2},
-            {"num_denoising_layers": 1},
-            {"num_positive_images": 3},
+        for num_box_queries, encoder, num_encoder_classes, num_denoising_layers, num_positives in (
+            (4, True, 3, 2, 4),
+            (5, False, 3, 2, 4),
+            (5, True, 2, 2, 4),
+            (5, True, 3, 1, 4),
+            (5, True, 3, 2, 3),
         ):
-            with self.subTest(**kwargs), self.assertRaises(ValidationError):
-                self.build(**kwargs)
+            with (
+                self.subTest(
+                    num_box_queries=num_box_queries,
+                    encoder=encoder,
+                    num_encoder_classes=num_encoder_classes,
+                    num_denoising_layers=num_denoising_layers,
+                    num_positive_images=num_positives,
+                ),
+                self.assertRaises(ValidationError),
+            ):
+                self.build(
+                    num_box_queries=num_box_queries,
+                    encoder=encoder,
+                    num_encoder_classes=num_encoder_classes,
+                    num_denoising_layers=num_denoising_layers,
+                    num_positive_images=num_positives,
+                )
