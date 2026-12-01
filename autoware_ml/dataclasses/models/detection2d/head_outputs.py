@@ -100,8 +100,10 @@ class RTDETRv2DenoisingOutputs(BaseModel):
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
 
-    cls_scores: Float[torch.Tensor, "num_layers batch_size num_denoising_queries num_classes"]
-    bbox_preds: Float[torch.Tensor, "num_layers batch_size num_denoising_queries 4"]
+    cls_scores: Float[
+        torch.Tensor, "num_output_layers batch_size num_denoising_queries num_classes"
+    ]
+    bbox_preds: Float[torch.Tensor, "num_output_layers batch_size num_denoising_queries 4"]
     positive_indices: tuple[Int64[torch.Tensor, " num_positives"], ...]
     num_groups: int
 
@@ -139,8 +141,8 @@ class RTDETRv2HeadOutputs(BaseModel):
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
 
-    all_cls_scores: Float[torch.Tensor, "num_layers batch_size num_queries num_classes"]
-    all_bbox_preds: Float[torch.Tensor, "num_layers batch_size num_queries 4"]
+    all_cls_scores: Float[torch.Tensor, "num_output_layers batch_size num_queries num_classes"]
+    all_bbox_preds: Float[torch.Tensor, "num_output_layers batch_size num_queries 4"]
     encoder_cls_scores: Float[torch.Tensor, "batch_size num_queries num_classes"] | None = None
     encoder_bbox_preds: Float[torch.Tensor, "batch_size num_queries 4"] | None = None
     denoising: RTDETRv2DenoisingOutputs | None = None
@@ -154,7 +156,7 @@ class RTDETRv2HeadOutputs(BaseModel):
                 f"queries, got {tuple(self.all_cls_scores.shape)} and "
                 f"{tuple(self.all_bbox_preds.shape)}."
             )
-        num_layers, batch_size, num_queries, num_classes = self.all_cls_scores.shape
+        num_output_layers, batch_size, num_queries, num_classes = self.all_cls_scores.shape
         if (self.encoder_cls_scores is None) != (self.encoder_bbox_preds is None):
             raise ValueError("encoder_cls_scores and encoder_bbox_preds must be set together.")
         if self.encoder_cls_scores is not None and (
@@ -169,7 +171,7 @@ class RTDETRv2HeadOutputs(BaseModel):
             )
         if self.denoising is not None:
             shape = self.denoising.cls_scores.shape
-            if (shape[0], shape[1], shape[3]) != (num_layers, batch_size, num_classes):
+            if (shape[0], shape[1], shape[3]) != (num_output_layers, batch_size, num_classes):
                 raise ValueError(
                     "The denoising queries must share the layers, images and classes of the "
                     f"matching queries, got {tuple(shape)} for "
