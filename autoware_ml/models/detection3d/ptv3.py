@@ -49,6 +49,7 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
     PTv3EncoderExportModule,
     stage_voxel_axis_name,
 )
+from autoware_ml.quantization.rules import QuantRules
 from autoware_ml.utils.point_cloud.batching import offset_to_batch
 from autoware_ml.utils.point_cloud.structures import Point
 
@@ -513,6 +514,15 @@ class PTv3Detection3DModel(PTv3BaseModel):
         """
         del multi_task_batch_inputs
         return self.bbox_head.decode_outputs(outputs=outputs.detection3d())
+
+    def build_quantization_rules(self) -> QuantRules:
+        """Declare the layers of the detection model that can be quantized.
+
+        Returns:
+            The linear layers of the encoder, at the config's ``default_precision``, and its
+            cpe sparse convolutions, pinned to INT8 as the plugin has no FP8 path.
+        """
+        return QuantRules(quantize_submodules={"encoder": {"linear": None, "spconv": "int8"}})
 
     def deployment_graphs(self) -> Sequence[DeploymentGraph]:
         """Declare ``ptv3_encoder`` and ``ptv3_det3d_head``; the deployed forward serializes first.

@@ -24,8 +24,11 @@ import unittest
 
 from omegaconf import OmegaConf
 import onnx
+from onnx import TensorProto
 import torch
+from torch import nn
 
+from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.deployment.graphs import GraphTensor
 from autoware_ml.deployment.tests.deployment_assertions import (
@@ -47,10 +50,28 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
     SEG3D_HEAD_OUTPUT_NAMES,
     encoder_graph_input_names,
 )
+from autoware_ml.models.segmentation3d.encoders.ptv3 import replace_submconv3d_for_export
+from autoware_ml.models.segmentation3d.ptv3 import PTv3Segmentation3DModel
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
-from autoware_ml.ops.spconv.contract import IMPLICIT_GEMM_INPUTS, IMPLICIT_GEMM_OP
+from autoware_ml.ops.spconv.contract import (
+    IMPLICIT_GEMM_INPUTS,
+    IMPLICIT_GEMM_OP,
+    OUTPUT_TYPE_ATTR,
+)
 from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
+from autoware_ml.ops.spconv.onnx_int8 import sparse_int8_transform
+from autoware_ml.quantization.config import Precision, QuantizationConfig
+from autoware_ml.quantization.core.calibration import Calibrator
+from autoware_ml.quantization.core.quantizer_state import validate_quantizer_amax
+from autoware_ml.quantization.core.replace import replace_quantizable_modules
+from autoware_ml.quantization.plan import prepare_quantized_tree
+from autoware_ml.quantization.rules import QuantRules
 from autoware_ml.utils.deploy import apply_onnx_transforms, export_to_onnx
+
+if IS_SPCONV_AVAILABLE:
+    import spconv.pytorch as spconv
+
+    from autoware_ml.ops.spconv.sparse_conv import ExportableSubMConv3d
 
 REQUIRES_SPARSE_CUDA = unittest.skipUnless(
     IS_SPCONV_AVAILABLE and torch.cuda.is_available(), "PTv3 export needs spconv and CUDA"
@@ -143,16 +164,21 @@ class TestSeg3dDeployment(unittest.TestCase):
 
         Input: the segmentation model's specs, exported with the base config's ONNX settings
             and rewritten by the transforms the graphs declare.
-        Expected: both graphs declare the sparse fusion, and every ``ImplicitGemm`` node of
-            both ONNX files takes the seven-input form.
+        Expected: both graphs declare the sparse fusion and then the INT8 rewrite, which
+            reads the folded bias, on the model's own encoder and head; every
+            ``ImplicitGemm`` node of both ONNX files takes the seven-input form.
         Check: the declared transforms, that each file has plugin nodes, and their input count.
         """
         onnx_cfg = OmegaConf.create(
             {"opset_version": 17, "dynamo": False, "do_constant_folding": False}
         )
+        live_modules = {ENCODER_GRAPH: self.model.encoder, SEG3D_HEAD_GRAPH: self.model.seg3d_head}
         with tempfile.TemporaryDirectory() as directory:
             for name, spec in self.model.build_export_specs(self.batch).items():
-                self.assertEqual(spec.onnx_transforms, (fuse_sparse_graph,), name)
+                fuse, int8 = spec.onnx_transforms
+                self.assertIs(fuse, fuse_sparse_graph, name)
+                self.assertIs(int8.func, sparse_int8_transform, name)
+                self.assertIs(int8.keywords["module"], live_modules[name], name)
                 path = Path(directory) / f"{name}.onnx"
                 export_to_onnx(spec, onnx_cfg, path)
                 path = apply_onnx_transforms(path, spec.onnx_transforms)
@@ -163,6 +189,139 @@ class TestSeg3dDeployment(unittest.TestCase):
                 self.assertTrue(
                     all(len(node.input) == IMPLICIT_GEMM_INPUTS for node in gemm_nodes), name
                 )
+
+
+class TestQuantizationRules(unittest.TestCase):
+    """The PTv3 models declare which of their layers can be quantized."""
+
+    def test_seg3d_rules_name_the_encoder_and_the_head(self) -> None:
+        """Test that the segmentation model declares its encoder and its segmentation head.
+
+        Input: the quantization rules of the segmentation model.
+        Expected: both submodules, each of which the model has, with the linear layers at the
+            default precision and the sparse convolutions pinned to INT8.
+        Check: the declared names, that each resolves, and the kinds resolved under FP8.
+        """
+        model = build_seg3d_model()
+        rules = model.build_quantization_rules()
+        self.assertEqual(set(rules.quantize_submodules), {"encoder", "seg3d_head"})
+        for name in rules.quantize_submodules:
+            model.get_submodule(name)
+            self.assertEqual(
+                rules.resolved_kinds(name, Precision.FP8),
+                {"linear": Precision.FP8, "spconv": Precision.INT8},
+            )
+
+    def test_det3d_rules_name_the_encoder(self) -> None:
+        """Test that the detection model declares its encoder.
+
+        Input: the quantization rules of the detection model.
+        Expected: the encoder only, with the linear layers at the default precision and the
+            sparse convolutions pinned to INT8.
+        Check: the declared kinds resolved under FP8.
+        """
+        rules = build_trans_model().build_quantization_rules()
+        self.assertEqual(set(rules.quantize_submodules), {"encoder"})
+        self.assertEqual(
+            rules.resolved_kinds("encoder", Precision.FP8),
+            {"linear": Precision.FP8, "spconv": Precision.INT8},
+        )
+
+
+@unittest.skipUnless(IS_SPCONV_AVAILABLE, "the cpe convolutions are spconv modules")
+class TestQuantizedExportCopy(unittest.TestCase):
+    """The export copy of a quantized cpe convolution is a floating-point wrapper."""
+
+    def test_export_replacement_leaves_the_quantizers_of_a_quantized_convolution_behind(
+        self,
+    ) -> None:
+        """Test that the export wrapper takes the weight and bias of a quantized convolution.
+
+        Input: a submanifold convolution with a bias, converted to its quantized class and
+            calibrated, inside a container.
+        Expected: the container holds an ``ExportableSubMConv3d`` with the same weight and
+            bias and no quantizer state.
+        Check: the class, the two parameters and the ``state_dict`` keys of the wrapper.
+        """
+        holder = nn.Sequential(spconv.SubMConv3d(4, 8, kernel_size=3, indice_key="cpe", bias=True))
+        replace_quantizable_modules(holder, kinds=("spconv",), precision=Precision.INT8)
+        conv = holder[0]
+        conv.input_quantizer.amax = torch.tensor(1.5)
+        conv.weight_quantizer.amax = torch.full((8, 1, 1, 1, 1), 0.5)
+        self.assertTrue(any("quantizer" in key for key in conv.state_dict()))
+
+        replace_submconv3d_for_export(holder)
+
+        exported = holder[0]
+        self.assertIsInstance(exported, ExportableSubMConv3d)
+        self.assertTrue(torch.equal(exported.weight, conv.weight))
+        self.assertTrue(torch.equal(exported.bias, conv.bias))
+        self.assertFalse(any("quantizer" in key for key in exported.state_dict()))
+
+
+@REQUIRES_SPARSE_CUDA
+class TestSparseInt8Export(unittest.TestCase):
+    """The calibrated cpe convolutions of both graphs deploy as INT8 plugin nodes."""
+
+    @staticmethod
+    def _run_forward(model: PTv3Segmentation3DModel, batch: ModelBatchInputs) -> None:
+        """Run the model on a preprocessed batch, for calibration.
+
+        Args:
+            model: The model being calibrated.
+            batch: The preprocessed batch.
+        """
+        model(batch)
+
+    def test_calibrated_cpe_convolutions_export_int8_plugin_nodes(self) -> None:
+        """Test that every calibrated cpe convolution becomes an INT8 plugin node.
+
+        Input: the segmentation model with the sparse convolutions of its encoder and head
+            quantized, max-calibrated on one batch, exported at opset 19 with the graphs'
+            transforms.
+        Expected: in both ONNX files every ``ImplicitGemm`` node reads INT8 features from its
+            own QuantizeLinear and INT8 filters, and there are as many such nodes as quantized
+            convolutions.
+        Check: the producer, the filter type and ``output_type`` of each node, and the node
+            count of each file against the quantized modules of its submodule.
+        """
+        model = build_seg3d_model().cuda().eval()
+        batch = build_inputs(device=torch.device("cuda"))
+        config = QuantizationConfig.from_dict(
+            {"enabled": True, "calibration": "max", "ptq": {"calibrate_samples": 1}}
+        )
+        sparse_only = QuantRules(
+            quantize_submodules={"encoder": {"spconv": "int8"}, "seg3d_head": {"spconv": "int8"}}
+        )
+        prepare_quantized_tree(model, config, rules=sparse_only)
+        Calibrator(model).calibrate(
+            [batch], num_batches=1, calibration=config.calibration, forward_fn=self._run_forward
+        )
+        validate_quantizer_amax(model)
+        live_modules = {ENCODER_GRAPH: model.encoder, SEG3D_HEAD_GRAPH: model.seg3d_head}
+
+        onnx_cfg = OmegaConf.create(
+            {"opset_version": 19, "dynamo": False, "do_constant_folding": False}
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for name, spec in model.build_export_specs(batch).items():
+                path = Path(directory) / f"{name}.onnx"
+                export_to_onnx(spec, onnx_cfg, path)
+                graph = onnx.load(apply_onnx_transforms(path, spec.onnx_transforms)).graph
+                producers = {output: node for node in graph.node for output in node.output}
+                filter_types = {init.name: init.data_type for init in graph.initializer}
+                gemm_nodes = [node for node in graph.node if node.op_type == IMPLICIT_GEMM_OP]
+                quantized = [
+                    module
+                    for module in live_modules[name].modules()
+                    if hasattr(module, "weight_quantizer")
+                ]
+                self.assertGreater(len(quantized), 0, name)
+                self.assertEqual(len(gemm_nodes), len(quantized), name)
+                for node in gemm_nodes:
+                    self.assertIn(OUTPUT_TYPE_ATTR, {a.name for a in node.attribute}, node.name)
+                    self.assertEqual(producers[node.input[0]].op_type, "QuantizeLinear", node.name)
+                    self.assertEqual(filter_types[node.input[1]], TensorProto.INT8, node.name)
 
 
 @REQUIRES_SPARSE_CUDA

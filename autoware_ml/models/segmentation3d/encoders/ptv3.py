@@ -97,7 +97,12 @@ def replace_submconv3d_for_export(module: nn.Module) -> None:
             exportable_child = exportable_child.to(
                 device=child.weight.device, dtype=child.weight.dtype
             )
-            exportable_child.load_state_dict(child.state_dict())
+            # A quantized convolution also holds its quantizers' buffers; the export copy
+            # stays floating point and its scales go onto the plugin node.
+            own_keys = exportable_child.state_dict().keys()
+            exportable_child.load_state_dict(
+                {key: value for key, value in child.state_dict().items() if key in own_keys}
+            )
             # A fresh module starts in training mode; the export copy it joins is in eval mode.
             exportable_child.train(child.training)
             module._modules[name] = exportable_child

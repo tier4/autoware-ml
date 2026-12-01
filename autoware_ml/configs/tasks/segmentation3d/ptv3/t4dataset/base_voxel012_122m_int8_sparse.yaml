@@ -1,0 +1,11 @@
+# @package _global_
+# INT8 variant that also quantizes the cpe sparse convolutions, whose scales go onto the
+# ImplicitGemm plugin nodes (docker/tensorrt_plugins/README.md, "Sparse INT8").
+# An experiment composes it in place of `base_voxel012_122m_int8`, then runs `autoware-ml quantize`
+# (writes the PTQ checkpoint) and `autoware-ml deploy` with that checkpoint as `--weights`.
+defaults:
+  - base_voxel012_122m_int8
+  - _self_
+
+quantization:
+  skip_quantize: []
