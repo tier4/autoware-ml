@@ -138,6 +138,30 @@ def _batch() -> dict[str, Float32[torch.Tensor, "*shape"]]:
     return {"points": torch.tensor([[1.0, 2.0], [3.0, 4.0]]), "unused": torch.zeros(1)}
 
 
+def _fuse(path: Path) -> Path:
+    """An ONNX transform that leaves the file as it is.
+
+    Args:
+        path: The exported file.
+
+    Returns:
+        The same path.
+    """
+    return path
+
+
+def _annotate(path: Path) -> Path:
+    """A second ONNX transform that leaves the file as it is.
+
+    Args:
+        path: The exported file.
+
+    Returns:
+        The same path.
+    """
+    return path
+
+
 def _identity_deployment(
     onnx_dynamic_axes: Mapping[str, Mapping[int, str]] | None = None,
 ) -> DeploymentDeclaration:
@@ -217,6 +241,32 @@ class TestExportSpecsFromDeployment(unittest.TestCase):
             deployment, {"x": torch.ones(3, 2)}, torch.device("cpu")
         )
         self.assertEqual(specs["g"].dynamic_axes, {"x": {0: "num_points"}, "y": {0: "num_points"}})
+
+    def test_graph_onnx_transforms_land_in_the_spec_in_order(self) -> None:
+        """Test that a graph's ONNX transforms reach its spec in declaration order.
+
+        Input: an identity graph declaring the transforms ``(_fuse, _annotate)``.
+        Expected: the spec's ``onnx_transforms`` is that same tuple.
+        Check: equality of ``onnx_transforms``.
+        """
+        deployment = DeploymentDeclaration(
+            (
+                DeploymentGraph(
+                    "g",
+                    module=nn.Identity(),
+                    input_names=("x",),
+                    output_names=("y",),
+                    onnx_transforms=(_fuse, _annotate),
+                ),
+            ),
+            lambda multi_task_batch_inputs, executors, device: executors["g"].run(
+                x=multi_task_batch_inputs["x"]
+            ),
+        )
+        specs = build_export_specs_from_deployment(
+            deployment, {"x": torch.ones(3, 2)}, torch.device("cpu")
+        )
+        self.assertEqual(specs["g"].onnx_transforms, (_fuse, _annotate))
 
     def test_multi_input_spec_args_follow_the_declared_input_order(self) -> None:
         """Test that a spec's args and input names follow the graph's declared input order.
