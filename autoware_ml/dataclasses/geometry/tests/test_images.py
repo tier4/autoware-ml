@@ -65,6 +65,9 @@ class ImageGTBatchTestCase(unittest.TestCase):
             calibration_statuses=torch.ones(num_cameras, dtype=torch.int64)
             if with_statuses
             else None,
+            noises=torch.eye(4, dtype=torch.float32).repeat(num_cameras, 1, 1) * fill
+            if with_statuses
+            else None,
             timestamps=torch.full((num_cameras,), fill, dtype=torch.float64),
             camera_intrinsics=intrinsics,
             camera_names=[f"camera{i}" for i in range(num_cameras)],
@@ -95,7 +98,7 @@ class TestImageGTBatchFields(ImageGTBatchTestCase):
     def test_field_order(self) -> None:
         """
         Input: the class itself.
-        Expected: the tuple exposes its seven fields in the documented order, since downstream
+        Expected: the tuple exposes its nine fields in the documented order, since downstream
         code unpacks the batch positionally.
         Check: compare ``_fields`` against the expected names.
         """
@@ -109,6 +112,8 @@ class TestImageGTBatchFields(ImageGTBatchTestCase):
                 "lidar2images",
                 "lidar2cams",
                 "calibration_statuses",
+                "sample_augmented_intrinsics",
+                "noises",
             ),
         )
 
@@ -149,6 +154,22 @@ class TestImageGTBatchCollate(ImageGTBatchTestCase):
         torch.testing.assert_close(
             batch.image_augmentation_matrices[0], sample.image_augmentation_matrices
         )
+
+    def test_fills_identity_noises_for_skipped_samples(self) -> None:
+        """
+        Input: one sample with noise transforms next to one without.
+        Expected: the batch carries the noises, the identity for the sample without.
+        Check: the stacked noises.
+        """
+        noise = torch.eye(4).repeat(self.num_cameras, 1, 1) * 2.0
+        with_noise = self.samples[0].model_copy(update={"noises": noise})
+
+        batch = self.collate([with_noise, self.samples[1]])
+
+        assert batch.noises is not None
+        torch.testing.assert_close(batch.noises[0], noise)
+        torch.testing.assert_close(batch.noises[1], torch.eye(4).repeat(self.num_cameras, 1, 1))
+        self.assertIsNone(self.collate(self.samples).noises)
 
     def test_empty_sequence_returns_none(self) -> None:
         """

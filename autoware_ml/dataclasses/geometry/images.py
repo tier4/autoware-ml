@@ -65,6 +65,13 @@ class ImageGTBatch(NamedTuple):
     lidar2cams: Float32[Tensor, "batch_size num_cameras 4 4"]
     # Calibration status of every camera, None until the misalignment augmentation has run
     calibration_statuses: Int64[Tensor, "batch_size num_cameras"] | None
+    # The augmented intrinsics as every sample composed them. augmented_camera_intrinsics()
+    # rebuilds the same matrices with another float32 rounding; a consumer that has to reproduce
+    # the per-sample projection to the pixel, as the GPU lidar fusion does, reads these.
+    sample_augmented_intrinsics: Float32[Tensor, "batch_size num_cameras 3 3"] | None = None
+    # Misalignment noise composed into lidar2cams, the identity for a camera the misalignment
+    # skipped; None when no sample of the batch went through the misalignment.
+    noises: Float32[Tensor, "batch_size num_cameras 4 4"] | None = None
 
     @staticmethod
     def collate_gt_samples(
@@ -94,6 +101,19 @@ class ImageGTBatch(NamedTuple):
         image_augmentation_matrices = torch.stack(
             [sample.image_augmentation_matrices for sample in images_gt_samples]
         )
+        sample_augmented_intrinsics = torch.stack(
+            [sample.augmented_camera_intrinsics for sample in images_gt_samples]
+        )
+        noises = None
+        if any(sample.noises is not None for sample in images_gt_samples):
+            noises = torch.stack(
+                [
+                    sample.noises
+                    if sample.noises is not None
+                    else torch.eye(4, dtype=torch.float32).expand(sample.lidar2cams.shape[0], 4, 4)
+                    for sample in images_gt_samples
+                ]
+            )
 
         calibration_statuses = _stack_present_in_all(
             [sample.calibration_statuses for sample in images_gt_samples], "calibration statuses"
@@ -110,6 +130,8 @@ class ImageGTBatch(NamedTuple):
             lidar2cams=lidar2cams,
             lidar2images=lidar2images,
             calibration_statuses=calibration_statuses,
+            sample_augmented_intrinsics=sample_augmented_intrinsics,
+            noises=noises,
         )
 
     def augmented_camera_intrinsics(self) -> Float32[Tensor, "batch_size num_cameras 3 3"]:
@@ -175,6 +197,12 @@ class ImageGTBatch(NamedTuple):
                 if self.calibration_statuses is not None
                 else None
             ),
+            sample_augmented_intrinsics=(
+                self.sample_augmented_intrinsics.to(device)
+                if self.sample_augmented_intrinsics is not None
+                else None
+            ),
+            noises=self.noises.to(device) if self.noises is not None else None,
         )
 
 
