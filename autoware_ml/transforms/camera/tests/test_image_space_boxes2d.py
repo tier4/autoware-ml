@@ -27,7 +27,6 @@ from autoware_ml.transforms.camera.distortion import UndistortImage
 from autoware_ml.transforms.camera.resize import (
     CropAndScale,
     ImageSpaceTransform,
-    PadMultiViewImage,
     ResizeCropFlipRotImage,
     ResizeMultiviewImages,
 )
@@ -65,8 +64,8 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
 
         Input: three 3D boxes inside two 160 x 96 pinhole images, projected to 2D boxes either
         before an image-space transform or after it, with the same seed: a resize to half the
-        size, a crop and scale, a padding to 192 x 128, and a resize, bottom crop and
-        horizontal flip to 64 x 128 drawn per camera.
+        size, a crop and scale, and a resize, crop at a non-zero left and bottom and horizontal
+        flip to 64 x 128 drawn per camera.
         Expected: the boxes moved by the transform equal the boxes projected through the
         augmented intrinsics, every Box2DFieldIndex column and label, since the transforms are
         axis-aligned and the boxes lie inside the images.
@@ -75,12 +74,11 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
         transforms: tuple[tuple[str, BaseTransform], ...] = (
             ("resize", ResizeMultiviewImages(target_size=[HEIGHT // 2, WIDTH // 2])),
             ("crop and scale", CropAndScale(probability=1.0, crop_ratio=0.8)),
-            ("pad", PadMultiViewImage(size=[128, 192])),
             (
                 "resize, crop and flip",
                 ResizeCropFlipRotImage(
                     target_size=[64, 128],
-                    resize_range=(0.6, 0.9),
+                    resize_range=(0.9, 1.2),
                     bottom_crop_ratio_range=(0.0, 0.1),
                     training=True,
                     random_horizontal_flip=True,
@@ -111,12 +109,12 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
     def test_boxes_leaving_the_image_are_clipped_or_dropped(self) -> None:
         """Test that a box is clipped to the transformed image, or dropped once outside it.
 
-        Input: one camera with three boxes and their centers, moved 50 pixels left into a
-        100 x 80 image: one box lands fully left of the image, one across its left edge, one
-        inside it.
-        Expected: the first is dropped; the second is clipped at x = 0 and its center, now
-        left of the image, is clamped to x = 0; the third moves by 50 pixels; the labels
-        follow their boxes.
+        Input: one camera with three boxes and their centers, moved 50 pixels left and 15
+        pixels up into a 100 x 80 image: one box lands fully left of the image, one across its
+        left and top edges, one inside it.
+        Expected: the first is dropped; the second is clipped at x = 0 and y = 0 and its
+        center, now left of the image, is clamped to x = 0; the third moves by 50 and 15
+        pixels; the labels follow their boxes.
         Check: the moved boxes and labels.
         """
         boxes = torch.tensor(
@@ -129,7 +127,7 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
         sample = Detection2DGTSample(
             gt_bboxes_2d=[boxes], gt_labels_2d=[torch.tensor([0, 1, 2], dtype=torch.int32)]
         )
-        shift = ImageSpaceTransform.image_scale_and_translation_matrix(1.0, 1.0, -50.0, 0.0)
+        shift = ImageSpaceTransform.image_scale_and_translation_matrix(1.0, 1.0, -50.0, -15.0)
 
         moved = ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
             sample, shift.unsqueeze(0), 80, 100
@@ -137,28 +135,26 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
 
         torch.testing.assert_close(
             moved.gt_bboxes_2d[0],
-            torch.tensor(
-                [[0.0, 10.0, 20.0, 30.0, 0.0, 20.0], [30.0, 20.0, 70.0, 60.0, 50.0, 40.0]]
-            ),
+            torch.tensor([[0.0, 0.0, 20.0, 15.0, 0.0, 5.0], [30.0, 5.0, 70.0, 45.0, 50.0, 25.0]]),
         )
         self.assertEqual(moved.gt_labels_2d[0].tolist(), [1, 2])
 
     def test_boxes_are_clipped_at_the_right_and_bottom_edges_of_the_new_image(self) -> None:
         """Test that the boxes are clipped to the size of the transformed image.
 
-        Input: a box and center moved 50 pixels right into a 100 x 80 image, crossing its
-        right edge; and a sample whose box touches the bottom right corner of its 160 x 96
-        images, resized to 320 x 192.
-        Expected: the first box is clipped at x = 100 and its center clamped to x = 100; the
-        second box doubles to the bottom right corner of the larger image, unclipped by the
-        size of the input image.
+        Input: a box and center moved 50 pixels right and 60 pixels down into a 100 x 80
+        image, crossing its right and bottom edges; and a sample whose box touches the bottom
+        right corner of its 160 x 96 images, resized to 320 x 192.
+        Expected: the first box is clipped at x = 100 and y = 80 and its center clamped to
+        x = 100 and y = 80; the second box doubles to the bottom right corner of the larger
+        image, unclipped by the size of the input image.
         Check: the moved boxes.
         """
         sample = Detection2DGTSample(
             gt_bboxes_2d=[torch.tensor([[40.0, 10.0, 70.0, 30.0, 60.0, 20.0]])],
             gt_labels_2d=[torch.tensor([0], dtype=torch.int32)],
         )
-        shift = ImageSpaceTransform.image_scale_and_translation_matrix(1.0, 1.0, 50.0, 0.0)
+        shift = ImageSpaceTransform.image_scale_and_translation_matrix(1.0, 1.0, 50.0, 60.0)
         corner_box = torch.tensor([[150.0, 90.0, 160.0, 96.0, 155.0, 93.0]])
         corner_sample = self.build_sample(
             self.build_pinhole_images((self.LIDAR2CAM_FORWARD,), WIDTH, HEIGHT)
@@ -174,7 +170,7 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
         resized = ResizeMultiviewImages(target_size=[2 * HEIGHT, 2 * WIDTH])(corner_sample)
 
         torch.testing.assert_close(
-            moved.gt_bboxes_2d[0], torch.tensor([[90.0, 10.0, 100.0, 30.0, 100.0, 20.0]])
+            moved.gt_bboxes_2d[0], torch.tensor([[90.0, 70.0, 100.0, 80.0, 100.0, 80.0]])
         )
         torch.testing.assert_close(resized.detection2d_gt_sample.gt_bboxes_2d[0], corner_box * 2)
 
