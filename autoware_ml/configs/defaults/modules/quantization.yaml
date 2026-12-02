@@ -1,6 +1,8 @@
 # @package _global_
 
-# Schema: autoware_ml/quantization/config.py.
+# Schema: autoware_ml/quantization/config.py. An experiment that includes this section and
+# enables it can run `autoware-ml quantize`; deploy and test read the quantization from the
+# checkpoint instead.
 quantization:
   enabled: false
   mode: ptq
