@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
+from functools import partial
 from typing import Any
 
 import torch
@@ -46,6 +47,7 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
 )
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
+from autoware_ml.ops.spconv.onnx_int8 import sparse_int8_transform
 from autoware_ml.utils.point_cloud.batching import batch_to_offset
 from autoware_ml.utils.point_cloud.structures import (
     Point,
@@ -610,6 +612,9 @@ class PTv3EncoderExportModule(ExportModule):
         super().__init__()
         self.encoder = encoder.prepare_for_export(serialization_orders)
         self.voxel_encoder = voxel_encoder
+        # The export copy's cpe convolutions have no quantizers; the scales are read from the
+        # model's own encoder. Held in a partial so that it does not become a submodule.
+        self._sparse_int8_transform = partial(sparse_int8_transform, module=encoder)
         self.register_buffer("_sparse_shape", sparse_shape.to(dtype=torch.long), persistent=False)
         self.register_buffer("_serialized_depth", serialized_depth, persistent=False)
 
@@ -669,8 +674,9 @@ class PTv3EncoderExportModule(ExportModule):
             input_names=input_names,
             output_names=tuple(stage_feature_names(stage_count)),
             onnx_dynamic_axes=build_ptv3_encoder_dynamic_axes(input_names, stage_count),
-            # The cpe convolutions have a bias; the plugin applies it itself.
-            onnx_transforms=(fuse_sparse_graph,),
+            # The cpe convolutions have a bias; the plugin applies it itself. Calibrated ones
+            # then carry their INT8 scales on the plugin nodes.
+            onnx_transforms=(fuse_sparse_graph, self._sparse_int8_transform),
         )
 
 
@@ -784,6 +790,8 @@ class PTv3Seg3DHeadExportModule(ExportModule):
         """
         super().__init__()
         self.seg3d_head = seg3d_head.prepare_for_export(serialization_orders)
+        # As in the encoder graph: the scales come from the model's own head.
+        self._sparse_int8_transform = partial(sparse_int8_transform, module=seg3d_head)
         self.stage_count = len(strides) + 1
         self.dec_depths = list(self.seg3d_head.dec_depths)
         cumulative_depth = 0
@@ -842,7 +850,7 @@ class PTv3Seg3DHeadExportModule(ExportModule):
             input_names=tuple(seg3d_head_export_input_names(self.stage_count, self.dec_depths)),
             output_names=SEG3D_HEAD_OUTPUT_NAMES,
             onnx_dynamic_axes=dynamic_axes,
-            onnx_transforms=(fuse_sparse_graph,),
+            onnx_transforms=(fuse_sparse_graph, self._sparse_int8_transform),
         )
 
 
