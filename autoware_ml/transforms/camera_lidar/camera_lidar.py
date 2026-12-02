@@ -854,6 +854,7 @@ class Affine(ImageSpaceTransform):
 
         return self.apply_image_transform_to_sample(
             model_gt_sample,
+            camera_image_data,
             torch.stack(warped_images, dim=0).to(images),
             torch.from_numpy(pixel_affines).to(torch.float32),
         )

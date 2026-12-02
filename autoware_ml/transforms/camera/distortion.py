@@ -60,8 +60,9 @@ class UndistortImage(BaseTransform):
             ValueError: If a camera that still has to be undistorted already carries an image
                 augmentation: the raw intrinsics and coefficients describe the raw image, so
                 undistorting a resized, cropped or flipped image would write intrinsics of the
-                raw frame over the augmented ones. Or if the sample already carries 2D boxes,
-                which would stay in pixels of the distorted images.
+                raw frame over the augmented ones. Also if a camera still has to be
+                undistorted while the sample already carries 2D boxes: the undistortion does
+                not move them, so they would stay in pixels of the distorted image.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
