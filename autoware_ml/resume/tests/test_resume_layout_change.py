@@ -54,8 +54,9 @@ class Preempted(RuntimeError):
 class TinyModule(L.LightningModule):
     """Tiny model with an epoch-wise or a step-wise scheduler that records its training.
 
-    ``scheduler`` is ``epoch`` (StepLR), ``step`` (OneCycleLR) or ``cosine``
-    (IterWarmupEpochCosineLR, stepped every optimizer step).
+    ``scheduler`` is ``epoch`` (StepLR), ``step`` (OneCycleLR sized from the run), ``fixed``
+    (OneCycleLR over a fixed 1000 steps) or ``cosine`` (IterWarmupEpochCosineLR, stepped every
+    optimizer step).
     """
 
     def __init__(self, scheduler: str) -> None:
@@ -80,7 +81,10 @@ class TinyModule(L.LightningModule):
         if self.scheduler == "epoch":
             scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5)
             return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler}}
-        total_steps = int(self.trainer.estimated_stepping_batches)
+        if self.scheduler == "fixed":
+            total_steps = 1000
+        else:
+            total_steps = int(self.trainer.estimated_stepping_batches)
         if self.scheduler == "cosine":
             scheduler = IterWarmupEpochCosineLR(
                 optimizer,
@@ -144,12 +148,14 @@ def _fit(
     callbacks: list[L.Callback],
     ckpt_path: Path | None = None,
     accumulate_grad_batches: int = 1,
+    max_steps: int = -1,
 ) -> L.Trainer:
     """Fit on CPU with the given callbacks, validating after every epoch."""
     trainer = L.Trainer(
         accelerator="cpu",
         devices=1,
         max_epochs=max_epochs,
+        max_steps=max_steps,
         accumulate_grad_batches=accumulate_grad_batches,
         callbacks=callbacks,
         logger=False,
@@ -331,6 +337,101 @@ class TestResumeWithAnotherBatchSize(unittest.TestCase):
             (scheduler.total_steps, scheduler.steps_per_epoch, scheduler.last_epoch),
             (10, 5, 10),
         )
+
+    def test_one_cycle_refit_with_max_steps_set_ends_on_the_last_step(self) -> None:
+        """
+        Test that OneCycleLR is refit when the run also sets a step limit above its epochs.
+
+        Input: OneCycleLR over 2 epochs of batch size 4 (20 steps) with ``max_steps`` 1000,
+        killed after step 5, resumed with batch size 2 (40 steps for the run).
+        Expected: the epochs bound the run before ``max_steps``, so the scheduler is refit to
+        40 steps and ends on its last step instead of raising past the restored 20.
+        Check: the scheduler's horizon and last step, and the final learning rate against an
+        uninterrupted run with batch size 2.
+        """
+        reference = _fit(
+            TinyModule("step"), batch_size=2, max_epochs=2, callbacks=[], max_steps=1000
+        )
+        with self.assertRaises(Preempted):
+            _fit(
+                TinyModule("step"),
+                4,
+                max_epochs=2,
+                callbacks=[SaveAndDie(self.checkpoint, 0, 4)],
+                max_steps=1000,
+            )
+
+        trainer = _fit(
+            TinyModule("step"),
+            2,
+            max_epochs=2,
+            callbacks=[SchedulerHorizon(allow_layout_change=True)],
+            ckpt_path=self.checkpoint,
+            max_steps=1000,
+        )
+
+        scheduler = trainer.lr_scheduler_configs[0].scheduler
+        self.assertEqual((scheduler.total_steps, scheduler.last_epoch), (40, 40))
+        self.assertAlmostEqual(_learning_rate(trainer), _learning_rate(reference))
+
+    def test_one_cycle_refit_bounded_by_max_steps_ends_on_the_last_step(self) -> None:
+        """
+        Test that OneCycleLR bounded by ``max_steps`` is refit to the steps that remain.
+
+        Input: OneCycleLR over 4 epochs of batch size 4 capped by ``max_steps`` 30 (30
+        steps), killed after step 5, resumed with batch size 8 (4 epochs of 5 steps, 20).
+        Expected: the epochs now bound the run before ``max_steps``: 18 steps remain (3 of
+        epoch 0 and 15 of the later epochs), so the scheduler is refit to 20 steps at step 2
+        and ends on its last step.
+        Check: the scheduler's horizon and last step.
+        """
+        with self.assertRaises(Preempted):
+            _fit(
+                TinyModule("step"),
+                4,
+                max_epochs=4,
+                callbacks=[SaveAndDie(self.checkpoint, 0, 4)],
+                max_steps=30,
+            )
+
+        trainer = _fit(
+            TinyModule("step"),
+            8,
+            max_epochs=4,
+            callbacks=[SchedulerHorizon(allow_layout_change=True)],
+            ckpt_path=self.checkpoint,
+            max_steps=30,
+        )
+
+        scheduler = trainer.lr_scheduler_configs[0].scheduler
+        self.assertEqual((scheduler.total_steps, scheduler.last_epoch), (20, 20))
+
+    def test_unknown_remaining_steps_fail_the_resume(self) -> None:
+        """
+        Test that a converted resume whose remaining steps are unknown fails before training.
+
+        Input: OneCycleLR over a fixed 1000 steps, killed after step 5 of batch size 4 and
+        resumed with batch size 8 with neither an epoch nor a step limit.
+        Expected: the restored step cannot be checked against the converted loader position,
+        so the resume fails instead of keeping the scheduler.
+        Check: the error message.
+        """
+        with self.assertRaises(Preempted):
+            _fit(
+                TinyModule("fixed"),
+                4,
+                max_epochs=2,
+                callbacks=[SaveAndDie(self.checkpoint, 0, 4)],
+            )
+
+        with self.assertRaisesRegex(RuntimeError, "cannot be determined"):
+            _fit(
+                TinyModule("fixed"),
+                8,
+                max_epochs=-1,
+                callbacks=[SchedulerHorizon(allow_layout_change=True)],
+                ckpt_path=self.checkpoint,
+            )
 
     def test_same_layout_keeps_the_restored_scheduler(self) -> None:
         """

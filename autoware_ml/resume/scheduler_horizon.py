@@ -68,7 +68,8 @@ class SchedulerHorizon(L.Callback):
 
         Raises:
             RuntimeError: Raised when a scheduler needs a refit and the callback does not
-                allow a layout change.
+                allow a layout change, or when the remaining optimizer steps of the run that
+                the refit needs cannot be determined.
         """
         if trainer.ckpt_path is None:
             return
@@ -106,11 +107,11 @@ class SchedulerHorizon(L.Callback):
                 f"{LAYOUT_CHANGE_HINT}"
             )
         if remaining is None:
-            logger.warning(
-                "The restored schedulers were sized for another number of optimizer steps "
-                "and the remaining steps of this run are unknown; keeping them."
+            raise RuntimeError(
+                "The restored schedulers do not fit this run and its remaining optimizer steps "
+                "cannot be determined: set `trainer.max_epochs` or `trainer.max_steps`, with a "
+                "training loader of known length for the epoch limit."
             )
-            return
         for index in stale:
             scheduler = trainer.lr_scheduler_configs[index].scheduler
             fresh = fresh_configs[index].scheduler
@@ -151,14 +152,17 @@ class SchedulerHorizon(L.Callback):
 
         Returns:
             ``True`` when the horizons differ, or when the loader continues at a converted
-            position and the restored step is not the one that leaves ``remaining`` steps.
-            The step is only compared after a conversion: with an unchanged layout a scheduler
-            whose ``total_steps`` was set by hand is not tied to the run length.
+            position and the restored step is not the one that leaves ``remaining`` steps, or
+            cannot be checked because ``remaining`` is unknown. The step is only compared
+            after a conversion: with an unchanged layout a scheduler whose ``total_steps`` was
+            set by hand is not tied to the run length.
         """
         if restored.total_steps != fresh.total_steps:
             return True
-        if not converted or remaining is None:
+        if not converted:
             return False
+        if remaining is None:
+            return True
         return restored.last_epoch != cls._position(fresh.total_steps, remaining)
 
     @staticmethod
@@ -190,21 +194,42 @@ class SchedulerHorizon(L.Callback):
             return False
         return loader.pending_position_converted(trainer.current_epoch)
 
-    @staticmethod
-    def _remaining_steps(trainer: L.Trainer) -> int | None:
+    @classmethod
+    def _remaining_steps(cls, trainer: L.Trainer) -> int | None:
         """Return the optimizer steps the resumed run still takes, None when unknown.
+
+        As Lightning's ``estimated_stepping_batches``, the run ends at the first of its two
+        limits: ``max_steps`` and the end of epoch ``max_epochs``.
 
         Args:
             trainer: Trainer of the run, with its loop state restored.
 
         Returns:
-            Steps of the rest of the current epoch plus those of every later epoch.
+            The fewer of the steps left before ``max_steps`` and the steps left before the
+            last epoch ends, of the limits that are set; None when neither is.
+        """
+        horizons = []
+        if trainer.max_steps != -1:
+            horizons.append(max(trainer.max_steps - trainer.global_step, 0))
+        epoch_steps = cls._remaining_epoch_steps(trainer)
+        if epoch_steps is not None:
+            horizons.append(epoch_steps)
+        return min(horizons, default=None)
+
+    @staticmethod
+    def _remaining_epoch_steps(trainer: L.Trainer) -> int | None:
+        """Return the optimizer steps left before the last epoch ends, None when unknown.
+
+        Args:
+            trainer: Trainer of the run, with its loop state restored.
+
+        Returns:
+            Steps of the rest of the current epoch plus those of every later epoch; None
+            without an epoch limit or with a training loader of unknown length.
         """
         num_batches = trainer.num_training_batches
         max_epochs = trainer.max_epochs
-        if trainer.max_steps != -1 or max_epochs is None or max_epochs < 0:
-            return None
-        if num_batches == float("inf"):
+        if max_epochs is None or max_epochs < 0 or num_batches == float("inf"):
             return None
         num_batches = int(num_batches)
         accumulate = trainer.accumulate_grad_batches

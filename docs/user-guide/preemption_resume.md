@@ -54,7 +54,9 @@ that kept it. With the option on, four things keep the training consistent:
   steps past it. Even at an equal horizon the restored step can be off, when the
   dataloader continues at a converted position. The callback rebuilds the scheduler
   for the new layout and moves it to the step that leaves exactly the optimizer steps
-  the resumed run still takes, so it ends on the run's last step.
+  the resumed run still takes, so it ends on the run's last step. The run ends at the
+  first of `trainer.max_steps` and the end of `trainer.max_epochs`, as Lightning sizes
+  it; when neither limit gives the remaining steps, the resume fails instead.
 - `BatchSizeLearningRateScaling` multiplies the learning rate of every optimizer step
   by a factor of the ratio of the global batch to the one of the run's first launch:
   its square root by default (`rule: sqrt`, the rule for AdamW), the ratio itself with
