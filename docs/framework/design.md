@@ -246,6 +246,7 @@ These draw for every frame on its own, with the flag on as well:
 | `Affine`                        | affine distortion of the images                               |
 | `ShuffleCameraOrder`            | order of the cameras                                          |
 | `CropAndScale`                  | crop box of every camera                                      |
+| `ZoomOutCropFlipResizeImage`    | zoom-out, crop and flip of every camera                       |
 | `PhotometricDistortion`         | brightness, contrast, saturation and hue                      |
 | `RandomJitter`                  | noise of every point                                          |
 | `RandomStrengthJitter`          | gamma, scale and shift of the intensity                       |
