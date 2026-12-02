@@ -215,7 +215,7 @@ class PeriodicCheckpoint(L.Callback):
         self._last_seen_step = step
         self._at_optimizer_step = True
         if self._stop_requested(trainer):
-            self._save_and_stop(trainer)
+            self._save_and_stop(trainer, batch_idx)
             return
         if not self._is_save_step(step):
             return
@@ -257,15 +257,27 @@ class PeriodicCheckpoint(L.Callback):
             )
         return step % self.every_n_steps == 0 and step != self._last_saved_step
 
-    def _save_and_stop(self, trainer: L.Trainer) -> None:
-        """Save any unsaved progress and ask the trainer to stop.
+    def _save_and_stop(self, trainer: L.Trainer, batch_idx: int) -> None:
+        """Save any unsaved progress and ask the trainer to stop at the end of this batch.
+
+        Lightning runs a full validation pass after any batch that sets
+        ``trainer.should_stop``, which can outlast the time a launcher leaves before its
+        limit. Mid-epoch that validation is skipped: the run exits right after the save.
+        On the epoch's last batch the epoch's own validation still runs.
 
         Args:
             trainer: The running trainer.
+            batch_idx: Index of the batch in the epoch.
         """
         if self._has_unsaved_progress(trainer):
             self._save(trainer)
         trainer.should_stop = True
+        if batch_idx + 1 < trainer.num_training_batches:
+            # Private Lightning API (lightning==2.6.1): the epoch loop checks this flag right
+            # after on_train_batch_end and skips the validation that should_stop would start
+            # (_TrainingEpochLoop._should_check_val_fx). Guarded by
+            # test_stop_file_mid_epoch_exits_without_validation.
+            trainer.fit_loop.epoch_loop._skip_next_val = True
 
     def _stop_requested(self, trainer: L.Trainer) -> bool:
         """Return whether the launcher asked the job to stop, agreed on by every rank.

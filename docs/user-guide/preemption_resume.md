@@ -101,8 +101,9 @@ A batch-scheduler wrapper (slurm or similar) needs three hooks, all generic:
 - set `AUTOWARE_ML_RUN_POINTER_FILE` to a per-job path, so a relaunch finds the
   checkpoint directory of its own run;
 - set `AUTOWARE_ML_STOP_FILE` and create that file shortly before the time limit: every
-  rank sees it at the next optimizer step, the run saves a checkpoint and exits cleanly, and
-  the wrapper requeues the job. A signal handler cannot do this safely in a DDP run because
+  rank sees it at the next optimizer step, the run saves a checkpoint and exits cleanly
+  without a validation pass (unless the step is the epoch's last, whose validation still
+  runs), and the wrapper requeues the job. A signal handler cannot do this safely in a DDP run because
   it would need a collective. A preemption needs none of it: the relaunch resumes from the
   newest periodic file.
 
@@ -117,7 +118,8 @@ touch "$AUTOWARE_ML_STOP_FILE"
 ```
 
 Every rank sees the file at the next optimizer step, `PeriodicCheckpoint` saves a full
-checkpoint at that step and the run exits cleanly. A relaunch with `--resume-latest`
+checkpoint at that step and the run exits cleanly, without the validation pass Lightning
+would otherwise run before stopping. A relaunch with `--resume-latest`
 continues from exactly that step, with the dataloader at the same batch. A slurm wrapper that
 maps a signal to the stop file (as for the time limit above) can be stopped the same way with
 `scancel --signal=USR1 --batch <job id>`.

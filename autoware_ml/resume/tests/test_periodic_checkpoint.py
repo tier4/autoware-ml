@@ -142,6 +142,18 @@ class _StopAfter(L.Callback):
             self.stop_file.write_text("stop\n")
 
 
+class ValidationCountingModule(_ScheduledModule):
+    """Scheduled module that counts its validation batches."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.validation_batches = 0
+
+    def validation_step(self, batch: torch.Tensor, batch_idx: int) -> None:
+        self.validation_batches += 1
+        super().validation_step(batch, batch_idx)
+
+
 class PlainDataModule(L.LightningDataModule):
     """Index datamodule with a plain shuffled loader whose position is not saved."""
 
@@ -348,6 +360,40 @@ class TestPeriodicCheckpoint(unittest.TestCase):
                 resumed, datamodule=_DataModule(), ckpt_path=str(ckpt_dir / "last.ckpt")
             )
         self.assertEqual(resumed.seen, [])
+
+    def test_stop_file_mid_epoch_exits_without_validation(self) -> None:
+        """Test that a stop request mid-epoch saves and exits without a validation pass.
+
+        Input: Ten batches an epoch, the stop file created after batch 3 so the stop lands on
+            batch 4, once with validation every four batches (due at batch 4) and once with
+            validation at the end of the epoch only.
+        Expected: The run saves at step 4 and fit returns without running any validation batch
+            (Lightning runs a validation pass on should_stop otherwise).
+        Check: The validation batch count, the trainer step and the checkpoint's batch.
+        """
+        for val_check_interval in (4, 1.0):
+            with self.subTest(val_check_interval=val_check_interval):
+                root = self.root / f"interval-{val_check_interval}"
+                root.mkdir()
+                stop_file = root / "job.stop"
+                ckpt_dir = root / "ckpt"
+                module = ValidationCountingModule()
+                trainer = _trainer(
+                    root,
+                    PeriodicCheckpoint(
+                        dirpath=str(ckpt_dir), saves_per_epoch=1, stop_file=str(stop_file)
+                    ),
+                    max_epochs=2,
+                    val_check_interval=val_check_interval,
+                )
+                trainer.callbacks.append(_StopAfter(stop_file, after_batches=3))
+                trainer.fit(module, datamodule=_ValidatedDataModule())
+
+                self.assertEqual(module.validation_batches, 0)
+                self.assertEqual(module.validated_epochs, [])
+                self.assertEqual(trainer.global_step, 4)
+                self.assertTrue(trainer.should_stop)
+                self.assertEqual(_batches_done(ckpt_dir / "last.ckpt"), 4)
 
     def test_stop_during_gradient_accumulation_saves_at_the_next_optimizer_step(self) -> None:
         """Test that a stop request between optimizer steps loses no accumulated gradient.
