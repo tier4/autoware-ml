@@ -373,10 +373,14 @@ def should_modify_graph(modify_graph_cfg: DictConfig | None) -> bool:
 
 
 def modify_onnx_graph(onnx_path: Path, modify_graph_cfg: DictConfig) -> Path:
-    """Modify an ONNX graph using the configured modifier."""
+    """Modify an ONNX graph with the configured modifier, or with each named one in order."""
     logger.info("Modifying ONNX graph...")
-    modifier = instantiate_modifier(modify_graph_cfg)
-    modified_path = apply_modifier(modifier, onnx_path)
+    modifier_cfgs = (
+        [modify_graph_cfg] if "_target_" in modify_graph_cfg else modify_graph_cfg.values()
+    )
+    modified_path = onnx_path
+    for modifier_cfg in modifier_cfgs:
+        modified_path = apply_modifier(instantiate_modifier(modifier_cfg), modified_path)
     logger.info("Successfully modified ONNX graph: %s", modified_path)
     return modified_path
 
