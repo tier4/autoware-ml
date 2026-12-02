@@ -56,6 +56,7 @@ from torchvision.transforms import v2
 
 from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
+from autoware_ml.geometry.bbox_2d.base_bbox2d import clip_bboxes_2d_to_image
 from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
 from autoware_ml.transforms.base import BaseTransform, random_source
 from autoware_ml.types.geometry import Box2DFieldIndex
@@ -218,20 +219,9 @@ class ImageSpaceTransform(BaseTransform):
             centers = bboxes[:, [Box2DFieldIndex.CENTER_X, Box2DFieldIndex.CENTER_Y]]
             mapped_corners = corners @ affine[:2, :2].T + affine[:2, 2]
             mapped_centers = centers @ affine[:2, :2].T + affine[:2, 2]
-            limit = size.to(bboxes)
-            low = torch.minimum(mapped_corners.amin(dim=1).clamp(min=0.0), limit)
-            high = torch.minimum(mapped_corners.amax(dim=1).clamp(min=0.0), limit)
-            mapped_centers = torch.minimum(mapped_centers.clamp(min=0.0), limit)
-            keep = (low < high).all(dim=1)
-            columns = {
-                Box2DFieldIndex.X_MIN: low[:, 0],
-                Box2DFieldIndex.Y_MIN: low[:, 1],
-                Box2DFieldIndex.X_MAX: high[:, 0],
-                Box2DFieldIndex.Y_MAX: high[:, 1],
-                Box2DFieldIndex.CENTER_X: mapped_centers[:, 0],
-                Box2DFieldIndex.CENTER_Y: mapped_centers[:, 1],
-            }
-            mapped = torch.stack([columns[field] for field in Box2DFieldIndex], dim=1)
+            mapped, keep = clip_bboxes_2d_to_image(
+                mapped_corners.amin(dim=1), mapped_corners.amax(dim=1), mapped_centers, size
+            )
             all_bboxes.append(mapped[keep])
             all_labels.append(labels[keep])
         return Detection2DGTSample(gt_bboxes_2d=all_bboxes, gt_labels_2d=all_labels)

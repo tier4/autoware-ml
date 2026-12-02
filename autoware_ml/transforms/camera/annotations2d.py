@@ -26,10 +26,10 @@ import torch
 
 from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
+from autoware_ml.geometry.bbox_2d.base_bbox2d import clip_bboxes_2d_to_image
 from autoware_ml.geometry.bbox_3d.base_bbox3d import BaseBBoxes3D
 from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.transforms.base import BaseTransform
-from autoware_ml.types.geometry import Box2DFieldIndex
 
 
 def _project_camera(
@@ -68,21 +68,14 @@ def _project_camera(
     corner_pixels = pixels[: num_boxes * 8].view(num_boxes, 8, 2)
     corner_front = in_front[: num_boxes * 8].view(num_boxes, 8, 1)
 
-    low = torch.where(corner_front, corner_pixels, torch.inf).amin(dim=1).clamp(min=0.0)
-    high = torch.where(corner_front, corner_pixels, -torch.inf).amax(dim=1).clamp(min=0.0)
-    low, high = torch.minimum(low, image_size), torch.minimum(high, image_size)
-    centers = torch.minimum(pixels[num_boxes * 8 :].clamp(min=0.0), image_size)
+    boxes, has_area = clip_bboxes_2d_to_image(
+        torch.where(corner_front, corner_pixels, torch.inf).amin(dim=1),
+        torch.where(corner_front, corner_pixels, -torch.inf).amax(dim=1),
+        pixels[num_boxes * 8 :],
+        image_size,
+    )
     center_front = in_front[num_boxes * 8 :]
-    keep = corner_front.any(dim=1).squeeze(1) & center_front & (low < high).all(dim=1)
-    columns = {
-        Box2DFieldIndex.X_MIN: low[:, 0],
-        Box2DFieldIndex.Y_MIN: low[:, 1],
-        Box2DFieldIndex.X_MAX: high[:, 0],
-        Box2DFieldIndex.Y_MAX: high[:, 1],
-        Box2DFieldIndex.CENTER_X: centers[:, 0],
-        Box2DFieldIndex.CENTER_Y: centers[:, 1],
-    }
-    boxes = torch.stack([columns[field] for field in Box2DFieldIndex], dim=1)
+    keep = corner_front.any(dim=1).squeeze(1) & center_front & has_area
     return boxes[keep], gt_labels[keep]
 
 
