@@ -20,12 +20,13 @@ import math
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import lightning as L
 import torch
 from lightning.pytorch.loggers import Logger
 from torch import nn
-from torch.utils.data import Dataset
+from torch.utils.data import BatchSampler, DataLoader, Dataset, SequentialSampler
 
 from autoware_ml.resume.data_loader import (
     ResumableDataLoader,
@@ -343,6 +344,34 @@ class TestBatchSizeLearningRateScaling(unittest.TestCase):
 
         self.assertEqual(factors(first_logger), [(1.0, 0)])
         self.assertEqual(factors(second_logger), [(2.0, 3)])
+
+    def test_unknown_batch_size_is_rejected(self) -> None:
+        """
+        Test that a training loader without a batch size fails instead of keeping the rate.
+
+        Input: a trainer whose training loader batches through a batch sampler, so its
+        ``batch_size`` is None.
+        Expected: the layout, and with it the global batch, cannot be read.
+        Check: the ValueError of ``TrainingLayout.of_trainer``.
+        """
+        loader = DataLoader(
+            IndexDataset(), batch_sampler=BatchSampler(SequentialSampler(range(32)), 4, False)
+        )
+        trainer = mock.Mock(train_dataloader=loader, world_size=1, accumulate_grad_batches=1)
+        with self.assertRaisesRegex(ValueError, "batch size"):
+            TrainingLayout.of_trainer(trainer)
+
+    def test_state_without_layout_is_rejected(self) -> None:
+        """
+        Test that a callback state missing one of its keys fails to load.
+
+        Input: a state with the tuned global batch but without the stored layout.
+        Expected: the missing key fails the load instead of a default being guessed.
+        Check: the KeyError naming ``layout``.
+        """
+        callback = BatchSizeLearningRateScaling()
+        with self.assertRaisesRegex(KeyError, "layout"):
+            callback.load_state_dict({"reference_global_batch": 4})
 
     def test_rule_factors(self) -> None:
         """

@@ -306,22 +306,18 @@ class TestResumeWithAnotherBatchSize(unittest.TestCase):
         self.assertEqual((scheduler.total_steps, scheduler.last_epoch), (8, 8))
         self.assertAlmostEqual(_learning_rate(trainer), _learning_rate(reference))
 
-    def test_epoch_cosine_state_without_total_steps_is_refit(self) -> None:
+    def test_epoch_cosine_refit_to_more_accumulation_ends_on_the_last_step(self) -> None:
         """
-        Test that an epoch-cosine state saved before total_steps was stored is still refit.
+        Test that IterWarmupEpochCosineLR resumed with more accumulation is refit.
 
         Input: IterWarmupEpochCosineLR over 2 epochs of batch size 4 (20 steps, 10 per
-        epoch), killed after step 4; the checkpoint's scheduler state is stripped of
-        ``total_steps`` as an older checkpoint has it. Resumed with accumulation 2 (10 steps,
-        5 per epoch), so the loader position needs no conversion.
-        Expected: the restored horizon is rebuilt as 20 steps from the saved geometry, so the
-        scheduler is refit to 10 steps and ends on its last step.
+        epoch), killed after step 4, resumed with accumulation 2 (10 steps, 5 per epoch), so
+        the loader position needs no conversion.
+        Expected: the restored 20-step horizon differs from the fresh one, so the scheduler is
+        refit to 10 steps and ends on its last step.
         Check: the scheduler's horizon, steps per epoch and last step.
         """
         self._kill("cosine", batch_size=4, max_epochs=2, epoch=0, batch=3)
-        checkpoint = torch.load(self.checkpoint, map_location="cpu", weights_only=False)
-        del checkpoint["lr_schedulers"][0]["total_steps"]
-        torch.save(checkpoint, self.checkpoint)
 
         trainer = _fit(
             TinyModule("cosine"),
@@ -467,52 +463,6 @@ class TestResumeWithAnotherBatchSize(unittest.TestCase):
                 callbacks=[SchedulerHorizon()],
                 ckpt_path=self.checkpoint,
             )
-
-
-class TestIterWarmupEpochCosineStateWithoutTotalSteps(unittest.TestCase):
-    """Loading an epoch-cosine state saved before ``total_steps`` was part of it."""
-
-    @staticmethod
-    def _build(total_steps: int) -> IterWarmupEpochCosineLR:
-        optimizer = torch.optim.SGD(nn.Linear(1, 1).parameters(), lr=0.1)
-        return IterWarmupEpochCosineLR(
-            optimizer,
-            total_steps=total_steps,
-            max_epochs=4,
-            warmup_iters=1,
-            warmup_start_factor=0.5,
-            eta_min_factor=0.01,
-        )
-
-    def test_saved_geometry_rebuilds_the_horizon(self) -> None:
-        """
-        Test that the saved steps per epoch rebuild the horizon of an older state.
-
-        Input: a state of a 40-step, 4-epoch scheduler without ``total_steps``, loaded into a
-        scheduler sized for 20 steps.
-        Expected: the saved 10 steps per epoch are kept and the horizon becomes 40.
-        Check: ``steps_per_epoch`` and ``total_steps`` after loading.
-        """
-        state = self._build(40).state_dict()
-        del state["total_steps"]
-        scheduler = self._build(20)
-        scheduler.load_state_dict(state)
-        self.assertEqual((scheduler.steps_per_epoch, scheduler.total_steps), (10, 40))
-
-    def test_same_geometry_keeps_the_horizon(self) -> None:
-        """
-        Test that an older state with this scheduler's geometry keeps its horizon.
-
-        Input: a state of a 42-step, 4-epoch scheduler without ``total_steps`` (10 steps per
-        epoch), loaded into a scheduler sized for 42 steps.
-        Expected: the geometry matches, so the horizon stays 42 rather than 40.
-        Check: ``steps_per_epoch`` and ``total_steps`` after loading.
-        """
-        state = self._build(42).state_dict()
-        del state["total_steps"]
-        scheduler = self._build(42)
-        scheduler.load_state_dict(state)
-        self.assertEqual((scheduler.steps_per_epoch, scheduler.total_steps), (10, 42))
 
 
 if __name__ == "__main__":

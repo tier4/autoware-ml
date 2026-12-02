@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import math
-from typing import Any
 
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
@@ -67,22 +66,6 @@ class IterWarmupEpochCosineLR(LRScheduler):
         self.warmup_start_factor = warmup_start_factor
         self.eta_min = eta_min_factor * float(optimizer.defaults["lr"])
         super().__init__(optimizer, last_epoch)
-
-    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
-        """Restore a saved state, including one saved before ``total_steps`` was stored.
-
-        Such a state restores the saved ``steps_per_epoch`` but leaves the ``total_steps`` of
-        this instance, which may describe another run length. The saved horizon is then
-        rebuilt from the saved geometry, so a comparison with a freshly sized scheduler sees
-        the change; it is kept when the geometry is the one of this instance.
-
-        Args:
-            state_dict: Mapping produced by :meth:`state_dict`.
-        """
-        steps_per_epoch = self.steps_per_epoch
-        super().load_state_dict(state_dict)
-        if "total_steps" not in state_dict and self.steps_per_epoch != steps_per_epoch:
-            self.total_steps = self.steps_per_epoch * self.max_epochs
 
     def get_lr(self) -> list[float]:
         """Compute the learning rate for the current optimization step."""

@@ -108,20 +108,26 @@ class TrainingLayout:
         return self.world_size * self.batch_size * self.accumulate_grad_batches
 
     @classmethod
-    def of_trainer(cls, trainer: L.Trainer) -> TrainingLayout | None:
+    def of_trainer(cls, trainer: L.Trainer) -> TrainingLayout:
         """
-        Return the layout of a trainer, None when its batch size is unknown.
+        Return the layout of a trainer.
 
         Args:
           trainer: Trainer with its training dataloader built.
 
         Returns:
-          TrainingLayout | None: The trainer's layout.
+          TrainingLayout: The trainer's layout.
+
+        Raises:
+          ValueError: Raised when the training dataloader has no batch size.
         """
 
         batch_size = getattr(trainer.train_dataloader, "batch_size", None)
         if batch_size is None:
-            return None
+            raise ValueError(
+                "The training dataloader has no batch size, so the global batch of the run "
+                "is unknown."
+            )
         return cls(
             world_size=int(trainer.world_size),
             batch_size=int(batch_size),
@@ -208,9 +214,6 @@ class BatchSizeLearningRateScaling(L.Callback):
         """
 
         layout = TrainingLayout.of_trainer(trainer)
-        if layout is None:
-            logger.warning("The global batch of the run is unknown; keeping the learning rate.")
-            return
         if trainer.ckpt_path is not None:
             self._check_resumed_layout(layout)
         self.layout = layout
@@ -246,24 +249,17 @@ class BatchSizeLearningRateScaling(L.Callback):
           RuntimeError: Raised when the layouts differ and a layout change is not allowed.
         """
 
-        if self.checkpoint_layout is not None:
-            changed = layout != self.checkpoint_layout
-            previous = str(self.checkpoint_layout)
-        elif self.reference_global_batch is not None:
-            # Written before the layout was stored: only the global batch is known.
-            changed = layout.global_batch != self.reference_global_batch
-            previous = f"a global batch of {self.reference_global_batch}"
-        else:
+        if self.checkpoint_layout is None:
             logger.warning(
                 "The checkpoint does not record the layout it was written with; the number of "
                 "ranks and the batch size are checked by the dataloader, the gradient "
                 "accumulation cannot be checked."
             )
             return
-        if changed and not self.allow_layout_change:
+        if layout != self.checkpoint_layout and not self.allow_layout_change:
             raise RuntimeError(
-                f"The checkpoint was written with {previous}, this run uses {layout}. "
-                f"{LAYOUT_CHANGE_HINT}"
+                f"The checkpoint was written with {self.checkpoint_layout}, this run uses "
+                f"{layout}. {LAYOUT_CHANGE_HINT}"
             )
 
     def on_fit_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
@@ -291,8 +287,8 @@ class BatchSizeLearningRateScaling(L.Callback):
           state_dict: Mapping produced by :meth:`state_dict`.
         """
 
-        self.reference_global_batch = state_dict.get("reference_global_batch")
-        layout = state_dict.get("layout")
+        self.reference_global_batch = state_dict["reference_global_batch"]
+        layout = state_dict["layout"]
         self.checkpoint_layout = None if layout is None else TrainingLayout.from_dict(layout)
 
     def _step_hooks(self) -> tuple[OptimizerStepHook, OptimizerStepHook]:
