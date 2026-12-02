@@ -77,7 +77,7 @@ class TestFinestLevelRefinedFPN(unittest.TestCase):
         fine lateral plus the nearest-upsampled coarse lateral. The kernel is not an identity, so a
         bypassed or 1x1 output convolution fails the check.
         Check: both outputs against the maps computed by hand, and the finest output against the
-        unconvolved fused map.
+        fused map before the output convolution.
         """
         neck = FinestLevelRefinedFPN(in_channels=[1, 1], out_channels=1)
         kernel = torch.arange(1.0, 10.0).reshape(1, 1, 3, 3) / 10.0

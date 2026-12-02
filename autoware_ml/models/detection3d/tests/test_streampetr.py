@@ -636,8 +636,13 @@ class TestStreamPETRExportedHead(unittest.TestCase):
         Check: the output shapes, the last-layer predictions, the first ``memory_len`` entries of
         every ``post_memory_*`` tensor, and that every decoded center is one of the raw centers.
         """
+        torch.manual_seed(0)
         model = _build_model().eval()
         head = model.bbox_head
+        # Lift the scores off the 1 % prior, which sits on the score threshold and would leave the
+        # decode empty, depending on the weights.
+        with torch.no_grad():
+            nn.init.zeros_(head.cls_branches[0][-1].bias)
         img = torch.randn(1, NUM_CAMS, 3, *IMAGE_HW)
         pose = _far_pose(3000.0, -1200.0, 0.3)
         # The second frame sits at t = 0, where the head's absolute-time bookkeeping and the
