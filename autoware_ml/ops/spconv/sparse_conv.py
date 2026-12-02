@@ -61,7 +61,7 @@ def _apply_activation(
     raise NotImplementedError(f"Unsupported sparse activation type: {act_type!r}")
 
 
-def _resolve_output_spatial_shape(
+def resolve_output_spatial_shape(
     spatial_shape: list[int],
     *,
     subm: bool,
@@ -72,7 +72,21 @@ def _resolve_output_spatial_shape(
     dilation: list[int],
     output_padding: list[int],
 ) -> list[int]:
-    """Resolve the sparse spatial shape produced by a convolution layer."""
+    """Resolve the sparse spatial shape produced by a convolution layer.
+
+    Args:
+        spatial_shape: Spatial shape of the layer's input.
+        subm: Whether the layer is submanifold, which keeps the shape.
+        transposed: Whether the layer is a transposed convolution.
+        kernel_size: Kernel size per spatial axis.
+        stride: Stride per spatial axis.
+        padding: Padding per spatial axis.
+        dilation: Dilation per spatial axis.
+        output_padding: Output padding per spatial axis, for a transposed layer.
+
+    Returns:
+        Spatial shape of the layer's output.
+    """
     if subm:
         return spatial_shape
     if transposed:
@@ -186,6 +200,40 @@ class SparseConvolution(SparseConvolutionBase):
                 f"Indice key '{self.indice_key}' already exists in this sparse tensor."
             )
         indice_dict[self.indice_key] = indice_data
+
+    def _check_precomputed_reuse_valid(
+        self, spatial_shape: list[int], data: ImplicitGemmIndiceData
+    ) -> None:
+        """Reject a precomputed rulebook that was not generated for this layer's geometry.
+
+        With another geometry the pairs would index the wrong neighbours without an error.
+
+        Args:
+            spatial_shape: Spatial shape of the layer's input.
+            data: The rulebook found under the layer's indice key.
+
+        Raises:
+            ValueError: When the rulebook is a submanifold one, or its kernel geometry or
+                input shape differ from the layer's.
+        """
+        if data.is_subm:
+            raise ValueError(
+                f"Indice key '{self.indice_key}' holds a submanifold rulebook, but this "
+                "layer down-samples; a precomputed rulebook must come from the same layer kind."
+            )
+        for attribute, expected in (
+            ("ksize", list(self.kernel_size)),
+            ("stride", list(self.stride)),
+            ("padding", list(self.padding)),
+            ("dilation", list(self.dilation)),
+            ("spatial_shape", list(spatial_shape)),
+        ):
+            actual = list(getattr(data, attribute))
+            if actual != expected:
+                raise ValueError(
+                    f"Precomputed rulebook for indice key '{self.indice_key}' has "
+                    f"{attribute}={actual}, this layer expects {expected}."
+                )
 
     def _finalize_output_tensor(
         self,
@@ -354,9 +402,12 @@ class SparseConvolution(SparseConvolutionBase):
             )
 
         if self.indice_key is not None and data is not None:
-            if not self.subm:
-                raise RuntimeError("Indice reuse is only supported for subm convolutions.")
-            self._check_subm_reuse_valid(input_tensor, spatial_shape, data)
+            # A down-sampling layer finds a rulebook only when one was precomputed outside
+            # the graph; reusing it leaves no GetIndicePairsImplicitGemm node for the layer.
+            if self.subm:
+                self._check_subm_reuse_valid(input_tensor, spatial_shape, data)
+            else:
+                self._check_precomputed_reuse_valid(spatial_shape, data)
             return _ImplicitGemmExecutionPlan(
                 outids=data.out_indices,
                 pair_fwd=data.pair_fwd,
@@ -564,7 +615,7 @@ class SparseConvolution(SparseConvolutionBase):
         indices = input.indices
         spatial_shape = input.spatial_shape
         batch_size = input.batch_size
-        out_spatial_shape = _resolve_output_spatial_shape(
+        out_spatial_shape = resolve_output_spatial_shape(
             spatial_shape,
             subm=self.subm,
             transposed=self.transposed,
