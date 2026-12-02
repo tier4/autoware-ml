@@ -346,14 +346,17 @@ class PeriodicCheckpoint(L.Callback):
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         """Restore the rotation bookkeeping.
 
-        Keys this version no longer writes (``every_n_steps`` of older checkpoints)
-        are ignored.
+        The restored paths may belong to another checkpoint directory, when the resumed run
+        writes elsewhere; :meth:`_rotate` never deletes those.
 
         Args:
             state_dict: Mapping produced by :meth:`state_dict`.
+
+        Raises:
+            KeyError: Raised when the state misses one of its keys.
         """
-        self.saved_paths = [path for path in state_dict.get("saved_paths", []) if path]
-        self._last_saved_step = int(state_dict.get("last_saved_step", -1))
+        self.saved_paths = list(state_dict["saved_paths"])
+        self._last_saved_step = int(state_dict["last_saved_step"])
 
     def _save(self, trainer: L.Trainer) -> None:
         """Write the checkpoint on every rank's strategy, then rotate on rank zero."""
@@ -376,10 +379,18 @@ class PeriodicCheckpoint(L.Callback):
     def _rotate(self, trainer: L.Trainer) -> None:
         """Point ``last.ckpt`` at the newest file and delete files beyond ``keep_last``.
 
-        The file this run resumed from is protected until ``keep_last`` newer saves
-        have completed: before that it is the only state proven to load, after that
-        the rotation treats it like any other file.
+        Only files of this callback's directory are rotated: paths restored from a run
+        that wrote into another directory are dropped from the list and never deleted,
+        they belong to that run. The file this run resumed from is protected until
+        ``keep_last`` newer saves have completed: before that it is the only state proven
+        to load, after that the rotation treats it like any other file.
         """
+        own_dir = os.path.realpath(str(self.dirpath))
+        self.saved_paths = [
+            path
+            for path in self.saved_paths
+            if os.path.realpath(os.path.dirname(path)) == own_dir
+        ]
         self._link_last(self.saved_paths[-1])
         resume_path = None
         if trainer.ckpt_path is not None and self._saves_this_run < self.keep_last:

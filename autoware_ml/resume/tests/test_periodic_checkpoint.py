@@ -269,6 +269,51 @@ class TestPeriodicCheckpoint(unittest.TestCase):
         self.assertTrue(callback.stop_requested)
         self.assertEqual(_batches_done(files[0]), 7)
 
+    def test_resume_into_another_directory_keeps_the_source_files(self) -> None:
+        """Test that a resume into another checkpoint directory never deletes the source run's files.
+
+        Input: A run stopped after batch 7 with its two newest periodic files in one directory,
+            resumed from that directory's last.ckpt into a second directory to the end of the
+            epoch, keeping two files.
+        Expected: The source directory keeps both files and its last.ckpt target, the second
+            directory holds its own two newest files.
+        Check: The periodic files of both directories and the rotation list of the callback.
+        """
+        stop_file = self.root / "job.stop"
+        source_dir = self.root / "source" / "ckpt"
+        trainer = _trainer(
+            self.root / "source",
+            PeriodicCheckpoint(
+                dirpath=str(source_dir), saves_per_epoch=4, keep_last=2, stop_file=str(stop_file)
+            ),
+            max_epochs=1,
+        )
+        trainer.callbacks.append(_StopAfter(stop_file, after_batches=6))
+        trainer.fit(_RecordingModule(), datamodule=_DataModule())
+        source_files = [path.name for path in _periodic_files(source_dir)]
+        self.assertEqual(
+            source_files,
+            ["periodic-epoch000-step00000006.ckpt", "periodic-epoch000-step00000007.ckpt"],
+        )
+
+        stop_file.unlink()
+        target_dir = self.root / "target" / "ckpt"
+        callback = PeriodicCheckpoint(dirpath=str(target_dir), saves_per_epoch=4, keep_last=2)
+        _trainer(self.root / "target", callback, max_epochs=1).fit(
+            _RecordingModule(),
+            datamodule=_DataModule(),
+            ckpt_path=str(source_dir / "last.ckpt"),
+        )
+
+        self.assertEqual([path.name for path in _periodic_files(source_dir)], source_files)
+        self.assertEqual((source_dir / "last.ckpt").resolve().name, source_files[-1])
+        target_files = _periodic_files(target_dir)
+        self.assertEqual(
+            [path.name for path in target_files],
+            ["periodic-epoch000-step00000009.ckpt", "periodic-epoch000-step00000010.ckpt"],
+        )
+        self.assertEqual(callback.saved_paths, [str(path) for path in target_files])
+
     def test_stop_during_gradient_accumulation_saves_at_the_next_optimizer_step(self) -> None:
         """Test that a stop request between optimizer steps loses no accumulated gradient.
 
@@ -444,21 +489,40 @@ class TestPeriodicCheckpoint(unittest.TestCase):
                 save.assert_not_called()
 
     def test_state_dict_round_trip(self) -> None:
-        """Test that the period is not saved and older checkpoints with it still load."""
+        """Test that the rotation bookkeeping round-trips and the save period is not saved.
+
+        Input: A callback with two saved paths, a save period and a last saved step of 12.
+        Expected: The state holds the paths and the step only, and a fresh callback restores both.
+        Check: The state mapping and the restored attributes.
+        """
         callback = PeriodicCheckpoint(dirpath=str(self.root))
         callback.saved_paths = ["a.ckpt", "b.ckpt"]
         callback.every_n_steps = 3
+        callback._last_saved_step = 12
 
         state = callback.state_dict()
-        self.assertEqual(state, {"saved_paths": ["a.ckpt", "b.ckpt"], "last_saved_step": -1})
+        self.assertEqual(state, {"saved_paths": ["a.ckpt", "b.ckpt"], "last_saved_step": 12})
 
         restored = PeriodicCheckpoint(dirpath=str(self.root))
-        restored.load_state_dict(
-            {"saved_paths": ["a.ckpt", ""], "every_n_steps": 5, "last_saved_step": 12}
-        )
-        self.assertEqual(restored.saved_paths, ["a.ckpt"])
+        restored.load_state_dict(state)
+        self.assertEqual(restored.saved_paths, ["a.ckpt", "b.ckpt"])
         self.assertIsNone(restored.every_n_steps)
-        self.assertEqual(restored.state_dict()["last_saved_step"], 12)
+        self.assertEqual(restored.state_dict(), state)
+
+    def test_load_state_dict_requires_every_key(self) -> None:
+        """Test that a callback state missing one of its keys is rejected by name.
+
+        Input: The callback state without saved_paths, then without last_saved_step.
+        Expected: A KeyError naming the missing key, instead of an empty rotation list or a
+            default step.
+        Check: The raised error.
+        """
+        state = {"saved_paths": ["a.ckpt"], "last_saved_step": 3}
+        for missing in state:
+            with self.subTest(missing=missing), self.assertRaisesRegex(KeyError, missing):
+                PeriodicCheckpoint(dirpath=str(self.root)).load_state_dict(
+                    {key: value for key, value in state.items() if key != missing}
+                )
 
     def test_link_last_replaces_the_link_in_place(self) -> None:
         """Test that relinking last.ckpt leaves a relative link and no temporary file."""
