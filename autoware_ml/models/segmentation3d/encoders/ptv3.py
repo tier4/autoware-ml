@@ -32,8 +32,11 @@ import torch
 import torch.nn as nn
 from jaxtyping import Float
 from torch.onnx.operators import shape_as_tensor
-from torch.utils.checkpoint import checkpoint
 
+from autoware_ml.models.common.activation_checkpointing import (
+    checkpoint_function,
+    checkpointing_active,
+)
 from autoware_ml.ops.indexing.operators import argsort
 from autoware_ml.ops.segment.segment_csr import segment_csr
 from autoware_ml.ops.spconv.sparse_conv import ExportableSubMConv3d
@@ -935,12 +938,12 @@ class Block(PointModule):
             point = self.norm0(point)
 
         if self.enable_attn:
-            if self.activation_checkpointing and self.training and torch.is_grad_enabled():
-                # The window metadata of the point is read from the closure and stays as it
-                # is; only the features are differentiable inputs, so the recomputation in
-                # the backward pass reproduces the forward exactly (dropout RNG included).
-                point.feat = checkpoint(
-                    partial(self._attention_and_mlp, point), point.feat, use_reentrant=False
+            if checkpointing_active(self, self.activation_checkpointing):
+                # Only the features are differentiable inputs. The window metadata comes from a
+                # copy of the point taken now, so the recomputation in the backward pass reads
+                # it as the forward did, and the checkpoint restores the dropout RNG state.
+                point.feat = checkpoint_function(
+                    partial(self._attention_and_mlp, Point(point)), self, point.feat
                 )
             else:
                 point.feat = self._attention_and_mlp(point, point.feat)
