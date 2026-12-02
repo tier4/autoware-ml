@@ -189,7 +189,12 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
                 ZoomOutCropParameters(64, 80, 16, 20, 0, 0, 64, 80, True),
             ),
         )
-        transform = ZoomOutCropFlipResizeImage(target_size=TARGET_SIZE)
+        transform = ZoomOutCropFlipResizeImage(
+            target_size=TARGET_SIZE,
+            zoom_out_probability=0.5,
+            crop_probability=0.8,
+            horizontal_flip_probability=0.5,
+        )
         min_size_filter = BBoxes2DMinSizeFilter()
         for name, parameters in cases:
             with self.subTest(case=name):
@@ -277,6 +282,7 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             target_size=TARGET_SIZE,
             zoom_out_probability=0.0,
             crop_probability=1.0,
+            horizontal_flip_probability=0.5,
             crop_min_iou_options=(0.5, 1.0),
         )
         random_state = np.random.RandomState(0)
@@ -344,6 +350,9 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             with self.subTest(case=name), self.assertRaises(ValueError):
                 ZoomOutCropFlipResizeImage(
                     target_size=TARGET_SIZE,
+                    zoom_out_probability=0.5,
+                    crop_probability=0.8,
+                    horizontal_flip_probability=0.5,
                     zoom_out_side_range=side_range,
                     crop_min_iou_options=options,
                 )
@@ -363,7 +372,11 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         for name, options, bboxes in cases:
             with self.subTest(case=name):
                 transform = ZoomOutCropFlipResizeImage(
-                    target_size=TARGET_SIZE, crop_probability=1.0, crop_min_iou_options=options
+                    target_size=TARGET_SIZE,
+                    zoom_out_probability=0.5,
+                    crop_probability=1.0,
+                    horizontal_flip_probability=0.5,
+                    crop_min_iou_options=options,
                 )
                 random_state = np.random.RandomState(0)
                 for _ in range(50):
@@ -397,7 +410,12 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         extents = torch.tensor(
             [[0.0, 0.0, 40.0, 32.0], [8.0, 6.0, 20.0, 16.0], [14.0, 12.0, 24.0, 22.0]]
         )
-        transform = ZoomOutCropFlipResizeImage(target_size=TARGET_SIZE)
+        transform = ZoomOutCropFlipResizeImage(
+            target_size=TARGET_SIZE,
+            zoom_out_probability=0.5,
+            crop_probability=0.8,
+            horizontal_flip_probability=0.5,
+        )
         keep = torch.ones(len(extents), dtype=torch.bool)
         torch.manual_seed(0)
         images = (("ones", torch.ones(3, HEIGHT, WIDTH)), ("random", torch.rand(3, HEIGHT, WIDTH)))
@@ -489,7 +507,11 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             [[8.0, 6.0, 20.0, 16.0], [2.0, 2.0, 12.0, 10.0], [24.0, 8.0, 38.0, 30.0]]
         )
         transform = ZoomOutCropFlipResizeImage(
-            target_size=TARGET_SIZE, crop_scale_range=(0.25, 1.0)
+            target_size=TARGET_SIZE,
+            zoom_out_probability=0.5,
+            crop_probability=0.8,
+            horizontal_flip_probability=0.5,
+            crop_scale_range=(0.25, 1.0),
         )
         generator = np.random.default_rng(0)
         num_zoomed_out = num_cropped = num_flipped = 0
@@ -526,7 +548,13 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             image.expand(3, -1, -1, -1).clone(), [boxes, boxes.clone(), torch.zeros((0, 6))]
         )
         np.random.seed(1)
-        augmented = ZoomOutCropFlipResizeImage(target_size=TARGET_SIZE)(sample)
+        transform = ZoomOutCropFlipResizeImage(
+            target_size=TARGET_SIZE,
+            zoom_out_probability=0.5,
+            crop_probability=0.8,
+            horizontal_flip_probability=0.5,
+        )
+        augmented = transform(sample)
 
         images = augmented.camera_image_data.images
         self.assertEqual(tuple(images.shape), (3, 3, *TARGET_SIZE))

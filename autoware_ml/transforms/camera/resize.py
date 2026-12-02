@@ -925,25 +925,27 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
     def __init__(
         self,
         target_size: Sequence[int],
-        zoom_out_probability: float = 0.5,
+        zoom_out_probability: float,
+        crop_probability: float,
+        horizontal_flip_probability: float,
         zoom_out_side_range: Sequence[float] = (1.0, 4.0),
-        crop_probability: float = 0.8,
         crop_scale_range: Sequence[float] = (0.3, 1.0),
         crop_aspect_ratio_range: Sequence[float] = (0.5, 2.0),
         crop_min_iou_options: Sequence[float] = (0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0),
         crop_trials: int = 40,
-        horizontal_flip_probability: float = 0.5,
     ) -> None:
         """Initialize the ZoomOutCropFlipResizeImage transform.
 
-        The defaults are those of RT-DETR.
+        The probabilities have no default; RT-DETR trains with 0.5, 0.8 and 0.5. The ranges,
+        options and trials default to those of torchvision, which RT-DETR keeps.
 
         Args:
             target_size: Output image size ``[height, width]``.
             zoom_out_probability: Probability of the zoom-out.
+            crop_probability: Probability of the crop, which may still pick no crop.
+            horizontal_flip_probability: Probability of the horizontal flip.
             zoom_out_side_range: Minimum and maximum ratio of the canvas sides to the image
                 sides, the minimum at least 1 and at most the maximum.
-            crop_probability: Probability of the crop, which may still pick no crop.
             crop_scale_range: Minimum and maximum fraction of a canvas side a crop box side
                 takes, drawn for each side.
             crop_aspect_ratio_range: Minimum and maximum width over height of a crop box.
@@ -951,7 +953,6 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
                 means no crop. One such value is required: without it, a sample whose boxes
                 no crop box fits keeps the sampling drawing forever, which torchvision allows.
             crop_trials: Number of crop boxes drawn for one minimum IoU.
-            horizontal_flip_probability: Probability of the horizontal flip.
 
         Raises:
             ValueError: If the side range of the zoom-out is below 1 or decreasing, or no
