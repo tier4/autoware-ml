@@ -28,6 +28,7 @@ from autoware_ml.databases.argoverse2.av2_motion_scenarios import AV2MotionScena
 from autoware_ml.databases.nuscenes.nuscenes_scenarios import NuScenesScenarios
 from autoware_ml.databases.scenarios import CategoryAliases, DatasetParams, ScenarioData
 from autoware_ml.databases.t4dataset import t4records_generator
+from autoware_ml.databases.t4dataset.t4dataset import T4Dataset, T4ScenarioRecords
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
 from autoware_ml.databases.t4dataset.t4scenarios import T4Scenarios
 from autoware_ml.types.sensor import LidarChannel
@@ -394,21 +395,38 @@ class TestRequireSemanticMask(unittest.TestCase):
 
         self.assertEqual(list(generator.generate_dataset_records()), list(range(0, 200, 10)))
 
-    def test_scene_without_labelled_samples_warns(self) -> None:
+    def test_scene_without_labelled_samples_is_an_error(self) -> None:
         """
-        Test that a scene that contributes no records logs a warning.
+        Test that a scene listed in the split without labelled samples raises.
 
         Input: a scene of 20 samples without semantic masks and the option on.
-        Expected: no records and a warning naming the scenario.
-        Check: the records and the logged warning.
+        Expected: a ValueError naming the dataset, the scenario and the missing masks.
+        Check: the error message.
         """
         generator = self._generator(StubDevkit(20, []), 1, True)
 
-        with self.assertLogs(t4records_generator.logger, level="WARNING") as logs:
-            records = generator.generate_dataset_records()
+        with self.assertRaisesRegex(
+            ValueError,
+            "Scenario scene of dataset db contributes no records: none of its 20 samples has "
+            "a semantic mask",
+        ):
+            generator.generate_dataset_records()
 
-        self.assertEqual(list(records), [])
-        self.assertIn("scene contributes no records", logs.output[0])
+    def test_scene_without_samples_is_an_error(self) -> None:
+        """
+        Test that a scene without samples raises.
+
+        Input: a scene of no samples and the option off.
+        Expected: a ValueError naming the scenario and the empty scene.
+        Check: the error message.
+        """
+        generator = self._generator(StubDevkit(0, []), 1, False)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "Scenario scene of dataset db contributes no records: its scene has no samples",
+        ):
+            generator.generate_dataset_records()
 
     def test_sample_without_lidar_frame_is_an_error(self) -> None:
         """
@@ -425,3 +443,70 @@ class TestRequireSemanticMask(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "without a LIDAR_TOP frame"):
             generator.generate_dataset_records()
+
+
+class TestCategoryAliasCheck(unittest.TestCase):
+    """Unit tests for the dataset level check of the category aliases."""
+
+    @staticmethod
+    def _scenario(params: DatasetParams, *category_names: str) -> T4ScenarioRecords:
+        """Records of one scene without samples whose category table lists the given names."""
+        return T4ScenarioRecords(
+            dataset_params=params, records=[], mask_category_names=frozenset(category_names)
+        )
+
+    def test_alias_matching_some_scene_of_the_dataset_passes(self) -> None:
+        """
+        Test that an alias key needs to match a mask category in one scene of its dataset only.
+
+        Input: a dataset aliasing sidewalk and manmade, one scene listing sidewalk only and
+            another listing manmade only, and a dataset without aliases.
+        Expected: no error.
+        Check: the check returns None.
+        """
+        aliased = _dataset_params(
+            category_aliases={"sidewalk": "legacy_sidewalk", "manmade": "legacy_manmade"}
+        )
+        plain = DatasetParams(dataset_name="other", sample_steps=1)
+        scenarios = [
+            self._scenario(aliased, "sidewalk", "road"),
+            self._scenario(aliased, "manmade"),
+            self._scenario(plain, "road"),
+        ]
+
+        self.assertIsNone(T4Dataset._check_category_aliases(scenarios))
+
+    def test_alias_matching_no_scene_of_the_dataset_raises(self) -> None:
+        """
+        Test that a misspelt alias key fails instead of renaming nothing.
+
+        Input: a dataset aliasing sidewak, whose scenes list sidewalk, and another dataset
+            whose scene lists sidewak.
+        Expected: a ValueError naming the key and the dataset, since the other dataset's
+            categories do not count.
+        Check: the error message.
+        """
+        aliased = _dataset_params(category_aliases={"sidewak": "legacy_sidewalk"})
+        other = DatasetParams(dataset_name="other", sample_steps=1)
+        scenarios = [self._scenario(aliased, "sidewalk"), self._scenario(other, "sidewak")]
+
+        with self.assertRaisesRegex(ValueError, r"\['sidewak'\] of dataset 'db'"):
+            T4Dataset._check_category_aliases(scenarios)
+
+    def test_generator_lists_the_raw_mask_category_names(self) -> None:
+        """
+        Test that the records generator lists the mask category names before the aliases.
+
+        Input: a scene whose category table lists sidewalk and road, with sidewalk aliased.
+        Expected: the raw names, not the renamed one.
+        Check: mask_category_names.
+        """
+        generator = T4RecordsGenerator.__new__(T4RecordsGenerator)
+        generator.t4_devkit_dataset = SimpleNamespace(
+            get_table=lambda schema_name: [
+                SimpleNamespace(name="sidewalk", index=0),
+                SimpleNamespace(name="road", index=1),
+            ]
+        )
+
+        self.assertEqual(generator.mask_category_names(), frozenset({"sidewalk", "road"}))
