@@ -20,10 +20,9 @@ This module contains the high-level StreamPETR detector wrapper and export ABI.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from copy import deepcopy
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
-from jaxtyping import Bool
+from jaxtyping import Bool, Float32, Float64
 import torch
 import torch.nn as nn
 from torch.optim import Optimizer
@@ -37,6 +36,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
+from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule, GraphExecutor
 from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
@@ -52,7 +52,6 @@ from autoware_ml.models.detection3d.task_modules.streaming import (
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.types.geometry import Box3DFieldIndex
-from autoware_ml.utils.deploy import ExportSpec
 
 
 def _homogeneous_intrinsics(camera_intrinsics: torch.Tensor) -> torch.Tensor:
@@ -83,32 +82,112 @@ def _ground_truth(
     )
 
 
-class _StreamPETRPositionEmbeddingExportWrapper(nn.Module):
-    """Export the geometry-dependent position embedding.
+class DeployedFrame(NamedTuple):
+    """The frame the deployed inference continues from, as the runtime node keeps it.
 
-    The module consumes only calibration inputs so the runtime can compute the
-    embedding once and cache it for the stream lifetime.
+    Attributes:
+        scene_token: Scene of the frame.
+        timestamp: Sample time of the frame in seconds.
+        ego_pose: Vehicle-to-map pose of the frame.
+        bank: The first ``memory_len`` entries the head graph emitted, in the vehicle frame of
+            the frame, aged to it.
     """
 
-    def __init__(self, head: StreamPETRHead, num_cams: int, feature_hw: tuple[int, int]) -> None:
+    scene_token: str
+    timestamp: Float64[torch.Tensor, "1"]
+    ego_pose: Float64[torch.Tensor, "1 4 4"]
+    bank: MemoryBank
+
+
+class StreamPETRImageEncoderExportModule(ExportModule):
+    """The ``extract_img_feat`` graph: the multiview images in, their feature maps out."""
+
+    def __init__(self, image_feature_extractor: MultiviewImageEncoder) -> None:
+        """Initialize the image encoder export module.
+
+        Args:
+            image_feature_extractor: The model's image backbone and neck.
+        """
+        super().__init__()
+        self.image_feature_extractor = image_feature_extractor
+
+    def forward(
+        self, img: Float32[torch.Tensor, "1 num_cams 3 height width"]
+    ) -> Float32[torch.Tensor, "1 num_cams channels feature_height feature_width"]:
+        """Encode the normalized images of one frame.
+
+        Args:
+            img: The images of every camera.
+
+        Returns:
+            The feature map of every camera.
+        """
+        return self.image_feature_extractor(img)
+
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``extract_img_feat`` graph.
+
+        Returns:
+            The graph from the images to the image features.
+        """
+        return DeploymentGraph(
+            "extract_img_feat", module=self, input_names=("img",), output_names=("img_feats",)
+        )
+
+
+class StreamPETRPositionEmbeddingExportModule(ExportModule):
+    """The ``position_embedding`` graph: the geometry-dependent position embedding.
+
+    The module consumes only calibration inputs so the runtime can compute the
+    embedding once and cache it for the stream lifetime. No input tells how many tokens the
+    image encoder makes of an image, so the exported graph holds the token grid of the
+    deployed feature map size as constants.
+    """
+
+    def __init__(self, head: StreamPETRHead, feature_size: tuple[int, int]) -> None:
+        """Initialize the position embedding export module.
+
+        Args:
+            head: The model's StreamPETR head.
+            feature_size: Height and width of the image feature map the graph embeds.
+        """
         super().__init__()
         self.head = head
-        self.num_cams = num_cams
-        self.feature_hw = feature_hw
+        self.feature_size = feature_size
+
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``position_embedding`` graph.
+
+        Returns:
+            The graph from the calibration to the position embedding and the camera cone.
+        """
+        return DeploymentGraph(
+            "position_embedding",
+            module=self,
+            input_names=("img_metas_pad", "intrinsics", "img2lidar"),
+            output_names=("pos_embed", "cone"),
+        )
 
     def forward(
         self,
-        img_metas_pad: torch.Tensor,
-        intrinsics: torch.Tensor,
-        img2lidar: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        img_metas_pad: Float32[torch.Tensor, "3"],
+        intrinsics: Float32[torch.Tensor, "1 num_cams 4 4"],
+        img2lidar: Float32[torch.Tensor, "1 num_cams 4 4"],
+    ) -> tuple[
+        Float32[torch.Tensor, "1 num_tokens hidden_dim"], Float32[torch.Tensor, "1 num_tokens 8"]
+    ]:
         """Build ``pos_embed`` and ``cone`` from static calibration.
 
-        ``img_metas_pad`` is ``[image_height, image_width, channels]`` (reference ABI);
-        the sizes stay tensors so they remain graph inputs.
+        Args:
+            img_metas_pad: ``[image_height, image_width, channels]`` (reference ABI); the sizes
+                stay tensors so they remain graph inputs.
+            intrinsics: Intrinsics of the resized images of every camera, padded to 4 x 4.
+            img2lidar: Inverse of the augmented lidar-to-image projection of every camera.
+
+        Returns:
+            The geometric position embedding and the camera cone of every token.
         """
-        feature_height, feature_width = self.feature_hw
-        shape_source = intrinsics.new_zeros((1, self.num_cams, 1, feature_height, feature_width))
+        shape_source = intrinsics.new_zeros((1, int(intrinsics.shape[1]), 1, *self.feature_size))
         return self.head.position_embedding(
             shape_source,
             intrinsics,
@@ -118,8 +197,8 @@ class _StreamPETRPositionEmbeddingExportWrapper(nn.Module):
         )
 
 
-class _StreamPETRHeadMemoryExportWrapper(nn.Module):
-    """Export the memory-recurrent detection head.
+class StreamPETRHeadMemoryExportModule(ExportModule):
+    """The ``pts_head_memory`` graph: the memory-recurrent detection head.
 
     The graph carries the five temporal memory tensors in and out; the runtime feeds the first
     ``memory_len`` entries of the previous frame's post-memory back as pre-memory and keeps the
@@ -146,27 +225,74 @@ class _StreamPETRHeadMemoryExportWrapper(nn.Module):
     """
 
     def __init__(self, head: StreamPETRHead) -> None:
+        """Initialize the head memory export module.
+
+        Args:
+            head: The model's StreamPETR head; the step never writes its memory bank.
+        """
         super().__init__()
         self.head = head
 
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``pts_head_memory`` graph.
+
+        Returns:
+            The graph from the image features, the embeddings, the ego motion and the memory
+            bank to the predictions of the last decoder layer and the next bank.
+        """
+        return DeploymentGraph(
+            "pts_head_memory",
+            module=self,
+            input_names=(
+                "x",
+                "pos_embed",
+                "cone",
+                "data_ego_pose",
+                "data_ego_pose_inv",
+                *(f"pre_memory_{name}" for name in MemoryBank._fields),
+            ),
+            output_names=(
+                "all_cls_scores",
+                "all_bbox_preds",
+                *(f"post_memory_{name}" for name in MemoryBank._fields),
+            ),
+        )
+
     def forward(
         self,
-        x: torch.Tensor,
-        pos_embed: torch.Tensor,
-        cone: torch.Tensor,
-        data_ego_pose: torch.Tensor,
-        data_ego_pose_inv: torch.Tensor,
-        pre_memory_embedding: torch.Tensor,
-        pre_memory_reference_point: torch.Tensor,
-        pre_memory_timestamp: torch.Tensor,
-        pre_memory_egopose: torch.Tensor,
-        pre_memory_velo: torch.Tensor,
-    ) -> tuple[torch.Tensor, ...]:
+        x: Float32[torch.Tensor, "1 num_cams channels feature_height feature_width"],
+        pos_embed: Float32[torch.Tensor, "1 num_tokens hidden_dim"],
+        cone: Float32[torch.Tensor, "1 num_tokens 8"],
+        data_ego_pose: Float32[torch.Tensor, "1 4 4"],
+        data_ego_pose_inv: Float32[torch.Tensor, "1 4 4"],
+        pre_memory_embedding: Float32[torch.Tensor, "1 memory_len hidden_dim"],
+        pre_memory_reference_point: Float32[torch.Tensor, "1 memory_len 3"],
+        pre_memory_timestamp: Float32[torch.Tensor, "1 memory_len 1"],
+        pre_memory_egopose: Float32[torch.Tensor, "1 memory_len 4 4"],
+        pre_memory_velo: Float32[torch.Tensor, "1 memory_len 2"],
+    ) -> tuple[Float32[torch.Tensor, " 1 *dims"], ...]:
         """Run one recurrent detection step over precomputed image tokens.
 
         The bank comes in aligned to the previous frame and dated by the runtime, so the
         pre-update reduces to moving it into the current lidar frame; the post-update
         emits the untruncated bank for the runtime to truncate and date.
+
+        Args:
+            x: The feature map of every camera, from ``extract_img_feat``.
+            pos_embed: Position embedding of every token, from ``position_embedding``.
+            cone: Camera cone of every token, from ``position_embedding``.
+            data_ego_pose: Pose the emitted bank is stored by.
+            data_ego_pose_inv: Pose the given bank is moved by into the frame.
+            pre_memory_embedding: Query embedding of every bank entry.
+            pre_memory_reference_point: Metric center of every bank entry.
+            pre_memory_timestamp: Age of every bank entry in seconds.
+            pre_memory_egopose: Pose of the frame every bank entry was detected in.
+            pre_memory_velo: Planar velocity of every bank entry.
+
+        Returns:
+            ``all_cls_scores`` and ``all_bbox_preds`` of the last decoder layer, one column per
+            query, then the five tensors of the next bank, ``topk_proposals + memory_len``
+            entries each.
         """
         head = self.head
         # A lane with an all-zero bank starts a stream (see the class docstring): its moved
@@ -299,6 +425,8 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         self.partial_annotations = partial_annotations
         self.image_size = (int(image_size[0]), int(image_size[1]))
         self.feature_size = self.image_feature_extractor.feature_size(self.image_size)
+        # The frame the deployed inference continues from, None before the first.
+        self._deployed_frame: DeployedFrame | None = None
 
     def _start_streams(self) -> None:
         """Reset the temporal memory: the lanes of a new phase or epoch start new streams.
@@ -307,9 +435,10 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         on every module rather than calling ``train()``, so the phase hooks are the
         place to reset, not a ``train()`` override. After a validation inside a training
         epoch, the training lanes find another scene in the memory and so start new
-        streams as well.
+        streams as well. The deployed inference starts anew with them.
         """
         self.bbox_head.reset_memory()
+        self.reset_deployment_state()
 
     def on_train_epoch_start(self) -> None:
         """Start new streams for the shuffled scenes of the epoch."""
@@ -497,115 +626,142 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         ]
         return {"default": default_params, "img_backbone": backbone_params}
 
-    def build_export_specs(self, batch_inputs: ModelBatchInputs) -> dict[str, ExportSpec]:
-        """Build the three-module ONNX export consumed by the runtime node.
+    def deployment_graphs(self) -> Sequence[DeploymentGraph]:
+        """Declare the three graphs the runtime node binds, named like its artifacts.
 
-        ``extract_img_feat`` encodes multiview images, ``position_embedding``
-        turns static calibration into cached geometric embeddings, and
-        ``pts_head_memory`` runs the recurrent detection step carrying the
-        five temporal memory tensors in and out of the graph and emitting the
-        predictions of the last decoder layer.
-
-        Args:
-            batch_inputs: Batched model inputs; the first sample traces the graphs.
+        The node runs one frame at a time, so every graph has batch size 1 and no dynamic axis.
 
         Returns:
-            Ordered mapping of module name to export specification.
-
-        Raises:
-            ValueError: If the model inputs carry no images, images of another size than
-                ``image_size``, or the image encoder makes another feature map of them than
-                ``feature_size``.
+            The image encoder, position embedding and head memory graphs, in run order.
         """
-        image_data = batch_inputs.image_data
-        if image_data is None:
-            raise ValueError("The StreamPETR export needs the images of the batch.")
-        if tuple(image_data.images.shape[-2:]) != self.image_size:
-            raise ValueError(
-                f"The batch holds {tuple(image_data.images.shape[-2:])} images; the graphs are "
-                f"exported for {self.image_size} images."
-            )
-        # The first sample of the batch traces the graphs, on a CPU copy of the model.
-        img = image_data.images[:1].cpu()
-        # The runtime binds the 4x4 intrinsics of the resized images and the inverse of the
-        # augmented projection, so both come from the augmented calibration.
-        intrinsics = _homogeneous_intrinsics(image_data.augmented_camera_intrinsics()[:1].cpu())
-        img2lidar = torch.inverse(image_data.lidar2images[:1].cpu())
-        num_cams = img.shape[1]
-        image_height, image_width = int(img.shape[-2]), int(img.shape[-1])
-
-        export_model = deepcopy(self).cpu().eval()
-        export_head = export_model.bbox_head
-        with torch.no_grad():
-            img_feats = export_model.image_feature_extractor(img)
-            # Two layouts of one token count would otherwise export without an error.
-            if tuple(img_feats.shape[-2:]) != self.feature_size:
-                raise ValueError(
-                    f"The image encoder makes {tuple(img_feats.shape[-2:])} feature maps; the "
-                    f"position embedding graph is exported for {self.feature_size} feature maps."
-                )
-            img_metas_pad = img.new_tensor([image_height, image_width, 3])
-            pos_embed, cone = export_head.position_embedding(
-                img_feats,
-                intrinsics,
-                image_height=image_height,
-                image_width=image_width,
-                img2lidar=img2lidar,
-            )
-
-        identity_pose = torch.eye(4).unsqueeze(0)
-        memory_len, hidden_dim = export_head.memory_len, export_head.hidden_dim
-        memory_args = (
-            torch.zeros(1, memory_len, hidden_dim),
-            torch.zeros(1, memory_len, 3),
-            torch.zeros(1, memory_len, 1),
-            torch.zeros(1, memory_len, 4, 4),
-            torch.zeros(1, memory_len, 2),
+        return (
+            StreamPETRImageEncoderExportModule(
+                self.image_feature_extractor
+            ).build_deployment_graph(),
+            StreamPETRPositionEmbeddingExportModule(
+                self.bbox_head, self.feature_size
+            ).build_deployment_graph(),
+            StreamPETRHeadMemoryExportModule(self.bbox_head).build_deployment_graph(),
         )
 
-        # A fresh wrapper is in training mode; the exporter restores that mode onto the shared
-        # head after tracing, which would leave the decoder dropout active in the wrappers
-        # that are run after the export (the export verification). Build them in eval mode.
-        position_embedding_wrapper = _StreamPETRPositionEmbeddingExportWrapper(
-            export_head, num_cams, self.feature_size
-        ).eval()
-        head_memory_wrapper = _StreamPETRHeadMemoryExportWrapper(export_head).eval()
-        return {
-            "extract_img_feat": ExportSpec(
-                module=export_model.image_feature_extractor,
-                args=(img,),
-                input_names=["img"],
-                output_names=["img_feats"],
-            ),
-            "position_embedding": ExportSpec(
-                module=position_embedding_wrapper,
-                args=(img_metas_pad, intrinsics, img2lidar),
-                input_names=["img_metas_pad", "intrinsics", "img2lidar"],
-                output_names=["pos_embed", "cone"],
-            ),
-            "pts_head_memory": ExportSpec(
-                module=head_memory_wrapper,
-                args=(img_feats, pos_embed, cone, identity_pose, identity_pose, *memory_args),
-                input_names=[
-                    "x",
-                    "pos_embed",
-                    "cone",
-                    "data_ego_pose",
-                    "data_ego_pose_inv",
-                    "pre_memory_embedding",
-                    "pre_memory_reference_point",
-                    "pre_memory_timestamp",
-                    "pre_memory_egopose",
-                    "pre_memory_velo",
-                ],
-                output_names=[
-                    "all_cls_scores",
-                    "all_bbox_preds",
-                    "post_memory_embedding",
-                    "post_memory_reference_point",
-                    "post_memory_timestamp",
-                    "post_memory_egopose",
-                    "post_memory_velo",
-                ],
-            ),
+    def deployment_forward(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        executors: Mapping[str, GraphExecutor],
+        device: torch.device,
+    ) -> Mapping[str, Float32[torch.Tensor, "1 channels num_queries"]]:
+        """Run one frame through the three graphs, continuing the frame of the run before it.
+
+        The bank of the kept frame is in the vehicle frame of that frame: this frame gets it
+        aged by the time between the frames, with the identity as the pose and the motion
+        since the kept frame, computed in float64, as its inverse. A frame that does not
+        continue the kept one, as the head's stream continuity decides, gets an all-zero bank,
+        which the head graph seeds. The model keeps this frame only when the run returns, so a
+        run that fails in any graph is a dropped frame.
+
+        Args:
+            multi_task_batch_inputs: One frame: the images, their calibration and the frame
+                metadata.
+            executors: The executors of this run, one per declared graph, by graph name.
+            device: Device the graphs run on; the frame is kept there.
+
+        Returns:
+            ``all_cls_scores`` and ``all_bbox_preds`` of the last decoder layer, one column
+            per query.
+
+        Raises:
+            ValueError: If the batch misses the images or the frame metadata, holds another
+                number of frames than one or images of another size than ``image_size``, or
+                the image encoder graph returns another feature map than ``feature_size``.
+        """
+        image_data = multi_task_batch_inputs.image_data
+        frame_meta = multi_task_batch_inputs.multi_task_gt_batch.frame_meta_batch
+        if image_data is None or frame_meta is None:
+            raise ValueError(
+                "The deployed StreamPETR needs the images and the frame metadata of the batch."
+            )
+        img = image_data.images
+        if img.shape[0] != 1:
+            raise ValueError(
+                "StreamPETR's deployed graphs take one frame, but the batch holds "
+                f"{img.shape[0]}. Deploy with batch_size=1."
+            )
+        # The position embedding graph holds the token grid of image_size as constants.
+        if tuple(img.shape[-2:]) != self.image_size:
+            raise ValueError(
+                f"The batch holds {tuple(img.shape[-2:])} images; the graphs are exported for "
+                f"{self.image_size} images."
+            )
+        head = self.bbox_head
+        previous = self._deployed_frame
+
+        img_feats = executors["extract_img_feat"].run(img=img)["img_feats"]
+        # Two layouts of one token count would otherwise run without an error.
+        if tuple(img_feats.shape[-2:]) != self.feature_size:
+            raise ValueError(
+                f"The image encoder makes {tuple(img_feats.shape[-2:])} feature maps; the "
+                f"position embedding graph is exported for {self.feature_size} feature maps."
+            )
+        # The node binds the 4x4 intrinsics of the resized images and the inverse of the
+        # augmented projection, so both come from the augmented calibration.
+        calibration = executors["position_embedding"].run(
+            img_metas_pad=img.new_tensor([img.shape[-2], img.shape[-1], 3]),
+            intrinsics=_homogeneous_intrinsics(image_data.augmented_camera_intrinsics()),
+            img2lidar=torch.inverse(image_data.lidar2images.float()),
+        )
+
+        timestamp = frame_meta.timestamps.to(device)
+        pose = frame_meta.ego2globals.to(device).double()
+        identity = torch.eye(4, device=device).unsqueeze(0)
+        continues = previous is not None and bool(
+            head.stream_continuity.compare(
+                [previous.scene_token], previous.timestamp, frame_meta.scene_tokens, timestamp
+            )[0]
+            > 0
+        )
+        if continues:
+            elapsed = (timestamp - previous.timestamp).float().view(1, 1, 1)
+            bank = previous.bank._replace(timestamp=previous.bank.timestamp + elapsed)
+            # Float64: the two map-frame poses cancel kilometers, which float32 cannot.
+            motion = (torch.linalg.inv(pose) @ previous.ego_pose).float()
+        else:
+            memory_len = head.memory_len
+            bank = MemoryBank(
+                embedding=img_feats.new_zeros(1, memory_len, head.hidden_dim),
+                reference_point=img_feats.new_zeros(1, memory_len, 3),
+                timestamp=img_feats.new_zeros(1, memory_len, 1),
+                egopose=img_feats.new_zeros(1, memory_len, 4, 4),
+                velo=img_feats.new_zeros(1, memory_len, 2),
+            )
+            motion = identity
+
+        head_inputs = {
+            "x": img_feats,
+            "pos_embed": calibration["pos_embed"],
+            "cone": calibration["cone"],
+            "data_ego_pose": identity,
+            "data_ego_pose_inv": motion,
         }
+        head_inputs.update(
+            {f"pre_memory_{name}": tensor for name, tensor in zip(MemoryBank._fields, bank)}
+        )
+        outputs = executors["pts_head_memory"].run(**head_inputs)
+        self._deployed_frame = DeployedFrame(
+            scene_token=frame_meta.scene_tokens[0],
+            timestamp=timestamp,
+            ego_pose=pose,
+            bank=MemoryBank(
+                *(
+                    outputs[f"post_memory_{name}"][:, : head.memory_len]
+                    for name in MemoryBank._fields
+                )
+            ),
+        )
+        return {
+            "all_cls_scores": outputs["all_cls_scores"],
+            "all_bbox_preds": outputs["all_bbox_preds"],
+        }
+
+    def reset_deployment_state(self) -> None:
+        """Forget the frame the deployed inference kept: the next run starts a stream."""
+        self._deployed_frame = None
