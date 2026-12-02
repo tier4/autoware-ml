@@ -23,6 +23,7 @@ from omegaconf import DictConfig, OmegaConf
 import torch
 
 from autoware_ml.models.module_base_model import ModuleBaseModel
+from autoware_ml.models.segmentation3d.heads.ptv3 import PTv3Seg3DDecoderHead
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.utils.checkpoints import apply_matching_weights
 
@@ -77,6 +78,7 @@ def build_model(
     # too. The deploy script exports from `model.device`, so a model left on the CPU would trace
     # on the CPU whatever device was requested.
     model = instantiate(cfg.model, data_preprocessor=data_preprocessor).to(device)
+    check_segmentation_taxonomy(cfg, model)
 
     if weights_path is not None:
         apply_matching_weights(
@@ -94,6 +96,35 @@ def build_model(
         _log_resume_position(resume_checkpoint_path)
     logger.info(f"Model built successfully with {model}.")
     return model
+
+
+def check_segmentation_taxonomy(cfg: DictConfig, model: torch.nn.Module) -> None:
+    """
+    Check every PTv3 segmentation head of a model against the segmentation taxonomy.
+
+    The datamodule resolves the targets with the taxonomy of the configuration, the head picks
+    its loss path from the label sets it was built with, and neither sees the other. Here both
+    are in reach, so a head built without the sets of the taxonomy fails once when the model is
+    built, not with an index error or a device-side assert in the first step.
+
+    Args:
+        cfg: Hydra configuration, with the taxonomy under ``taxonomy.segmentation3d`` when the
+            task segments.
+        model: Built model.
+
+    Raises:
+        ValueError: If a segmentation head differs from the taxonomy in its classes, its ignore
+            index or its label sets.
+    """
+    taxonomy_cfg = OmegaConf.select(cfg, "taxonomy.segmentation3d")
+    if taxonomy_cfg is None:
+        return
+    heads = [module for module in model.modules() if isinstance(module, PTv3Seg3DDecoderHead)]
+    if not heads:
+        return
+    taxonomy = instantiate(taxonomy_cfg)
+    for head in heads:
+        head.check_taxonomy(taxonomy)
 
 
 def resolve_weights_paths(cfg: DictConfig, resuming: bool = False) -> list[Path] | None:

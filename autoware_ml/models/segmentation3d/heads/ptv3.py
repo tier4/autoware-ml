@@ -266,14 +266,13 @@ class PTv3Seg3DDecoderHead(nn.Module):
         Returns:
             Dictionary with ``loss_ce``, ``loss_lovasz``, and their sum ``loss``.
         """
-        # The ignore index may lie past the classes too (for example 255), so it names no set
-        is_set = (segment >= self.num_classes) & (segment != self.ignore_index)
-        if self.set_membership is None and bool(is_set.any()):
-            raise ValueError(
-                "The segmentation targets name label sets, but the head was built without "
-                "class_sets; pass the taxonomy's class_names and class_sets to the head."
-            )
-        row_losses = self._row_losses(seg3d_logits, segment, is_set)
+        # Whether the head has label sets is fixed when it is built, so a head without sets
+        # takes the plain path and never inspects its targets for set indices, which would
+        # synchronize the device with the host on every step
+        if self.set_membership is None:
+            row_losses = self._plain_row_losses(seg3d_logits, segment)
+        else:
+            row_losses = self._set_row_losses(seg3d_logits, segment)
         # Dividing the weighted sum by the summed weights gives the weighted mean over the
         # supervised rows, and zero instead of nan when a batch has no supervision.
         loss_ce = (row_losses.cross_entropy * weights).sum() / weights.sum().clamp(min=1e-6)
@@ -284,32 +283,15 @@ class PTv3Seg3DDecoderHead(nn.Module):
             "loss": loss_ce + loss_lovasz,
         }
 
-    def _row_losses(
-        self,
-        seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
-        segment: Int64[torch.Tensor, " num_rows"],
-        is_set: Bool[torch.Tensor, " num_rows"],
-    ) -> SegmentationRowLosses:
-        """Compute the unweighted cross entropy of every row and the targets of the Lovasz term.
-
-        Args:
-            seg3d_logits: Row-wise segmentation logits.
-            segment: Target of every row.
-            is_set: Whether the target of every row names a label set.
-
-        Returns:
-            Cross entropy of every row and the class targets of the Lovasz term.
-        """
-        if self.set_membership is None:
-            return self._plain_row_losses(seg3d_logits, segment)
-        return self._set_row_losses(seg3d_logits, segment, is_set)
-
     def _plain_row_losses(
         self,
         seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
         segment: Int64[torch.Tensor, " num_rows"],
     ) -> SegmentationRowLosses:
         """Compute the row losses of a head without label sets, every target being a class.
+
+        A target past the classes that is not the ignore index fails in the cross entropy,
+        as it does in a head that predates label sets.
 
         Args:
             seg3d_logits: Row-wise segmentation logits.
@@ -326,7 +308,6 @@ class PTv3Seg3DDecoderHead(nn.Module):
         self,
         seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
         segment: Int64[torch.Tensor, " num_rows"],
-        is_set: Bool[torch.Tensor, " num_rows"],
     ) -> SegmentationRowLosses:
         """Compute the row losses of a head with label sets.
 
@@ -338,12 +319,15 @@ class PTv3Seg3DDecoderHead(nn.Module):
         Args:
             seg3d_logits: Row-wise segmentation logits.
             segment: Class or label set target of every row.
-            is_set: Whether the target of every row names a label set.
 
         Returns:
             Negative log likelihood of every row and the class targets, the ignore index where
             the row names a label set.
         """
+        # The ignore index may lie past the classes too (for example 255), so it names no set
+        is_set: Bool[torch.Tensor, " num_rows"] = (segment >= self.num_classes) & (
+            segment != self.ignore_index
+        )
         log_probs: Float32[torch.Tensor, "num_rows num_classes"] = torch.log_softmax(
             seg3d_logits.float(), dim=1
         )
@@ -402,6 +386,45 @@ class PTv3Seg3DDecoderHead(nn.Module):
         for row, members in enumerate(class_sets.values()):
             membership[row, [indices[member] for member in members]] = True
         return membership
+
+    def check_taxonomy(self, taxonomy: LabelTaxonomy) -> None:
+        """Check that the head was built for the classes and label sets of a taxonomy.
+
+        The loss path is fixed when the head is built: a head without label sets never looks
+        for set targets, so a set target of the taxonomy would reach the cross entropy as an
+        out of range class, an index error on the CPU and a device-side assert on CUDA. Called
+        once where the model is built next to the taxonomy, it costs no step anything.
+
+        Args:
+            taxonomy: Segmentation taxonomy whose targets the head trains on.
+
+        Raises:
+            ValueError: Raised when the number of classes, the ignore index or the label sets
+                of the head differ from those of the taxonomy.
+        """
+        if self.num_classes != len(taxonomy.class_names):
+            raise ValueError(
+                f"The segmentation head predicts {self.num_classes} classes, the taxonomy has "
+                f"{len(taxonomy.class_names)}: {list(taxonomy.class_names)}."
+            )
+        if self.ignore_index != taxonomy.ignore_index:
+            raise ValueError(
+                f"The segmentation head ignores the target {self.ignore_index}, the taxonomy "
+                f"labels ignored points with {taxonomy.ignore_index}."
+            )
+        expected = self.build_set_membership(
+            self.num_classes, taxonomy.class_names, taxonomy.class_sets, taxonomy.ignore_index
+        )
+        built = None if self.set_membership is None else self.set_membership.cpu()
+        if (expected is None) != (built is None) or (
+            expected is not None and not torch.equal(expected, built)
+        ):
+            raise ValueError(
+                f"The segmentation head was built with {self.num_sets} label sets that differ "
+                f"from the label sets of the taxonomy {dict(taxonomy.class_sets)}. Build the "
+                "head with class_names and class_sets of the taxonomy, as "
+                "tasks/segmentation3d/ptv3/seg3d_head.yaml does."
+            )
 
     def set_serialization_order(self, order: Sequence[str]) -> None:
         """Update serialization order and reassign block order indices.
