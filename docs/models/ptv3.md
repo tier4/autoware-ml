@@ -117,11 +117,42 @@ autoware-ml test \
 ## Deployment
 
 PointTransformerV3 ONNX export is available. The PTv3 configs keep
-`deploy.tensorrt.enabled=false`: the engines need the sparse convolution and
-`SegmentCSR` plugins (`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`,
-`SegmentCSR`), which a deploy loads from `deploy.tensorrt.plugin_libraries` (see
-[TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)), and the
-configs do not set the TensorRT shapes of the graphs' dynamic inputs yet.
+`deploy.tensorrt.enabled=false`: the `ptv3_encoder` and `ptv3_seg3d_head` engines
+need the sparse convolution and `SegmentCSR` plugins
+(`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`, `SegmentCSR`) of
+`autoware_tensorrt_plugins`, which the image does not include. Its split build
+puts them in two libraries, `libautoware_tensorrt_plugins.so` and
+`libautoware_tensorrt_plugins_spconv.so`, and a deploy lists both; the single
+library of the universe package holds all three (see
+[TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)).
+
+The T4 bases on the 12 cm grid (`segmentation3d`, `detection3d` and `multi`, and
+the LitePT configs built on them) carry the TensorRT profile of every graph, in
+`encoder_tensorrt_voxel012_122m.yaml`, `seg3d_head_tensorrt_voxel012_122m.yaml`
+and `det3d_head_tensorrt_voxel012_122m.yaml`. With the libraries built, a deploy of
+one of their experiments builds the engines as well:
+
+```bash
+autoware-ml deploy \
+    --config-name <T4 experiment on a base_voxel012_122m> \
+    --weights <checkpoint> \
+    deploy.tensorrt.enabled=true \
+    'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins.so,/path/to/libautoware_tensorrt_plugins_spconv.so]'
+```
+
+The voxel counts of the profiles are those of the `autoware_ptv3` node
+(`encoder.voxels_num` and `encoder.pooled_voxels_num_max` of its
+`ptv3.param.yaml`): 16,000 to 354,000 voxels, and at most 214,000, 100,000,
+40,000 and 17,000 on the four pooled levels. The engines accept the frames the
+node's engines accept and nothing beyond. The preprocessing keeps up to
+`max_voxels` (524,288) voxels, so a frame can exceed a range: the engine runner
+then stops with an error naming the input and the range, where the node clips
+the frame. No frame is truncated or skipped here. When the node's parameters
+change, change the profiles with them; `test_tensorrt_profiles.py` derives every
+entry from the two parameters.
+
+The nuScenes configs have no TensorRT profile, so they export the ONNX graphs
+only:
 
 ```bash
 autoware-ml deploy \

@@ -2,6 +2,8 @@
 # PTv3 on a 12 cm grid.
 defaults:
   - base_122m
+  - encoder_tensorrt_voxel012_122m
+  - seg3d_head_tensorrt_voxel012_122m
   - _self_
 
 grid_size: 0.12
