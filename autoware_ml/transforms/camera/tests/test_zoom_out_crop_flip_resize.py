@@ -263,13 +263,12 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
     def test_sampled_crops_meet_the_constraints(self) -> None:
         """Test that a sampled crop box meets the scale, aspect ratio and IoU constraints.
 
-        Input: 300 draws with the only option a minimum IoU of 0.5, on a 32 x 40 image with
-        three boxes, without zoom-out: on a zoomed-out canvas no crop box may reach that IoU,
-        and the sampling would draw forever.
+        Input: 300 draws with the options a minimum IoU of 0.5 and no crop, on a 32 x 40 image
+        with three boxes, without zoom-out, so a crop box can reach that IoU.
         Expected: every crop box lies on the image, its sides take 0.3 to 1 of the image sides
         with an aspect ratio in [0.5, 2], and one box whose middle it holds overlaps it by an
         IoU of at least 0.5; the kept boxes are those whose middle it holds.
-        Check: those bounds for every draw.
+        Check: those bounds for every draw that crops, and that over 100 draws crop.
         """
         extents = torch.tensor(
             [[8.0, 6.0, 20.0, 16.0], [2.0, 2.0, 12.0, 10.0], [24.0, 8.0, 38.0, 30.0]]
@@ -278,13 +277,17 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             target_size=TARGET_SIZE,
             zoom_out_probability=0.0,
             crop_probability=1.0,
-            crop_min_iou_options=(0.5,),
+            crop_min_iou_options=(0.5, 1.0),
         )
         random_state = np.random.RandomState(0)
+        num_cropped = 0
         for _ in range(300):
             parameters, keep = transform.sample_augmentation(
                 HEIGHT, WIDTH, self._boxes(extents), random_state
             )
+            if parameters.crop_width == parameters.canvas_width:
+                continue
+            num_cropped += 1
             crop_box = (
                 parameters.crop_top,
                 parameters.crop_left,
@@ -321,6 +324,29 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             )
             ious = BaseBBoxes2D(canvas_extents[keep]).iou(BaseBBoxes2D(crop_extent))
             self.assertGreaterEqual(float(ious.max()), 0.5)
+        self.assertGreater(num_cropped, 100)
+
+    def test_rejects_a_zoom_in_and_options_without_the_no_crop(self) -> None:
+        """Test that settings the sampling cannot honor are refused when built.
+
+        Input: a zoom-out side range starting below 1, a decreasing one, and minimum IoU
+        options without a value of 1 or more.
+        Expected: refused, instead of a silent zoom-in, an empty range or a sampling that
+        draws forever on a sample no crop box fits.
+        Check: the ValueError of each.
+        """
+        cases = (
+            ("side range below 1", (0.5, 4.0), (0.0, 1.0)),
+            ("decreasing side range", (3.0, 2.0), (0.0, 1.0)),
+            ("no option of no crop", (1.0, 4.0), (0.0, 0.5, 0.9)),
+        )
+        for name, side_range, options in cases:
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                ZoomOutCropFlipResizeImage(
+                    target_size=TARGET_SIZE,
+                    zoom_out_side_range=side_range,
+                    crop_min_iou_options=options,
+                )
 
     def test_no_crop_without_boxes_or_when_picked(self) -> None:
         """Test that the crop leaves the canvas whole without boxes or on the no-crop option.

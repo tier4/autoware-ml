@@ -942,17 +942,31 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
             target_size: Output image size ``[height, width]``.
             zoom_out_probability: Probability of the zoom-out.
             zoom_out_side_range: Minimum and maximum ratio of the canvas sides to the image
-                sides, the minimum at least 1.
+                sides, the minimum at least 1 and at most the maximum.
             crop_probability: Probability of the crop, which may still pick no crop.
             crop_scale_range: Minimum and maximum fraction of a canvas side a crop box side
                 takes, drawn for each side.
             crop_aspect_ratio_range: Minimum and maximum width over height of a crop box.
             crop_min_iou_options: Minimum IoUs the crop picks from; a value of 1 or more
-                means no crop. Without such a value, a sample whose boxes no crop box fits
-                keeps the sampling drawing forever, as in torchvision.
+                means no crop. One such value is required: without it, a sample whose boxes
+                no crop box fits keeps the sampling drawing forever, which torchvision allows.
             crop_trials: Number of crop boxes drawn for one minimum IoU.
             horizontal_flip_probability: Probability of the horizontal flip.
+
+        Raises:
+            ValueError: If the side range of the zoom-out is below 1 or decreasing, or no
+                minimum IoU of the crop is 1 or more.
         """
+        if not 1.0 <= zoom_out_side_range[0] <= zoom_out_side_range[1]:
+            raise ValueError(
+                "zoom_out_side_range must hold a minimum of at least 1 and a maximum of at "
+                f"least the minimum, got {tuple(zoom_out_side_range)}."
+            )
+        if max(crop_min_iou_options) < 1.0:
+            raise ValueError(
+                "crop_min_iou_options must hold a value of 1 or more, the option of no crop, "
+                f"or a sample no crop box fits is drawn forever; got {tuple(crop_min_iou_options)}."
+            )
         super().__init__(probability=None)
         self.target_size = tuple(target_size)
         self.zoom_out_probability = zoom_out_probability
