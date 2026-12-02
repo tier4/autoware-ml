@@ -31,10 +31,12 @@ import torch
 from torch import Tensor
 
 from autoware_ml.databases.schemas.image_frames import distortion_model_from_coefficients
+from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
 from autoware_ml.transforms.camera.distortion import UndistortImage
 from autoware_ml.transforms.camera.resize import ResizeMultiviewImages
+from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import PinholeCameraTestCase
 
 
 class TestUndistortImage(unittest.TestCase):
@@ -608,6 +610,35 @@ class TestUndistortImage(unittest.TestCase):
                 output.camera_image_data.lidar2images, undistorted.camera_image_data.lidar2images
             )
         )
+
+
+class TestUndistortImageWith2DBoxes(PinholeCameraTestCase):
+    """UndistortImage on a sample that already carries 2D boxes."""
+
+    def test_undistortion_refuses_a_sample_that_already_has_2d_boxes(self) -> None:
+        """Test that UndistortImage refuses 2D boxes loaded before it.
+
+        Input: a camera with non-zero distortion coefficients and a sample that already
+        carries 2D boxes.
+        Expected: refused, as the undistortion does not move the boxes, which would stay in
+        pixels of the distorted image.
+        Check: the ValueError.
+        """
+        images = self.build_pinhole_images((self.LIDAR2CAM_FORWARD,), 160, 96)
+        distorted = images.model_copy(
+            update={
+                "distortion_models": ["plumb_bob"],
+                "distortion_coefficients": [torch.tensor([0.1, -0.05, 0.0, 0.0, 0.0])],
+            }
+        )
+        sample = self.build_sample(distorted)._replace(
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[torch.zeros(0, 6)], gt_labels_2d=[torch.zeros(0, dtype=torch.int32)]
+            )
+        )
+
+        with self.assertRaises(ValueError):
+            UndistortImage()(sample)
 
 
 if __name__ == "__main__":
