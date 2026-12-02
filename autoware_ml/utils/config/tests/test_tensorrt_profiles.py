@@ -1,0 +1,163 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The TensorRT profiles of the PTv3 T4 bases against the graphs their models declare."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+import re
+import unittest
+
+import hydra
+from omegaconf import DictConfig
+
+from autoware_ml.deployment.graphs import DeploymentGraph
+from autoware_ml.models.segmentation3d.ptv3_base import export_patch_sizes
+from autoware_ml.utils.config.tests.config_roots import compose_task
+
+T4_PTV3_CONFIGS = (
+    "tasks/segmentation3d/ptv3/t4dataset/voxel012_b16_50e_t4dataset_122m",
+    "tasks/detection3d/ptv3/t4dataset/voxel012_b8_30e_t4dataset_122m",
+    "tasks/multi/ptv3/t4dataset/voxel012_b8_100e_t4dataset_122m",
+    "tasks/segmentation3d/litept/t4dataset/voxel012_b16_50e_t4dataset_122m",
+    "tasks/multi/litept/t4dataset/voxel012_b8_100e_t4dataset_122m",
+)
+# ptv3.param.yaml of the autoware_ptv3 node: encoder.voxels_num, the [min, opt, max] of the
+# voxels, and encoder.pooled_voxels_num_max, the max of every pooled level.
+NODE_VOXELS_NUM = (16000, 178000, 354000)
+NODE_POOLED_VOXELS_NUM_MAX = (214000, 100000, 40000, 17000)
+
+
+class TestPTv3TensorRTProfiles(unittest.TestCase):
+    """The ``deploy.tensorrt.modules`` tables of the PTv3 and LitePT T4 experiments."""
+
+    experiments: list[tuple[str, DictConfig, tuple[DeploymentGraph, ...], list[int]]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Compose every experiment and declare its graphs once for all tests."""
+        cls.experiments = []
+        for config_name in T4_PTV3_CONFIGS:
+            cfg = compose_task(config_name)
+            data_preprocessor = hydra.utils.instantiate(cfg.data_preprocessor)
+            model = hydra.utils.instantiate(cfg.model, data_preprocessor=data_preprocessor)
+            cls.experiments.append(
+                (config_name, cfg, tuple(model.deployment_graphs()), export_patch_sizes(model))
+            )
+
+    def test_every_graph_has_a_profile_of_exactly_its_dynamic_inputs(self) -> None:
+        """Test that the profile of each graph names the graph's dynamic inputs, no others.
+
+        Input: the composed config and the declared graphs of every PTv3 and LitePT T4
+            experiment.
+        Expected: ``deploy.tensorrt.modules.<graph>.input_shapes`` lists every input of the
+            graph with a dynamic axis and nothing else.
+        Check: the profile's input names against the inputs in ``onnx_dynamic_axes``.
+        """
+        for config_name, cfg, graphs, _ in self.experiments:
+            for graph in graphs:
+                with self.subTest(config=config_name, graph=graph.name):
+                    dynamic_inputs = {
+                        name for name in graph.input_names if graph.onnx_dynamic_axes.get(name)
+                    }
+                    profile = self._profile(cfg, graph)
+
+                    self.assertEqual(set(profile), dynamic_inputs)
+
+    def test_every_dynamic_axis_takes_the_range_of_the_node_rule(self) -> None:
+        """Test that each dynamic axis takes the range the autoware_ptv3 node gives its level.
+
+        Input: the composed config, the declared graphs and the attention windows of every
+            PTv3 and LitePT T4 experiment, and the node's two voxel-count parameters.
+        Expected: on every dynamic axis of every input, the three shapes hold the
+            ``(min, opt, max)`` the node's rule derives for the axis name.
+        Check: the three values of each dynamic axis against ``_axis_range``.
+        """
+        for config_name, cfg, graphs, patch_sizes in self.experiments:
+            for graph in graphs:
+                profile = self._profile(cfg, graph)
+                for name, shapes in profile.items():
+                    for dim, axis in graph.onnx_dynamic_axes[name].items():
+                        with self.subTest(config=config_name, graph=graph.name, input=name):
+                            self.assertEqual(
+                                (
+                                    shapes.min_shape[dim],
+                                    shapes.opt_shape[dim],
+                                    shapes.max_shape[dim],
+                                ),
+                                self._axis_range(axis, patch_sizes),
+                            )
+
+    @staticmethod
+    def _level_range(level: int) -> tuple[int, int, int]:
+        """Return the voxel-count range of one level, as the node's ``stage_profile_counts``.
+
+        The node also bounds a level by its grid cells, which are more than the configured
+        maximum on every level of the 12 cm grid.
+
+        Args:
+            level: The level, 0 for the voxels and ``L + 1`` for the output of pooling ``L``.
+
+        Returns:
+            The ``(min, opt, max)`` voxel counts of the level.
+        """
+        maximum = NODE_VOXELS_NUM[2] if level == 0 else NODE_POOLED_VOXELS_NUM_MAX[level - 1]
+        minimum = min(NODE_VOXELS_NUM[0] if level == 0 else 1, maximum)
+        optimum = max(minimum, min(NODE_VOXELS_NUM[1] >> level, maximum))
+        return minimum, optimum, maximum
+
+    @staticmethod
+    def _axis_range(axis: str, patch_sizes: Sequence[int]) -> tuple[int, int, int]:
+        """Return the range of a dynamic axis from the range of the level its name refers to.
+
+        Args:
+            axis: The axis name: ``num_voxels`` and ``padded_voxels`` for level 0, and
+                ``serialized_pooling_<L>_<kind>`` for pooling ``L``, whose ``in_voxels`` are
+                level ``L`` and whose ``out_voxels``, ``out_voxels_plus_one`` (a CSR offset
+                array) and ``padded_voxels`` are level ``L + 1``.
+            patch_sizes: The attention window of every level; a padded axis rounds the count
+                up to whole windows.
+
+        Returns:
+            The ``(min, opt, max)`` of the axis.
+        """
+        pooling = re.fullmatch(r"serialized_pooling_(\d+)_(\w+)", axis)
+        kind = pooling.group(2) if pooling else axis
+        level = 0 if pooling is None else int(pooling.group(1)) + (kind != "in_voxels")
+        counts = TestPTv3TensorRTProfiles._level_range(level)
+        if kind == "padded_voxels":
+            window = patch_sizes[level]
+            return tuple(-(-count // window) * window for count in counts)
+        if kind == "out_voxels_plus_one":
+            return tuple(count + 1 for count in counts)
+        return counts
+
+    def _profile(self, cfg: DictConfig, graph: DeploymentGraph) -> DictConfig:
+        """Return the TensorRT profile of a graph, failing the test when the config has none.
+
+        Args:
+            cfg: The composed experiment config.
+            graph: A graph the experiment's model declares.
+
+        Returns:
+            ``deploy.tensorrt.modules.<graph>.input_shapes``.
+        """
+        modules = cfg.deploy.tensorrt.get("modules") or {}
+        self.assertIn(graph.name, modules, f"{graph.name} has no TensorRT profile")
+        return modules[graph.name].input_shapes
+
+
+if __name__ == "__main__":
+    unittest.main()
