@@ -36,7 +36,9 @@ example with more accumulation when fewer GPUs are free, so the global batch (GP
 times batch size times accumulation) stays the same.
 
 When the layout has to change, set `datamodule.allow_resume_layout_change=true` on
-the relaunch. This is not recommended: a run whose global batch changes halfway is
+the relaunch. This is not recommended, and it is not meant as a way to plan a run: it
+exists to finish an interrupted training with as little damage as possible when its
+original layout is no longer available. A run whose global batch changes halfway is
 no longer the experiment it started as, and its result is not comparable with a run
 that kept it. With the option on, four things keep the training consistent:
 
@@ -66,6 +68,15 @@ that kept it. With the option on, four things keep the training consistent:
   so successive relaunches do not compound their factors. The factor is logged as the
   `learning_rate_scale_factor` metric at the first step of every launch, so the run's
   record shows which learning rate was actually used.
+
+Known limitation: Lightning's `trainer.global_step` is not converted. It keeps counting
+optimizer steps across the change, so it no longer equals the step the run would have
+reached in the new layout, and the run's step count at the end differs from the
+schedule's. The learning-rate schedulers are refit, as above, but anything else that
+reads `global_step` or `estimated_stepping_batches` (an EMA momentum ramp, a step-based
+loss warm-up or curriculum, step-keyed logging) continues on the old count and drifts by
+the ratio of the two layouts for the rest of the run. Check such components before
+relying on a resumed run, or restart them from the run's new layout.
 
 Every checkpoint stores the layout of the launch that wrote it (GPUs, batch size and
 accumulation), and a relaunch is checked against that layout: a relaunch from a
