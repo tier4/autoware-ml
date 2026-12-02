@@ -1,0 +1,66 @@
+# @package deploy.tensorrt.modules.ptv3_seg3d_head
+# TensorRT profile of the ptv3_seg3d_head graph on the 12 cm T4 grid, by the rule of
+# encoder_tensorrt_voxel012_122m.yaml. The head reads the encoder's pooling tensors under the
+# same names, so those entries are the encoder's. The entries are those of dec_depths
+# [0, 0, 1, 1]: a decoder level without blocks reads no serialization.
+input_shapes:
+  point_feat_0:
+    min_shape: [16000, 32]
+    opt_shape: [178000, 32]
+    max_shape: [354000, 32]
+  point_feat_1:
+    min_shape: [1, 64]
+    opt_shape: [89000, 64]
+    max_shape: [214000, 64]
+  point_feat_2:
+    min_shape: [1, 128]
+    opt_shape: [44500, 128]
+    max_shape: [100000, 128]
+  point_feat_3:
+    min_shape: [1, 256]
+    opt_shape: [22250, 256]
+    max_shape: [40000, 256]
+  point_feat_4:
+    min_shape: [1, 512]
+    opt_shape: [11125, 512]
+    max_shape: [17000, 512]
+  pooling_cluster_0:
+    min_shape: [16000]
+    opt_shape: [178000]
+    max_shape: [354000]
+  pooling_cluster_1:
+    min_shape: [1]
+    opt_shape: [89000]
+    max_shape: [214000]
+  pooling_cluster_2:
+    min_shape: [1]
+    opt_shape: [44500]
+    max_shape: [100000]
+  pooling_cluster_3:
+    min_shape: [1]
+    opt_shape: [22250]
+    max_shape: [40000]
+  serialized_pooling_1_patch_order:
+    min_shape: [2, 512]
+    opt_shape: [2, 44544]
+    max_shape: [2, 100352]
+  serialized_pooling_1_serialized_inverse:
+    min_shape: [2, 1]
+    opt_shape: [2, 44500]
+    max_shape: [2, 100000]
+  serialized_pooling_1_grid_coord:
+    min_shape: [1, 3]
+    opt_shape: [44500, 3]
+    max_shape: [100000, 3]
+  serialized_pooling_2_patch_order:
+    min_shape: [2, 512]
+    opt_shape: [2, 22528]
+    max_shape: [2, 40448]
+  serialized_pooling_2_serialized_inverse:
+    min_shape: [2, 1]
+    opt_shape: [2, 22250]
+    max_shape: [2, 40000]
+  serialized_pooling_2_grid_coord:
+    min_shape: [1, 3]
+    opt_shape: [22250, 3]
+    max_shape: [40000, 3]
