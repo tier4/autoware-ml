@@ -6,7 +6,7 @@ disable-model-invocation: true
 context: fork
 agent: autoware-ml-reviewer
 background: false
-allowed-tools: Read Grep Glob Bash(gh pr view *) Bash(gh pr diff *) Bash(gh api user *) Bash(gh api graphql *) Bash(git fetch *) Bash(git show *) Bash(git grep *) Bash(git diff *) Bash(git log *) Bash(git rev-parse *) Bash(git status *)
+allowed-tools: Read Grep Glob Bash(gh pr view *) Bash(gh pr diff *) Bash(gh api user *) Bash(gh api graphql *) Bash(git fetch *) Bash(git show *) Bash(git grep *) Bash(git diff *) Bash(git log *) Bash(git rev-parse *) Bash(git status *) Bash(pixi run -e dev pre-commit run *) Bash(pixi run -e dev pytest *)
 ---
 
 # Review an autoware-ml pull request
@@ -15,9 +15,10 @@ Arguments: `$ARGUMENTS`. The first is the PR number in `tier4/autoware-ml`. With
 review and report back, but post nothing and leave the PR's draft state alone.
 
 The goal is the review a maintainer would write, so their time goes to design questions, not
-to rules the PR could have followed. Review the change in the context of
-the codebase, not the diff alone: placement, reuse of existing code, layering and callers are
-judged from the code around the change.
+to rules the PR could have followed. Review the change in the context of the codebase, not the
+diff alone: placement, reuse of existing code and callers are judged from the code around the
+change. Read it against its stated intent, the PR title and body: does it solve its problem, fit
+the system, or break something else, and does it change more than it says?
 
 ## 1. The PR and its state
 
@@ -27,9 +28,11 @@ judged from the code around the change.
   - The caller (`gh api user --jq .login`) must be the PR's author. Otherwise stop and say so.
   - An open, non-draft PR is turned back into a draft first (`gh pr ready <N> --undo`), and the
     report says so. The review decides when it is ready.
-- Read the code at the head commit: use the working tree only when `git rev-parse HEAD` equals
-  `headRefOid` and `git status` is clean; otherwise `git fetch origin pull/<N>/head` and read
-  with `git show <sha>:<path>` and `git grep <pattern> <sha>`.
+- The working tree must be the head commit (`git rev-parse HEAD` equals `headRefOid`) and clean
+  (`git status`). Otherwise stop and ask the author to check out the PR branch.
+- A round starts only once lint and tests pass: `pixi run -e dev pre-commit run --files <changed
+  files>` and `pixi run -e dev pytest autoware_ml/<package>` for every package the PR changes. If
+  either fails, stop: post nothing and report the failures.
 - Earlier rounds: read the PR's reviews and threads (GraphQL `reviews { body commit { oid } }`
   and `reviewThreads { isResolved path line comments { author { login } body } }`).
   - The newest review whose body starts with `[autoware-ml-reviewer]` gives the commit the last
@@ -51,8 +54,11 @@ the head (a force-push), review the whole PR again and say so.
 2. Start reviewers of subagent type `autoware-ml-review-worker`: one when the scope changes
    fewer than about 300 lines, otherwise two or three, each with an emphasis of your choice
    (for example structure and reuse, correctness and contracts, tests and docs). Give each the
-   PR number, the scope's commit range and the rules file. Each reviews the scope in codebase
-   context and returns findings with path, line, the rule they break and a concrete failure
+   PR number, its title and body, the scope's commit range and the rules file. Each reviews the
+   scope in codebase context and looks for bugs (on a bug fix, whether it fixes the root cause),
+   code that could be simpler, rules and docs the change breaks or makes out of date, and changes
+   beyond what the PR says it does. Each finding names the whole class of the problem and lists
+   every instance in the scope, with path, line, the rule it breaks and a concrete failure
    scenario.
 3. Merge duplicates. Give all remaining findings to one fresh `autoware-ml-review-worker` that
    tries to refute each against the code, running a one-line check where that is cheap. Drop
@@ -62,7 +68,8 @@ What counts:
 
 - **blocking**: a rule marked Block in `rules.md`, a correctness bug, or exported output that no
   longer matches eager or the Autoware node.
-- **should-fix**: any other rule in `rules.md`, missing tests for new behaviour, docs left stale.
+- **should-fix**: any other rule in `rules.md`, missing tests for new behaviour, docs left stale,
+  and changes the PR title and body do not mention.
 - **nit**: wording and style, including preferences no rule covers. At most five per review.
 
 Not a finding: code the PR did not change (unless the change breaks or duplicates it), and
@@ -96,7 +103,8 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
   about the PR title or body, go into the review body instead.
 - Body: `[autoware-ml-reviewer] Round <k>, <scope>: <b> blocking, <s> should-fix, <n> nits.`
   (`<scope>` is `whole PR at <short sha>` or `<short sha>..<short sha>`),
-  the findings that have no inline comment, and the verdict line. `<k>` is one more than the
+  the findings that have no inline comment, the findings that repeat one from an earlier round
+  (marked recurring, a candidate for the docs), and the verdict line. `<k>` is one more than the
   number of earlier `[autoware-ml-reviewer]` reviews.
 - No blocking or should-fix finding left, including unsettled ones from earlier rounds: run
   `gh pr ready <N>` and end the body with `Ready for maintainer review.` Otherwise end it with
@@ -107,6 +115,8 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
 Return the review URL (or, with `--dry-run`, the review as it would have been posted), each
 finding as `severity path:line` with one sentence, and the PR's draft state. End with:
 
-> Next: go through the findings one at a time. Propose a fix, apply it on the author's approval
-> as a new signed-off commit, reply in the thread with `Addressed in <commit URL>.` or with the
-> reason for not changing it, push, then run `/autoware-ml-review <N>` again.
+> Next: go through the findings one at a time. Check each against the code first, then propose a
+> fix and apply it on the author's approval as a new signed-off commit, or reject it with a
+> reason. Reply in the thread with `Addressed in <commit URL>.` or the reason, push, then run
+> `/autoware-ml-review <N>` again. Tell the author about every finding marked recurring, so it
+> can move into the docs.
