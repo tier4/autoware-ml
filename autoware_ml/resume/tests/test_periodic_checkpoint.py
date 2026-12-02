@@ -142,6 +142,13 @@ class _StopAfter(L.Callback):
             self.stop_file.write_text("stop\n")
 
 
+class PlainDataModule(L.LightningDataModule):
+    """Index datamodule with a plain shuffled loader whose position is not saved."""
+
+    def train_dataloader(self) -> DataLoader:
+        return DataLoader(_IndexDataset(40), batch_size=4, shuffle=True, collate_fn=torch.tensor)
+
+
 def _trainer(root: Path, callback: PeriodicCheckpoint, **kwargs: Any) -> L.Trainer:
     """CPU trainer with only the periodic callback and the atomic writer."""
     return L.Trainer(
@@ -313,6 +320,34 @@ class TestPeriodicCheckpoint(unittest.TestCase):
             ["periodic-epoch000-step00000009.ckpt", "periodic-epoch000-step00000010.ckpt"],
         )
         self.assertEqual(callback.saved_paths, [str(path) for path in target_files])
+
+    def test_mid_epoch_checkpoint_without_a_loader_position_fails_the_resume(self) -> None:
+        """Test that a mid-epoch checkpoint of a run without the resumable loader is refused.
+
+        Input: A run with a plain loader stopped after batch 4 of epoch 0, resumed from its
+            checkpoint with the resumable loader.
+        Expected: A RuntimeError before any batch is trained, instead of epoch 0 restarting
+            from its first batch.
+        Check: The raised error and the batches the resumed module saw.
+        """
+        stop_file = self.root / "job.stop"
+        ckpt_dir = self.root / "ckpt"
+        trainer = _trainer(
+            self.root,
+            PeriodicCheckpoint(dirpath=str(ckpt_dir), saves_per_epoch=1, stop_file=str(stop_file)),
+            max_epochs=1,
+        )
+        trainer.callbacks.append(_StopAfter(stop_file, after_batches=3))
+        trainer.fit(_RecordingModule(), datamodule=PlainDataModule())
+        self.assertEqual(_batches_done(ckpt_dir / "last.ckpt"), 4)
+
+        stop_file.unlink()
+        resumed = _RecordingModule()
+        with self.assertRaisesRegex(RuntimeError, "no position of the training dataloader"):
+            _trainer(self.root, PeriodicCheckpoint(dirpath=str(ckpt_dir)), max_epochs=1).fit(
+                resumed, datamodule=_DataModule(), ckpt_path=str(ckpt_dir / "last.ckpt")
+            )
+        self.assertEqual(resumed.seen, [])
 
     def test_stop_during_gradient_accumulation_saves_at_the_next_optimizer_step(self) -> None:
         """Test that a stop request between optimizer steps loses no accumulated gradient.

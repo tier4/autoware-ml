@@ -20,9 +20,11 @@ the batches it handed out, and the datamodule stores that count in the
 checkpoint. On resume the loader skips exactly the batches already trained, so
 the interrupted epoch finishes with the batches it still owed, in the order it
 would have used. This holds for uniform shuffling, sequential order and the
-repeat factor frame sampling, on one GPU or under DDP, as long as the batch size
-and the number of GPUs are unchanged (otherwise the position is converted to the
-nearest sample offset and a warning is logged).
+repeat factor frame sampling, on one GPU or under DDP. The batch size and the
+number of GPUs must stay the same: layout changes are not supported, and a resume
+in another layout fails. A mid-epoch checkpoint without a loader position (written
+by a run without the resumable sampler) fails the resume too, instead of
+restarting the epoch.
 
 Not restored: the running validation of an interrupted validation pass (it
 restarts), and schedulers sized from the estimated number of steps
