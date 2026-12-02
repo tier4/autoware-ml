@@ -187,15 +187,13 @@ def _dn_mixed_gt_worker(rank: int, world_size: int) -> None:
     all_cls_scores = torch.randn(num_layers, 1, _NUM_QUERIES, _NUM_CLASSES, generator=generator)
     all_bbox_preds = torch.randn(num_layers, 1, _NUM_QUERIES, 10, generator=generator)
     if rank == 0:
-        pad = 8
-        num_known = gt_labels.numel() * head.scalar
+        pad = gt_labels.numel() * head.scalar
         denoising = StreamPETRDenoisingOutputs(
             cls_scores=torch.randn(num_layers, 1, pad, _NUM_CLASSES, generator=generator),
             bbox_preds=torch.randn(num_layers, 1, pad, 10, generator=generator),
-            known_labels=gt_labels.repeat(head.scalar),
-            known_boxes=gt_boxes.repeat(head.scalar, 1),
-            batch_indices=torch.zeros(num_known, dtype=torch.long),
-            slot_indices=torch.arange(num_known),
+            known_labels=gt_labels.repeat(head.scalar).unsqueeze(0),
+            known_boxes=gt_boxes.repeat(head.scalar, 1).unsqueeze(0),
+            valid_masks=torch.ones(1, pad, dtype=torch.bool),
         )
     else:
         denoising = None
@@ -261,15 +259,14 @@ def _layer_loss(
         denoising = StreamPETRDenoisingOutputs(
             cls_scores=known_outputs[..., :_NUM_CLASSES],
             bbox_preds=known_outputs[..., _NUM_CLASSES:],
-            known_labels=torch.cat([labels.repeat(_SCALAR) for *_, labels in frames]),
-            known_boxes=torch.cat([boxes.repeat(_SCALAR, 1) for _, _, boxes, _ in frames]),
-            batch_indices=torch.cat(
-                [
-                    torch.full((count,), index, dtype=torch.long)
-                    for index, count in enumerate(num_known)
-                ]
+            known_labels=pad_sequence(
+                [labels.repeat(_SCALAR) for *_, labels in frames], batch_first=True
             ),
-            slot_indices=torch.cat([torch.arange(count) for count in num_known]),
+            known_boxes=pad_sequence(
+                [boxes.repeat(_SCALAR, 1) for _, _, boxes, _ in frames], batch_first=True
+            ),
+            valid_masks=torch.arange(max(num_known)).unsqueeze(0)
+            < torch.tensor(num_known).unsqueeze(1),
         )
     head_outputs = StreamPETRHeadOutputs(
         all_cls_scores=queries[..., :_NUM_CLASSES],
