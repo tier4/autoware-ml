@@ -20,11 +20,13 @@ import unittest
 
 import torch
 import torch.nn as nn
+from jaxtyping import Float32
 
-from autoware_ml.models.common.multiview_image_encoder import (
-    MultiviewImageEncoder,
-    encode_multiview_pyramid,
-)
+from autoware_ml.models.common.multiview_image_encoder import MultiviewImageEncoder
+
+
+_Images = Float32[torch.Tensor, "num_images 3 height width"]
+_FeatureMap = Float32[torch.Tensor, "num_images channels feature_height feature_width"]
 
 
 class _TwoScaleBackbone(nn.Module):
@@ -35,7 +37,15 @@ class _TwoScaleBackbone(nn.Module):
         self.stage1 = nn.Conv2d(3, 8, kernel_size=4, stride=4)
         self.stage2 = nn.Conv2d(8, 16, kernel_size=2, stride=2)
 
-    def forward(self, images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, images: _Images) -> tuple[_FeatureMap, _FeatureMap]:
+        """Encode the images at two strides.
+
+        Args:
+            images: Camera images, the cameras folded into the batch.
+
+        Returns:
+            The 8-channel stride-4 map and the 16-channel stride-8 map.
+        """
         stride4 = self.stage1(images)
         return stride4, self.stage2(stride4)
 
@@ -47,15 +57,54 @@ class _ProjectionNeck(nn.Module):
         super().__init__()
         self.projections = nn.ModuleList([nn.Conv2d(8, 4, 1), nn.Conv2d(16, 4, 1)])
 
-    def forward(self, features: tuple[torch.Tensor, ...]) -> tuple[torch.Tensor, ...]:
+    def forward(self, features: tuple[_FeatureMap, ...]) -> tuple[_FeatureMap, ...]:
+        """Project every backbone map to 4 channels.
+
+        Args:
+            features: The stride-4 and stride-8 backbone maps.
+
+        Returns:
+            The two maps with 4 channels each, in the same order.
+        """
         return tuple(project(feature) for project, feature in zip(self.projections, features))
 
 
+class _FirstMapNeck(nn.Module):
+    """Returns the first backbone map as a bare tensor."""
+
+    def forward(self, features: tuple[_FeatureMap, ...]) -> _FeatureMap:
+        """Return the first backbone map.
+
+        Args:
+            features: The backbone maps.
+
+        Returns:
+            The first map, not wrapped in a tuple.
+        """
+        return features[0]
+
+
+class _TupleNeck(nn.Module):
+    """Returns the backbone maps as a tuple."""
+
+    def forward(self, features: tuple[_FeatureMap, ...]) -> tuple[_FeatureMap, ...]:
+        """Return the backbone maps unchanged.
+
+        Args:
+            features: The backbone maps.
+
+        Returns:
+            The same maps as a tuple.
+        """
+        return tuple(features)
+
+
 class TestMultiviewImageEncoder(unittest.TestCase):
-    """The primary feature of every camera."""
+    """The per-camera features, their levels, the accepted output forms and the image layout."""
 
     def test_encodes_every_camera_and_keeps_the_first_neck_output(self) -> None:
-        """
+        """Test that every camera is encoded on its own and keeps the first neck output.
+
         Input: two samples of three 32 x 48 camera images, a two-scale backbone and a neck that
         projects both maps to four channels.
         Expected: every camera is encoded on its own, and its slot holds the first neck output of
@@ -70,78 +119,12 @@ class TestMultiviewImageEncoder(unittest.TestCase):
         features = encoder(images)
 
         self.assertEqual(features.shape, (2, 3, 4, 8, 12))
-        # Every (sample, camera) slot holds the primary feature of exactly that image.
         expected = encoder.img_neck(encoder.img_backbone(images[1, 2:3]))[0][0]
         torch.testing.assert_close(features[1, 2], expected)
 
-
-class _FirstMapNeck(nn.Module):
-    """Returns the first backbone map as a bare tensor."""
-
-    def forward(self, features: tuple[torch.Tensor, ...]) -> torch.Tensor:
-        return features[0]
-
-
-class _TupleNeck(nn.Module):
-    """Returns the backbone maps as a tuple."""
-
-    def forward(self, features: tuple[torch.Tensor, ...]) -> tuple[torch.Tensor, ...]:
-        return tuple(features)
-
-
-class TestBackboneAndNeckOutputs(unittest.TestCase):
-    """The output forms of the backbone and the neck, and the image layout."""
-
-    def test_a_single_tensor_from_the_backbone_or_the_neck_is_accepted(self) -> None:
-        """
-        Input: a bare convolution as the backbone, which returns one tensor, with a neck that
-        returns the first map as a bare tensor and with one that returns the maps as a tuple.
-        Expected: one tensor from the backbone reaches the neck as a one-map tuple, and a bare
-        tensor from the neck is the primary feature itself, so both forms give the same feature.
-        Check: compare the shape and the two features.
-        """
-        torch.manual_seed(0)
-        # A bare convolution returns one tensor, which reaches the neck as a one-map tuple.
-        backbone = nn.Conv2d(3, 8, kernel_size=4, stride=4)
-        images = torch.randn(1, 2, 3, 16, 16)
-
-        from_tensor = MultiviewImageEncoder(backbone, _FirstMapNeck())(images)
-        from_tuple = MultiviewImageEncoder(backbone, _TupleNeck())(images)
-
-        self.assertEqual(from_tensor.shape, (1, 2, 8, 4, 4))
-        torch.testing.assert_close(from_tensor, from_tuple)
-
-    def test_rejects_a_batch_without_the_camera_axis(self) -> None:
-        """
-        Input: a ``(B, C, H, W)`` image batch without the camera axis.
-        Expected: the encoder folds the cameras into the batch and back, so it needs the
-        ``(B, N, C, H, W)`` layout and refuses another one instead of misreading the axes.
-        Check: a ValueError naming the expected layout is raised.
-        """
-        encoder = MultiviewImageEncoder(_TwoScaleBackbone(), _ProjectionNeck())
-
-        with self.assertRaisesRegex(ValueError, r"\(B, N, C, H, W\)"):
-            encoder(torch.randn(3, 3, 32, 48))
-
-    def test_checkpoint_keys_name_the_backbone_and_the_neck(self) -> None:
-        """
-        Input: the state dict of an encoder.
-        Expected: the submodules keep the ``img_backbone`` and ``img_neck`` names, so the models
-        holding the encoder keep the checkpoint keys they had before it was shared.
-        Check: the top-level key prefixes are exactly ``img_backbone`` and ``img_neck``.
-        """
-        encoder = MultiviewImageEncoder(_TwoScaleBackbone(), _ProjectionNeck())
-
-        prefixes = {key.split(".")[0] for key in encoder.state_dict()}
-
-        self.assertEqual(prefixes, {"img_backbone", "img_neck"})
-
-
-class TestFeaturePyramid(unittest.TestCase):
-    """Every neck level per camera."""
-
     def test_return_all_levels_folds_every_neck_output_per_camera(self) -> None:
-        """
+        """Test that ``return_all_levels`` folds every neck level back per camera.
+
         Input: the two-scale backbone and the projection neck on two samples of three 32 x 48
         images, with ``return_all_levels``.
         Expected: both neck levels come back per camera, the stride-4 and the stride-8 one, and
@@ -157,31 +140,63 @@ class TestFeaturePyramid(unittest.TestCase):
 
         levels = encoder(images)
 
-        self.assertTrue(isinstance(levels, tuple))
+        self.assertIsInstance(levels, tuple)
         self.assertEqual(len(levels), 2)
         self.assertEqual(levels[0].shape, (2, 3, 4, 8, 12))
         self.assertEqual(levels[1].shape, (2, 3, 4, 4, 6))
         expected = encoder.img_neck(encoder.img_backbone(images[1, 2:3]))[1][0]
         torch.testing.assert_close(levels[1][1, 2], expected)
 
-    def test_pyramid_and_primary_feature_agree(self) -> None:
-        """
-        Input: the same backbone, neck and images through the pyramid encoding function and the
-        encoder without ``return_all_levels``.
-        Expected: the encoder's feature is the first level of the pyramid, and a single-tensor
-        neck gives a one-level pyramid.
-        Check: equality of the first level, and the pyramid length with the single-tensor neck.
+    def test_a_single_tensor_from_the_backbone_or_the_neck_is_accepted(self) -> None:
+        """Test that a backbone or a neck returning one tensor is accepted.
+
+        Input: a bare convolution as the backbone, which returns one tensor, with a neck that
+        returns the first map as a bare tensor and with one that returns the maps as a tuple.
+        Expected: one tensor from the backbone reaches the neck as a one-map tuple, and a bare
+        tensor from the neck is the primary feature itself and a one-level pyramid, so both
+        forms give the same feature.
+        Check: the shape, the equality of the two features, and one level with
+        ``return_all_levels``.
         """
         torch.manual_seed(0)
-        backbone = _TwoScaleBackbone()
-        neck = _ProjectionNeck()
-        images = torch.randn(1, 2, 3, 32, 48)
+        backbone = nn.Conv2d(3, 8, kernel_size=4, stride=4)
+        images = torch.randn(1, 2, 3, 16, 16)
 
-        pyramid = encode_multiview_pyramid(backbone, neck, images)
-        primary = MultiviewImageEncoder(backbone, neck)(images)
+        from_tensor = MultiviewImageEncoder(backbone, _FirstMapNeck())(images)
+        from_tuple = MultiviewImageEncoder(backbone, _TupleNeck())(images)
+        levels = MultiviewImageEncoder(backbone, _FirstMapNeck(), return_all_levels=True)(images)
 
-        torch.testing.assert_close(pyramid[0], primary)
-        self.assertEqual(len(encode_multiview_pyramid(backbone, _FirstMapNeck(), images)), 1)
+        self.assertEqual(from_tensor.shape, (1, 2, 8, 4, 4))
+        torch.testing.assert_close(from_tensor, from_tuple)
+        self.assertEqual(len(levels), 1)
+        torch.testing.assert_close(levels[0], from_tensor)
+
+    def test_rejects_a_batch_without_the_camera_axis(self) -> None:
+        """Test that an image batch without the camera axis is refused.
+
+        Input: a ``(B, C, H, W)`` image batch without the camera axis.
+        Expected: the encoder folds the cameras into the batch and back, so it needs the
+        ``(B, N, C, H, W)`` layout and refuses another one instead of misreading the axes.
+        Check: a ValueError naming the expected layout is raised.
+        """
+        encoder = MultiviewImageEncoder(_TwoScaleBackbone(), _ProjectionNeck())
+
+        with self.assertRaisesRegex(ValueError, r"\(B, N, C, H, W\)"):
+            encoder(torch.randn(3, 3, 32, 48))
+
+    def test_checkpoint_keys_name_the_backbone_and_the_neck(self) -> None:
+        """Test that the checkpoint keys name the backbone and the neck.
+
+        Input: the state dict of an encoder.
+        Expected: the submodules keep the ``img_backbone`` and ``img_neck`` names, so the models
+        holding the encoder keep the checkpoint keys they had before it was shared.
+        Check: the top-level key prefixes are exactly ``img_backbone`` and ``img_neck``.
+        """
+        encoder = MultiviewImageEncoder(_TwoScaleBackbone(), _ProjectionNeck())
+
+        prefixes = {key.split(".")[0] for key in encoder.state_dict()}
+
+        self.assertEqual(prefixes, {"img_backbone", "img_neck"})
 
 
 class TestFeatureSize(unittest.TestCase):
