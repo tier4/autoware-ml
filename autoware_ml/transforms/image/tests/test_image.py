@@ -21,10 +21,17 @@ from jaxtyping import Float32
 import numpy as np
 import torch
 from torch import Tensor
+from torchvision import tv_tensors
+from torchvision.transforms import v2
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
-from autoware_ml.transforms.image.image import PhotometricDistortion
+from autoware_ml.transforms.image.image import (
+    ColorJitterParameters,
+    ColorJitterWithChannelShuffle,
+    PhotometricDistortion,
+)
+from autoware_ml.transforms.tests.replayed_draws import ReplayedDraws
 
 
 def solid_color_images(
@@ -45,8 +52,8 @@ def solid_color_images(
     return color.expand(num_cameras, 3, height, width).clone()
 
 
-class TestPhotometricDistortion(unittest.TestCase):
-    """Unit tests for the PhotometricDistortion transform."""
+class _ImageTransformTestCase(unittest.TestCase):
+    """Builders of samples holding only camera images, shared by the image transform tests."""
 
     def setUp(self) -> None:
         """Seed the random generators for reproducible sampling."""
@@ -97,6 +104,10 @@ class TestPhotometricDistortion(unittest.TestCase):
             Random images in the unit range the loader serves.
         """
         return torch.rand((num_cameras, 3, 4, 5), dtype=torch.float32)
+
+
+class TestPhotometricDistortion(_ImageTransformTestCase):
+    """Unit tests for the PhotometricDistortion transform."""
 
     def distort(
         self,
@@ -266,6 +277,136 @@ class TestPhotometricDistortion(unittest.TestCase):
 
         with self.assertRaises(KeyError):
             PhotometricDistortion(probability=None)(sample)
+
+
+class TestColorJitterWithChannelShuffle(_ImageTransformTestCase):
+    """Unit tests for the ColorJitterWithChannelShuffle transform."""
+
+    @staticmethod
+    def _torchvision_parameters(parameters: ColorJitterParameters) -> dict[str, object]:
+        """Convert sampled parameters into the ``make_params`` output of torchvision.
+
+        Args:
+            parameters: Color jitter sampled by the transform.
+
+        Returns:
+            The parameters ``RandomPhotometricDistort.transform`` takes.
+        """
+        permutation = parameters.channel_permutation
+        return {
+            "brightness_factor": parameters.brightness_factor,
+            "contrast_factor": parameters.contrast_factor,
+            "saturation_factor": parameters.saturation_factor,
+            "hue_factor": parameters.hue_factor,
+            "contrast_before": parameters.contrast_before,
+            "channel_permutation": None if permutation is None else torch.tensor(permutation),
+        }
+
+    def test_matches_torchvision_given_the_same_draws(self) -> None:
+        """Test that the jitter equals RandomPhotometricDistort with the same parameters.
+
+        Input: a random 3 x 16 x 20 image and four parameter sets: every adjustment with the
+        contrast first and a channel shuffle, the same with the contrast last, none, and
+        200 sets sampled with the defaults under a fixed seed.
+        Expected: the ``transform`` of torchvision's RandomPhotometricDistort with the same
+        parameters, bit for bit.
+        Check: the jittered images, exactly.
+        """
+        image = torch.rand((3, 16, 20), dtype=torch.float32)
+        every_adjustment = ColorJitterParameters(1.1, 0.7, 1.3, -0.04, True, [2, 0, 1])
+        transform = ColorJitterWithChannelShuffle()
+        np.random.seed(0)
+        cases = [
+            ("contrast first", every_adjustment),
+            ("contrast last", every_adjustment._replace(contrast_before=False)),
+            ("nothing", ColorJitterParameters(None, None, None, None, True, None)),
+        ] + [(f"sampled {index}", transform.sample_parameters(3)) for index in range(200)]
+        official = v2.RandomPhotometricDistort()
+        for name, parameters in cases:
+            with self.subTest(case=name):
+                torch.testing.assert_close(
+                    transform.apply_jitter(image, parameters),
+                    official.transform(image, self._torchvision_parameters(parameters)),
+                    rtol=0,
+                    atol=0,
+                )
+
+    def test_sampling_matches_torchvision_on_the_same_draws(self) -> None:
+        """Test that the transform samples the official parameters from the same draws.
+
+        Input: 300 sequences of uniform draws, multiples of 1/1024, each served to the
+        transform through NumPy and to the ``make_params`` of torchvision's
+        RandomPhotometricDistort through torch, for a 3-channel image.
+        Expected: the same factors, contrast position and channel order, from the same number
+        of draws; every adjustment and the shuffle are both applied and skipped in some draws.
+        Check: the parameters exactly, and the draw counts.
+        """
+        transform = ColorJitterWithChannelShuffle()
+        official = v2.RandomPhotometricDistort()
+        image = tv_tensors.Image(torch.zeros(3, 2, 2))
+        generator = np.random.default_rng(0)
+        applied = np.zeros(5, dtype=np.int64)
+        for index in range(300):
+            values = (generator.integers(0, 1024, size=20) / 1024).tolist()
+            ours_draws, official_draws = ReplayedDraws(values), ReplayedDraws(values)
+            with ours_draws.serve_numpy():
+                parameters = transform.sample_parameters(3)
+            with official_draws.serve_torch():
+                expected = official.make_params([image])
+            with self.subTest(draw=index):
+                self.assertEqual(self._torchvision_parameters(parameters).keys(), expected.keys())
+                for key, value in self._torchvision_parameters(parameters).items():
+                    if isinstance(value, Tensor):
+                        self.assertTrue(torch.equal(value, expected[key]), key)
+                    else:
+                        self.assertEqual(value, expected[key], key)
+                self.assertEqual(ours_draws.position, official_draws.position)
+            applied += [
+                parameters.brightness_factor is not None,
+                parameters.contrast_factor is not None,
+                parameters.saturation_factor is not None,
+                parameters.hue_factor is not None,
+                parameters.channel_permutation is not None,
+            ]
+        self.assertTrue(((applied > 50) & (applied < 250)).all(), applied.tolist())
+
+    def test_every_camera_draws_its_own_jitter(self) -> None:
+        """Test that the cameras draw one after another and only the pixels change.
+
+        Input: three copies of one random image, jittered under a fixed seed.
+        Expected: camera ``i`` holds the jitter of the ``i``-th parameters drawn under that
+        seed, the cameras differ, and the intrinsics and image augmentation matrices are
+        carried over.
+        Check: the images exactly, and the carried fields.
+        """
+        images = self.build_random_images(num_cameras=1).repeat(3, 1, 1, 1)
+        sample = self.build_multi_task_gt_sample(images)
+        transform = ColorJitterWithChannelShuffle()
+        np.random.seed(3)
+        output = transform(sample)
+        np.random.seed(3)
+        expected = torch.stack(
+            [transform.apply_jitter(image, transform.sample_parameters(3)) for image in images]
+        )
+
+        assert output.camera_image_data is not None
+        assert sample.camera_image_data is not None
+        jittered = output.camera_image_data.images
+        torch.testing.assert_close(jittered, expected, rtol=0, atol=0)
+        self.assertFalse(torch.equal(jittered[1], jittered[0]))
+        self.assertFalse(torch.equal(jittered[2], jittered[0]))
+        self.assertTrue(
+            torch.equal(
+                output.camera_image_data.augmented_camera_intrinsics,
+                sample.camera_image_data.augmented_camera_intrinsics,
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                output.camera_image_data.image_augmentation_matrices,
+                sample.camera_image_data.image_augmentation_matrices,
+            )
+        )
 
 
 if __name__ == "__main__":
