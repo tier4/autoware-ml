@@ -37,6 +37,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.losses.detection3d.focal import SigmoidFocalLoss
 from autoware_ml.models.detection3d.task_modules.assigners import HungarianAssigner3D
+from autoware_ml.models.common.denoising import DenoisingLayout
 from autoware_ml.models.common.functional import (
     build_denoising_attention_mask,
     inverse_sigmoid,
@@ -76,19 +77,20 @@ class StreamPETRDenoisingQueries(NamedTuple):
     """Bookkeeping of the denoising queries of one training forward.
 
     Attributes:
-        known_labels: Class of every noised query, ``num_classes`` for a query noised beyond
-            the radius that keeps it a positive.
-        known_boxes: Metric box every noised query was drawn from.
-        batch_indices: Sample of every noised query.
-        slot_indices: Denoising slot of every noised query inside its sample.
-        pad_size: Number of denoising slots leading the query set of every sample.
+        known_labels: Class of every denoising query, ``num_classes`` for a query noised
+            beyond the radius that keeps it a positive.
+        known_boxes: Metric box every denoising query was drawn from.
+        valid_masks: Denoising queries that were drawn from a ground truth box.
     """
 
-    known_labels: Int[torch.Tensor, " num_known"]
-    known_boxes: Float[torch.Tensor, "num_known 9"]
-    batch_indices: Int[torch.Tensor, " num_known"]
-    slot_indices: Int[torch.Tensor, " num_known"]
-    pad_size: int
+    known_labels: Int64[torch.Tensor, "batch_size num_denoising_queries"]
+    known_boxes: Float[torch.Tensor, "batch_size num_denoising_queries 9"]
+    valid_masks: Bool[torch.Tensor, "batch_size num_denoising_queries"]
+
+    @property
+    def num_queries(self) -> int:
+        """Number of denoising queries leading the query set of every sample."""
+        return self.known_labels.shape[1]
 
 
 class MemoryBank(NamedTuple):
@@ -852,49 +854,44 @@ class StreamPETRHead(nn.Module):
             or gt_valid_bboxes is None
         ):
             return reference_points.unsqueeze(0).repeat(batch_size, 1, 1), None, None
-        single_pad = int(gt_valid_bboxes.max())
-        if single_pad == 0:
+        max_num_boxes = int(gt_valid_bboxes.max())
+        if max_num_boxes == 0:
             return reference_points.unsqueeze(0).repeat(batch_size, 1, 1), None, None
 
-        valid_masks = self._valid_masks(gt_valid_bboxes, gt_boxes.shape[1])
-        labels = gt_labels[valid_masks]
-        boxes = gt_boxes[valid_masks]
-        batch_idx, slot_idx = torch.nonzero(valid_masks, as_tuple=True)
-
-        known_labels = labels.repeat(self.scalar)
-        known_batch_idx = batch_idx.repeat(self.scalar)
-        known_boxes = boxes.repeat(self.scalar, 1)
-        known_bbox_center = known_boxes[:, :3].clone()
+        layout = DenoisingLayout(
+            valid_masks=self._valid_masks(gt_valid_bboxes, max_num_boxes),
+            num_groups=self.scalar,
+            with_negatives=False,
+        )
+        box_indices = layout.box_indices
+        query_valid_masks = layout.query_valid_masks
+        known_labels = gt_labels[:, box_indices]
+        known_boxes = gt_boxes[:, box_indices]
+        known_bbox_center = known_boxes[..., :3].clone()
 
         if self.bbox_noise_scale > 0:
-            diff = known_boxes[:, 3:6] / 2
+            diff = known_boxes[..., 3:6] / 2
             rand_prob = torch.rand_like(known_bbox_center) * 2 - 1.0
             known_bbox_center += rand_prob * diff * self.bbox_noise_scale
-            background_mask = torch.norm(rand_prob, dim=1) > self.split
-            known_labels[background_mask] = self.num_classes
+            background_masks = torch.norm(rand_prob, dim=-1) > self.split
+            known_labels = known_labels.masked_fill(background_masks, self.num_classes)
         known_bbox_center = (known_bbox_center - self.pc_range[:3]) / (
             self.pc_range[3:6] - self.pc_range[:3]
         )
         known_bbox_center = known_bbox_center.clamp(min=0.0, max=1.0)
+        known_bbox_center = known_bbox_center.masked_fill(~query_valid_masks.unsqueeze(-1), 0.0)
 
-        pad_size = int(single_pad * self.scalar)
-        padded_reference_points = (
-            torch.cat(
-                [torch.zeros(pad_size, 3, device=reference_points.device), reference_points],
-                dim=0,
-            )
-            .unsqueeze(0)
-            .repeat(batch_size, 1, 1)
+        pad_size = layout.num_queries
+        padded_reference_points = torch.cat(
+            [
+                known_bbox_center.to(reference_points.dtype),
+                reference_points.unsqueeze(0).repeat(batch_size, 1, 1),
+            ],
+            dim=1,
         )
-
-        map_known_indice = torch.cat(
-            [slot_idx + single_pad * group_index for group_index in range(self.scalar)],
-            dim=0,
-        )
-        padded_reference_points[(known_batch_idx, map_known_indice)] = known_bbox_center
 
         attn_mask = build_denoising_attention_mask(
-            self.num_queries, self.scalar, single_pad, reference_points.device
+            self.num_queries, layout.num_groups, layout.group_size, reference_points.device
         )
 
         # Hybrid self-attention rows cover the propagated queries and its keys
@@ -911,9 +908,7 @@ class StreamPETRHead(nn.Module):
         denoising = StreamPETRDenoisingQueries(
             known_labels=known_labels,
             known_boxes=known_boxes,
-            batch_indices=known_batch_idx,
-            slot_indices=map_known_indice,
-            pad_size=pad_size,
+            valid_masks=query_valid_masks,
         )
         return padded_reference_points, attn_mask, denoising
 
@@ -1042,16 +1037,22 @@ class StreamPETRHead(nn.Module):
     @staticmethod
     def _denoising_predictions(
         denoising: StreamPETRDenoisingOutputs,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pick the logits and the boxes of every noised query, per decoder layer.
+    ) -> tuple[
+        Float[torch.Tensor, "num_layers num_known num_classes"],
+        Float[torch.Tensor, "num_layers num_known 10"],
+    ]:
+        """Pick the logits and the boxes of the valid denoising queries, per decoder layer.
 
-        Returns ``(num_layers, num_known, num_classes)`` logits and ``(num_layers,
-        num_known, 10)`` boxes in the order of ``known_labels``.
+        Args:
+            denoising: Outputs of the denoising queries.
+
+        Returns:
+            The class logits and the boxes of the valid queries, by sample and then by query.
         """
-        selection = (denoising.batch_indices, denoising.slot_indices)
-        cls_scores = denoising.cls_scores.permute(1, 2, 0, 3)[selection].permute(1, 0, 2)
-        bbox_preds = denoising.bbox_preds.permute(1, 2, 0, 3)[selection].permute(1, 0, 2)
-        return cls_scores, bbox_preds
+        return (
+            denoising.cls_scores[:, denoising.valid_masks],
+            denoising.bbox_preds[:, denoising.valid_masks],
+        )
 
     def dn_loss_single(
         self,
@@ -1235,7 +1236,7 @@ class StreamPETRHead(nn.Module):
             memory, pos_embed, reference_points, query_attn_mask, bank
         )
 
-        pad_size = denoising_queries.pad_size if denoising_queries is not None else 0
+        pad_size = denoising_queries.num_queries if denoising_queries is not None else 0
         self.post_update_memory(
             bank, timestamp, ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs, pad_size
         )
@@ -1247,8 +1248,7 @@ class StreamPETRHead(nn.Module):
                 bbox_preds=all_bbox_preds[:, :, :pad_size, :],
                 known_labels=denoising_queries.known_labels,
                 known_boxes=denoising_queries.known_boxes,
-                batch_indices=denoising_queries.batch_indices,
-                slot_indices=denoising_queries.slot_indices,
+                valid_masks=denoising_queries.valid_masks,
             )
             all_cls_scores = all_cls_scores[:, :, pad_size:, :]
             all_bbox_preds = all_bbox_preds[:, :, pad_size:, :]
@@ -1329,7 +1329,7 @@ class StreamPETRHead(nn.Module):
         class_weights = supervised_classes.to(all_cls_scores.dtype)
 
         num_positives = int(gt_valid_bboxes.clamp(max=num_queries).sum())
-        num_targets = 0 if outputs.denoising is None else outputs.denoising.known_labels.numel()
+        num_targets = 0 if outputs.denoising is None else int(outputs.denoising.valid_masks.sum())
         # The denoising classification count is scaled by the expected positive rate of the
         # noised queries (reference recipe): a ball of radius ``split`` inside the unit noise
         # cube. Without denoising the two counts are 0 and unused.
@@ -1385,16 +1385,20 @@ class StreamPETRHead(nn.Module):
                 )
                 # A denoising query takes the class weights of its sample; one that keeps the
                 # label of its box keeps every term, like a matched query.
-                dn_label_weights = class_weights[outputs.denoising.batch_indices]
-                dn_label_weights[outputs.denoising.known_labels < self.num_classes] = 1.0
+                valid_masks = outputs.denoising.valid_masks
+                known_labels = outputs.denoising.known_labels[valid_masks]
+                known_boxes = outputs.denoising.known_boxes[valid_masks]
+                batch_indices = torch.nonzero(valid_masks, as_tuple=True)[0]
+                dn_label_weights = class_weights[batch_indices]
+                dn_label_weights[known_labels < self.num_classes] = 1.0
                 dn_losses_cls = []
                 dn_losses_bbox = []
                 for cls_scores, bbox_preds in zip(output_known_class, output_known_coord):
                     dn_loss_cls, dn_loss_bbox = self.dn_loss_single(
                         cls_scores,
                         bbox_preds,
-                        outputs.denoising.known_boxes,
-                        outputs.denoising.known_labels,
+                        known_boxes,
+                        known_labels,
                         dn_cls_avg_factor,
                         dn_bbox_avg_factor,
                         dn_label_weights,
