@@ -25,7 +25,11 @@ from unittest import mock
 
 import torch
 
-from autoware_ml.resume.checkpoint_locator import CheckpointLocator, RunPointer
+from autoware_ml.resume.checkpoint_locator import (
+    CheckpointLocator,
+    NoLoadableCheckpointError,
+    RunPointer,
+)
 
 _COMPLETE_STATE = {"state_dict": {}, "optimizer_states": [], "loops": {}}
 
@@ -51,6 +55,50 @@ class TestCheckpointLocator(unittest.TestCase):
 
         self.assertEqual(locator.candidates(), [])
         self.assertIsNone(locator.find_latest())
+
+    def test_directory_without_checkpoint_files_has_no_checkpoint(self) -> None:
+        """Test that an existing directory without any checkpoint file yields nothing.
+
+        Input: A directory holding only a file of another type, as before a run's first save.
+        Expected: No checkpoint, so the launch starts a fresh run.
+        Check: The return value of find_latest.
+        """
+        (self.root / "notes.txt").write_text("not a checkpoint\n")
+
+        self.assertIsNone(CheckpointLocator(self.root).find_latest())
+
+    def test_checkpoint_files_that_do_not_load_raise(self) -> None:
+        """Test that checkpoint files of which none loads fail the search instead of a fresh start.
+
+        Input: A directory with a truncated last.ckpt and a file missing the optimizer state,
+            then one with only a last.ckpt link whose target is gone.
+        Expected: An error naming the directory, never None.
+        Check: The raised error.
+        """
+        self._save("incomplete.ckpt", {"state_dict": {}}, time.time())
+        (self.root / "last.ckpt").write_bytes(b"truncated by a kill")
+        with self.assertRaisesRegex(NoLoadableCheckpointError, str(self.root)):
+            CheckpointLocator(self.root).find_latest()
+
+        dangling = self.root / "dangling"
+        dangling.mkdir()
+        (dangling / "last.ckpt").symlink_to("gone.ckpt")
+        with self.assertRaisesRegex(NoLoadableCheckpointError, str(dangling)):
+            CheckpointLocator(dangling).find_latest()
+
+    def test_read_errors_other_than_a_corrupt_file_propagate(self) -> None:
+        """Test that a filesystem error is raised instead of skipping the file.
+
+        Input: A complete checkpoint whose read fails with a permission error.
+        Expected: The permission error, the file is not treated as corrupt.
+        Check: The raised error.
+        """
+        path = self._save("periodic.ckpt", _COMPLETE_STATE, time.time())
+        with mock.patch(
+            "autoware_ml.resume.checkpoint_locator.torch.load", side_effect=PermissionError(path)
+        ):
+            with self.assertRaises(PermissionError):
+                CheckpointLocator(self.root).find_latest()
 
     def test_candidates_try_last_first_then_newest_first(self) -> None:
         """Test that last.ckpt's target leads and is not repeated, the rest by age."""

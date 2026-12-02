@@ -26,6 +26,10 @@ import torch
 logger = logging.getLogger(__name__)
 
 
+class NoLoadableCheckpointError(RuntimeError):
+    """A checkpoint directory holds checkpoint files and none of them loads."""
+
+
 @dataclass(frozen=True)
 class CheckpointCandidate:
     """Loadable checkpoint file and the training progress it holds.
@@ -44,10 +48,12 @@ class CheckpointLocator:
 
     Every ``*.ckpt`` file is read and the one with the most optimizer steps wins.
     On a tie ``last.ckpt``'s target (following a symlink) wins, then the newer file
-    by modification time. Files that do not load are skipped, so a checkpoint
-    truncated by a kill never blocks the resume, and a kill between writing a new
-    periodic file and moving ``last.ckpt`` to it does not send the resume back to
-    the older file.
+    by modification time, so a kill between writing a new periodic file and moving
+    ``last.ckpt`` to it does not send the resume back to the older file. A corrupt
+    file (truncated, or not a checkpoint) or one without the training state is
+    skipped as long as another file loads; any other read error is raised. A
+    directory that holds checkpoint files of which none loads is an error, never a
+    reason to start over.
     """
 
     LAST_NAME = "last.ckpt"
@@ -85,8 +91,23 @@ class CheckpointLocator:
         candidates.extend(path for path in others if path not in candidates)
         return candidates
 
+    def has_checkpoint_files(self) -> bool:
+        """Return whether the directory holds any ``*.ckpt`` entry, a dangling link included."""
+        return self.checkpoints_dir.is_dir() and any(self.checkpoints_dir.glob("*.ckpt"))
+
     def find_latest(self) -> Path | None:
-        """Return the loadable checkpoint with the most training, or ``None`` when there is none."""
+        """Return the loadable checkpoint with the most training.
+
+        Returns:
+            The checkpoint, ``None`` when the directory does not exist or holds no
+            checkpoint file at all (a first launch, or one preempted before its first save).
+
+        Raises:
+            NoLoadableCheckpointError: Raised when the directory holds checkpoint files and
+                none of them loads.
+        """
+        if not self.has_checkpoint_files():
+            return None
         latest: CheckpointCandidate | None = None
         for path in self.candidates():
             candidate = self.read(path)
@@ -94,26 +115,36 @@ class CheckpointLocator:
                 continue
             if latest is None or candidate.global_step > latest.global_step:
                 latest = candidate
-        return None if latest is None else latest.path
+        if latest is None:
+            names = sorted(path.name for path in self.checkpoints_dir.glob("*.ckpt"))
+            raise NoLoadableCheckpointError(
+                f"'{self.checkpoints_dir}' holds checkpoint files {names} but none of them loads. "
+                "Repair or remove them, or name another directory to start a fresh run."
+            )
+        return latest.path
 
     @staticmethod
     def read(checkpoint_path: Path) -> CheckpointCandidate | None:
         """Read the training progress of a checkpoint file holding a complete training state.
 
-        A job killed while a file was being written can leave a truncated checkpoint
-        behind; this reads it through and checks the keys a resume needs.
+        A file written without the atomic writer can be left truncated by a kill; this
+        reads it through and checks the keys a resume needs.
 
         Args:
             checkpoint_path: Candidate checkpoint file.
 
         Returns:
-            The file and its global step, ``None`` when the file does not load or misses
-            the training state.
+            The file and its global step, ``None`` when the file is corrupt or misses the
+            training state.
+
+        Raises:
+            OSError: Raised when the file cannot be read, as opposed to read and found corrupt.
         """
         try:
             payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False, mmap=True)
-        except Exception as error:  # noqa: BLE001 - any read error means "not this file"
-            logger.warning("Checkpoint '%s' is not loadable (%s).", checkpoint_path, error)
+        except RuntimeError as error:
+            # torch.load's error for a truncated archive or a file that is not one
+            logger.warning("Checkpoint '%s' is corrupt (%s).", checkpoint_path, error)
             return None
         missing = [key for key in CheckpointLocator.REQUIRED_KEYS if key not in payload]
         if missing:

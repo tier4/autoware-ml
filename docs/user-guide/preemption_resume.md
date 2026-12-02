@@ -70,14 +70,18 @@ behind `--resume-latest`, and `RunPointer`).
 # Explicit file, continues the checkpoint's MLflow run
 autoware-ml train --config-name <config> --resume-checkpoint <run>/artifacts/checkpoints/last.ckpt
 
-# Newest loadable checkpoint of a directory, or a fresh run when there is none
+# Newest loadable checkpoint of a directory, or a fresh run when there is no checkpoint file
 autoware-ml train --config-name <config> --resume-latest <run>/artifacts/checkpoints
 ```
 
-`--resume-latest` reads every checkpoint of the directory, skips files that do not
-load, and resumes the one with the most optimizer steps; on a tie `last.ckpt` wins,
-then the newer file. A kill between writing a periodic file and moving `last.ckpt`
-to it therefore still resumes from the newer file. It is meant for
+`--resume-latest` reads every checkpoint of the directory, skips corrupt files and files
+without the training state, and resumes the one with the most optimizer steps; on a tie
+`last.ckpt` wins, then the newer file. A kill between writing a periodic file and moving
+`last.ckpt` to it therefore still resumes from the newer file. A fresh run starts only when
+the directory does not exist or holds no `*.ckpt` file (a first launch, or one preempted
+before its first save). When checkpoint files exist and none of them loads, or a file
+cannot be read at all (a permission or filesystem error), the launch fails instead of
+starting over and orphaning the earlier run. It is meant for
 relaunch scripts: the same command works for the first launch and for every
 relaunch. `--weights` may be given alongside it; the weights initialize the
 fresh start and are ignored once a checkpoint exists.
