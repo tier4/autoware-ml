@@ -43,6 +43,7 @@ from autoware_ml.models.detection3d.encoders.pillars.pillar_feature_net import P
 from autoware_ml.models.detection3d.encoders.pillars.point_pillar_scatter import PointPillarsScatter
 from autoware_ml.models.detection3d.heads.centerhead import CenterHead
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+from autoware_ml.quantization.rules import QuantRules
 
 
 class CenterPointVoxelEncoderExportModule(ExportModule):
@@ -264,6 +265,22 @@ class CenterPointDetection3DModel(ModuleBaseModel):
             outputs=outputs.detection3d_head_outputs
         )
         return multi_task_predictions
+
+    def build_quantization_rules(self) -> QuantRules:
+        """Declare the layers of CenterPoint that can be quantized.
+
+        Returns:
+            The convolutions of the backbone, the neck and the head, and the linear layers
+            of the pillar feature net.
+        """
+        return QuantRules(
+            quantize_submodules={
+                "pts_backbone": ("conv", "linear"),
+                "pts_neck": ("conv",),
+                "bbox_head": ("conv",),
+                "pts_voxel_encoder": ("linear",),
+            }
+        )
 
     def deployment_graphs(self) -> Sequence[DeploymentGraph]:
         """Declare the two graphs the Autoware runtime loads, named like its artifacts.

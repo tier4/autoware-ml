@@ -77,6 +77,21 @@ The export produces the two ONNX modules consumed by `autoware_universe/percepti
 
 Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/exports/` of a dedicated deploy run linked to the training run. Every module is stamped with its provenance and the `--release` version. Omit `--release` only for throwaway exports, which are stamped `unversioned`. TensorRT engine generation is disabled in the base config (`deploy.tensorrt.enabled=false`) because the runtime builds engines itself.
 
+### INT8
+
+The `base_voxel024_120m_int8` T4 base quantizes the SECOND backbone (except its first stage), the SECONDFPN neck and the dense head to INT8 with explicit Q/DQ nodes; the pillar feature net stays un-quantized. An experiment composes it in place of `base_voxel024_120m` (see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists)). Post-training quantization calibrates on 400 validation samples and writes a checkpoint that describes its own quantization, so `deploy` and `test` take it like any other `--weights`:
+
+```bash
+autoware-ml quantize \
+    --config-name detection3d/centerpoint/t4dataset/my_experiment_int8 \
+    --weights <best.ckpt>
+autoware-ml deploy \
+    --config-name detection3d/centerpoint/t4dataset/my_experiment_int8 \
+    --weights <checkpoints/ptq.ckpt of the quantize run>
+```
+
+`quantization.dry_run=true` logs the placement (which module gets which transform and why) without weights, data or a GPU. The exported `pts_backbone_neck_head_centerpoint.onnx` carries the Q/DQ nodes, from which TensorRT builds the INT8 layers.
+
 ## Implementation
 
 | Path                                                                      | Description                                      |
@@ -93,6 +108,7 @@ Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artif
 | `autoware_ml/datamodule/common/detection3d.py`                            | 3D boxes of a record                             |
 | `autoware_ml/configs/datamodule/`                                         | Datamodule, dataset and transform configurations |
 | `autoware_ml/configs/tasks/detection3d/centerpoint/`                      | Experiment configurations                        |
+| `autoware_ml/quantization/`                                               | Quantization rules, calibration and checkpoints  |
 
 ## Acknowledgment
 
