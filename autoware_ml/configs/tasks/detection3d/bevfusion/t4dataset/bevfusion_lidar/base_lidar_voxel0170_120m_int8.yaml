@@ -1,0 +1,39 @@
+# @package _global_
+# INT8 (explicit Q/DQ in the dense layers) variant of the T4 lidar-only BEVFusion base.
+# An experiment composes it in place of `base_lidar_voxel0170_120m`, then runs `autoware-ml quantize`
+# (writes the PTQ checkpoint) and `autoware-ml deploy` with that checkpoint as `--weights`.
+# The checkpoint carries its quantization: deploy and test do not read the `quantization`
+# section.
+defaults:
+  - base_lidar_voxel0170_120m
+  - /defaults/modules/quantization
+  - _self_
+
+deploy:
+  onnx:
+    # QuantizeLinear / DequantizeLinear take fp16 from opset 19.
+    opset_version: 19
+    # INT8 where the graph has Q/DQ nodes, fp16 elsewhere, fp32 graph inputs and outputs.
+    precision: fp16
+  tensorrt:
+    # Building the engine at deploy checks that TensorRT accepts the quantized graph.
+    enabled: true
+
+quantization:
+  enabled: true
+  mode: ptq
+  default_precision: int8
+  # The sparse encoder stays floating point here (`_int8_sparse` quantizes its last layers),
+  # calibration does not reach the packed projections of the decoder's
+  # nn.MultiheadAttention, and the first backbone and neck blocks are the most sensitive to
+  # quantization.
+  skip_quantize:
+    - lidar_network.pts_middle_encoder
+    - bbox_head.decoder
+    - lidar_network.pts_neck.blocks.0
+    - lidar_network.pts_backbone.blocks.0
+  ptq:
+    calibrate_samples: 400
+    batch_size: 1
+    calib_seed: 0
+    calib_shuffle: false
