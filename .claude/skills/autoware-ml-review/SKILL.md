@@ -6,7 +6,6 @@ disable-model-invocation: true
 context: fork
 agent: autoware-ml-reviewer
 background: false
-allowed-tools: Read Grep Glob Bash(gh pr view *) Bash(gh pr diff *) Bash(gh api user --jq .login) Bash(git fetch *) Bash(git show *) Bash(git grep *) Bash(git diff *) Bash(git log *) Bash(git rev-parse *) Bash(git status *) Bash(pixi run -e dev pre-commit run *) Bash(pixi run -e dev pytest *)
 ---
 
 # Review an autoware-ml pull request
@@ -28,11 +27,15 @@ the system, or break something else, and does it change more than it says?
   - The caller (`gh api user --jq .login`) must be the PR's author. Otherwise stop and say so.
   - An open, non-draft PR is turned back into a draft first (`gh pr ready <N> --undo`), and the
     report says so. The review decides when it is ready.
-- The working tree must be the head commit (`git rev-parse HEAD` equals `headRefOid`) and clean
-  (`git status`). Otherwise stop and ask the author to check out the PR branch.
-- A round starts only once lint and tests pass: `pixi run -e dev pre-commit run --files <changed
-  files>` and `pixi run -e dev pytest autoware_ml/<package>` for every package the PR changes. If
-  either fails, stop: post nothing and report the failures.
+- Work in a temporary worktree of the head commit, so the review does not depend on the
+  caller's checkout: `git fetch origin pull/<N>/head`, then `git worktree add --detach <dir>
+  <headRefOid>` with `<dir>` from `mktemp -d`. When the review concludes, also after an early
+  stop, remove it with `git worktree remove --force <dir>`.
+- A round starts only once lint and tests pass in that worktree: `pixi run -e dev
+  install-project` (builds the compiled ops; the first `pixi run` there installs the environment
+  from pixi's cache, which takes a few minutes), then `pixi run -e dev pre-commit run --files
+  <changed files>` and `pixi run -e dev pytest autoware_ml/<package>` for every package the PR
+  changes. If any fails, stop: post nothing and report the failures.
 - Earlier rounds: read the PR's reviews and threads (GraphQL `reviews { body commit { oid } }`
   and `reviewThreads { isResolved path line comments { databaseId body } }`).
   - The newest review whose body starts with `[autoware-ml-reviewer]` gives the commit the last
@@ -60,12 +63,12 @@ PR again, say so, and post no new thread for a finding whose thread is settled.
 2. Start reviewers of subagent type `autoware-ml-review-worker`: one when the scope changes
    fewer than about 300 lines, otherwise two or three, each with an emphasis of your choice
    (for example structure and reuse, correctness and contracts, tests and docs). Give each the
-   PR number, its title and body, the scope's commit range and the rules file. Each reviews the
-   scope in codebase context and looks for bugs (on a bug fix, whether it fixes the root cause),
-   code that could be simpler, rules and docs the change breaks or makes out of date, and changes
-   beyond what the PR says it does. Each finding names the whole class of the problem and lists
-   every instance in the scope, with path, line, the rule it breaks and a concrete failure
-   scenario.
+   PR number, its title and body, the worktree, the scope's commit range and the rules file.
+   Each reviews the scope in codebase context and looks for bugs (on a bug fix, whether it fixes
+   the root cause), code that could be simpler, rules and docs the change breaks or makes out of
+   date, and changes beyond what the PR says it does. Each finding names the whole class of the
+   problem and lists every instance in the scope, with path, line, the rule it breaks and a
+   concrete failure scenario.
 3. Merge duplicates. Give all remaining findings to one fresh `autoware-ml-review-worker` that
    tries to refute each against the code, running a one-line check where that is cheap. Drop
    what does not survive.
