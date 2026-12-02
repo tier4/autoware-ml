@@ -398,9 +398,7 @@ class PeriodicCheckpoint(L.Callback):
         """
         own_dir = os.path.realpath(str(self.dirpath))
         self.saved_paths = [
-            path
-            for path in self.saved_paths
-            if os.path.realpath(os.path.dirname(path)) == own_dir
+            path for path in self.saved_paths if os.path.realpath(os.path.dirname(path)) == own_dir
         ]
         self._link_last(self.saved_paths[-1])
         resume_path = None
