@@ -883,7 +883,9 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
     This is the geometric augmentation RT-DETR trains with (lyuwenyu/RT-DETR@df2a96c:
     rtdetrv2_pytorch/configs/rtdetrv2/include/dataloader.yml), the ``RandomZoomOut``,
     ``RandomIoUCrop``, ``RandomHorizontalFlip`` and ``Resize`` of torchvision applied in that
-    order, with the same parameters and the same sampling:
+    order, with the same parameters and the same sampling. The sampling is ported from
+    torchvision (pytorch/vision@v0.24.1: torchvision/transforms/v2/_geometry.py, Copyright (c)
+    Soumith Chintala 2016, BSD 3-Clause License):
 
     - The zoom-out places the image at a random position on a zero canvas whose sides are a
       random factor of the image sides.
@@ -915,9 +917,13 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
 
     Without boxes the crop is skipped at once, as the official sampling does after drawing
     until it picks the option of no crop. The transform is for training: evaluation stretches
-    the images with ``ResizeMultiviewImages`` alone. It draws from the global random state of
-    NumPy, through ``random_source`` as the other transforms do; as the number of draws of the
-    crop depends on the boxes, it cannot augment every frame of a stream alike.
+    the images with ``ResizeMultiviewImages`` alone. RT-DETR also stops the zoom-out and the
+    crop for its last epochs (``stop_epoch`` of its data loader policy) and keeps the flip and
+    the resize; here that is a pipeline with both of their probabilities at 0.
+
+    It draws from the global random state of NumPy, through ``random_source`` as the other
+    transforms do; as the number of draws of the crop depends on the boxes, it cannot augment
+    every frame of a stream alike.
     """
 
     _required_keys = ["camera_image_data", "detection2d_gt_sample"]

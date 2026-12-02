@@ -23,12 +23,18 @@ from autoware_ml.types.geometry import Box2DFieldIndex
 
 
 class BBoxes2DMinSizeFilter(BaseTransform):
-    """Drop the 2D boxes narrower, lower or smaller in area than a minimum, on every camera.
+    """Drop the 2D boxes narrower, shorter or smaller in area than a minimum, on every camera.
 
     This is the ``SanitizeBoundingBoxes`` of torchvision that RT-DETR runs after its
-    augmentation: a box is kept when its width and its height reach ``min_size`` and its area
-    reaches ``min_area``, in pixels. Its checks that a box lies inside the image are left out,
-    since the image-space transforms clip the boxes to the image.
+    augmentation (pytorch/vision@v0.24.1: torchvision/transforms/v2/_misc.py, Copyright (c)
+    Soumith Chintala 2016, BSD 3-Clause License): a box is kept when its width and its height
+    reach ``min_size`` and its area reaches ``min_area``, in pixels. Its checks that a box lies
+    inside the image are left out: the projection and the image-space transforms clip the
+    boxes to the image already.
+
+    The filter is for training, after the augmentation. In an evaluation pipeline it would
+    drop ground truth boxes, so detections of the small objects would count as false
+    positives; RT-DETR evaluates without it.
     """
 
     _required_keys = ["detection2d_gt_sample"]
