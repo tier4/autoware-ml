@@ -387,6 +387,45 @@ class PTv3Seg3DDecoderHead(nn.Module):
             membership[row, [indices[member] for member in members]] = True
         return membership
 
+    def check_taxonomy(self, taxonomy: LabelTaxonomy) -> None:
+        """Check that the head was built for the classes and label sets of a taxonomy.
+
+        The loss path is fixed when the head is built: a head without label sets never looks
+        for set targets, so a set target of the taxonomy would reach the cross entropy as an
+        out of range class, an index error on the CPU and a device-side assert on CUDA. Called
+        once where the model is built next to the taxonomy, it costs no step anything.
+
+        Args:
+            taxonomy: Segmentation taxonomy whose targets the head trains on.
+
+        Raises:
+            ValueError: Raised when the number of classes, the ignore index or the label sets
+                of the head differ from those of the taxonomy.
+        """
+        if self.num_classes != len(taxonomy.class_names):
+            raise ValueError(
+                f"The segmentation head predicts {self.num_classes} classes, the taxonomy has "
+                f"{len(taxonomy.class_names)}: {list(taxonomy.class_names)}."
+            )
+        if self.ignore_index != taxonomy.ignore_index:
+            raise ValueError(
+                f"The segmentation head ignores the target {self.ignore_index}, the taxonomy "
+                f"labels ignored points with {taxonomy.ignore_index}."
+            )
+        expected = self.build_set_membership(
+            self.num_classes, taxonomy.class_names, taxonomy.class_sets, taxonomy.ignore_index
+        )
+        built = None if self.set_membership is None else self.set_membership.cpu()
+        if (expected is None) != (built is None) or (
+            expected is not None and not torch.equal(expected, built)
+        ):
+            raise ValueError(
+                f"The segmentation head was built with {self.num_sets} label sets that differ "
+                f"from the label sets of the taxonomy {dict(taxonomy.class_sets)}. Build the "
+                "head with class_names and class_sets of the taxonomy, as "
+                "tasks/segmentation3d/ptv3/seg3d_head.yaml does."
+            )
+
     def set_serialization_order(self, order: Sequence[str]) -> None:
         """Update serialization order and reassign block order indices.
 

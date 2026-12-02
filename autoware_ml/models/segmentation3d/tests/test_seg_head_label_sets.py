@@ -18,10 +18,14 @@ import unittest
 from unittest import mock
 
 import hydra
+from omegaconf import OmegaConf
 import torch
 
+from autoware_ml.builders.model_builder import check_segmentation_taxonomy
 from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import build_seg3d_head
+from autoware_ml.models.module_base_model import LogDictConfigs
+from autoware_ml.models.segmentation3d.frnet import FRNet
 from autoware_ml.models.segmentation3d.heads.ptv3 import PTv3Seg3DDecoderHead, voxel_supervision
 from autoware_ml.utils.config.tests.config_roots import compose_task
 
@@ -32,6 +36,8 @@ _SETS = {
 }
 # A segmentation task whose taxonomy the config tests extend with a label set.
 _SEGMENTATION_TASK = "tasks/segmentation3d/ptv3/t4dataset/voxel012_b16_50e_t4dataset_122m"
+_SET_OVERRIDE = "+taxonomy.segmentation3d.class_sets={legacy_set: [manmade, vertical_thin]}"
+_FRNET_TASK = "tasks/segmentation3d/frnet/nuscenes/hdl32e_b16_150k_nuscenes"
 
 
 def _head_with_sets(ignore_index: int = -1) -> PTv3Seg3DDecoderHead:
@@ -320,3 +326,100 @@ class TestSeg3DHeadConfig(unittest.TestCase):
 
         self.assertEqual(head.num_sets, 0)
         self.assertIsNone(head.set_membership)
+
+
+class TestHeadTaxonomyCheck(unittest.TestCase):
+    """Unit tests for the one-time check of the segmentation heads against the taxonomy."""
+
+    def test_head_with_the_sets_of_the_taxonomy_passes(self) -> None:
+        """
+        Test that a head built from the composed config passes the taxonomy check.
+
+        Input: the bundled segmentation task with and without a label set in its taxonomy.
+        Expected: the head takes the taxonomy's sets through the config, the check passes.
+        Check: check_segmentation_taxonomy does not raise.
+        """
+        for overrides in ([], [_SET_OVERRIDE]):
+            with self.subTest(overrides=overrides):
+                cfg = compose_task(_SEGMENTATION_TASK, overrides=overrides)
+
+                check_segmentation_taxonomy(cfg, hydra.utils.instantiate(cfg.model.seg3d_head))
+
+    def test_head_without_the_sets_of_the_taxonomy_is_rejected(self) -> None:
+        """
+        Test that a head built without the label sets of its taxonomy fails the check.
+
+        Input: the bundled segmentation task with a label set in its taxonomy and the head's
+            class_sets overridden to null, and the reverse: a head with a set the taxonomy
+            does not have.
+        Expected: a ValueError naming the label sets, instead of an index error in the loss.
+        Check: the error message.
+        """
+        cases = {
+            "head_without_sets": [_SET_OVERRIDE, "model.seg3d_head.class_sets=null"],
+            "taxonomy_without_sets": [
+                "model.seg3d_head.class_sets={legacy_set: [manmade, vertical_thin]}"
+            ],
+        }
+        for name, overrides in cases.items():
+            with self.subTest(case=name):
+                cfg = compose_task(_SEGMENTATION_TASK, overrides=overrides)
+                head = hydra.utils.instantiate(cfg.model.seg3d_head)
+
+                with self.assertRaisesRegex(ValueError, "differ from the label sets"):
+                    check_segmentation_taxonomy(cfg, head)
+
+    def test_head_with_other_classes_is_rejected(self) -> None:
+        """
+        Test that a head predicting another number of classes than the taxonomy fails.
+
+        Input: the bundled segmentation task with the head's num_classes overridden to 3.
+        Expected: a ValueError naming both class counts.
+        Check: the error message.
+        """
+        cfg = compose_task(_SEGMENTATION_TASK, overrides=["model.seg3d_head.num_classes=3"])
+        head = hydra.utils.instantiate(cfg.model.seg3d_head)
+
+        with self.assertRaisesRegex(ValueError, "predicts 3 classes, the taxonomy has"):
+            check_segmentation_taxonomy(cfg, head)
+
+
+class TestFRNetRejectsLabelSets(unittest.TestCase):
+    """Unit tests for FRNet, which cannot train on label sets, refusing a taxonomy with them."""
+
+    def test_frnet_with_label_sets_is_rejected(self) -> None:
+        """
+        Test that FRNet raises when it is built with label sets.
+
+        Input: FRNet built with one label set.
+        Expected: a ValueError naming FRNet and the label set, before anything is built.
+        Check: the error message.
+        """
+        modules = {
+            name: torch.nn.Identity() for name in ("voxel_encoder", "backbone", "decode_head")
+        }
+
+        with self.assertRaisesRegex(ValueError, r"FRNet cannot train on the label sets \['any'\]"):
+            FRNet(
+                **modules,
+                log_dict_configs=LogDictConfigs(prog_bar=False),
+                class_sets={"any": ["car", "pole"]},
+            )
+
+    def test_frnet_config_passes_the_taxonomy_sets(self) -> None:
+        """
+        Test that the FRNet task config passes the label sets of its taxonomy to the model.
+
+        Input: the bundled FRNet task, without and with a label set added to its taxonomy.
+        Expected: the model's class_sets resolve to null, then to the taxonomy's set.
+        Check: the resolved model.class_sets.
+        """
+        cfg = compose_task(_FRNET_TASK)
+        self.assertIsNone(cfg.model.class_sets)
+
+        members = list(cfg.taxonomy.segmentation3d.class_names)[:2]
+        OmegaConf.update(
+            cfg, "taxonomy.segmentation3d.class_sets", {"any": members}, force_add=True
+        )
+
+        self.assertEqual(OmegaConf.to_container(cfg.model.class_sets), {"any": members})
