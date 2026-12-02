@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from jaxtyping import Bool, Float, Int
+from jaxtyping import Bool, Float, Float64, Int
 import torch
 import torch.nn as nn
 
@@ -86,6 +86,28 @@ class DenoisingQueries(NamedTuple):
     batch_indices: torch.Tensor
     slot_indices: torch.Tensor
     pad_size: int
+
+
+class MemoryBank(NamedTuple):
+    """The temporal memory of the head: one entry per remembered proposal of every lane.
+
+    The entries are in the lidar frame of the frame being decoded; the bank the head keeps
+    between the frames of ``forward()`` is in the global frame.
+
+    Attributes:
+        embedding: Query embedding of every entry.
+        reference_point: Metric center of every entry.
+        timestamp: Age of every entry in seconds; in the bank kept between the frames of
+            ``forward()``, the age minus the frame time, in float64.
+        egopose: Pose of the frame every entry was detected in.
+        velo: Planar velocity of every entry.
+    """
+
+    embedding: Float[torch.Tensor, "batch_size num_entries hidden_dim"]
+    reference_point: Float[torch.Tensor, "batch_size num_entries 3"]
+    timestamp: Float[torch.Tensor, "batch_size num_entries 1"]
+    egopose: Float[torch.Tensor, "batch_size num_entries 4 4"]
+    velo: Float[torch.Tensor, "batch_size num_entries 2"]
 
 
 class StreamPETRDecoderLayer(nn.Module):
@@ -175,12 +197,8 @@ class StreamPETRHead(nn.Module):
     values.
     """
 
-    # The five-tensor temporal memory bank; ``None`` until the first frame.
-    memory_embedding: torch.Tensor | None
-    memory_reference_point: torch.Tensor | None
-    memory_timestamp: torch.Tensor | None
-    memory_egopose: torch.Tensor | None
-    memory_velo: torch.Tensor | None
+    # The bank between the frames of forward(); ``None`` before the first frame.
+    memory_bank: MemoryBank | None
     # Scene and time of the previous frame of every batch lane.
     stream_continuity: StreamContinuity
 
@@ -413,11 +431,7 @@ class StreamPETRHead(nn.Module):
 
     def reset_memory(self) -> None:
         """Reset the temporal memory bank and forget the previous frame of every lane."""
-        self.memory_embedding = None
-        self.memory_reference_point = None
-        self.memory_timestamp = None
-        self.memory_egopose = None
-        self.memory_velo = None
+        self.memory_bank = None
         self.stream_continuity.reset()
 
     def reset_state(
@@ -453,9 +467,12 @@ class StreamPETRHead(nn.Module):
         return reference_points, egopose
 
     def pre_update_memory(
-        self, timestamp: torch.Tensor, prev_exists: torch.Tensor, ego_pose_inv: torch.Tensor
-    ) -> None:
-        """Update or initialize the temporal memory before the current frame.
+        self,
+        timestamp: Float64[torch.Tensor, " batch_size"],
+        prev_exists: Float[torch.Tensor, " batch_size"],
+        ego_pose_inv: Float[torch.Tensor, "batch_size 4 4"],
+    ) -> MemoryBank:
+        """Give the bank of the current frame: the stored one aligned to it, or a fresh one.
 
         The bank moves from the global frame into the lidar frame of the current frame and
         its entries age by the frame's time; lanes without a predecessor are cleared. The
@@ -465,62 +482,69 @@ class StreamPETRHead(nn.Module):
         Args:
             timestamp: Sample time of every lane in seconds, float64.
             prev_exists: 1.0 for every lane whose memory carries over, 0.0 where it is reset.
-            ego_pose_inv: Global-to-lidar pose of every lane ``(batch, 4, 4)``.
+            ego_pose_inv: Global-to-lidar pose of every lane.
+
+        Returns:
+            The bank of the frame, in its lidar frame, with ages in seconds.
         """
         batch_size = prev_exists.size(0)
+        stored = self.memory_bank
         with torch.autocast(device_type=prev_exists.device.type, enabled=False):
-            if self.memory_embedding is None or self.memory_embedding.size(0) != batch_size:
-                self.memory_embedding = prev_exists.new_zeros(
-                    batch_size, self.memory_len, self.hidden_dim
+            if stored is None or stored.embedding.size(0) != batch_size:
+                bank = MemoryBank(
+                    prev_exists.new_zeros(batch_size, self.memory_len, self.hidden_dim),
+                    prev_exists.new_zeros(batch_size, self.memory_len, 3),
+                    prev_exists.new_zeros(batch_size, self.memory_len, 1, dtype=torch.float64),
+                    prev_exists.new_zeros(batch_size, self.memory_len, 4, 4),
+                    prev_exists.new_zeros(batch_size, self.memory_len, 2),
                 )
-                self.memory_reference_point = prev_exists.new_zeros(batch_size, self.memory_len, 3)
-                self.memory_timestamp = prev_exists.new_zeros(
-                    batch_size, self.memory_len, 1, dtype=torch.float64
-                )
-                self.memory_egopose = prev_exists.new_zeros(batch_size, self.memory_len, 4, 4)
-                self.memory_velo = prev_exists.new_zeros(batch_size, self.memory_len, 2)
             else:
-                self.memory_timestamp += timestamp.view(batch_size, 1, 1)
-                self.memory_egopose = compose_poses(ego_pose_inv.unsqueeze(1), self.memory_egopose)
-                self.memory_reference_point = transform_reference_points(
-                    self.memory_reference_point, ego_pose_inv
+                bank = MemoryBank(
+                    memory_refresh(stored.embedding, prev_exists),
+                    memory_refresh(
+                        transform_reference_points(stored.reference_point, ego_pose_inv),
+                        prev_exists,
+                    ),
+                    memory_refresh(
+                        stored.timestamp + timestamp.view(batch_size, 1, 1), prev_exists
+                    ),
+                    memory_refresh(
+                        compose_poses(ego_pose_inv.unsqueeze(1), stored.egopose), prev_exists
+                    ),
+                    memory_refresh(stored.velo, prev_exists),
                 )
-                self.memory_timestamp = memory_refresh(self.memory_timestamp, prev_exists)
-                self.memory_reference_point = memory_refresh(
-                    self.memory_reference_point, prev_exists
-                )
-                self.memory_embedding = memory_refresh(self.memory_embedding, prev_exists)
-                self.memory_egopose = memory_refresh(self.memory_egopose, prev_exists)
-                self.memory_velo = memory_refresh(self.memory_velo, prev_exists)
-
-            self.memory_reference_point, self.memory_egopose = self.reset_state(
-                prev_exists, self.memory_reference_point, self.memory_egopose
+            reference_point, egopose = self.reset_state(
+                prev_exists, bank.reference_point, bank.egopose
             )
+        return bank._replace(reference_point=reference_point, egopose=egopose)
 
     def push_memory(
         self,
-        ego_pose: torch.Tensor,
-        all_cls_scores: torch.Tensor,
-        all_bbox_preds: torch.Tensor,
-        decoder_outputs: torch.Tensor,
+        bank: MemoryBank,
+        ego_pose: Float[torch.Tensor, "batch_size 4 4"],
+        all_cls_scores: Float[torch.Tensor, "num_layers batch_size num_slots num_classes"],
+        all_bbox_preds: Float[torch.Tensor, "num_layers batch_size num_slots 10"],
+        decoder_outputs: Float[torch.Tensor, "num_layers batch_size num_slots hidden_dim"],
         pad_size: int = 0,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Lead the bank with the strongest current-frame proposals, in the global frame.
+    ) -> MemoryBank:
+        """Lead a bank with the strongest current-frame proposals and move it by ``ego_pose``.
 
-        Returns the five bank tensors (embedding, reference points, timestamps, ego poses,
-        velocities) with the ``topk_proposals`` new entries in front of the current bank,
-        untruncated: the deployed graph emits all of them and the runtime keeps the first
-        ``memory_len``, exactly like :meth:`post_update_memory`. The new entries carry age
-        zero and the identity pose; the ego-pose alignment brings every entry back into the
-        global frame, in float32 like :meth:`pre_update_memory`.
+        The ``topk_proposals`` new entries come in front of ``bank``, untruncated: the deployed
+        graph emits all of them and the runtime keeps the first ``memory_len``, exactly like
+        :meth:`post_update_memory`. The new entries carry age zero and the identity pose; every
+        entry then moves by ``ego_pose``, in float32 like :meth:`pre_update_memory`.
 
         Args:
-            ego_pose: Lidar-to-global pose of every lane ``(batch, 4, 4)``.
+            bank: The bank of the frame, in the lidar frame.
+            ego_pose: Pose of every lane the bank moves by: lidar-to-global in ``forward()``.
             all_cls_scores: Class logits of every decoder layer.
             all_bbox_preds: Boxes of every decoder layer.
             decoder_outputs: Post-normed queries of every decoder layer.
             pad_size: Number of denoising slots leading every sample; they never enter the
                 bank.
+
+        Returns:
+            The bank of ``topk_proposals + num_entries`` entries per lane.
         """
         with torch.autocast(device_type=all_cls_scores.device.type, enabled=False):
             rec_reference_points = all_bbox_preds[-1, :, pad_size:, :3].float()
@@ -540,42 +564,50 @@ class StreamPETRHead(nn.Module):
                 self.topk_proposals,
                 1,
                 device=ego_pose.device,
-                dtype=self.memory_timestamp.dtype,
+                dtype=bank.timestamp.dtype,
             )
             rec_ego_pose = identity_poses(batch_size, self.topk_proposals, ego_pose.device)
 
-            embedding = torch.cat([rec_memory, self.memory_embedding], dim=1)
-            timestamp = torch.cat([rec_timestamp, self.memory_timestamp], dim=1)
-            egopose = torch.cat([rec_ego_pose, self.memory_egopose], dim=1)
-            reference_point = torch.cat([rec_reference_points, self.memory_reference_point], dim=1)
-            velo = torch.cat([rec_velo, self.memory_velo], dim=1)
+            embedding = torch.cat([rec_memory, bank.embedding], dim=1)
+            timestamp = torch.cat([rec_timestamp, bank.timestamp], dim=1)
+            egopose = torch.cat([rec_ego_pose, bank.egopose], dim=1)
+            reference_point = torch.cat([rec_reference_points, bank.reference_point], dim=1)
+            velo = torch.cat([rec_velo, bank.velo], dim=1)
             reference_point = transform_reference_points(reference_point, ego_pose)
             egopose = compose_poses(ego_pose.unsqueeze(1), egopose)
-        return embedding, reference_point, timestamp, egopose, velo
+        return MemoryBank(embedding, reference_point, timestamp, egopose, velo)
 
     def post_update_memory(
         self,
-        timestamp: torch.Tensor,
-        ego_pose: torch.Tensor,
-        all_cls_scores: torch.Tensor,
-        all_bbox_preds: torch.Tensor,
-        decoder_outputs: torch.Tensor,
+        bank: MemoryBank,
+        timestamp: Float64[torch.Tensor, " batch_size"],
+        ego_pose: Float[torch.Tensor, "batch_size 4 4"],
+        all_cls_scores: Float[torch.Tensor, "num_layers batch_size num_slots num_classes"],
+        all_bbox_preds: Float[torch.Tensor, "num_layers batch_size num_slots 10"],
+        decoder_outputs: Float[torch.Tensor, "num_layers batch_size num_slots hidden_dim"],
         pad_size: int = 0,
     ) -> None:
-        """Append the strongest current-frame proposals to the temporal memory.
+        """Keep the bank of the frame, led by its strongest proposals, for the next frame.
 
         Keeps the first ``memory_len`` entries of :meth:`push_memory` and dates them
         relative to the frame, so :meth:`pre_update_memory` can age them with the next
         frame's time.
+
+        Args:
+            bank: The bank of the frame, from :meth:`pre_update_memory`.
+            timestamp: Sample time of every lane in seconds, float64.
+            ego_pose: Lidar-to-global pose of every lane.
+            all_cls_scores: Class logits of every decoder layer.
+            all_bbox_preds: Boxes of every decoder layer.
+            decoder_outputs: Post-normed queries of every decoder layer.
+            pad_size: Number of denoising slots leading every sample; they never enter the
+                bank.
         """
-        embedding, reference_point, age, egopose, velo = self.push_memory(
-            ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs, pad_size
+        pushed = self.push_memory(
+            bank, ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs, pad_size
         )
-        self.memory_embedding = embedding[:, : self.memory_len]
-        self.memory_reference_point = reference_point[:, : self.memory_len]
-        self.memory_timestamp = age[:, : self.memory_len] - timestamp.view(-1, 1, 1)
-        self.memory_egopose = egopose[:, : self.memory_len]
-        self.memory_velo = velo[:, : self.memory_len]
+        kept = MemoryBank(*(tensor[:, : self.memory_len] for tensor in pushed))
+        self.memory_bank = kept._replace(timestamp=kept.timestamp - timestamp.view(-1, 1, 1))
 
     def _build_memory_centers(
         self,
@@ -684,20 +716,35 @@ class StreamPETRHead(nn.Module):
 
     def temporal_alignment(
         self,
-        query: torch.Tensor,
-        query_pos: torch.Tensor,
-        reference_points: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Align temporal memory and propagate its strongest entries as queries.
+        query: Float[torch.Tensor, "batch_size num_slots hidden_dim"],
+        query_pos: Float[torch.Tensor, "batch_size num_slots hidden_dim"],
+        reference_points: Float[torch.Tensor, "batch_size num_slots 3"],
+        bank: MemoryBank,
+    ) -> tuple[
+        Float[torch.Tensor, "batch_size num_slots+num_propagated hidden_dim"],
+        Float[torch.Tensor, "batch_size num_slots+num_propagated hidden_dim"],
+        Float[torch.Tensor, "batch_size num_slots+num_propagated 3"],
+        Float[torch.Tensor, "batch_size num_entries-num_propagated hidden_dim"],
+        Float[torch.Tensor, "batch_size num_entries-num_propagated hidden_dim"],
+    ]:
+        """Align a memory bank and propagate its first entries as queries.
 
-        The first ``num_propagated`` memory entries extend the query set; the
-        remaining entries are returned as extra self-attention keys.
+        Args:
+            query: Query embeddings of the frame.
+            query_pos: Their position embeddings.
+            reference_points: Their normalized reference points.
+            bank: The bank of the frame, in the lidar frame.
+
+        Returns:
+            The queries, their position embeddings and reference points, each extended by the
+            first ``num_propagated`` bank entries, then the embeddings and the position
+            embeddings of the remaining entries, the extra self-attention keys.
         """
-        temp_reference_point = (self.memory_reference_point - self.pc_range[:3]) / (
+        temp_reference_point = (bank.reference_point - self.pc_range[:3]) / (
             self.pc_range[3:6] - self.pc_range[:3]
         )
         temp_pos = self.query_embedding(pos2posemb3d(temp_reference_point, self.hidden_dim // 2))
-        temp_memory = self.memory_embedding
+        temp_memory = bank.embedding
 
         if self.with_ego_pos:
             identity_ego_pose = identity_poses(query_pos.size(0), query_pos.size(1), query.device)
@@ -716,9 +763,9 @@ class StreamPETRHead(nn.Module):
 
             memory_ego_motion = torch.cat(
                 [
-                    self.memory_velo,
-                    self.memory_timestamp,
-                    self.memory_egopose[..., :3, :].flatten(-2),
+                    bank.velo,
+                    bank.timestamp,
+                    bank.egopose[..., :3, :].flatten(-2),
                 ],
                 dim=-1,
             ).float()
@@ -731,7 +778,7 @@ class StreamPETRHead(nn.Module):
             pos2posemb1d(reference_points[..., :1] * 0.0, self.hidden_dim)
         )
         temp_pos = temp_pos + self.time_embedding(
-            pos2posemb1d(self.memory_timestamp, self.hidden_dim).float()
+            pos2posemb1d(bank.timestamp, self.hidden_dim).float()
         )
 
         if self.num_propagated > 0:
@@ -1048,34 +1095,39 @@ class StreamPETRHead(nn.Module):
 
     def decode(
         self,
-        memory: torch.Tensor,
-        pos_embed: torch.Tensor,
-        reference_points: torch.Tensor,
-        query_attn_mask: torch.Tensor | None,
+        memory: Float[torch.Tensor, "batch_size num_tokens hidden_dim"],
+        pos_embed: Float[torch.Tensor, "batch_size num_tokens hidden_dim"],
+        reference_points: Float[torch.Tensor, "batch_size num_slots 3"],
+        query_attn_mask: Bool[torch.Tensor, "num_targets num_sources"] | None,
+        bank: MemoryBank,
         sanitize: bool = True,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run the decoder over the queries of the reference points and the temporal memory.
+    ) -> tuple[
+        Float[torch.Tensor, "num_layers batch_size num_slots+num_propagated num_classes"],
+        Float[torch.Tensor, "num_layers batch_size num_slots+num_propagated 10"],
+        Float[torch.Tensor, "num_layers batch_size num_slots+num_propagated hidden_dim"],
+    ]:
+        """Run the decoder over the queries of the reference points and a memory bank.
 
         Args:
             memory: Memory tokens of :meth:`embed_tokens`.
             pos_embed: Their position embedding.
-            reference_points: Normalized reference points of every query ``(batch, Q, 3)``,
-                the denoising queries first.
+            reference_points: Normalized reference points of every query, the denoising
+                queries first.
             query_attn_mask: Self-attention mask of the denoising groups, ``None`` without.
+            bank: The bank of the frame, in the lidar frame.
             sanitize: Replace non-finite post-normed queries like the reference does. The
                 deployed graph leaves it out: the runtime never feeds the bank non-finite
                 values and the guard costs twenty graph nodes per layer.
 
         Returns:
-            The class logits, the boxes and the post-normed queries of every decoder layer,
-            each ``(num_layers, batch, Q + num_propagated, ...)``.
+            The class logits, the boxes and the post-normed queries of every decoder layer.
         """
         query_pos = self.query_embedding(pos2posemb3d(reference_points, self.hidden_dim // 2))
         # Zero queries (``* 0.0`` for the reason in ``temporal_alignment``); a non-finite
         # reference point gives a NaN row, as it already does in ``query_pos``.
         query = query_pos * 0.0
         query, query_pos, reference_points, temp_memory, temp_pos = self.temporal_alignment(
-            query, query_pos, reference_points
+            query, query_pos, reference_points, bank
         )
 
         outputs_classes = []
@@ -1128,7 +1180,7 @@ class StreamPETRHead(nn.Module):
         and the lidar-to-global pose with its inverse. ``gt_boxes`` are metric
         ``[cx, cy, cz, l, w, h, yaw, vx, vy]`` boxes that seed the denoising queries in training.
         """
-        self.pre_update_memory(timestamp, prev_exists, ego_pose_inv)
+        bank = self.pre_update_memory(timestamp, prev_exists, ego_pose_inv)
 
         pos_embed, cone = self.position_embedding(
             img_features,
@@ -1142,12 +1194,12 @@ class StreamPETRHead(nn.Module):
             img_features.shape[0], gt_boxes, gt_labels
         )
         all_cls_scores, all_bbox_preds, decoder_outputs = self.decode(
-            memory, pos_embed, reference_points, query_attn_mask
+            memory, pos_embed, reference_points, query_attn_mask, bank
         )
 
         pad_size = denoising_queries.pad_size if denoising_queries is not None else 0
         self.post_update_memory(
-            timestamp, ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs, pad_size
+            bank, timestamp, ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs, pad_size
         )
 
         denoising = None

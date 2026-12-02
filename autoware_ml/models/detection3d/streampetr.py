@@ -42,7 +42,7 @@ from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.common.multiview_image_encoder import MultiviewImageEncoder
 from autoware_ml.models.detection2d.heads.focal2d import FocalHead2D
-from autoware_ml.models.detection3d.heads.streampetr import StreamPETRHead
+from autoware_ml.models.detection3d.heads.streampetr import MemoryBank, StreamPETRHead
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.task_modules.streaming import (
     compose_poses,
@@ -170,10 +170,7 @@ class _StreamPETRHeadMemoryExportWrapper(nn.Module):
         # bank is cleared again, so the entries sit at the lidar origin rather than at the
         # map origin, and then seeded as the head seeds a fresh bank.
         prev_exists = (pre_memory_egopose.flatten(1).abs().amax(dim=1) > 0).float()
-        head.memory_embedding = memory_refresh(pre_memory_embedding, prev_exists)
-        head.memory_timestamp = memory_refresh(pre_memory_timestamp, prev_exists)
-        head.memory_velo = memory_refresh(pre_memory_velo, prev_exists)
-        head.memory_reference_point, head.memory_egopose = head.reset_state(
+        reference_point, egopose = head.reset_state(
             prev_exists,
             memory_refresh(
                 transform_reference_points(pre_memory_reference_point, data_ego_pose_inv),
@@ -183,14 +180,21 @@ class _StreamPETRHeadMemoryExportWrapper(nn.Module):
                 compose_poses(data_ego_pose_inv.unsqueeze(1), pre_memory_egopose), prev_exists
             ),
         )
+        bank = MemoryBank(
+            memory_refresh(pre_memory_embedding, prev_exists),
+            reference_point,
+            memory_refresh(pre_memory_timestamp, prev_exists),
+            egopose,
+            memory_refresh(pre_memory_velo, prev_exists),
+        )
 
         memory, pos_embed = head.embed_tokens(x, pos_embed, cone)
         reference_points, _, _ = head.prepare_for_dn(x.shape[0], None, None)
         all_cls_scores, all_bbox_preds, decoder_outputs = head.decode(
-            memory, pos_embed, reference_points, None, sanitize=False
+            memory, pos_embed, reference_points, None, bank, sanitize=False
         )
         post_memory = head.push_memory(
-            data_ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs
+            bank, data_ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs
         )
         # Only the last decoder layer leaves the graph (see the class docstring).
         return (

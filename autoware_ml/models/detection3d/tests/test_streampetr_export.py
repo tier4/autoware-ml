@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import dataclasses
 from pathlib import Path
 import tempfile
@@ -25,6 +26,8 @@ from omegaconf import OmegaConf
 import onnx
 import torch
 
+from autoware_ml.models.detection3d.heads.streampetr import MemoryBank
+from autoware_ml.models.detection3d.streampetr import _StreamPETRHeadMemoryExportWrapper
 from autoware_ml.models.detection3d.tests.test_streampetr import (
     IMAGE_HW,
     NUM_CAMS,
@@ -92,6 +95,65 @@ class TestStreamPETRHeadGraphsExportFromCuda(unittest.TestCase):
         for do_constant_folding in (False, True):
             with self.subTest(do_constant_folding=do_constant_folding):
                 self._export("pts_head_memory", do_constant_folding)
+
+
+class TestStreamPETRHeadMemoryExportWrapper(unittest.TestCase):
+    """The head memory wrapper, which runs the decoder step on the bank it is given."""
+
+    def test_wrapper_leaves_the_stream_of_forward_untouched(self) -> None:
+        """Test that the head memory wrapper writes neither the head's bank nor the one it is given.
+
+        Input: two frames of one scene through ``forward()``, with the wrapper run on the same
+            head between them on another frame and a random bank that continues a stream.
+        Expected: the wrapper decodes with its own bank only, so the second frame of
+            ``forward()`` decodes as if the wrapper had not run.
+        Check: the head keeps the same bank object, the given bank keeps its values, and the
+            predictions of the second frame equal those of a copy that ran the two frames alone.
+        """
+        torch.manual_seed(0)
+        model = _build_model().eval()
+        reference = deepcopy(model)
+        head = model.bbox_head
+        first, second = (
+            _build_batch_inputs(
+                torch.randn(1, NUM_CAMS, 3, *IMAGE_HW), timestamps=[time], scene_tokens=["a"]
+            )
+            for time in (0.0, 0.5)
+        )
+        num_entries = head.memory_len
+        bank = MemoryBank(
+            torch.randn(1, num_entries, head.hidden_dim),
+            torch.randn(1, num_entries, 3),
+            torch.rand(1, num_entries, 1),
+            torch.eye(4).repeat(1, num_entries, 1, 1),
+            torch.randn(1, num_entries, 2),
+        )
+        given = MemoryBank(*(tensor.clone() for tensor in bank))
+        pose = torch.eye(4).unsqueeze(0)
+
+        with torch.no_grad():
+            reference(first)
+            model(first)
+            stored = head.memory_bank
+            features = model.image_feature_extractor(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW))
+            num_tokens = NUM_CAMS * features.shape[-2] * features.shape[-1]
+            _StreamPETRHeadMemoryExportWrapper(head).eval()(
+                features,
+                torch.randn(1, num_tokens, head.hidden_dim),
+                torch.randn(1, num_tokens, 8),
+                pose,
+                pose,
+                *bank,
+            )
+            self.assertIs(head.memory_bank, stored)
+            expected = reference(second).detection3d().streampetr_head()
+            actual = model(second).detection3d().streampetr_head()
+
+        for name, before, after in zip(MemoryBank._fields, given, bank, strict=True):
+            with self.subTest(field=name):
+                torch.testing.assert_close(after, before, rtol=0, atol=0)
+        torch.testing.assert_close(actual.all_cls_scores, expected.all_cls_scores, rtol=0, atol=0)
+        torch.testing.assert_close(actual.all_bbox_preds, expected.all_bbox_preds, rtol=0, atol=0)
 
 
 if __name__ == "__main__":
