@@ -61,7 +61,7 @@ def build_model(
         device: Device to load the model onto.
         weights_path: Path(s) to the weights file(s) to load into the model.
         resume_checkpoint_path: Path to the checkpoint file to resume training from.
-        set_eval: Whether to set the model to evaluation mode after loading weights.
+        set_eval: Whether to set the model to evaluation mode, with or without weights.
         enforce_full_coverage: Whether to enforce that all model parameters are covered by the weights.
         skip_mismatched_weights: Whether to skip, with a warning, weight tensors whose key matches a
             model tensor of a different shape instead of raising.
@@ -87,8 +87,9 @@ def build_model(
             logger=logger,
             enforce_full_coverage=enforce_full_coverage,
             skip_mismatched_shapes=skip_mismatched_weights,
-            set_eval=set_eval,
         )
+    if set_eval:
+        model.eval()
 
     if resume_checkpoint_path is not None:
         progress = torch.load(
