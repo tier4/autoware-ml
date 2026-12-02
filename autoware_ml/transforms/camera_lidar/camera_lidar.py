@@ -852,12 +852,10 @@ class Affine(ImageSpaceTransform):
             ).reshape(int(height), int(width), -1)
             warped_images.append(torch.from_numpy(warped_hwc).permute(2, 0, 1))
 
-        return model_gt_sample._replace(
-            camera_image_data=self.apply_image_space_transform(
-                camera_image_data,
-                torch.stack(warped_images, dim=0).to(images),
-                torch.from_numpy(pixel_affines).to(torch.float32),
-            )
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
+            torch.stack(warped_images, dim=0).to(images),
+            torch.from_numpy(pixel_affines).to(torch.float32),
         )
 
     def sample_affine_matrix(self, height: int, width: int) -> npt.NDArray[np.float64]:

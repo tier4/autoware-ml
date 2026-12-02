@@ -28,6 +28,18 @@ remapping the augmentation applied stays available to the models that have to un
 The transforms leave `depth_maps` alone, so they have to run before the points are projected
 onto the images: a depth map projected onto the input image would not follow the pixels of
 the transformed one. They reject camera image data that already carries depth maps.
+
+The 2D boxes a sample already carries in `detection2d_gt_sample`, such as boxes annotated in
+2D and loaded before the augmentation, follow the affine of their camera by the rule
+`LoadAnnotations2DFromBoxes3D` projects with. For the axis-aligned transforms (resize, crop,
+padding, flip) and boxes inside the image, a moved box is the box a projection after the
+transform gives; a rotation or a shear makes it the box enclosing the moved corners, larger
+than that projection, and a box clipped before the transform stays clipped.
+
+The affines take a pixel at its index, as the intrinsics do: the flip maps ``x`` to
+``W - 1 - x`` and the rotation turns about ``(W - 1) / 2``. Boxes measured on pixel edges,
+as COCO and torchvision measure them, therefore land up to one pixel off the pixels after a
+flip or a rotation, as the projected boxes do; the scaling ``x * s`` keeps them exact.
 """
 
 from __future__ import annotations
@@ -42,9 +54,11 @@ import torch
 from torch import Tensor
 from torchvision.transforms import v2
 
+from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
 from autoware_ml.transforms.base import BaseTransform, random_source
+from autoware_ml.types.geometry import Box2DFieldIndex
 
 
 class ImageSpaceTransform(BaseTransform):
@@ -56,12 +70,15 @@ class ImageSpaceTransform(BaseTransform):
     """
 
     @staticmethod
-    def apply_image_space_transform(
+    def apply_image_transform_to_camera_data(
         camera_image_data: BaseImages,
         images: Float32[Tensor, "num_cameras num_channels height width"],
         image_transforms: Float32[Tensor, "num_cameras 3 3"],
     ) -> BaseImages:
         """Rebuild camera image data whose pixels were remapped by a 2D affine.
+
+        Transforms call :meth:`apply_image_transform_to_sample`, which also moves the 2D boxes
+        of the sample; this method alone leaves them behind.
 
         Args:
             camera_image_data: Camera image data holding the images before the transform.
@@ -112,6 +129,112 @@ class ImageSpaceTransform(BaseTransform):
                 }
             )
         )
+
+    @staticmethod
+    def apply_image_transform_to_sample(
+        model_gt_sample: ModelGTSample,
+        images: Float32[Tensor, "num_cameras num_channels height width"],
+        image_transforms: Float32[Tensor, "num_cameras 3 3"],
+    ) -> ModelGTSample:
+        """Rebuild a sample whose camera pixels were remapped by a 2D affine.
+
+        The camera image data is rebuilt by :meth:`apply_image_transform_to_camera_data`, and
+        the 2D boxes of the sample, when it has some, follow the same affine.
+
+        Args:
+            model_gt_sample: Sample holding the camera image data before the transform.
+            images: Transformed images replacing the ones of the sample.
+            image_transforms: Per-camera 3x3 affine mapping a pixel of the input image onto
+                its location in `images`.
+
+        Returns:
+            The sample with the transformed camera image data and 2D boxes.
+        """
+        camera_image_data = ImageSpaceTransform.apply_image_transform_to_camera_data(
+            model_gt_sample.camera_image_data,  # type: ignore[arg-type]
+            images,
+            image_transforms,
+        )
+        detection2d_gt_sample = model_gt_sample.detection2d_gt_sample
+        if detection2d_gt_sample is not None:
+            height, width = images.shape[-2:]
+            detection2d_gt_sample = ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
+                detection2d_gt_sample, image_transforms, height, width
+            )
+        return model_gt_sample._replace(
+            camera_image_data=camera_image_data, detection2d_gt_sample=detection2d_gt_sample
+        )
+
+    @staticmethod
+    def apply_image_transform_to_bboxes_2d(
+        detection2d_gt_sample: Detection2DGTSample,
+        image_transforms: Float32[Tensor, "num_cameras 3 3"],
+        height: int,
+        width: int,
+    ) -> Detection2DGTSample:
+        """Move the 2D boxes of every camera by the affine of its pixels.
+
+        The four corners of a box are mapped and their extent is clipped to the transformed
+        image, so a rotated box becomes the box enclosing its corners. A box is kept when its
+        clipped extent has a non-zero area, and its center is mapped and clamped into the
+        image, as ``LoadAnnotations2DFromBoxes3D`` projects them.
+
+        Args:
+            detection2d_gt_sample: Boxes and labels of every camera, laid out by
+                Box2DFieldIndex, in pixels of the input images.
+            image_transforms: Per-camera 3x3 affine mapping a pixel of the input image onto
+                the transformed image.
+            height: Height of the transformed images.
+            width: Width of the transformed images.
+
+        Returns:
+            The kept boxes of every camera in pixels of the transformed images, and their
+            labels.
+
+        Raises:
+            ValueError: If the boxes describe another number of cameras than the affines, from
+                the strict pairing of the cameras.
+        """
+        size = torch.tensor([width, height], dtype=torch.float32)
+        all_bboxes, all_labels = [], []
+        for bboxes, labels, image_transform in zip(
+            detection2d_gt_sample.gt_bboxes_2d,
+            detection2d_gt_sample.gt_labels_2d,
+            image_transforms,
+            strict=True,
+        ):
+            affine = image_transform.to(bboxes)
+            x_min, y_min = bboxes[:, Box2DFieldIndex.X_MIN], bboxes[:, Box2DFieldIndex.Y_MIN]
+            x_max, y_max = bboxes[:, Box2DFieldIndex.X_MAX], bboxes[:, Box2DFieldIndex.Y_MAX]
+            corners = torch.stack(
+                [
+                    torch.stack([x_min, y_min], dim=-1),
+                    torch.stack([x_max, y_min], dim=-1),
+                    torch.stack([x_min, y_max], dim=-1),
+                    torch.stack([x_max, y_max], dim=-1),
+                ],
+                dim=1,
+            )
+            centers = bboxes[:, [Box2DFieldIndex.CENTER_X, Box2DFieldIndex.CENTER_Y]]
+            mapped_corners = corners @ affine[:2, :2].T + affine[:2, 2]
+            mapped_centers = centers @ affine[:2, :2].T + affine[:2, 2]
+            limit = size.to(bboxes)
+            low = torch.minimum(mapped_corners.amin(dim=1).clamp(min=0.0), limit)
+            high = torch.minimum(mapped_corners.amax(dim=1).clamp(min=0.0), limit)
+            mapped_centers = torch.minimum(mapped_centers.clamp(min=0.0), limit)
+            keep = (low < high).all(dim=1)
+            columns = {
+                Box2DFieldIndex.X_MIN: low[:, 0],
+                Box2DFieldIndex.Y_MIN: low[:, 1],
+                Box2DFieldIndex.X_MAX: high[:, 0],
+                Box2DFieldIndex.Y_MAX: high[:, 1],
+                Box2DFieldIndex.CENTER_X: mapped_centers[:, 0],
+                Box2DFieldIndex.CENTER_Y: mapped_centers[:, 1],
+            }
+            mapped = torch.stack([columns[field] for field in Box2DFieldIndex], dim=1)
+            all_bboxes.append(mapped[keep])
+            all_labels.append(labels[keep])
+        return Detection2DGTSample(gt_bboxes_2d=all_bboxes, gt_labels_2d=all_labels)
 
     @staticmethod
     def image_scale_and_translation_matrix(
@@ -247,12 +370,11 @@ class CropAndScale(ImageSpaceTransform):
                 )
             )
 
-        cropped_camera_image_data = self.apply_image_space_transform(
-            camera_image_data=camera_image_data,
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
             images=torch.stack(cropped_images, dim=0),
             image_transforms=torch.stack(image_transforms, dim=0),
         )
-        return model_gt_sample._replace(camera_image_data=cropped_camera_image_data)
 
     def sample_crop_box(self, height: int, width: int) -> tuple[int, int, int, int]:
         """Sample a crop box keeping at least `crop_ratio` of the image.
@@ -334,12 +456,11 @@ class ResizeMultiviewImages(ImageSpaceTransform):
             scale_x=target_width / source_width, scale_y=target_height / source_height
         )
 
-        resized_camera_image_data = self.apply_image_space_transform(
-            camera_image_data=camera_image_data,
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
             images=resized_images,
             image_transforms=image_transform.repeat(images.shape[0], 1, 1),
         )
-        return model_gt_sample._replace(camera_image_data=resized_camera_image_data)
 
 
 class PadMultiViewImage(ImageSpaceTransform):
@@ -413,12 +534,11 @@ class PadMultiViewImage(ImageSpaceTransform):
 
         # Padding the bottom and the right edges keeps every pixel where it was, hence the
         # intrinsics stay valid as they are.
-        padded_camera_image_data = self.apply_image_space_transform(
-            camera_image_data=camera_image_data,
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
             images=padded_images,
             image_transforms=torch.eye(3, dtype=torch.float32).repeat(images.shape[0], 1, 1),
         )
-        return model_gt_sample._replace(camera_image_data=padded_camera_image_data)
 
     def resolve_padded_size(self, height: int, width: int) -> tuple[int, int]:
         """Resolve the size the images are padded to.
@@ -574,8 +694,9 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
         parameters = self.sample_camera_parameters(camera_image_data, random_state)
-        return model_gt_sample._replace(
-            camera_image_data=self.augment_cameras(camera_image_data, parameters)
+        images, image_transforms = self._augment_images(camera_image_data, parameters)
+        return self.apply_image_transform_to_sample(
+            model_gt_sample, images=images, image_transforms=image_transforms
         )
 
     def sample_camera_parameters(
@@ -601,17 +722,19 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
         shared_parameters = self.sample_augmentation(source_height, source_width, random_state)
         return [shared_parameters for _ in images]
 
-    def augment_cameras(
+    def _augment_images(
         self, camera_image_data: BaseImages, parameters: Sequence[ImageAugmentationParameters]
-    ) -> BaseImages:
-        """Augment every camera image by its given augmentation and update the intrinsics.
+    ) -> tuple[
+        Float32[Tensor, "num_cameras num_channels height width"], Float32[Tensor, "num_cameras 3 3"]
+    ]:
+        """Augment every camera image by its given augmentation.
 
         Args:
             camera_image_data: Camera image data holding the images before the augmentation.
             parameters: Augmentation of every camera image, in camera order.
 
         Returns:
-            Camera image data holding the augmented images and the matching intrinsics.
+            The augmented images and the affine of every camera.
         """
         augmented_images = []
         image_transforms = []
@@ -619,12 +742,7 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             augmented_image, image_transform = self.apply_augmentation(image, camera_parameters)
             augmented_images.append(augmented_image)
             image_transforms.append(image_transform)
-
-        return self.apply_image_space_transform(
-            camera_image_data=camera_image_data,
-            images=torch.stack(augmented_images, dim=0),
-            image_transforms=torch.stack(image_transforms, dim=0),
-        )
+        return torch.stack(augmented_images, dim=0), torch.stack(image_transforms, dim=0)
 
     def sample_augmentation(
         self,
