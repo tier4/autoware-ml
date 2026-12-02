@@ -32,6 +32,9 @@ from autoware_ml.builders.model_builder import (
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+from autoware_ml.quantization.checkpoint import QuantizationDescription, save_quantized_checkpoint
+from autoware_ml.quantization.config import QuantizationConfig
+from autoware_ml.quantization.plan import PlacementRecord
 
 
 class _TinyModel(ModuleBaseModel):
@@ -92,6 +95,7 @@ def _build(
     set_eval: bool = False,
     enforce_full_coverage: bool = False,
     skip_mismatched_weights: bool = False,
+    allow_quantized_weights: bool = True,
 ) -> _TinyModel:
     """Build the tiny model the way the entrypoints do, on CPU."""
     model = build_model(
@@ -103,6 +107,7 @@ def _build(
         set_eval=set_eval,
         enforce_full_coverage=enforce_full_coverage,
         skip_mismatched_weights=skip_mismatched_weights,
+        allow_quantized_weights=allow_quantized_weights,
     )
     assert isinstance(model, _TinyModel)
     return model
@@ -395,6 +400,36 @@ class TestBuildModel:
         assert f"Resuming from '{resume_path}'" in caplog.text
         assert "epoch 3 (global step 40)" in caplog.text
         assert "continues at epoch 4" in caplog.text
+
+    def test_a_quantized_checkpoint_is_refused_when_not_allowed(self, tmp_path: Path) -> None:
+        """Test that ``allow_quantized_weights=False`` refuses a quantized checkpoint.
+
+        Input: a checkpoint carrying a ``quantization`` entry, as a quantized one does.
+        Expected: ``ValueError`` saying the checkpoint is quantized.
+        Check: the error message.
+        """
+        description = QuantizationDescription(QuantizationConfig(enabled=True), PlacementRecord())
+        path = save_quantized_checkpoint(
+            torch.nn.Linear(_HIDDEN_SIZE, 1), tmp_path / "ptq.ckpt", description
+        )
+
+        with pytest.raises(ValueError, match="is a quantized checkpoint"):
+            _build(_model_cfg(), weights_path=path, allow_quantized_weights=False)
+
+    def test_a_model_without_rules_cannot_load_a_quantized_checkpoint(self, tmp_path: Path) -> None:
+        """Test that a quantized checkpoint needs a model that declares quantization rules.
+
+        Input: a quantized checkpoint and the tiny model, which declares no rules.
+        Expected: ``NotImplementedError`` saying the model declares no rules.
+        Check: the error message.
+        """
+        description = QuantizationDescription(QuantizationConfig(enabled=True), PlacementRecord())
+        path = save_quantized_checkpoint(
+            torch.nn.Linear(_HIDDEN_SIZE, 1), tmp_path / "ptq.ckpt", description
+        )
+
+        with pytest.raises(NotImplementedError, match="declares no quantization rules"):
+            _build(_model_cfg(), weights_path=path)
 
 
 class TestResolveWeightsPaths:
