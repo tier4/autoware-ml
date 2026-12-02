@@ -48,7 +48,7 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import NamedTuple
 
-from jaxtyping import Float32
+from jaxtyping import Bool, Float32
 import numpy as np
 import torch
 from torch import Tensor
@@ -56,6 +56,7 @@ from torchvision.transforms import v2
 
 from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
+from autoware_ml.geometry.bbox_2d.base_bbox2d import BaseBBoxes2D
 from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
 from autoware_ml.transforms.base import BaseTransform, random_source
 from autoware_ml.types.geometry import Box2DFieldIndex
@@ -861,3 +862,343 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             )
 
         return augmented.to(image.dtype), image_transform
+
+
+class ZoomOutCropParameters(NamedTuple):
+    """Zoom-out, crop and flip parameters sampled for a single camera image."""
+
+    # Size of the zoomed-out canvas and the top-left corner of the image on it, in pixels.
+    # Without a zoom-out the canvas is the image itself.
+    canvas_height: int
+    canvas_width: int
+    image_top: int
+    image_left: int
+    # Crop box on the canvas, in pixels, the whole canvas without a crop.
+    crop_top: int
+    crop_left: int
+    crop_height: int
+    crop_width: int
+    # Whether the crop is flipped along the image width.
+    horizontal_flip: bool
+
+
+class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
+    """Zoom out, crop around the 2D boxes, flip and stretch every camera image to a fixed size.
+
+    This is the geometric augmentation RT-DETR trains with (lyuwenyu/RT-DETR@df2a96c:
+    rtdetrv2_pytorch/configs/rtdetrv2/include/dataloader.yml), the ``RandomZoomOut``,
+    ``RandomIoUCrop``, ``RandomHorizontalFlip`` and ``Resize`` of torchvision applied in that
+    order, with the same parameters and the same sampling:
+
+    - The zoom-out places the image at a random position on a zero canvas whose sides are a
+      random factor of the image sides.
+    - The crop first picks a minimum IoU among ``crop_min_iou_options``, and leaves the canvas
+      whole when it picks 1 or more. Otherwise it draws up to ``crop_trials`` crop boxes, each
+      a random fraction of the canvas sides with an aspect ratio in range, and keeps the first
+      one that holds the middle of a box and overlaps one of the boxes whose middle it holds
+      by that IoU; once the trials run out it picks another minimum IoU. The boxes whose middle
+      is outside the crop box are dropped.
+    - The crop is stretched to ``target_size``, its aspect ratio is not kept.
+
+    Every camera draws its own augmentation. The four steps are composed into one affine and
+    the pixels are interpolated once: only the part of the image inside the crop box is
+    resized, as torchvision resizes, and pasted onto a zero image, so the zoomed-out canvas,
+    up to 16 times the image area, is never built. The pasted image spans whole output
+    pixels, and the affine holds the scale of that whole-pixel extent. When the crop box
+    holds part of the zero padding, the extent is rounded from where the edges of the image
+    land, so the image and its boxes are shifted and scaled by up to half an output pixel from
+    the resize of the crop of the canvas, which also blends the padding into the pixels next
+    to the edge of the image. A crop box inside the image gives the same pixels as that
+    resize.
+
+    The middle of a box, which decides whether the crop keeps it, is the middle of its
+    extent, as torchvision takes it, not its ``CENTER_X`` and ``CENTER_Y`` fields. The boxes
+    move by the rule of :meth:`ImageSpaceTransform.apply_image_transform_to_bboxes_2d`, so a
+    flipped box lands one pixel left of where torchvision puts it, see the module docstring.
+    Unlike the official pipeline the boxes below one pixel on the crop are not dropped before
+    the resize: ``BBoxes2DMinSizeFilter`` drops them once, after this transform.
+
+    Without boxes the crop is skipped at once, as the official sampling does after drawing
+    until it picks the option of no crop. The transform is for training: evaluation stretches
+    the images with ``ResizeMultiviewImages`` alone. It draws from the global random state of
+    NumPy, and as the number of draws of the crop depends on the boxes, it cannot augment
+    every frame of a stream alike.
+    """
+
+    _required_keys = ["camera_image_data", "detection2d_gt_sample"]
+
+    def __init__(
+        self,
+        target_size: Sequence[int],
+        zoom_out_probability: float = 0.5,
+        zoom_out_side_range: Sequence[float] = (1.0, 4.0),
+        crop_probability: float = 0.8,
+        crop_scale_range: Sequence[float] = (0.3, 1.0),
+        crop_aspect_ratio_range: Sequence[float] = (0.5, 2.0),
+        crop_min_iou_options: Sequence[float] = (0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0),
+        crop_trials: int = 40,
+        horizontal_flip_probability: float = 0.5,
+    ) -> None:
+        """Initialize the ZoomOutCropFlipResizeImage transform.
+
+        The defaults are those of RT-DETR.
+
+        Args:
+            target_size: Output image size ``[height, width]``.
+            zoom_out_probability: Probability of the zoom-out.
+            zoom_out_side_range: Minimum and maximum ratio of the canvas sides to the image
+                sides, the minimum at least 1.
+            crop_probability: Probability of the crop, which may still pick no crop.
+            crop_scale_range: Minimum and maximum fraction of a canvas side a crop box side
+                takes, drawn for each side.
+            crop_aspect_ratio_range: Minimum and maximum width over height of a crop box.
+            crop_min_iou_options: Minimum IoUs the crop picks from; a value of 1 or more
+                means no crop. Without such a value, a sample whose boxes no crop box fits
+                keeps the sampling drawing forever, as in torchvision.
+            crop_trials: Number of crop boxes drawn for one minimum IoU.
+            horizontal_flip_probability: Probability of the horizontal flip.
+        """
+        super().__init__(probability=None)
+        self.target_size = tuple(target_size)
+        self.zoom_out_probability = zoom_out_probability
+        self.zoom_out_side_range = tuple(zoom_out_side_range)
+        self.crop_probability = crop_probability
+        self.crop_scale_range = tuple(crop_scale_range)
+        self.crop_aspect_ratio_range = tuple(crop_aspect_ratio_range)
+        self.crop_min_iou_options = tuple(crop_min_iou_options)
+        self.crop_trials = crop_trials
+        self.horizontal_flip_probability = horizontal_flip_probability
+
+    def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
+        """Augment every camera image, its augmented intrinsics and its 2D boxes.
+
+        Args:
+            model_gt_sample: ModelGTSample instance containing `camera_image_data` and
+                `detection2d_gt_sample`.
+
+        Returns:
+            Updated ModelGTSample instance with the augmented images and the boxes the crops
+            keep, moved onto the augmented images.
+        """
+        # These are checked in the _validate_required_keys()
+        camera_image_data: BaseImages = (
+            model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
+        )
+        detection2d_gt_sample: Detection2DGTSample = (
+            model_gt_sample.detection2d_gt_sample  # type: ignore[reportOptionalMemberAccess]
+        )
+        height, width = camera_image_data.images.shape[-2:]
+        augmented_images, image_transforms, kept_bboxes, kept_labels = [], [], [], []
+        for image, bboxes, labels in zip(
+            camera_image_data.images,
+            detection2d_gt_sample.gt_bboxes_2d,
+            detection2d_gt_sample.gt_labels_2d,
+            strict=True,
+        ):
+            parameters, keep = self.sample_augmentation(height, width, bboxes)
+            augmented_image, image_transform = self.apply_augmentation(image, parameters)
+            augmented_images.append(augmented_image)
+            image_transforms.append(image_transform)
+            kept_bboxes.append(bboxes[keep])
+            kept_labels.append(labels[keep])
+
+        return self.apply_image_transform_to_sample(
+            model_gt_sample._replace(
+                detection2d_gt_sample=Detection2DGTSample(
+                    gt_bboxes_2d=kept_bboxes, gt_labels_2d=kept_labels
+                )
+            ),
+            images=torch.stack(augmented_images, dim=0),
+            image_transforms=torch.stack(image_transforms, dim=0),
+        )
+
+    def sample_augmentation(
+        self,
+        height: int,
+        width: int,
+        bboxes: Float32[Tensor, "num_boxes num_Box2DFieldIndex"],
+    ) -> tuple[ZoomOutCropParameters, Bool[Tensor, " num_boxes"]]:
+        """Sample the augmentation of a single camera image.
+
+        The zoom-out, the crop and the flip are drawn in this order, as torchvision draws
+        them, from the global random state of NumPy.
+
+        Args:
+            height: Height of the image before the augmentation.
+            width: Width of the image before the augmentation.
+            bboxes: Boxes of the image laid out by Box2DFieldIndex, in its pixels.
+
+        Returns:
+            The zoom-out, crop and flip of the image, and which boxes the crop keeps.
+        """
+        canvas_height, canvas_width, image_top, image_left = height, width, 0, 0
+        if np.random.rand() < self.zoom_out_probability:
+            minimum, maximum = self.zoom_out_side_range
+            side_ratio = minimum + np.random.rand() * (maximum - minimum)
+            canvas_width, canvas_height = int(width * side_ratio), int(height * side_ratio)
+            left_ratio, top_ratio = np.random.rand(2)
+            image_left = int((canvas_width - width) * left_ratio)
+            image_top = int((canvas_height - height) * top_ratio)
+
+        extents = bboxes[:, Box2DFieldIndex.X_MIN : Box2DFieldIndex.Y_MAX + 1]
+        canvas_extents = extents + extents.new_tensor([image_left, image_top] * 2)
+        crop_box: tuple[int, int, int, int] | None = None
+        if np.random.rand() < self.crop_probability:
+            crop_box = self.sample_crop_box(canvas_height, canvas_width, canvas_extents)
+        if crop_box is None:
+            crop_top, crop_left, crop_height, crop_width = 0, 0, canvas_height, canvas_width
+            keep = torch.ones(len(bboxes), dtype=torch.bool)
+        else:
+            crop_top, crop_left, crop_height, crop_width = crop_box
+            keep = self.middles_inside(canvas_extents, crop_box)
+
+        horizontal_flip = bool(np.random.rand() < self.horizontal_flip_probability)
+        parameters = ZoomOutCropParameters(
+            canvas_height=canvas_height,
+            canvas_width=canvas_width,
+            image_top=image_top,
+            image_left=image_left,
+            crop_top=crop_top,
+            crop_left=crop_left,
+            crop_height=crop_height,
+            crop_width=crop_width,
+            horizontal_flip=horizontal_flip,
+        )
+        return parameters, keep
+
+    def sample_crop_box(
+        self,
+        canvas_height: int,
+        canvas_width: int,
+        canvas_extents: Float32[Tensor, "num_boxes 4"],
+    ) -> tuple[int, int, int, int] | None:
+        """Sample the crop box of the canvas by the minimum IoU sampling of torchvision.
+
+        Args:
+            canvas_height: Height of the canvas the crop box is sampled on.
+            canvas_width: Width of the canvas the crop box is sampled on.
+            canvas_extents: ``(x_min, y_min, x_max, y_max)`` of every box on the canvas.
+
+        Returns:
+            The crop box as ``(crop_top, crop_left, crop_height, crop_width)``, or None for no
+            crop, picked as an option or for a canvas without boxes.
+        """
+        if len(canvas_extents) == 0:
+            return None
+        min_scale, max_scale = self.crop_scale_range
+        min_aspect_ratio, max_aspect_ratio = self.crop_aspect_ratio_range
+        while True:
+            min_iou = self.crop_min_iou_options[np.random.randint(len(self.crop_min_iou_options))]
+            if min_iou >= 1.0:
+                return None
+            for _ in range(self.crop_trials):
+                width_scale, height_scale = min_scale + (max_scale - min_scale) * np.random.rand(2)
+                crop_width = int(canvas_width * width_scale)
+                crop_height = int(canvas_height * height_scale)
+                if not min_aspect_ratio <= crop_width / crop_height <= max_aspect_ratio:
+                    continue
+                left_ratio, top_ratio = np.random.rand(2)
+                crop_left = int((canvas_width - crop_width) * left_ratio)
+                crop_top = int((canvas_height - crop_height) * top_ratio)
+                crop_box = (crop_top, crop_left, crop_height, crop_width)
+                inside = self.middles_inside(canvas_extents, crop_box)
+                if not inside.any():
+                    continue
+                crop_extent = canvas_extents.new_tensor(
+                    [[crop_left, crop_top, crop_left + crop_width, crop_top + crop_height]]
+                )
+                ious = BaseBBoxes2D(canvas_extents[inside]).iou(BaseBBoxes2D(crop_extent))
+                if ious.max() < min_iou:
+                    continue
+                return crop_box
+
+    @staticmethod
+    def middles_inside(
+        extents: Float32[Tensor, "num_boxes 4"], crop_box: tuple[int, int, int, int]
+    ) -> Bool[Tensor, " num_boxes"]:
+        """Find the boxes whose middle lies strictly inside a crop box.
+
+        Args:
+            extents: ``(x_min, y_min, x_max, y_max)`` of every box.
+            crop_box: Crop box as ``(crop_top, crop_left, crop_height, crop_width)``, in the
+                pixels of the boxes.
+
+        Returns:
+            Whether the middle of every box lies strictly inside the crop box.
+        """
+        crop_top, crop_left, crop_height, crop_width = crop_box
+        middle_x = 0.5 * (extents[:, 0] + extents[:, 2])
+        middle_y = 0.5 * (extents[:, 1] + extents[:, 3])
+        return (
+            (crop_left < middle_x)
+            & (middle_x < crop_left + crop_width)
+            & (crop_top < middle_y)
+            & (middle_y < crop_top + crop_height)
+        )
+
+    def apply_augmentation(
+        self,
+        image: Float32[Tensor, "num_channels height width"],
+        parameters: ZoomOutCropParameters,
+    ) -> tuple[Float32[Tensor, "num_channels target_height target_width"], Float32[Tensor, "3 3"]]:
+        """Apply the sampled augmentation to a single camera image.
+
+        Args:
+            image: Single camera image the augmentation is applied to.
+            parameters: Augmentation sampled for this image.
+
+        Returns:
+            The augmented image, sized as `target_size`, and the 3x3 affine mapping a pixel
+            of the input image onto the augmented image.
+        """
+        height, width = image.shape[-2:]
+        target_height, target_width = self.target_size
+        crop_bottom = parameters.crop_top + parameters.crop_height
+        crop_right = parameters.crop_left + parameters.crop_width
+        scale_y = target_height / parameters.crop_height
+        scale_x = target_width / parameters.crop_width
+
+        # The part of the image inside the crop box, in pixels of the canvas, and where it
+        # lands on the output, rounded to whole pixels.
+        visible_top = max(parameters.crop_top, parameters.image_top)
+        visible_left = max(parameters.crop_left, parameters.image_left)
+        visible_bottom = min(crop_bottom, parameters.image_top + height)
+        visible_right = min(crop_right, parameters.image_left + width)
+        paste_top = round((visible_top - parameters.crop_top) * scale_y)
+        paste_left = round((visible_left - parameters.crop_left) * scale_x)
+        paste_bottom = round((visible_bottom - parameters.crop_top) * scale_y)
+        paste_right = round((visible_right - parameters.crop_left) * scale_x)
+
+        augmented = image.new_zeros((image.shape[0], target_height, target_width))
+        if paste_bottom > paste_top and paste_right > paste_left:
+            region = image[
+                :,
+                visible_top - parameters.image_top : visible_bottom - parameters.image_top,
+                visible_left - parameters.image_left : visible_right - parameters.image_left,
+            ]
+            augmented[:, paste_top:paste_bottom, paste_left:paste_right] = v2.functional.resize(
+                region, [paste_bottom - paste_top, paste_right - paste_left], antialias=True
+            )
+            # The scale of the whole-pixel extent the image was pasted on.
+            scale_y = (paste_bottom - paste_top) / (visible_bottom - visible_top)
+            scale_x = (paste_right - paste_left) / (visible_right - visible_left)
+            translation_y = paste_top - (visible_top - parameters.image_top) * scale_y
+            translation_x = paste_left - (visible_left - parameters.image_left) * scale_x
+        else:
+            # The visible part of the image rounds to no output pixel, or there is none. The
+            # nominal scale still moves the boxes; those on that part end narrower than a
+            # pixel, which BBoxes2DMinSizeFilter drops.
+            translation_y = (parameters.image_top - parameters.crop_top) * scale_y
+            translation_x = (parameters.image_left - parameters.crop_left) * scale_x
+        image_transform = self.image_scale_and_translation_matrix(
+            scale_x=scale_x,
+            scale_y=scale_y,
+            translation_x=translation_x,
+            translation_y=translation_y,
+        )
+
+        if parameters.horizontal_flip:
+            augmented = v2.functional.horizontal_flip(augmented)
+            image_transform = self.image_horizontal_flip_matrix(target_width) @ image_transform
+
+        return augmented, image_transform
