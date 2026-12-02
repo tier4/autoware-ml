@@ -295,6 +295,82 @@ class CropAndScale(ImageSpaceTransform):
         return sign * float(np.random.uniform(min_value, max_value))
 
 
+class JointCrop(ImageSpaceTransform):
+    """Crop every camera image to a fixed size at a random position, without rescaling.
+
+    The window keeps ``margin`` pixels from every border plus a random offset of ``0..jitter``
+    pixels along each axis, so it stays inside a band that earlier warps keep valid, and its
+    origin, with it where the image falls on the grid of a strided network, is uniform over
+    ``jitter + 1`` positions per axis. The crop is composed into the augmented intrinsics like
+    the other image-space transforms, so the lidar projection follows the pixels and the
+    alignment of image and lidar does not change. Every image comes out at
+    ``(height - 2 margin - jitter, width - 2 margin - jitter)``.
+    """
+
+    _required_keys = ["camera_image_data"]
+
+    def __init__(self, *, margin: int, jitter: int, probability: float | None = None) -> None:
+        """Initialize the JointCrop transform.
+
+        Args:
+            margin: Pixels always cut from every border.
+            jitter: Largest extra offset of the window along each axis, in pixels.
+            probability: Probability of applying the transform, ``None`` to always run.
+
+        Raises:
+            ValueError: If ``margin`` or ``jitter`` is negative.
+        """
+        super().__init__(probability=probability)
+        if margin < 0 or jitter < 0:
+            raise ValueError(f"margin and jitter must not be negative, got {margin} and {jitter}")
+        self.margin = margin
+        self.jitter = jitter
+
+    def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
+        """Crop every camera image at its own random position and update its intrinsics.
+
+        Args:
+            model_gt_sample: Sample holding ``camera_image_data``.
+
+        Returns:
+            Updated ModelGTSample with the cropped images and the composed calibration.
+
+        Raises:
+            ValueError: If the images are too small for the margin and the jitter.
+        """
+        # This is checked in the _validate_required_keys()
+        camera_image_data: BaseImages = (
+            model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
+        )
+        images = camera_image_data.images
+        height, width = images.shape[-2:]
+        crop_height = int(height) - 2 * self.margin - self.jitter
+        crop_width = int(width) - 2 * self.margin - self.jitter
+        if crop_height <= 0 or crop_width <= 0:
+            raise ValueError(
+                f"Images of {height}x{width} are too small for margin {self.margin} and jitter "
+                f"{self.jitter}"
+            )
+        crops = []
+        image_transforms = []
+        for image in images:
+            top = self.margin + int(torch.randint(self.jitter + 1, (1,)).item())
+            left = self.margin + int(torch.randint(self.jitter + 1, (1,)).item())
+            crops.append(image[:, top : top + crop_height, left : left + crop_width])
+            image_transforms.append(
+                self.image_scale_and_translation_matrix(
+                    scale_x=1.0, scale_y=1.0, translation_x=-left, translation_y=-top
+                )
+            )
+        return model_gt_sample._replace(
+            camera_image_data=self.apply_image_space_transform(
+                camera_image_data=camera_image_data,
+                images=torch.stack(crops, dim=0).contiguous(),
+                image_transforms=torch.stack(image_transforms, dim=0),
+            )
+        )
+
+
 class ResizeMultiviewImages(ImageSpaceTransform):
     """Resize every camera image to a fixed size and scale the intrinsics with it."""
 

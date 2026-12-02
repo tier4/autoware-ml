@@ -76,23 +76,31 @@ CALIBRATION_STATUS_CONFIGS = [
 
 
 @pytest.mark.parametrize("config_name", CALIBRATION_STATUS_CONFIGS)
-def test_calibration_status_pipelines_share_one_calibration_misalignment(config_name: str) -> None:
-    # The training and test pipelines interpolate the calibration_misalignment node of the base, so
-    # an experiment sets the noise once for both and the pipelines are never restated.
+def test_calibration_status_pipelines_take_the_noise_of_one_calibration_misalignment(
+    config_name: str,
+) -> None:
+    # The test pipeline interpolates the calibration_misalignment node of the base and the training
+    # pipeline its train_calibration_misalignment node, which adds the rig rotation and takes every
+    # noise setting from calibration_misalignment. An experiment sets the noise once for both and
+    # the pipelines are never restated.
     for overrides, small_tier_probability in (
         ((), 0.8),
         (("calibration_misalignment.small_tier_probability=0.9",), 0.9),
     ):
         cfg = compose_task(config_name, overrides)
         node = OmegaConf.to_container(cfg.calibration_misalignment, resolve=True)
-        for split in ("train", "test"):
+        train_node = OmegaConf.to_container(cfg.train_calibration_misalignment, resolve=True)
+        for split, expected in (("train", train_node), ("test", node)):
             steps = OmegaConf.to_container(cfg.datasets[split].transforms.pipeline, resolve=True)
             misalignments = [
                 step for step in steps if step["_target_"].endswith("CalibrationMisalignment")
             ]
 
-            assert misalignments == [node], split
+            assert misalignments == [expected], split
             assert misalignments[0]["small_tier_probability"] == small_tier_probability, split
+
+        noise_settings = {key: value for key, value in node.items() if key != "_target_"}
+        assert {key: train_node[key] for key in noise_settings} == noise_settings
 
 
 @pytest.mark.parametrize("config_name", EXPERIMENT_CONFIGS)

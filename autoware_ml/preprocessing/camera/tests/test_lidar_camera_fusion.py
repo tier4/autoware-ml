@@ -85,7 +85,7 @@ def _scene(seed: int) -> tuple[BaseImages, torch.Tensor]:
     return images, torch.cat([xyz, intensity], dim=1).to(torch.float32)
 
 
-def _cpu(images: BaseImages, points: torch.Tensor) -> torch.Tensor:
+def _cpu(images: BaseImages, points: torch.Tensor, from_drawing: bool = False) -> torch.Tensor:
     sample = ModelGTSample(
         lidar_point_cloud_samples=None,
         image_samples=None,
@@ -103,7 +103,7 @@ def _cpu(images: BaseImages, points: torch.Tensor) -> torch.Tensor:
         detection3d_gt_bboxes_3d=None,
         segmentation3d_gt_sample=None,
     )
-    fusion = LidarCameraFusion(ego_box=EGO_BOX)
+    fusion = LidarCameraFusion(ego_box=EGO_BOX, occlusion_from_drawing_transform=from_drawing)
     return fusion(sample).camera_image_data.depth_maps
 
 
@@ -112,6 +112,7 @@ def _device(
     points: list[torch.Tensor],
     device: torch.device,
     is_training: bool = True,
+    occlusion_from_drawing_transform: bool = False,
 ) -> torch.Tensor:
     image_batch = ImageGTBatch.collate_gt_samples(images)
     assert image_batch is not None
@@ -122,7 +123,9 @@ def _device(
             "multi_task_gt_batch": batch.multi_task_gt_batch.to_device(device),
         }
     )
-    fusion = LidarCameraFusionPreprocessor(ego_box=EGO_BOX)
+    fusion = LidarCameraFusionPreprocessor(
+        ego_box=EGO_BOX, occlusion_from_drawing_transform=occlusion_from_drawing_transform
+    )
     return fusion(batch, is_training=is_training).image_data.depth_maps.cpu()
 
 
@@ -215,6 +218,37 @@ class TestLidarCameraFusionPreprocessor(unittest.TestCase):
             ),
             0.1,
         )
+
+    def test_training_option_places_the_camera_with_the_drawing_extrinsics(self) -> None:
+        """
+        Input: a miscalibrated sample next to a calibrated one, with
+            occlusion_from_drawing_transform set, in training and in evaluation.
+        Expected: training batches place the camera of the ego occlusion with the drawing
+            extrinsics, as LidarCameraFusion(occlusion_from_drawing_transform=True); evaluation
+            batches still remove the noise.
+        Check: torch.equal against the matching CPU setting.
+        """
+        images, points = _scene(1)
+        noisy = _with_noise(images)
+        for device in self.devices():
+            training = _device(
+                [noisy, images],
+                [points, points],
+                device,
+                True,
+                occlusion_from_drawing_transform=True,
+            )
+            evaluation = _device(
+                [noisy, images],
+                [points, points],
+                device,
+                False,
+                occlusion_from_drawing_transform=True,
+            )
+            with self.subTest(device=str(device)):
+                self.assertTrue(torch.equal(training[0], _cpu(noisy, points, from_drawing=True)))
+                self.assertTrue(torch.equal(training[1], _cpu(images, points, from_drawing=True)))
+                self.assertTrue(torch.equal(evaluation[0], _cpu(noisy, points)))
 
     def test_brighter_point_wins_an_exact_depth_tie(self) -> None:
         """

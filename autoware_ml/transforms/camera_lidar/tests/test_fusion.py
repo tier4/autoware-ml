@@ -213,6 +213,28 @@ class TestLidarCameraFusion(unittest.TestCase):
         self.assertAlmostEqual(float(output.depth_maps[0, 0][center]), 5.0 / 128.0, places=5)
         self.assertAlmostEqual(float(output.depth_maps[0, 1][center]), 0.8, places=5)
 
+    def test_occlusion_from_drawing_transform_places_the_camera_with_the_drawing_extrinsics(
+        self,
+    ) -> None:
+        """
+        Input: a miscalibrated camera, fused with and without occlusion_from_drawing_transform.
+        Expected: by default the noise reaches the renderer, which places the camera of the ego
+            occlusion with it removed; with the option no noise reaches it, so the camera is
+            placed with the drawing extrinsics.
+        Check: the noise argument of render_lidar_channels.
+        """
+        noise = torch.eye(4)[None].clone()
+        noise[0, 0, 3] = 0.5
+        sample = _build_sample(torch.tensor([[0.0, 0.0, 5.0, 0.5]]), noises=noise)
+        for option, expect_noise in ((False, True), (True, False)):
+            fusion = LidarCameraFusion(occlusion_from_drawing_transform=option)
+            with patch.object(
+                fusion, "render_lidar_channels", wraps=fusion.render_lidar_channels
+            ) as render:
+                fusion.transform(sample)
+            with self.subTest(option=option):
+                self.assertEqual(render.call_args.kwargs["noise"] is not None, expect_noise)
+
     def test_projection_uses_augmented_intrinsics(self) -> None:
         sample = _build_sample(torch.tensor([[0.0, 0.0, 5.0, 1.0]]))
         # Emulate an image-space shift of two pixels to the left, as CropAndScale would leave it.
