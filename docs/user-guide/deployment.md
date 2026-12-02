@@ -468,9 +468,11 @@ what the graphs compute; whether the difference moves the results is for the
 The comparison is by position. The outputs of a graph that selects proposals
 with a top-k inside the export (the TransFusion head of BEVFusion and PTv3
 detection) reorder between two backends wherever two scores are close, which the
-TF32 noise alone is enough for: skip them with a rule. The only graph of
-BEVFusion lidar returns nothing but its selected proposals, which leaves nothing
-to compare: use the [evaluation](#evaluating-the-export) for it instead.
+TF32 noise alone is enough for. The PTv3 T4 bases skip them and compare the
+dense heatmap the proposals are selected from (see
+[PTv3 Deployment](../models/ptv3.md#deployment)). The only graph of BEVFusion
+lidar returns nothing but its selected proposals, which leaves nothing to compare:
+use the [evaluation](#evaluating-the-export) for it instead.
 
 ## Evaluating the Export
 
