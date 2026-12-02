@@ -280,9 +280,11 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             crop_probability=1.0,
             crop_min_iou_options=(0.5,),
         )
-        np.random.seed(0)
+        random_state = np.random.RandomState(0)
         for _ in range(300):
-            parameters, keep = transform.sample_augmentation(HEIGHT, WIDTH, self._boxes(extents))
+            parameters, keep = transform.sample_augmentation(
+                HEIGHT, WIDTH, self._boxes(extents), random_state
+            )
             crop_box = (
                 parameters.crop_top,
                 parameters.crop_left,
@@ -337,9 +339,11 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
                 transform = ZoomOutCropFlipResizeImage(
                     target_size=TARGET_SIZE, crop_probability=1.0, crop_min_iou_options=options
                 )
-                np.random.seed(0)
+                random_state = np.random.RandomState(0)
                 for _ in range(50):
-                    parameters, keep = transform.sample_augmentation(HEIGHT, WIDTH, bboxes)
+                    parameters, keep = transform.sample_augmentation(
+                        HEIGHT, WIDTH, bboxes, random_state
+                    )
                     self.assertEqual(
                         (
                             parameters.crop_top,
@@ -448,8 +452,8 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         """Test that the transform samples the official augmentation from the same draws.
 
         Input: 300 sequences of uniform draws, multiples of 1/1024, each served to the
-        transform through NumPy and to torchvision's RandomZoomOut and RandomIoUCrop through
-        torch, on a 32 x 40 image with three boxes. The crop sides take 0.25 to 1 of the
+        transform as its random state and to torchvision's RandomZoomOut and RandomIoUCrop
+        through torch, on a 32 x 40 image with three boxes. The crop sides take 0.25 to 1 of the
         canvas sides, which float32 and float64 compute alike, instead of 0.3 to 1.
         Expected: the same zoom-out, crop box, flip and kept boxes, from the same number of
         draws; some draws zoom out, crop and flip.
@@ -466,10 +470,9 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         for index in range(300):
             values = (generator.integers(0, 1024, size=5000) / 1024).tolist()
             ours_draws, official_draws = ReplayedDraws(values), ReplayedDraws(values)
-            with ours_draws.serve_numpy():
-                parameters, keep = transform.sample_augmentation(
-                    HEIGHT, WIDTH, self._boxes(extents)
-                )
+            parameters, keep = transform.sample_augmentation(
+                HEIGHT, WIDTH, self._boxes(extents), ours_draws
+            )
             with official_draws.serve_torch():
                 expected_parameters, expected_keep = self._torchvision_draw(extents, (0.25, 1.0))
             with self.subTest(draw=index):

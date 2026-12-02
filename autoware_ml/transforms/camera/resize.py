@@ -916,8 +916,8 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
     Without boxes the crop is skipped at once, as the official sampling does after drawing
     until it picks the option of no crop. The transform is for training: evaluation stretches
     the images with ``ResizeMultiviewImages`` alone. It draws from the global random state of
-    NumPy, and as the number of draws of the crop depends on the boxes, it cannot augment
-    every frame of a stream alike.
+    NumPy, through ``random_source`` as the other transforms do; as the number of draws of the
+    crop depends on the boxes, it cannot augment every frame of a stream alike.
     """
 
     _required_keys = ["camera_image_data", "detection2d_gt_sample"]
@@ -990,7 +990,7 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
             detection2d_gt_sample.gt_labels_2d,
             strict=True,
         ):
-            parameters, keep = self.sample_augmentation(height, width, bboxes)
+            parameters, keep = self.sample_augmentation(height, width, bboxes, None)
             augmented_image, image_transform = self.apply_augmentation(image, parameters)
             augmented_images.append(augmented_image)
             image_transforms.append(image_transform)
@@ -1013,34 +1013,37 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
         height: int,
         width: int,
         bboxes: Float32[Tensor, "num_boxes num_Box2DFieldIndex"],
+        random_state: np.random.RandomState | None,
     ) -> tuple[ZoomOutCropParameters, Bool[Tensor, " num_boxes"]]:
         """Sample the augmentation of a single camera image.
 
         The zoom-out, the crop and the flip are drawn in this order, as torchvision draws
-        them, from the global random state of NumPy.
+        them.
 
         Args:
             height: Height of the image before the augmentation.
             width: Width of the image before the augmentation.
             bboxes: Boxes of the image laid out by Box2DFieldIndex, in its pixels.
+            random_state: Random state to draw from, None for the global one of NumPy.
 
         Returns:
             The zoom-out, crop and flip of the image, and which boxes the crop keeps.
         """
+        random = random_source(random_state)
         canvas_height, canvas_width, image_top, image_left = height, width, 0, 0
-        if np.random.rand() < self.zoom_out_probability:
+        if random.rand() < self.zoom_out_probability:
             minimum, maximum = self.zoom_out_side_range
-            side_ratio = minimum + np.random.rand() * (maximum - minimum)
+            side_ratio = minimum + random.rand() * (maximum - minimum)
             canvas_width, canvas_height = int(width * side_ratio), int(height * side_ratio)
-            left_ratio, top_ratio = np.random.rand(2)
+            left_ratio, top_ratio = random.rand(2)
             image_left = int((canvas_width - width) * left_ratio)
             image_top = int((canvas_height - height) * top_ratio)
 
         extents = bboxes[:, Box2DFieldIndex.X_MIN : Box2DFieldIndex.Y_MAX + 1]
         canvas_extents = extents + extents.new_tensor([image_left, image_top] * 2)
         crop_box: tuple[int, int, int, int] | None = None
-        if np.random.rand() < self.crop_probability:
-            crop_box = self.sample_crop_box(canvas_height, canvas_width, canvas_extents)
+        if random.rand() < self.crop_probability:
+            crop_box = self.sample_crop_box(canvas_height, canvas_width, canvas_extents, random)
         if crop_box is None:
             crop_top, crop_left, crop_height, crop_width = 0, 0, canvas_height, canvas_width
             keep = torch.ones(len(bboxes), dtype=torch.bool)
@@ -1048,7 +1051,7 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
             crop_top, crop_left, crop_height, crop_width = crop_box
             keep = self.middles_inside(canvas_extents, crop_box)
 
-        horizontal_flip = bool(np.random.rand() < self.horizontal_flip_probability)
+        horizontal_flip = bool(random.rand() < self.horizontal_flip_probability)
         parameters = ZoomOutCropParameters(
             canvas_height=canvas_height,
             canvas_width=canvas_width,
@@ -1067,6 +1070,7 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
         canvas_height: int,
         canvas_width: int,
         canvas_extents: Float32[Tensor, "num_boxes 4"],
+        random: np.random.RandomState,
     ) -> tuple[int, int, int, int] | None:
         """Sample the crop box of the canvas by the minimum IoU sampling of torchvision.
 
@@ -1074,6 +1078,7 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
             canvas_height: Height of the canvas the crop box is sampled on.
             canvas_width: Width of the canvas the crop box is sampled on.
             canvas_extents: ``(x_min, y_min, x_max, y_max)`` of every box on the canvas.
+            random: Random state to draw from.
 
         Returns:
             The crop box as ``(crop_top, crop_left, crop_height, crop_width)``, or None for no
@@ -1084,16 +1089,16 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
         min_scale, max_scale = self.crop_scale_range
         min_aspect_ratio, max_aspect_ratio = self.crop_aspect_ratio_range
         while True:
-            min_iou = self.crop_min_iou_options[np.random.randint(len(self.crop_min_iou_options))]
+            min_iou = self.crop_min_iou_options[random.randint(len(self.crop_min_iou_options))]
             if min_iou >= 1.0:
                 return None
             for _ in range(self.crop_trials):
-                width_scale, height_scale = min_scale + (max_scale - min_scale) * np.random.rand(2)
+                width_scale, height_scale = min_scale + (max_scale - min_scale) * random.rand(2)
                 crop_width = int(canvas_width * width_scale)
                 crop_height = int(canvas_height * height_scale)
                 if not min_aspect_ratio <= crop_width / crop_height <= max_aspect_ratio:
                     continue
-                left_ratio, top_ratio = np.random.rand(2)
+                left_ratio, top_ratio = random.rand(2)
                 crop_left = int((canvas_width - crop_width) * left_ratio)
                 crop_top = int((canvas_height - crop_height) * top_ratio)
                 crop_box = (crop_top, crop_left, crop_height, crop_width)
