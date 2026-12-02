@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The TensorRT profiles of the PTv3 and BEVFusion T4 bases against the graphs they are for."""
+"""The TensorRT profiles and verification rules of the PTv3 and BEVFusion T4 bases."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ import hydra
 from omegaconf import DictConfig, OmegaConf
 
 from autoware_ml.deployment.graphs import DeploymentGraph
+from autoware_ml.deployment.verification.export_verification import VerificationConfig
 from autoware_ml.models.segmentation3d.ptv3_base import export_patch_sizes
 from autoware_ml.utils.config.settings import CONFIGS_ROOT
 from autoware_ml.utils.config.tests.config_roots import compose_task
@@ -43,7 +44,9 @@ BEVFUSION_T4_CONFIGS = CONFIGS_ROOT / "tasks/detection3d/bevfusion/t4dataset"
 
 
 class TestPTv3TensorRTProfiles(unittest.TestCase):
-    """The ``deploy.tensorrt.modules`` tables of the PTv3 and LitePT T4 experiments."""
+    """The ``deploy.tensorrt.modules`` and ``deploy.verification.outputs`` tables of the PTv3
+    and LitePT T4 experiments.
+    """
 
     experiments: list[tuple[str, DictConfig, tuple[DeploymentGraph, ...], list[int]]]
 
@@ -145,6 +148,23 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
         if kind == "out_voxels_plus_one":
             return tuple(count + 1 for count in counts)
         return counts
+
+    def test_every_output_rule_names_a_declared_graph_output(self) -> None:
+        """Test that the verification rules parse and name outputs the graphs declare.
+
+        Input: the composed config and the declared graphs of every PTv3 and LitePT T4
+            experiment.
+        Expected: ``deploy.verification`` parses, and each of its rules names a declared
+            graph and one of that graph's outputs.
+        Check: the rule's graph and output names against the declared ones.
+        """
+        for config_name, cfg, graphs, _ in self.experiments:
+            outputs = {graph.name: set(graph.output_names) for graph in graphs}
+            rules = VerificationConfig.from_deploy_cfg(cfg.deploy).outputs
+            for graph_name, graph_rules in rules.items():
+                with self.subTest(config=config_name, graph=graph_name):
+                    self.assertIn(graph_name, outputs)
+                    self.assertLessEqual(set(graph_rules), outputs[graph_name])
 
     def _profile(self, cfg: DictConfig, graph: DeploymentGraph) -> DictConfig:
         """Return the TensorRT profile of a graph, failing the test when the config has none.

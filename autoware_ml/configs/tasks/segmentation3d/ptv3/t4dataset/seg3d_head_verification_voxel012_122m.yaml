@@ -1,0 +1,7 @@
+# @package deploy.verification.outputs.ptv3_seg3d_head
+# On three j6gen2 batches, 0.014 % of the labels flip where two classes tie, and their
+# probabilities differ by up to 0.104 (0.00002 on average).
+pred_labels:
+  mismatch_tolerance: 0.001
+pred_probs:
+  tolerance: 0.2
