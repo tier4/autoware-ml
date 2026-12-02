@@ -264,7 +264,14 @@ class TestResumableDataLoader(unittest.TestCase):
         self.assertEqual(len(_batches(loader)), 8 - 6)
 
     def test_changed_layout_is_refused_by_default(self) -> None:
-        """Test that a position of another batch size fails the resume unless allowed."""
+        """
+        Test that a position of another batch size fails the resume unless allowed.
+
+        Input: a loader of batch size 5 without ``allow_layout_change``, resumed from a
+        position saved with batch size 10.
+        Expected: the resume is refused before any batch, naming the option.
+        Check: the ValueError message.
+        """
         loader = _loader(40, 5)
         position = LoaderPosition(epoch=0, batches_yielded=3, batch_size=10, num_replicas=1)
 
