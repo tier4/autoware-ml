@@ -317,16 +317,15 @@ class TestCenterHeadOutputs(unittest.TestCase):
 
 
 def build_streampetr_denoising(
-    num_layers: int = 2, batch_size: int = 1, num_slots: int = 4, num_known: int = 4
+    num_layers: int = 2, batch_size: int = 1, num_slots: int = 4
 ) -> StreamPETRDenoisingOutputs:
-    """Build denoising outputs whose noised queries fill the given slots of sample 0."""
+    """Build denoising outputs whose slots are all drawn from a ground truth box."""
     return StreamPETRDenoisingOutputs(
         cls_scores=torch.zeros(num_layers, batch_size, num_slots, 3),
         bbox_preds=torch.zeros(num_layers, batch_size, num_slots, 10),
-        known_labels=torch.zeros(num_known, dtype=torch.int64),
-        known_boxes=torch.zeros(num_known, 9),
-        batch_indices=torch.zeros(num_known, dtype=torch.int64),
-        slot_indices=torch.arange(num_known, dtype=torch.int64),
+        known_labels=torch.zeros(batch_size, num_slots, dtype=torch.int64),
+        known_boxes=torch.zeros(batch_size, num_slots, 9),
+        valid_masks=torch.ones(batch_size, num_slots, dtype=torch.bool),
     )
 
 
