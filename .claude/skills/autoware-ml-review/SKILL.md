@@ -48,13 +48,15 @@ the head (a force-push), review the whole PR again and say so.
 1. Read [references/rules.md](references/rules.md), and at the base commit
    `docs/framework/design.md`, `docs/contributing/adding-models.md` and
    `docs/contributing/pull-request-guidelines.md`.
-2. Start two to four independent reviewers (subagent type `autoware-ml-reviewer`), each with the
-   PR number, the scope's commit range, the rules file and an emphasis of your choice, for
-   example structure and reuse, correctness and contracts, tests and docs. Each reviews the
-   scope in codebase context and returns findings with path, line, rule ID and a concrete
-   failure scenario.
-3. Merge duplicates. Give each remaining finding to a fresh reviewer that tries to refute it
-   against the code, running a one-line check where that is cheap. Drop what does not survive.
+2. Start reviewers of subagent type `autoware-ml-review-worker`: one when the scope changes
+   fewer than about 300 lines, otherwise two or three, each with an emphasis of your choice
+   (for example structure and reuse, correctness and contracts, tests and docs). Give each the
+   PR number, the scope's commit range and the rules file. Each reviews the scope in codebase
+   context and returns findings with path, line, the rule they break and a concrete failure
+   scenario.
+3. Merge duplicates. Give all remaining findings to one fresh `autoware-ml-review-worker` that
+   tries to refute each against the code, running a one-line check where that is cheap. Drop
+   what does not survive.
 
 What counts:
 
@@ -64,8 +66,8 @@ What counts:
 - **nit**: wording and style, including preferences no rule covers. At most five per review.
 
 Not a finding: code the PR did not change (unless the change breaks or duplicates it), and
-anything pre-commit, ruff or CSpell already reports. The order of concerns and the rule IDs come
-from `rules.md`.
+anything pre-commit, ruff or CSpell already reports. The order of concerns comes from
+`rules.md`.
 
 ## 3. Post (skip with `--dry-run`)
 
@@ -87,7 +89,7 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
 ```
 
 - One inline comment per blocking, should-fix or nit finding, on a line of the diff. Its body is
-  `[autoware-ml-reviewer] <severity> (<rule ID>):`, the rule ID only when a rule applies,
+  `[autoware-ml-reviewer] [<severity>]`, for example `[autoware-ml-reviewer] [should-fix]`,
   followed by one to three sentences with the failure scenario, and a ```` ```suggestion ````
   block when the fix is a concrete edit of those lines.
 - A line outside the diff makes GitHub reject the whole review (422): such findings, and those
@@ -103,7 +105,7 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
 ## 4. Report back
 
 Return the review URL (or, with `--dry-run`, the review as it would have been posted), each
-finding as `severity rule path:line` with one sentence, and the PR's draft state. End with:
+finding as `severity path:line` with one sentence, and the PR's draft state. End with:
 
 > Next: go through the findings one at a time. Propose a fix, apply it on the author's approval
 > as a new signed-off commit, reply in the thread with `Addressed in <commit URL>.` or with the
