@@ -140,6 +140,8 @@ The `scenarios` module models scenario metadata as immutable Pydantic objects. `
 class DatasetParams(BaseModel):
     dataset_name: str
     sample_steps: int
+    require_semantic_mask: bool = False
+    category_aliases: CategoryAliases = CategoryAliases()
 
 class ScenarioData(BaseModel):
     dataset_params: DatasetParams
@@ -182,10 +184,13 @@ So the dataset supervises exactly what it knows instead of forcing a guess.
 
 Raw category names are shared across datasets, but their meaning is not: `sidewalk` in an
 older specification may still contain the curbs, in a newer one not. A dataset's
-`DatasetParams.category_aliases` renames such raw names (`sidewalk` to `legacy_sidewalk`) when
-its record table is generated. The vocabulary lists the renamed categories as fine names of
-their own, and the taxonomy maps them to the class or label set they mean there. A dataset with
-aliases therefore needs a vocabulary that lists them.
+`DatasetParams.category_aliases` renames such raw names of the semantic mask categories
+(`sidewalk` to `legacy_sidewalk`) when its record table is generated; box category names are
+not renamed. The vocabulary lists the renamed categories as fine names of their own, and the
+taxonomy maps them to the class or label set they mean there. A dataset with aliases therefore
+needs a vocabulary that lists them. An alias key may be absent from some scenes of the dataset,
+but generating the records fails when it names no mask category in any of them, so a misspelt
+key does not silently keep the old meaning.
 
 `DatasetParams` has one more dataset option, `require_semantic_mask`: keep only the samples
 whose LiDAR frame has a semantic mask, for a dataset labelled at a lower rate than it was
@@ -194,8 +199,10 @@ stride does not miss the labelled frames. Only the T4Dataset records generator r
 dataset options; the nuScenes and Argoverse 2 scenarios reject an option set away from its
 default.
 
-The dataset options and the label sets enter the database hash only when they differ from their
-defaults, so the record tables of every other database keep their hash.
+The dataset options enter the database hash only when they differ from their defaults, so the
+record tables of every other database keep their hash. The label sets do not enter it: the
+taxonomy is not one of the database `hash_fields`, and the records store the raw (renamed)
+category names, which the taxonomy resolves when the records are read.
 
 ### Packed LiDAR frames
 

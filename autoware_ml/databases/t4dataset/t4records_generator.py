@@ -1000,6 +1000,20 @@ class T4RecordsGenerator:
             category_indices=category_indices,
         )
 
+    def mask_category_names(self) -> frozenset[str]:
+        """
+        Raw names of the categories the semantic masks of the scene index, before any alias.
+
+        The database checks the category aliases of a dataset against these names of all its
+        scenes, so an alias key that names no category fails instead of renaming nothing.
+
+        Returns:
+          frozenset[str]: Raw category names of the category table of the scene.
+        """
+
+        category_records = self.t4_devkit_dataset.get_table(SchemaName.CATEGORY)
+        return frozenset(category_record.name for category_record in category_records)
+
     def _compute_boxes3d_lidar_points_num(
         self,
         boxes_3d_data_model: Sequence[Box3DDataModel],
