@@ -39,6 +39,10 @@ from torch.export import Dim
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.ops.segment.scatter_reduce import register_scatter_reduce_onnx_symbolic
+from autoware_ml.utils.tensorrt_plugins import (
+    register_tensorrt_plugins,
+    resolve_tensorrt_plugin_libraries,
+)
 
 if TYPE_CHECKING:
     import tensorrt as trt
@@ -381,13 +385,27 @@ def modify_onnx_graph(onnx_path: Path, modify_graph_cfg: DictConfig) -> Path:
     return modified_path
 
 
-def create_tensorrt_builder_config(tensorrt_cfg: DictConfig) -> tuple[Any, Any, Any, Any]:
-    """Create TensorRT builder objects for engine generation."""
+def create_tensorrt_builder_config(
+    tensorrt_cfg: DictConfig,
+) -> tuple[trt.Builder, trt.INetworkDefinition, trt.OnnxParser, trt.IBuilderConfig]:
+    """Create TensorRT builder objects for engine generation.
+
+    Args:
+        tensorrt_cfg: The ``deploy.tensorrt`` section; the libraries under its
+            ``plugin_libraries`` are loaded before the ONNX parser is created.
+
+    Returns:
+        The builder, the strongly typed network, the ONNX parser and the builder config.
+
+    Raises:
+        ValueError: If ``plugin_libraries`` is not a list of paths.
+        FileNotFoundError: If a plugin library is not a file.
+        OSError: If a plugin library cannot be loaded.
+    """
     # TODO(JonnaMat): Import tensorrt at the top.
     import tensorrt as trt  # noqa: PLC0415
 
-    trt_logger = trt.Logger(trt.Logger.WARNING)
-    trt.init_libnvinfer_plugins(trt_logger, "")
+    trt_logger = register_tensorrt_plugins(resolve_tensorrt_plugin_libraries(tensorrt_cfg))
     builder = trt.Builder(trt_logger)
     # Always strongly typed: deploy.onnx.precision decides which dtypes the ONNX carries, and the
     # engine has to use them as exported rather than let the builder reassign precisions.
@@ -514,13 +532,17 @@ def build_tensorrt_engine(
     Args:
         onnx_path: The module's ONNX file.
         deploy_cfg: The ``deploy`` section; the module's shapes are read from
-            ``deploy.tensorrt.modules.<module_name>.input_shapes``.
+            ``deploy.tensorrt.modules.<module_name>.input_shapes`` and the plugin libraries
+            to load from ``deploy.tensorrt.plugin_libraries``.
         output_path: Where the ``.engine`` file goes.
         module_name: The exported module, as the export specs name it.
 
     Raises:
+        FileNotFoundError: When a plugin library is not a file.
+        OSError: When a plugin library cannot be loaded.
         ValueError: When the module's ``input_shapes`` entry is wrong or missing for a dynamic
-            input (see :func:`create_optimization_profile`).
+            input (see :func:`create_optimization_profile`), or the plugin libraries are
+            refused (see :func:`create_tensorrt_builder_config`).
         RuntimeError: When the build fails.
     """
     logger.info("Building TensorRT engine...")
