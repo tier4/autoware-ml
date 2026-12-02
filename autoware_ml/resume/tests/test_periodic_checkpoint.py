@@ -142,6 +142,25 @@ class _StopAfter(L.Callback):
             self.stop_file.write_text("stop\n")
 
 
+class ValidationCountingModule(_ScheduledModule):
+    """Scheduled module that counts its validation batches."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.validation_batches = 0
+
+    def validation_step(self, batch: torch.Tensor, batch_idx: int) -> None:
+        self.validation_batches += 1
+        super().validation_step(batch, batch_idx)
+
+
+class PlainDataModule(L.LightningDataModule):
+    """Index datamodule with a plain shuffled loader whose position is not saved."""
+
+    def train_dataloader(self) -> DataLoader:
+        return DataLoader(_IndexDataset(40), batch_size=4, shuffle=True, collate_fn=torch.tensor)
+
+
 def _trainer(root: Path, callback: PeriodicCheckpoint, **kwargs: Any) -> L.Trainer:
     """CPU trainer with only the periodic callback and the atomic writer."""
     return L.Trainer(
@@ -268,6 +287,113 @@ class TestPeriodicCheckpoint(unittest.TestCase):
         self.assertEqual((ckpt_dir / "last.ckpt").resolve(), files[0].resolve())
         self.assertTrue(callback.stop_requested)
         self.assertEqual(_batches_done(files[0]), 7)
+
+    def test_resume_into_another_directory_keeps_the_source_files(self) -> None:
+        """Test that a resume into another checkpoint directory never deletes the source run's files.
+
+        Input: A run stopped after batch 7 with its two newest periodic files in one directory,
+            resumed from that directory's last.ckpt into a second directory to the end of the
+            epoch, keeping two files.
+        Expected: The source directory keeps both files and its last.ckpt target, the second
+            directory holds its own two newest files.
+        Check: The periodic files of both directories and the rotation list of the callback.
+        """
+        stop_file = self.root / "job.stop"
+        source_dir = self.root / "source" / "ckpt"
+        trainer = _trainer(
+            self.root / "source",
+            PeriodicCheckpoint(
+                dirpath=str(source_dir), saves_per_epoch=4, keep_last=2, stop_file=str(stop_file)
+            ),
+            max_epochs=1,
+        )
+        trainer.callbacks.append(_StopAfter(stop_file, after_batches=6))
+        trainer.fit(_RecordingModule(), datamodule=_DataModule())
+        source_files = [path.name for path in _periodic_files(source_dir)]
+        self.assertEqual(
+            source_files,
+            ["periodic-epoch000-step00000006.ckpt", "periodic-epoch000-step00000007.ckpt"],
+        )
+
+        stop_file.unlink()
+        target_dir = self.root / "target" / "ckpt"
+        callback = PeriodicCheckpoint(dirpath=str(target_dir), saves_per_epoch=4, keep_last=2)
+        _trainer(self.root / "target", callback, max_epochs=1).fit(
+            _RecordingModule(),
+            datamodule=_DataModule(),
+            ckpt_path=str(source_dir / "last.ckpt"),
+        )
+
+        self.assertEqual([path.name for path in _periodic_files(source_dir)], source_files)
+        self.assertEqual((source_dir / "last.ckpt").resolve().name, source_files[-1])
+        target_files = _periodic_files(target_dir)
+        self.assertEqual(
+            [path.name for path in target_files],
+            ["periodic-epoch000-step00000009.ckpt", "periodic-epoch000-step00000010.ckpt"],
+        )
+        self.assertEqual(callback.saved_paths, [str(path) for path in target_files])
+
+    def test_mid_epoch_checkpoint_without_a_loader_position_fails_the_resume(self) -> None:
+        """Test that a mid-epoch checkpoint of a run without the resumable loader is refused.
+
+        Input: A run with a plain loader stopped after batch 4 of epoch 0, resumed from its
+            checkpoint with the resumable loader.
+        Expected: A RuntimeError before any batch is trained, instead of epoch 0 restarting
+            from its first batch.
+        Check: The raised error and the batches the resumed module saw.
+        """
+        stop_file = self.root / "job.stop"
+        ckpt_dir = self.root / "ckpt"
+        trainer = _trainer(
+            self.root,
+            PeriodicCheckpoint(dirpath=str(ckpt_dir), saves_per_epoch=1, stop_file=str(stop_file)),
+            max_epochs=1,
+        )
+        trainer.callbacks.append(_StopAfter(stop_file, after_batches=3))
+        trainer.fit(_RecordingModule(), datamodule=PlainDataModule())
+        self.assertEqual(_batches_done(ckpt_dir / "last.ckpt"), 4)
+
+        stop_file.unlink()
+        resumed = _RecordingModule()
+        with self.assertRaisesRegex(RuntimeError, "no position of the training dataloader"):
+            _trainer(self.root, PeriodicCheckpoint(dirpath=str(ckpt_dir)), max_epochs=1).fit(
+                resumed, datamodule=_DataModule(), ckpt_path=str(ckpt_dir / "last.ckpt")
+            )
+        self.assertEqual(resumed.seen, [])
+
+    def test_stop_file_mid_epoch_exits_without_validation(self) -> None:
+        """Test that a stop request mid-epoch saves and exits without a validation pass.
+
+        Input: Ten batches an epoch, the stop file created after batch 3 so the stop lands on
+            batch 4, once with validation every four batches (due at batch 4) and once with
+            validation at the end of the epoch only.
+        Expected: The run saves at step 4 and fit returns without running any validation batch
+            (Lightning runs a validation pass on should_stop otherwise).
+        Check: The validation batch count, the trainer step and the checkpoint's batch.
+        """
+        for val_check_interval in (4, 1.0):
+            with self.subTest(val_check_interval=val_check_interval):
+                root = self.root / f"interval-{val_check_interval}"
+                root.mkdir()
+                stop_file = root / "job.stop"
+                ckpt_dir = root / "ckpt"
+                module = ValidationCountingModule()
+                trainer = _trainer(
+                    root,
+                    PeriodicCheckpoint(
+                        dirpath=str(ckpt_dir), saves_per_epoch=1, stop_file=str(stop_file)
+                    ),
+                    max_epochs=2,
+                    val_check_interval=val_check_interval,
+                )
+                trainer.callbacks.append(_StopAfter(stop_file, after_batches=3))
+                trainer.fit(module, datamodule=_ValidatedDataModule())
+
+                self.assertEqual(module.validation_batches, 0)
+                self.assertEqual(module.validated_epochs, [])
+                self.assertEqual(trainer.global_step, 4)
+                self.assertTrue(trainer.should_stop)
+                self.assertEqual(_batches_done(ckpt_dir / "last.ckpt"), 4)
 
     def test_stop_during_gradient_accumulation_saves_at_the_next_optimizer_step(self) -> None:
         """Test that a stop request between optimizer steps loses no accumulated gradient.
@@ -444,21 +570,40 @@ class TestPeriodicCheckpoint(unittest.TestCase):
                 save.assert_not_called()
 
     def test_state_dict_round_trip(self) -> None:
-        """Test that the period is not saved and older checkpoints with it still load."""
+        """Test that the rotation bookkeeping round-trips and the save period is not saved.
+
+        Input: A callback with two saved paths, a save period and a last saved step of 12.
+        Expected: The state holds the paths and the step only, and a fresh callback restores both.
+        Check: The state mapping and the restored attributes.
+        """
         callback = PeriodicCheckpoint(dirpath=str(self.root))
         callback.saved_paths = ["a.ckpt", "b.ckpt"]
         callback.every_n_steps = 3
+        callback._last_saved_step = 12
 
         state = callback.state_dict()
-        self.assertEqual(state, {"saved_paths": ["a.ckpt", "b.ckpt"], "last_saved_step": -1})
+        self.assertEqual(state, {"saved_paths": ["a.ckpt", "b.ckpt"], "last_saved_step": 12})
 
         restored = PeriodicCheckpoint(dirpath=str(self.root))
-        restored.load_state_dict(
-            {"saved_paths": ["a.ckpt", ""], "every_n_steps": 5, "last_saved_step": 12}
-        )
-        self.assertEqual(restored.saved_paths, ["a.ckpt"])
+        restored.load_state_dict(state)
+        self.assertEqual(restored.saved_paths, ["a.ckpt", "b.ckpt"])
         self.assertIsNone(restored.every_n_steps)
-        self.assertEqual(restored.state_dict()["last_saved_step"], 12)
+        self.assertEqual(restored.state_dict(), state)
+
+    def test_load_state_dict_requires_every_key(self) -> None:
+        """Test that a callback state missing one of its keys is rejected by name.
+
+        Input: The callback state without saved_paths, then without last_saved_step.
+        Expected: A KeyError naming the missing key, instead of an empty rotation list or a
+            default step.
+        Check: The raised error.
+        """
+        state = {"saved_paths": ["a.ckpt"], "last_saved_step": 3}
+        for missing in state:
+            with self.subTest(missing=missing), self.assertRaisesRegex(KeyError, missing):
+                PeriodicCheckpoint(dirpath=str(self.root)).load_state_dict(
+                    {key: value for key, value in state.items() if key != missing}
+                )
 
     def test_link_last_replaces_the_link_in_place(self) -> None:
         """Test that relinking last.ckpt leaves a relative link and no temporary file."""
@@ -471,3 +616,22 @@ class TestPeriodicCheckpoint(unittest.TestCase):
         self.assertTrue(last.is_symlink())
         self.assertEqual(os.readlink(last), "second.ckpt")
         self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+    def test_link_last_failure_is_raised(self) -> None:
+        """Test that a filesystem refusing symlinks fails the save instead of copying.
+
+        Input: A newest checkpoint file and a symlink call that fails with an OSError.
+        Expected: The OSError, no last.ckpt and no temporary file left behind.
+        Check: The raised error and the directory listing.
+        """
+        callback = PeriodicCheckpoint(dirpath=str(self.root))
+        (self.root / "newest.ckpt").write_bytes(b"checkpoint")
+
+        with mock.patch(
+            "autoware_ml.resume.periodic_checkpoint.os.symlink",
+            side_effect=OSError("symlinks not supported"),
+        ):
+            with self.assertRaisesRegex(OSError, "symlinks not supported"):
+                callback._link_last(str(self.root / "newest.ckpt"))
+
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["newest.ckpt"])

@@ -149,7 +149,10 @@ class LoaderPosition:
         """Translate the position into batches of a loader with the given layout.
 
         A changed batch size or rank count is converted through the number of
-        samples the whole run consumed, rounded down to a full batch.
+        samples the whole run consumed, rounded down to a full batch. The loader
+        refuses such a position before it gets here (see
+        :meth:`ResumableDataLoader.resume_from`); the conversion is kept for an
+        opt-in layout change.
 
         Args:
             batch_size: Samples per batch of the resuming loader.
@@ -294,6 +297,12 @@ class ResumableDataLoader(DataLoader[SampleT_co]):
     checkpoint written after batch ``k`` records ``k``. On resume the count is
     turned into a sample skip on the sampler, so the interrupted epoch continues
     with batch ``k + 1`` and finishes with exactly the batches it still owed.
+
+    Attributes:
+        trainer_batches_done: Returns the batches of the current epoch the trainer
+            holds as trained, set by :class:`ResumableTrainLoaderMixin`; ``None``
+            outside a trainer. A trainer resumed mid-epoch without a loader position
+            fails the iteration instead of restarting the epoch.
     """
 
     def __init__(
@@ -335,6 +344,7 @@ class ResumableDataLoader(DataLoader[SampleT_co]):
         # another number of ranks or another batch size the trainer has to be told where the
         # loader really is.
         self.resume_listener: Callable[[int], None] | None = None
+        self.trainer_batches_done: Callable[[], int] | None = None
 
     @property
     def resumable_sampler(self) -> ResumableDistributedSampler:
@@ -437,17 +447,29 @@ class ResumableDataLoader(DataLoader[SampleT_co]):
         Returns:
             Number of batches of the epoch the position already consumed, 0 when no
             position is pending or it belongs to another epoch.
+
+        Raises:
+            RuntimeError: Raised when the trainer resumed this epoch after some of its
+                batches and no position of it is pending.
         """
         position, self._resume_position = self._resume_position, None
-        if position is None:
-            return 0
         epoch = self.resumable_sampler.epoch
-        if position.epoch != epoch:
+        if position is not None and position.epoch != epoch:
             logger.info(
                 "Dropping a dataloader position saved at epoch %d, iterating epoch %d.",
                 position.epoch,
                 epoch,
             )
+            position = None
+        if position is None:
+            batches_done = 0 if self.trainer_batches_done is None else self.trainer_batches_done()
+            if batches_done > 0:
+                raise RuntimeError(
+                    f"The trainer resumed epoch {epoch} after batch {batches_done}, but the "
+                    "checkpoint holds no position of the training dataloader for that epoch "
+                    "(it was written without the resumable training sampler). Resume from an "
+                    "end-of-epoch checkpoint instead of restarting the epoch."
+                )
             return 0
         batch_size = self.samples_per_batch
         num_replicas = self.resumable_sampler.num_replicas
@@ -513,6 +535,7 @@ class ResumableTrainLoaderMixin:
         if self._train_loader_state is not None:
             loader.resume_from(self._train_loader_state)
         loader.resume_listener = self._align_trainer_batch_progress
+        loader.trainer_batches_done = self._trainer_batches_done
         self._train_loader = loader
         return loader
 
@@ -549,6 +572,21 @@ class ResumableTrainLoaderMixin:
         if data_fetcher is not None:
             data_fetcher.fetched = batch
 
+    def _trainer_batches_done(self) -> int:
+        """Return the batches of the current epoch the attached trainer holds as trained.
+
+        Returns:
+            The trainer's batch count of the epoch, 0 without an attached trainer.
+        """
+        trainer = self.trainer
+        if trainer is None:
+            return 0
+        # Private Lightning API (lightning==2.6.1): the epoch loop's batch progress, which the
+        # loop has reset to the restored count when the first batch is fetched. Guarded by
+        # test_mid_epoch_checkpoint_without_a_loader_position_fails_the_resume in
+        # tests/test_periodic_checkpoint.py.
+        return int(trainer.fit_loop.epoch_loop.batch_progress.current.ready)
+
     def state_dict(self) -> dict[str, LoaderPositionState]:
         """Return the training loader position for the checkpoint.
 
@@ -562,12 +600,15 @@ class ResumableTrainLoaderMixin:
     def load_state_dict(self, state_dict: Mapping[str, object]) -> None:
         """Remember the training loader position of a resumed checkpoint.
 
+        Lightning calls this only for a checkpoint that holds the datamodule state, which
+        :meth:`state_dict` writes only with the loader position in it.
+
         Args:
             state_dict: Mapping produced by :meth:`state_dict`.
+
+        Raises:
+            KeyError: Raised when the state misses the loader position.
         """
-        loader_state = state_dict.get("train_dataloader")
-        self._train_loader_state = (
-            None if loader_state is None else LoaderPosition.from_dict(loader_state)
-        )
-        if self._train_loader is not None and self._train_loader_state is not None:
+        self._train_loader_state = LoaderPosition.from_dict(state_dict["train_dataloader"])
+        if self._train_loader is not None:
             self._train_loader.resume_from(self._train_loader_state)

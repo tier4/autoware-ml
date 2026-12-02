@@ -331,6 +331,9 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
         kwargs = config.to_dataloader_kwargs()
         shuffle = bool(kwargs.pop("shuffle"))
         weights, seed = None, None
+        # The default loader's samplers: the weighted one drops the tail that does not divide
+        # across ranks with drop_last, the one Lightning injects for uniform order pads it.
+        sampler_drop_last = False
         if self.train_frame_sampling is not None:
             if shuffle:
                 raise ValueError(
@@ -339,10 +342,11 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
                 )
             weights = compute_frame_sampling_weights(dataset, self.train_frame_sampling)
             seed = self.train_frame_sampling.seed
+            sampler_drop_last = config.drop_last
         loader = ResumableDataLoader(
             dataset=dataset,
             sampler=ResumableDistributedSampler(
-                dataset, shuffle=shuffle, weights=weights, seed=seed
+                dataset, shuffle=shuffle, weights=weights, seed=seed, drop_last=sampler_drop_last
             ),
             collate_fn=dataset.collate_fn,
             allow_layout_change=self.allow_resume_layout_change,

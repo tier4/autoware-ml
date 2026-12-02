@@ -27,6 +27,7 @@ from autoware_ml.resume.data_loader import (
     LoaderPosition,
     ResumableDataLoader,
     ResumableDistributedSampler,
+    ResumableTrainLoaderMixin,
 )
 
 
@@ -255,13 +256,44 @@ class TestResumableDataLoader(unittest.TestCase):
         self.assertEqual(len(_batches(loader)), 4)
 
     def test_changed_batch_size_resumes_at_the_same_sample_position(self) -> None:
-        """Test that 30 consumed samples in batches of 10 skip 6 batches of 5."""
+        """Test that an allowed layout change resumes at the sample position, rounded down.
+
+        Input: A loader of batch size 5 that allows a layout change, resumed from a position of
+            3 batches of 10 on one rank.
+        Expected: The 30 consumed samples skip 6 batches of 5, leaving 2 of the 8.
+        Check: The number of batches the epoch still yields.
+        """
         loader = _loader(40, 5, allow_layout_change=True)
         loader.resume_from(
             LoaderPosition(epoch=0, batches_yielded=3, batch_size=10, num_replicas=1)
         )
 
         self.assertEqual(len(_batches(loader)), 8 - 6)
+
+    def test_restored_mid_epoch_without_a_position_raises(self) -> None:
+        """Test that a trainer resumed mid-epoch with no loader position fails the iteration.
+
+        Input: A loader whose trainer restored 6 batches of the current epoch and no position.
+        Expected: A RuntimeError instead of an epoch restarted from its first batch.
+        Check: The raised error.
+        """
+        loader = _loader(40, 5)
+        loader.trainer_batches_done = lambda: 6
+
+        with self.assertRaisesRegex(RuntimeError, "no position of the training dataloader"):
+            _batches(loader)
+
+    def test_fresh_epoch_without_a_position_iterates_in_full(self) -> None:
+        """Test that a trainer at the start of an epoch needs no loader position.
+
+        Input: A loader whose trainer restored no batch of the current epoch and no position.
+        Expected: The whole epoch.
+        Check: The number of batches.
+        """
+        loader = _loader(40, 5)
+        loader.trainer_batches_done = lambda: 0
+
+        self.assertEqual(len(_batches(loader)), 8)
 
     def test_changed_layout_is_refused_by_default(self) -> None:
         """
@@ -284,3 +316,17 @@ class TestResumableDataLoader(unittest.TestCase):
 
         with self.assertRaisesRegex(KeyError, "batches_yielded"):
             loader.load_state_dict({"epoch": 0})
+
+
+class TestResumableTrainLoaderMixin(unittest.TestCase):
+    """Unit tests for ResumableTrainLoaderMixin."""
+
+    def test_load_state_dict_requires_the_loader_state(self) -> None:
+        """Test that a datamodule state without the loader position is rejected by name.
+
+        Input: An empty datamodule state.
+        Expected: A KeyError naming the loader state instead of an epoch restarted in silence.
+        Check: The raised error.
+        """
+        with self.assertRaisesRegex(KeyError, "train_dataloader"):
+            ResumableTrainLoaderMixin().load_state_dict({})

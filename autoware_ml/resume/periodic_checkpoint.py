@@ -28,7 +28,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-import shutil
 import warnings
 from pathlib import Path
 from typing import Any
@@ -215,7 +214,7 @@ class PeriodicCheckpoint(L.Callback):
         self._last_seen_step = step
         self._at_optimizer_step = True
         if self._stop_requested(trainer):
-            self._save_and_stop(trainer)
+            self._save_and_stop(trainer, batch_idx)
             return
         if not self._is_save_step(step):
             return
@@ -257,15 +256,27 @@ class PeriodicCheckpoint(L.Callback):
             )
         return step % self.every_n_steps == 0 and step != self._last_saved_step
 
-    def _save_and_stop(self, trainer: L.Trainer) -> None:
-        """Save any unsaved progress and ask the trainer to stop.
+    def _save_and_stop(self, trainer: L.Trainer, batch_idx: int) -> None:
+        """Save any unsaved progress and ask the trainer to stop at the end of this batch.
+
+        Lightning runs a full validation pass after any batch that sets
+        ``trainer.should_stop``, which can outlast the time a launcher leaves before its
+        limit. Mid-epoch that validation is skipped: the run exits right after the save.
+        On the epoch's last batch the epoch's own validation still runs.
 
         Args:
             trainer: The running trainer.
+            batch_idx: Index of the batch in the epoch.
         """
         if self._has_unsaved_progress(trainer):
             self._save(trainer)
         trainer.should_stop = True
+        if batch_idx + 1 < trainer.num_training_batches:
+            # Private Lightning API (lightning==2.6.1): the epoch loop checks this flag right
+            # after on_train_batch_end and skips the validation that should_stop would start
+            # (_TrainingEpochLoop._should_check_val_fx). Guarded by
+            # test_stop_file_mid_epoch_exits_without_validation.
+            trainer.fit_loop.epoch_loop._skip_next_val = True
 
     def _stop_requested(self, trainer: L.Trainer) -> bool:
         """Return whether the launcher asked the job to stop, agreed on by every rank.
@@ -346,14 +357,17 @@ class PeriodicCheckpoint(L.Callback):
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         """Restore the rotation bookkeeping.
 
-        Keys this version no longer writes (``every_n_steps`` of older checkpoints)
-        are ignored.
+        The restored paths may belong to another checkpoint directory, when the resumed run
+        writes elsewhere; :meth:`_rotate` never deletes those.
 
         Args:
             state_dict: Mapping produced by :meth:`state_dict`.
+
+        Raises:
+            KeyError: Raised when the state misses one of its keys.
         """
-        self.saved_paths = [path for path in state_dict.get("saved_paths", []) if path]
-        self._last_saved_step = int(state_dict.get("last_saved_step", -1))
+        self.saved_paths = list(state_dict["saved_paths"])
+        self._last_saved_step = int(state_dict["last_saved_step"])
 
     def _save(self, trainer: L.Trainer) -> None:
         """Write the checkpoint on every rank's strategy, then rotate on rank zero."""
@@ -376,10 +390,16 @@ class PeriodicCheckpoint(L.Callback):
     def _rotate(self, trainer: L.Trainer) -> None:
         """Point ``last.ckpt`` at the newest file and delete files beyond ``keep_last``.
 
-        The file this run resumed from is protected until ``keep_last`` newer saves
-        have completed: before that it is the only state proven to load, after that
-        the rotation treats it like any other file.
+        Only files of this callback's directory are rotated: paths restored from a run
+        that wrote into another directory are dropped from the list and never deleted,
+        they belong to that run. The file this run resumed from is protected until
+        ``keep_last`` newer saves have completed: before that it is the only state proven
+        to load, after that the rotation treats it like any other file.
         """
+        own_dir = os.path.realpath(str(self.dirpath))
+        self.saved_paths = [
+            path for path in self.saved_paths if os.path.realpath(os.path.dirname(path)) == own_dir
+        ]
         self._link_last(self.saved_paths[-1])
         resume_path = None
         if trainer.ckpt_path is not None and self._saves_this_run < self.keep_last:
@@ -396,20 +416,21 @@ class PeriodicCheckpoint(L.Callback):
         self.saved_paths = kept
 
     def _link_last(self, target: str) -> None:
-        """Make ``last.ckpt`` a relative symlink to ``target``, copying if links fail.
+        """Make ``last.ckpt`` a relative symlink to ``target``.
 
         The link is created under a temporary name and renamed over ``last.ckpt``, so
         a kill in between never leaves the directory without ``last.ckpt``.
 
         Args:
             target: Newest checkpoint file.
+
+        Raises:
+            OSError: Raised when the filesystem cannot create the link; the checkpoint
+                directory has to support symlinks.
         """
         last = str(self.last_path)
         tmp = f"{last}.{os.getpid()}.tmp"
         if os.path.lexists(tmp):
             os.remove(tmp)
-        try:
-            os.symlink(os.path.relpath(target, os.path.dirname(last)), tmp)
-        except OSError:
-            shutil.copy(target, tmp)
+        os.symlink(os.path.relpath(target, os.path.dirname(last)), tmp)
         os.replace(tmp, last)

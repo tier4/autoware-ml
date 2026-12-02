@@ -22,7 +22,9 @@ the interrupted epoch finishes with the batches it still owed, in the order it
 would have used. This holds for uniform shuffling, sequential order and the
 repeat factor frame sampling, on one GPU or under DDP, with the same batch size
 and number of GPUs (a resume with others is refused unless allowed, see
-[below](#resuming-with-another-number-of-gpus-or-batch-size)).
+[below](#resuming-with-another-number-of-gpus-or-batch-size)). A mid-epoch checkpoint
+without a loader position (written by a run without the resumable sampler) fails the
+resume instead of restarting the epoch.
 
 Not restored: the running validation of an interrupted validation pass (it
 restarts).
@@ -101,8 +103,9 @@ defaults:
 - `PeriodicCheckpoint` saves the full state `saves_per_epoch` times per epoch
   (default 4, the period is derived from the epoch length in optimizer steps)
   and at the end of every epoch, keeps the newest `keep_last` files (default 2)
-  and points `last.ckpt` at the newest one. It also saves when the run is asked to stop
-  through the stop file (see [Stopping a run by hand](#stopping-a-run-by-hand)), and on
+  and points `last.ckpt` at the newest one through a relative symlink (the checkpoint
+  directory must support symlinks; a failing link fails the save). It also saves when
+  the run is asked to stop through the stop file (see [Stopping a run by hand](#stopping-a-run-by-hand)), and on
   Ctrl-C or Lightning's SIGTERM exception of a single-process run. It does not save after
   other errors, nor on Ctrl-C or SIGTERM with several ranks: one rank may stop alone, and a
   save needs every rank. Every save happens at an optimizer step; with gradient
@@ -128,14 +131,18 @@ behind `--resume-latest`, and `RunPointer`).
 # Explicit file, continues the checkpoint's MLflow run
 autoware-ml train --config-name <config> --resume-checkpoint <run>/artifacts/checkpoints/last.ckpt
 
-# Newest loadable checkpoint of a directory, or a fresh run when there is none
+# Newest loadable checkpoint of a directory, or a fresh run when there is no checkpoint file
 autoware-ml train --config-name <config> --resume-latest <run>/artifacts/checkpoints
 ```
 
-`--resume-latest` reads every checkpoint of the directory, skips files that do not
-load, and resumes the one with the most optimizer steps; on a tie `last.ckpt` wins,
-then the newer file. A kill between writing a periodic file and moving `last.ckpt`
-to it therefore still resumes from the newer file. It is meant for
+`--resume-latest` reads every checkpoint of the directory, skips corrupt files and files
+without the training state, and resumes the one with the most optimizer steps; on a tie
+`last.ckpt` wins, then the newer file. A kill between writing a periodic file and moving
+`last.ckpt` to it therefore still resumes from the newer file. A fresh run starts only when
+the directory does not exist or holds no `*.ckpt` file (a first launch, or one preempted
+before its first save). When checkpoint files exist and none of them loads, or a file
+cannot be read at all (a permission or filesystem error), the launch fails instead of
+starting over and orphaning the earlier run. It is meant for
 relaunch scripts: the same command works for the first launch and for every
 relaunch. `--weights` may be given alongside it; the weights initialize the
 fresh start and are ignored once a checkpoint exists.
@@ -153,8 +160,9 @@ A batch-scheduler wrapper (slurm or similar) needs three hooks, all generic:
 - set `AUTOWARE_ML_RUN_POINTER_FILE` to a per-job path, so a relaunch finds the
   checkpoint directory of its own run;
 - set `AUTOWARE_ML_STOP_FILE` and create that file shortly before the time limit: every
-  rank sees it at the next optimizer step, the run saves a checkpoint and exits cleanly, and
-  the wrapper requeues the job. A signal handler cannot do this safely in a DDP run because
+  rank sees it at the next optimizer step, the run saves a checkpoint and exits cleanly
+  without a validation pass (unless the step is the epoch's last, whose validation still
+  runs), and the wrapper requeues the job. A signal handler cannot do this safely in a DDP run because
   it would need a collective. A preemption needs none of it: the relaunch resumes from the
   newest periodic file.
 
@@ -169,7 +177,8 @@ touch "$AUTOWARE_ML_STOP_FILE"
 ```
 
 Every rank sees the file at the next optimizer step, `PeriodicCheckpoint` saves a full
-checkpoint at that step and the run exits cleanly. A relaunch with `--resume-latest`
+checkpoint at that step and the run exits cleanly, without the validation pass Lightning
+would otherwise run before stopping. A relaunch with `--resume-latest`
 continues from exactly that step, with the dataloader at the same batch. A slurm wrapper that
 maps a signal to the stop file (as for the time limit above) can be stopped the same way with
 `scancel --signal=USR1 --batch <job id>`.

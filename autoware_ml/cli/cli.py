@@ -238,21 +238,32 @@ def complete_session_name(incomplete: str) -> list[str]:
 def _resolve_resume_latest(checkpoints_dir: Path, weights: list[str] | None) -> ResumeChoice:
     """Choose between resuming the newest checkpoint of a directory and a fresh start.
 
+    A fresh start happens only when the directory does not exist or holds no checkpoint
+    file at all; checkpoint files of which none loads fail the launch instead of orphaning
+    the run they belong to.
+
     Args:
         checkpoints_dir: Checkpoint directory of an earlier launch of the job.
         weights: ``--weights`` of the command line, kept only for a fresh start.
 
     Returns:
         The checkpoint to resume from and the weights to initialize with.
+
+    Raises:
+        typer.BadParameter: Raised when the directory holds checkpoint files and none loads.
     """
     # Imports torch, which the rest of the CLI does not need to start
-    from autoware_ml.resume.checkpoint_locator import CheckpointLocator  # noqa: PLC0415
+    from autoware_ml.resume.checkpoint_locator import (  # noqa: PLC0415
+        CheckpointLocator,
+        NoLoadableCheckpointError,
+    )
 
-    latest = CheckpointLocator(checkpoints_dir.expanduser()).find_latest()
+    try:
+        latest = CheckpointLocator(checkpoints_dir.expanduser()).find_latest()
+    except NoLoadableCheckpointError as error:
+        raise typer.BadParameter(str(error), param_hint="--resume-latest") from error
     if latest is None:
-        typer.echo(
-            f"No loadable checkpoint under '{checkpoints_dir}', starting a fresh run.", err=True
-        )
+        typer.echo(f"No checkpoint under '{checkpoints_dir}', starting a fresh run.", err=True)
         return ResumeChoice(checkpoint=None, weights=weights)
     typer.echo(f"Resuming from the latest checkpoint '{latest}'.", err=True)
     if weights:
@@ -318,7 +329,8 @@ def train(
             "--resume-latest",
             help="Checkpoint directory of an earlier launch of this job: resume from its "
             "newest loadable checkpoint (last.ckpt first) and continue the source MLflow run, "
-            "or start a fresh run when the directory holds no checkpoint yet. Made for "
+            "or start a fresh run when the directory does not exist or holds no checkpoint "
+            "file; checkpoint files of which none loads fail the launch. Made for "
             "relaunches after a slurm requeue; --weights then only applies to the fresh start.",
         ),
     ] = None,
