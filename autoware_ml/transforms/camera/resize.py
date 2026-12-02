@@ -36,10 +36,12 @@ padding, flip) and boxes inside the image, a moved box is the box a projection a
 transform gives; a rotation or a shear makes it the box enclosing the moved corners, larger
 than that projection, and a box clipped before the transform stays clipped.
 
-The affines take a pixel at its index, as the intrinsics do: the flip maps ``x`` to
-``W - 1 - x`` and the rotation turns about ``(W - 1) / 2``. Boxes measured on pixel edges,
-as COCO and torchvision measure them, therefore land up to one pixel off the pixels after a
-flip or a rotation, as the projected boxes do; the scaling ``x * s`` keeps them exact.
+The flip and the rotation take a pixel at its index: the flip maps ``x`` to ``W - 1 - x``
+and the rotation turns about ``(W - 1) / 2``. The scaling maps ``x`` to ``x * s``, which keeps
+a pixel edge on a pixel edge but moves a pixel center by ``(s - 1) / 2``. Boxes measured on
+pixel edges, as COCO and torchvision measure them, therefore land one pixel left after a
+flip and up to a pixel off after a rotation, as the projected boxes do, and stay exact under
+the scaling.
 """
 
 from __future__ import annotations
@@ -71,7 +73,7 @@ class ImageSpaceTransform(BaseTransform):
     """
 
     @staticmethod
-    def apply_image_transform_to_camera_data(
+    def _apply_image_transform_to_camera_data(
         camera_image_data: BaseImages,
         images: Float32[Tensor, "num_cameras num_channels height width"],
         image_transforms: Float32[Tensor, "num_cameras 3 3"],
@@ -140,7 +142,7 @@ class ImageSpaceTransform(BaseTransform):
     ) -> ModelGTSample:
         """Rebuild a sample whose camera pixels were remapped by a 2D affine.
 
-        The camera image data is rebuilt by :meth:`apply_image_transform_to_camera_data`, and
+        The camera image data is rebuilt by :meth:`_apply_image_transform_to_camera_data`, and
         the 2D boxes of the sample, when it has some, follow the same affine.
 
         Args:
@@ -154,7 +156,7 @@ class ImageSpaceTransform(BaseTransform):
         Returns:
             The sample with the transformed camera image data and 2D boxes.
         """
-        camera_image_data = ImageSpaceTransform.apply_image_transform_to_camera_data(
+        camera_image_data = ImageSpaceTransform._apply_image_transform_to_camera_data(
             camera_image_data, images, image_transforms
         )
         detection2d_gt_sample = model_gt_sample.detection2d_gt_sample
