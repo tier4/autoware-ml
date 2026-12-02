@@ -121,14 +121,14 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             parameters.canvas_height - parameters.image_top - height,
         ]
         tv_image, boxes = v2.functional.pad(tv_image, padding), v2.functional.pad(boxes, padding)
-        inside = ZoomOutCropFlipResizeImage.middles_inside(
-            boxes.as_subclass(Tensor),
-            (
-                parameters.crop_top,
-                parameters.crop_left,
-                parameters.crop_height,
-                parameters.crop_width,
-            ),
+        # The rule of RandomIoUCrop: a box stays when its middle is strictly inside the crop.
+        middle_x = 0.5 * (boxes[:, 0] + boxes[:, 2]).as_subclass(Tensor)
+        middle_y = 0.5 * (boxes[:, 1] + boxes[:, 3]).as_subclass(Tensor)
+        inside = (
+            (parameters.crop_left < middle_x)
+            & (middle_x < parameters.crop_left + parameters.crop_width)
+            & (parameters.crop_top < middle_y)
+            & (middle_y < parameters.crop_top + parameters.crop_height)
         )
         crop = (
             parameters.crop_top,
@@ -154,16 +154,16 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         Input: a random 32 x 40 image with five boxes, augmented to 64 x 80 with fixed draws
         whose image edges land on whole output pixels: a crop inside the image without
         zoom-out; the same crop flipped; a zoom-out to 64 x 80 cropped across the edge of the
-        image; the whole zoomed-out canvas, flipped.
+        image; the whole zoomed-out canvas, flipped; a zoom-out to 128 x 160 kept whole and
+        downscaled, which the antialiasing of the resize decides.
         Each crop leaves one box, whose middle is outside, partly visible. Then
         BBoxes2DMinSizeFilter.
         Expected: the official pad, crop, flip and resize of torchvision, with the boxes
         outside the crop zeroed and sanitized: the same image, except within two pixels of
         the edge of the image on the canvas when the crop holds part of the padding; the same
-        kept boxes and labels; the same extents, flipped ones up to one pixel off (the
-        pixel-index flip of the repo).
-        Check: the image outside that band to 1e-5, the labels, the extents to 1e-4 pixel,
-        their x to one pixel when flipped.
+        kept boxes and labels; the same extents, flipped ones one pixel left (the pixel-index
+        flip of the repo) unless clipped at an edge.
+        Check: the image outside that band to 1e-5, the labels, the extents to 1e-4 pixel.
         """
         torch.manual_seed(0)
         image = torch.rand(3, HEIGHT, WIDTH)
@@ -187,6 +187,10 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             (
                 "whole zoomed-out canvas, flipped",
                 ZoomOutCropParameters(64, 80, 16, 20, 0, 0, 64, 80, True),
+            ),
+            (
+                "whole canvas zoomed out 4 times, downscaled",
+                ZoomOutCropParameters(128, 160, 40, 50, 0, 0, 128, 160, False),
             ),
         )
         transform = ZoomOutCropFlipResizeImage(
@@ -223,13 +227,16 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
                 )
                 detection2d = augmented.detection2d_gt_sample
                 self.assertEqual(detection2d.gt_labels_2d[0].tolist(), expected_labels.tolist())
-                # The pixel-index flip of the repo lands a flipped box up to one pixel off the
-                # torchvision one, which flips pixel edges.
-                x_tolerance = 1.0 + 1e-4 if parameters.horizontal_flip else 1e-4
+                expected_x = expected_extents[:, [0, 2]]
+                if parameters.horizontal_flip:
+                    # The pixel-index flip of the repo lands a flipped box one pixel left of the
+                    # torchvision one, which flips pixel edges, except at the right edge of the
+                    # image, where both clip.
+                    expected_x = torch.where(
+                        expected_x == TARGET_SIZE[1], expected_x, (expected_x - 1.0).clamp(min=0.0)
+                    )
                 extents_out = detection2d.gt_bboxes_2d[0][:, EXTENT_COLUMNS]
-                torch.testing.assert_close(
-                    extents_out[:, [0, 2]], expected_extents[:, [0, 2]], rtol=0, atol=x_tolerance
-                )
+                torch.testing.assert_close(extents_out[:, [0, 2]], expected_x, rtol=0, atol=1e-4)
                 torch.testing.assert_close(
                     extents_out[:, [1, 3]], expected_extents[:, [1, 3]], rtol=0, atol=1e-4
                 )
@@ -532,13 +539,39 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             num_flipped += parameters.horizontal_flip
         self.assertGreater(min(num_zoomed_out, num_cropped, num_flipped), 50)
 
+    def test_crop_without_the_image_moves_the_boxes_out_of_it(self) -> None:
+        """Test that a crop box holding none of the image gives a zero image and no box.
+
+        Input: a 32 x 40 image zoomed out to 128 x 160 at row 40 and column 50, and a crop box
+        of rows 0 to 32 and columns 0 to 40, which holds only padding, with every box kept.
+        Expected: a zero output image, and every box moved past the output and dropped, as
+        the affine still maps the image where it lies on the canvas.
+        Check: the image and the box count.
+        """
+        parameters = ZoomOutCropParameters(128, 160, 40, 50, 0, 0, 32, 40, False)
+        extents = torch.tensor([[0.0, 0.0, 40.0, 32.0], [8.0, 6.0, 20.0, 16.0]])
+        transform = ZoomOutCropFlipResizeImage(
+            target_size=TARGET_SIZE,
+            zoom_out_probability=0.5,
+            crop_probability=0.8,
+            horizontal_flip_probability=0.5,
+        )
+        sample = self._sample(torch.ones(1, 3, HEIGHT, WIDTH), [self._boxes(extents)])
+        keep = torch.ones(len(extents), dtype=torch.bool)
+        with mock.patch.object(transform, "sample_augmentation", return_value=(parameters, keep)):
+            augmented = transform(sample)
+
+        self.assertTrue(bool((augmented.camera_image_data.images == 0).all()))
+        self.assertEqual(len(augmented.detection2d_gt_sample.gt_bboxes_2d[0]), 0)
+
     def test_cameras_draw_their_own_augmentation(self) -> None:
         """Test that every camera draws its own augmentation and keeps its own boxes.
 
         Input: two cameras with the same random image and boxes, and a third without boxes,
         augmented with the RT-DETR defaults under a fixed seed.
-        Expected: the output images are 64 x 80, the first two differ, and the intrinsics
-        change with the image; the camera without boxes stays without boxes.
+        Expected: the output images are 64 x 80; the first two cameras differ in their images
+        and their augmented intrinsics, as each drew its own augmentation; the camera without
+        boxes stays without boxes.
         Check: the image shapes and contents, the intrinsics and the box counts.
         """
         torch.manual_seed(0)
@@ -559,10 +592,6 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         images = augmented.camera_image_data.images
         self.assertEqual(tuple(images.shape), (3, 3, *TARGET_SIZE))
         self.assertFalse(torch.equal(images[0], images[1]))
-        self.assertFalse(
-            torch.equal(
-                augmented.camera_image_data.augmented_camera_intrinsics,
-                sample.camera_image_data.augmented_camera_intrinsics,
-            )
-        )
+        intrinsics = augmented.camera_image_data.augmented_camera_intrinsics
+        self.assertFalse(torch.equal(intrinsics[0], intrinsics[1]))
         self.assertEqual(len(augmented.detection2d_gt_sample.gt_bboxes_2d[2]), 0)
