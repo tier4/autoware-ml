@@ -16,10 +16,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf
 import re
+import sys
 
 import onnx
 import pytest
@@ -456,6 +458,129 @@ def test_build_tensorrt_engine_names_the_missing_profile_before_building(
             tmp_path / "model.engine",
             "lidar",
         )
+
+
+class _FakeBuilderConfig:
+    """A TensorRT builder config that accepts the workspace limit."""
+
+    def set_memory_pool_limit(self, pool: int, size: int) -> None:
+        del pool, size
+
+
+class _FakeEngineBuilder:
+    """A TensorRT builder that records when it builds the engine of a static network."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def create_network(self, flags: int) -> _FakeNetwork:
+        del flags
+        return _FakeNetwork([])
+
+    def create_builder_config(self) -> _FakeBuilderConfig:
+        return _FakeBuilderConfig()
+
+    def build_serialized_network(self, network: _FakeNetwork, config: _FakeBuilderConfig) -> bytes:
+        del network, config
+        self._events.append("build")
+        return b"engine"
+
+
+class _FakeLogger:
+    """``tensorrt.Logger``: what the builder and the parser are given."""
+
+
+class _FakeCreationFlag:
+    """``tensorrt.NetworkDefinitionCreationFlag``."""
+
+    STRONGLY_TYPED = 0
+
+
+class _FakeMemoryPoolType:
+    """``tensorrt.MemoryPoolType``."""
+
+    WORKSPACE = 0
+
+
+class _FakeTensorRT:
+    """The parts of the ``tensorrt`` module an engine build calls, recording their order."""
+
+    NetworkDefinitionCreationFlag = _FakeCreationFlag
+    MemoryPoolType = _FakeMemoryPoolType
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def Builder(self, logger: _FakeLogger) -> _FakeEngineBuilder:  # noqa: N802
+        del logger
+        return _FakeEngineBuilder(self._events)
+
+    def OnnxParser(self, network: _FakeNetwork, logger: _FakeLogger) -> None:  # noqa: N802
+        del network, logger
+        self._events.append("create the parser")
+
+
+class _FakePluginRegistration:
+    """``register_tensorrt_plugins``: records the libraries it is given and returns a logger."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def __call__(self, libraries: Sequence[str]) -> _FakeLogger:
+        self._events.append(f"register the plugins of {list(libraries)}")
+        return _FakeLogger()
+
+
+class _FakeOnnxFileParse:
+    """``parse_onnx_file``: records that the file was parsed."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def __call__(self, parser: None, onnx_path: Path) -> None:
+        del parser, onnx_path
+        self._events.append("parse")
+
+
+def test_build_tensorrt_engine_registers_the_plugin_libraries_before_the_parser_exists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Test that the configured plugin libraries are registered, in order, before the parser.
+
+    Input: a ``deploy.tensorrt`` listing two library files, then one with an empty list,
+        built with a fake ``tensorrt`` module and plugin registration that record the calls.
+    Expected: the two libraries, in order, are registered before the parser is created and
+        the file parsed; an empty list registers no library; the engine file is written.
+    Check: the recorded order of the calls and the engine file.
+    """
+    events: list[str] = []
+    first = tmp_path / "first.so"
+    second = tmp_path / "second.so"
+    first.touch()
+    second.touch()
+    monkeypatch.setitem(sys.modules, "tensorrt", _FakeTensorRT(events))
+    monkeypatch.setattr(deploy, "register_tensorrt_plugins", _FakePluginRegistration(events))
+    monkeypatch.setattr(deploy, "parse_onnx_file", _FakeOnnxFileParse(events))
+    build_steps = ["create the parser", "parse", "build"]
+    engine = tmp_path / "model.engine"
+
+    deploy.build_tensorrt_engine(
+        tmp_path / "model.onnx",
+        OmegaConf.create({"tensorrt": {"plugin_libraries": [str(first), str(second)]}}),
+        engine,
+        "lidar",
+    )
+    assert events == [f"register the plugins of {[str(first), str(second)]}", *build_steps]
+    assert engine.read_bytes() == b"engine"
+
+    events.clear()
+    deploy.build_tensorrt_engine(
+        tmp_path / "model.onnx",
+        OmegaConf.create({"tensorrt": {"plugin_libraries": []}}),
+        engine,
+        "lidar",
+    )
+    assert events == ["register the plugins of []", *build_steps]
 
 
 def test_create_optimization_profile_applies_the_module_entries_resolved() -> None:
