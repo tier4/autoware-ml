@@ -162,18 +162,23 @@ class TestSetTargetLoss(unittest.TestCase):
         self.assertTrue(torch.isfinite(logits.grad).all())
         self.assertTrue(torch.allclose(logits.grad[3], torch.zeros(4), atol=1e-6))
 
-    def test_set_targets_without_sets_configured_are_rejected(self) -> None:
+    def test_head_without_sets_takes_the_plain_path(self) -> None:
         """
-        Test that a head built without sets rejects targets naming a set.
+        Test that a head built without sets never computes the set path.
 
-        Input: a head without class_sets and a target equal to num_classes.
-        Expected: the loss raises instead of indexing past the classes.
-        Check: a ValueError that names class_sets.
+        Input: a head without class_sets, a batch of class targets, then a target equal to
+            num_classes.
+        Expected: the set row losses are never computed, and the target past the classes
+            fails in the cross entropy like in a head that predates label sets.
+        Check: a spy on the set row losses records no call, and an IndexError on the target.
         """
         head = build_seg3d_head(num_classes=4)
         logits = torch.randn(2, 4)
 
-        with self.assertRaisesRegex(ValueError, "class_sets"):
+        with mock.patch.object(head, "_set_row_losses") as set_row_losses:
+            head.loss(logits, torch.tensor([0, 3]), torch.ones(2))
+        set_row_losses.assert_not_called()
+        with self.assertRaisesRegex(IndexError, "out of bounds"):
             head.loss(logits, torch.tensor([0, 4]), torch.ones(2))
 
     def test_positive_ignore_index_is_not_a_set(self) -> None:

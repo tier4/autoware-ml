@@ -266,14 +266,13 @@ class PTv3Seg3DDecoderHead(nn.Module):
         Returns:
             Dictionary with ``loss_ce``, ``loss_lovasz``, and their sum ``loss``.
         """
-        # The ignore index may lie past the classes too (for example 255), so it names no set
-        is_set = (segment >= self.num_classes) & (segment != self.ignore_index)
-        if self.set_membership is None and bool(is_set.any()):
-            raise ValueError(
-                "The segmentation targets name label sets, but the head was built without "
-                "class_sets; pass the taxonomy's class_names and class_sets to the head."
-            )
-        row_losses = self._row_losses(seg3d_logits, segment, is_set)
+        # Whether the head has label sets is fixed when it is built, so a head without sets
+        # takes the plain path and never inspects its targets for set indices, which would
+        # synchronize the device with the host on every step
+        if self.set_membership is None:
+            row_losses = self._plain_row_losses(seg3d_logits, segment)
+        else:
+            row_losses = self._set_row_losses(seg3d_logits, segment)
         # Dividing the weighted sum by the summed weights gives the weighted mean over the
         # supervised rows, and zero instead of nan when a batch has no supervision.
         loss_ce = (row_losses.cross_entropy * weights).sum() / weights.sum().clamp(min=1e-6)
@@ -284,32 +283,15 @@ class PTv3Seg3DDecoderHead(nn.Module):
             "loss": loss_ce + loss_lovasz,
         }
 
-    def _row_losses(
-        self,
-        seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
-        segment: Int64[torch.Tensor, " num_rows"],
-        is_set: Bool[torch.Tensor, " num_rows"],
-    ) -> SegmentationRowLosses:
-        """Compute the unweighted cross entropy of every row and the targets of the Lovasz term.
-
-        Args:
-            seg3d_logits: Row-wise segmentation logits.
-            segment: Target of every row.
-            is_set: Whether the target of every row names a label set.
-
-        Returns:
-            Cross entropy of every row and the class targets of the Lovasz term.
-        """
-        if self.set_membership is None:
-            return self._plain_row_losses(seg3d_logits, segment)
-        return self._set_row_losses(seg3d_logits, segment, is_set)
-
     def _plain_row_losses(
         self,
         seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
         segment: Int64[torch.Tensor, " num_rows"],
     ) -> SegmentationRowLosses:
         """Compute the row losses of a head without label sets, every target being a class.
+
+        A target past the classes that is not the ignore index fails in the cross entropy,
+        as it does in a head that predates label sets.
 
         Args:
             seg3d_logits: Row-wise segmentation logits.
@@ -326,7 +308,6 @@ class PTv3Seg3DDecoderHead(nn.Module):
         self,
         seg3d_logits: Float[torch.Tensor, "num_rows num_classes"],
         segment: Int64[torch.Tensor, " num_rows"],
-        is_set: Bool[torch.Tensor, " num_rows"],
     ) -> SegmentationRowLosses:
         """Compute the row losses of a head with label sets.
 
@@ -338,12 +319,15 @@ class PTv3Seg3DDecoderHead(nn.Module):
         Args:
             seg3d_logits: Row-wise segmentation logits.
             segment: Class or label set target of every row.
-            is_set: Whether the target of every row names a label set.
 
         Returns:
             Negative log likelihood of every row and the class targets, the ignore index where
             the row names a label set.
         """
+        # The ignore index may lie past the classes too (for example 255), so it names no set
+        is_set: Bool[torch.Tensor, " num_rows"] = (segment >= self.num_classes) & (
+            segment != self.ignore_index
+        )
         log_probs: Float32[torch.Tensor, "num_rows num_classes"] = torch.log_softmax(
             seg3d_logits.float(), dim=1
         )
