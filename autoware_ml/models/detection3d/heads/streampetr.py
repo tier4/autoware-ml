@@ -642,7 +642,11 @@ class StreamPETRHead(nn.Module):
         # camera-minor (``repeat`` over the token axis), so (N - 1) / N of its tokens carry
         # another camera's focal length; checkpoints trained with it see a different cone
         # here, which matters where the cameras differ in field of view.
-        intrinsics = intrinsics.repeat_interleave(feature_height * feature_width, dim=1)
+        intrinsics = (
+            intrinsics.unsqueeze(2)
+            .expand(-1, -1, feature_height * feature_width, -1)
+            .reshape(batch_size, token_count, 2)
+        )
 
         memory_centers[..., 0] *= image_width
         memory_centers[..., 1] *= image_height
@@ -718,8 +722,9 @@ class StreamPETRHead(nn.Module):
             temp_pos = self.ego_pose_pe(temp_pos, memory_ego_motion)
             temp_memory = self.ego_pose_memory(temp_memory, memory_ego_motion)
 
+        # The current queries have age zero.
         query_pos = query_pos + self.time_embedding(
-            pos2posemb1d(torch.zeros_like(reference_points[..., :1]), self.hidden_dim)
+            pos2posemb1d(reference_points[..., :1] * 0.0, self.hidden_dim)
         )
         temp_pos = temp_pos + self.time_embedding(
             pos2posemb1d(self.memory_timestamp, self.hidden_dim).float()
