@@ -235,12 +235,36 @@ class T4RecordsGenerator:
             records.append(t4_sample_record.to_dataset_record())
 
         if not records:
-            logger.warning(
-                f"Scenario {self.scenario_data.scenario_id} contributes no records "
-                f"(sample steps: {self.sample_steps}, require semantic mask: "
-                f"{self.scenario_data.dataset_params.require_semantic_mask})."
-            )
+            raise ValueError(self._no_records_message())
         return records
+
+    def _no_records_message(self) -> str:
+        """
+        Error message for a scenario that contributes no records, naming why.
+
+        The stride keeps the first of the selected samples, so a scenario is empty only when no
+        sample is selected: the scene has no samples, or with ``require_semantic_mask`` none of
+        its lidar frames has a semantic mask.
+
+        Returns:
+          str: Message naming the dataset, the scenario and the cause.
+        """
+
+        dataset_params = self.scenario_data.dataset_params
+        scenario = (
+            f"Scenario {self.scenario_data.scenario_id} of dataset {dataset_params.dataset_name}"
+        )
+        if not self.t4_devkit_dataset.sample:
+            cause = "its scene has no samples"
+        else:
+            cause = (
+                f"none of its {len(self.t4_devkit_dataset.sample)} samples has a semantic mask "
+                f"on {self.lidar_channel.value}, and require_semantic_mask is set"
+            )
+        return (
+            f"{scenario} contributes no records: {cause}. A scenario listed in a split must "
+            "contribute to it; remove it from the scenario list."
+        )
 
     def _sample_indices(self) -> Sequence[int]:
         """

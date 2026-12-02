@@ -195,8 +195,11 @@ key does not silently keep the old meaning.
 `DatasetParams` has one more dataset option, `require_semantic_mask`: keep only the samples
 whose LiDAR frame has a semantic mask, for a dataset labelled at a lower rate than it was
 recorded. The labelled samples are selected first and `sample_steps` strides over them, so a
-stride does not miss the labelled frames. Only the T4Dataset records generator reads the
-dataset options; the nuScenes and Argoverse 2 scenarios reject an option set away from its
+stride does not miss the labelled frames. A scenario that contributes no records, because its
+scene has no samples or, with this option, no labelled sample, fails record generation with
+the dataset and scenario named: a scene listed in a split must contribute to it, so fix the
+scenario list instead of letting the split shrink. Only the T4Dataset records generator reads
+the dataset options; the nuScenes and Argoverse 2 scenarios reject an option set away from its
 default.
 
 The dataset options enter the database hash only when they differ from their defaults, so the

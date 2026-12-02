@@ -395,21 +395,38 @@ class TestRequireSemanticMask(unittest.TestCase):
 
         self.assertEqual(list(generator.generate_dataset_records()), list(range(0, 200, 10)))
 
-    def test_scene_without_labelled_samples_warns(self) -> None:
+    def test_scene_without_labelled_samples_is_an_error(self) -> None:
         """
-        Test that a scene that contributes no records logs a warning.
+        Test that a scene listed in the split without labelled samples raises.
 
         Input: a scene of 20 samples without semantic masks and the option on.
-        Expected: no records and a warning naming the scenario.
-        Check: the records and the logged warning.
+        Expected: a ValueError naming the dataset, the scenario and the missing masks.
+        Check: the error message.
         """
         generator = self._generator(StubDevkit(20, []), 1, True)
 
-        with self.assertLogs(t4records_generator.logger, level="WARNING") as logs:
-            records = generator.generate_dataset_records()
+        with self.assertRaisesRegex(
+            ValueError,
+            "Scenario scene of dataset db contributes no records: none of its 20 samples has "
+            "a semantic mask",
+        ):
+            generator.generate_dataset_records()
 
-        self.assertEqual(list(records), [])
-        self.assertIn("scene contributes no records", logs.output[0])
+    def test_scene_without_samples_is_an_error(self) -> None:
+        """
+        Test that a scene without samples raises.
+
+        Input: a scene of no samples and the option off.
+        Expected: a ValueError naming the scenario and the empty scene.
+        Check: the error message.
+        """
+        generator = self._generator(StubDevkit(0, []), 1, False)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "Scenario scene of dataset db contributes no records: its scene has no samples",
+        ):
+            generator.generate_dataset_records()
 
     def test_sample_without_lidar_frame_is_an_error(self) -> None:
         """
