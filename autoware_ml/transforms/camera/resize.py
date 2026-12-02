@@ -134,6 +134,7 @@ class ImageSpaceTransform(BaseTransform):
     @staticmethod
     def apply_image_transform_to_sample(
         model_gt_sample: ModelGTSample,
+        camera_image_data: BaseImages,
         images: Float32[Tensor, "num_cameras num_channels height width"],
         image_transforms: Float32[Tensor, "num_cameras 3 3"],
     ) -> ModelGTSample:
@@ -144,6 +145,8 @@ class ImageSpaceTransform(BaseTransform):
 
         Args:
             model_gt_sample: Sample holding the camera image data before the transform.
+            camera_image_data: The camera image data of `model_gt_sample`, which the caller
+                has already checked is set.
             images: Transformed images replacing the ones of the sample.
             image_transforms: Per-camera 3x3 affine mapping a pixel of the input image onto
                 its location in `images`.
@@ -152,9 +155,7 @@ class ImageSpaceTransform(BaseTransform):
             The sample with the transformed camera image data and 2D boxes.
         """
         camera_image_data = ImageSpaceTransform.apply_image_transform_to_camera_data(
-            model_gt_sample.camera_image_data,  # type: ignore[arg-type]
-            images,
-            image_transforms,
+            camera_image_data, images, image_transforms
         )
         detection2d_gt_sample = model_gt_sample.detection2d_gt_sample
         if detection2d_gt_sample is not None:
@@ -362,6 +363,7 @@ class CropAndScale(ImageSpaceTransform):
 
         return self.apply_image_transform_to_sample(
             model_gt_sample,
+            camera_image_data,
             images=torch.stack(cropped_images, dim=0),
             image_transforms=torch.stack(image_transforms, dim=0),
         )
@@ -448,6 +450,7 @@ class ResizeMultiviewImages(ImageSpaceTransform):
 
         return self.apply_image_transform_to_sample(
             model_gt_sample,
+            camera_image_data,
             images=resized_images,
             image_transforms=image_transform.repeat(images.shape[0], 1, 1),
         )
@@ -526,6 +529,7 @@ class PadMultiViewImage(ImageSpaceTransform):
         # intrinsics stay valid as they are.
         return self.apply_image_transform_to_sample(
             model_gt_sample,
+            camera_image_data,
             images=padded_images,
             image_transforms=torch.eye(3, dtype=torch.float32).repeat(images.shape[0], 1, 1),
         )
@@ -686,7 +690,7 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
         parameters = self.sample_camera_parameters(camera_image_data, random_state)
         images, image_transforms = self._augment_images(camera_image_data, parameters)
         return self.apply_image_transform_to_sample(
-            model_gt_sample, images=images, image_transforms=image_transforms
+            model_gt_sample, camera_image_data, images=images, image_transforms=image_transforms
         )
 
     def sample_camera_parameters(
