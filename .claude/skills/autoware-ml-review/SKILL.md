@@ -21,21 +21,20 @@ the system, or break something else, and does it change more than it says?
 
 ## 1. The PR and its state
 
-- `gh pr view <N> --repo tier4/autoware-ml --json number,title,body,url,author,isDraft,headRefOid,baseRefName,baseRefOid,files`
-  and `gh pr diff <N> --repo tier4/autoware-ml`.
+- `gh pr view <N> --repo tier4/autoware-ml --json number,title,body,url,author,state,isDraft,headRefOid,baseRefName,baseRefOid,files`
+  and `gh pr diff <N> --repo tier4/autoware-ml`. Stop unless `state` is `OPEN`.
 - Unless `--dry-run`:
   - The caller (`gh api user --jq .login`) must be the PR's author. Otherwise stop and say so.
   - An open, non-draft PR is turned back into a draft first (`gh pr ready <N> --undo`), and the
     report says so. The review decides when it is ready.
+- A round starts only once CI passes on the head commit (`gh pr checks <N> --repo
+  tier4/autoware-ml`). If a check failed or is still running, stop: post nothing and report it.
+  Without the `run:build-and-test` label, `build-and-test-required` fails by design and counts
+  as passing.
 - Work in a temporary worktree of the head commit, so the review does not depend on the
   caller's checkout: `git fetch origin pull/<N>/head`, then `git worktree add --detach <dir>
   <headRefOid>` with `<dir>` from `mktemp -d`. When the review concludes, also after an early
   stop, remove it with `git worktree remove --force <dir>`.
-- A round starts only once lint and tests pass in that worktree: `pixi run -e dev
-  install-project` (builds the compiled ops; the first `pixi run` there installs the environment
-  from pixi's cache, which takes a few minutes), then `pixi run -e dev pre-commit run --files
-  <changed files>` and `pixi run -e dev pytest autoware_ml/<package>` for every package the PR
-  changes. If any fails, stop: post nothing and report the failures.
 - Earlier rounds: read the PR's reviews and threads (GraphQL `reviews { body commit { oid } }`
   and `reviewThreads { isResolved path line comments { databaseId body } }`).
   - The newest review whose body starts with `[autoware-ml-reviewer]` gives the commit the last
