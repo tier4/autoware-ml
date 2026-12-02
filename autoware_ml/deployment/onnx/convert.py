@@ -14,9 +14,9 @@
 
 """Precision conversion of an exported graph, with the fp16 path chosen from the graph.
 
-A graph with runtime plugin ops takes
-:func:`~autoware_ml.deployment.onnx.precision.cast_graph_to_fp16`, which keeps fp32 the inputs
-a plugin reads as fp32. Other graphs take
+A graph with Q/DQ nodes or runtime plugin ops takes
+:func:`~autoware_ml.deployment.onnx.precision.cast_graph_to_fp16`, which keeps a calibrated
+Q/DQ pair exact and keeps fp32 the inputs a plugin reads as fp32. Other graphs take
 :func:`autoware_ml.utils.onnx_precision.convert_onnx_precision`.
 """
 
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import onnx
 
-from autoware_ml.deployment.onnx.inspect import custom_op_domains
+from autoware_ml.deployment.onnx.inspect import custom_op_domains, has_qdq
 from autoware_ml.deployment.onnx.precision import cast_graph_to_fp16
 from autoware_ml.utils.onnx_precision import OnnxPrecision
 from autoware_ml.utils.onnx_precision import convert_onnx_precision as convert_plain_onnx_precision
@@ -51,13 +51,17 @@ def convert_onnx_precision(onnx_path: str | Path, precision: OnnxPrecision) -> P
     if precision != OnnxPrecision.FP16:
         raise ValueError(f"No conversion implemented for precision '{precision}'.")
     onnx_path = Path(onnx_path)
-    domains = custom_op_domains(onnx.load(str(onnx_path), load_external_data=False))
-    if not domains:
+    model = onnx.load(str(onnx_path), load_external_data=False)
+    domains = custom_op_domains(model)
+    quantized = has_qdq(model)
+    if not domains and not quantized:
         return convert_plain_onnx_precision(onnx_path, precision)
     logger.info(
-        "Converting %s to fp16 with the plugin-aware cast (plugin domains: %s).",
+        "Converting %s to fp16 with the Q/DQ- and plugin-aware cast (custom domains: %s; "
+        "Q/DQ nodes: %s).",
         onnx_path.name,
-        ", ".join(domains),
+        ", ".join(domains) or "none",
+        "yes" if quantized else "no",
     )
     cast_graph_to_fp16(onnx_path)
     return onnx_path
