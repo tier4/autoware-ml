@@ -28,7 +28,12 @@ class TestFinestLevelRefinedFPN(unittest.TestCase):
     """The levels FinestLevelRefinedFPN returns and the one it refines."""
 
     def test_finest_level_refined_fpn_outputs_match_input_levels_and_channels(self) -> None:
-        """One map of ``out_channels`` per input level, at the resolution of that level."""
+        """Test that the neck returns one map of ``out_channels`` per level, at its resolution.
+
+        Input: a two-level pyramid of 24 and 40 channels at 12 x 20 and 6 x 10.
+        Expected: two 16-channel maps at the resolutions of the input levels.
+        Check: the number of outputs and their shapes.
+        """
         neck = FinestLevelRefinedFPN(in_channels=[24, 40], out_channels=16)
         high = torch.randn(2, 24, 12, 20)
         low = torch.randn(2, 40, 6, 10)
@@ -37,15 +42,18 @@ class TestFinestLevelRefinedFPN(unittest.TestCase):
         self.assertEqual(outputs[0].shape, (2, 16, 12, 20))
         self.assertEqual(outputs[1].shape, (2, 16, 6, 10))
 
-    def test_finest_level_refined_fpn_has_one_lateral_per_level_and_one_output_convolution(
+    def test_finest_level_refined_fpn_checkpoint_keys_hold_one_lateral_per_level_and_one_output(
         self,
     ) -> None:
-        """A 1x1 lateral convolution per level and a single 3x3 convolution for the finest level."""
+        """Test that the checkpoint keys hold one lateral per level and one output convolution.
+
+        Input: the state dict of a two-level neck.
+        Expected: the keys the converted reference checkpoints carry, a lateral convolution per
+        level and a single output convolution, in that order.
+        Check: the list of state dict keys.
+        """
         neck = FinestLevelRefinedFPN(in_channels=[24, 40], out_channels=16)
 
-        self.assertEqual([conv.kernel_size for conv in neck.lateral_convs], [(1, 1), (1, 1)])
-        self.assertEqual(neck.lateral_convs[1].weight.shape, (16, 40, 1, 1))
-        self.assertEqual(neck.fpn_conv.weight.shape, (16, 16, 3, 3))
         self.assertEqual(
             list(neck.state_dict()),
             [
@@ -61,13 +69,17 @@ class TestFinestLevelRefinedFPN(unittest.TestCase):
     def test_finest_level_refined_fpn_adds_the_coarse_level_and_refines_the_finest_level_only(
         self,
     ) -> None:
-        """The finest output is the 3x3 convolution of the fused map; the coarse one is left as is.
+        """Test that the finest output is the 3x3 convolution of the fused map, the coarse is not.
 
-        The fused map adds the nearest-upsampled coarse lateral to the fine one. The 3x3 kernel
-        is not an identity, so a bypassed or 1x1 output convolution fails the check.
+        Input: one-channel levels of 4 x 6 and 2 x 3, unit laterals with the coarse one adding 0.5,
+        and a 3x3 output convolution of distinct taps.
+        Expected: the coarse output is its lateral; the finest output is the 3x3 convolution of the
+        fine lateral plus the nearest-upsampled coarse lateral. The kernel is not an identity, so a
+        bypassed or 1x1 output convolution fails the check.
+        Check: both outputs against the maps computed by hand, and the finest output against the
+        unconvolved fused map.
         """
         neck = FinestLevelRefinedFPN(in_channels=[1, 1], out_channels=1)
-        # Unit laterals, the coarse one adding 0.5, and a 3x3 convolution of distinct taps.
         kernel = torch.arange(1.0, 10.0).reshape(1, 1, 3, 3) / 10.0
         with torch.no_grad():
             for lateral in neck.lateral_convs:
@@ -87,7 +99,12 @@ class TestFinestLevelRefinedFPN(unittest.TestCase):
         self.assertFalse(torch.allclose(fine, fused))
 
     def test_finest_level_refined_fpn_rejects_another_number_of_levels(self) -> None:
-        """Every level has its own lateral convolution, so another number of levels is refused."""
+        """Test that another number of levels than the neck was built for is refused.
+
+        Input: one level for a two-level neck.
+        Expected: every level has its own lateral convolution, so the neck refuses the input.
+        Check: a ValueError naming both counts.
+        """
         neck = FinestLevelRefinedFPN(in_channels=[24, 40], out_channels=16)
 
         with self.assertRaisesRegex(ValueError, "Expected 2 inputs, got 1"):

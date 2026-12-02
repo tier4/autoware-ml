@@ -22,6 +22,7 @@ import unittest
 import torch
 
 from autoware_ml.models.detection3d.task_modules.streaming import (
+    StreamContinuity,
     compose_poses,
     memory_refresh,
     pos2posemb1d,
@@ -35,9 +36,14 @@ class TestPositionalEmbeddings(unittest.TestCase):
     """Check the sinusoidal position embeddings used for streaming queries."""
 
     def test_pos2posemb3d_concatenates_y_x_z_in_reference_order(self) -> None:
-        """The 3D embedding is the (y, x, z) concatenation of the 1D embeddings."""
-        # The (y, x, z) concatenation order is what the pretrained StreamPETR
-        # weights expect; swapping it silently degrades a loaded checkpoint.
+        """Test that the 3D embedding concatenates the 1D embeddings of y, x and z in that order.
+
+        Input: one point ``(0.1, 0.7, 0.4)`` embedded with four features per axis.
+        Expected: the y, x and z embeddings in that order, the order the pretrained StreamPETR
+        weights expect; a swapped order silently degrades a loaded checkpoint.
+        Check: the shape ``(1, 1, 12)`` and each four-feature slice against the 1D embedding of
+        its axis.
+        """
         positions = torch.tensor([[[0.1, 0.7, 0.4]]])
 
         embedding = pos2posemb3d(positions, num_pos_feats=4)
@@ -51,7 +57,12 @@ class TestPositionalEmbeddings(unittest.TestCase):
         torch.testing.assert_close(embedding[..., 8:12], expected_z)
 
     def test_pos2posemb1d_is_scaled_by_two_pi_and_interleaves_sin_cos(self) -> None:
-        """The 1D embedding scales the position by two pi and interleaves sin and cos."""
+        """Test that the 1D embedding scales the position by two pi and interleaves sin and cos.
+
+        Input: the position 0.25 embedded with two features.
+        Expected: the sine and the cosine of ``0.25 * 2 * pi``, in that order.
+        Check: the two features against ``math.sin`` and ``math.cos`` of that angle.
+        """
         embedding = pos2posemb1d(torch.tensor([[[0.25]]]), num_pos_feats=2)
 
         angle = 0.25 * 2.0 * math.pi
@@ -63,7 +74,13 @@ class TestTemporalMemoryHelpers(unittest.TestCase):
     """Check the memory-bank helpers that carry queries between frames."""
 
     def test_memory_refresh_zeroes_entries_of_discontinued_streams(self) -> None:
-        """Samples whose previous frame does not exist have their memory cleared."""
+        """Test that the memory of a sample without a previous frame is cleared.
+
+        Input: a memory of ones for two samples, the first continuing its stream and the second
+        starting a new one.
+        Expected: the first sample keeps its memory and the second gets zeros.
+        Check: every entry of the first sample is 1 and every entry of the second is 0.
+        """
         memory = torch.ones(2, 3, 4)
         prev_exists = torch.tensor([1.0, 0.0])
 
@@ -73,7 +90,12 @@ class TestTemporalMemoryHelpers(unittest.TestCase):
         self.assertTrue(refreshed[1].eq(0.0).all())
 
     def test_topk_gather_selects_the_same_entries_across_feature_dims(self) -> None:
-        """Gathering by index picks whole feature rows per sample."""
+        """Test that gathering by index picks whole feature rows of every sample.
+
+        Input: a ``(2, 4, 3)`` feature tensor and the indices ``[3, 0]`` and ``[1, 2]``.
+        Expected: every sample keeps the rows at its own indices, in the order of the indices.
+        Check: the shape ``(2, 2, 3)`` and each sample's rows against plain indexing.
+        """
         features = torch.arange(2 * 4 * 3, dtype=torch.float32).view(2, 4, 3)
         indices = torch.tensor([[3, 0], [1, 2]])
 
@@ -84,13 +106,23 @@ class TestTemporalMemoryHelpers(unittest.TestCase):
         torch.testing.assert_close(gathered[1], features[1][[1, 2]])
 
     def test_topk_gather_passes_features_through_without_indices(self) -> None:
-        """A missing index tensor returns the input features unchanged."""
+        """Test that gathering without indices returns the features unchanged.
+
+        Input: a ``(2, 4, 3)`` feature tensor and no indices.
+        Expected: the same tensor object, not a copy.
+        Check: identity of the result and the input.
+        """
         features = torch.arange(2 * 4 * 3, dtype=torch.float32).view(2, 4, 3)
 
         self.assertIs(topk_gather(features, None), features)
 
     def test_transform_reference_points_applies_the_pose_per_sample(self) -> None:
-        """Reference points move by the per-sample 4x4 pose."""
+        """Test that a reference point moves by the pose of its sample.
+
+        Input: the point ``(1, 2, 3)`` and a pose translating by ``(10, -5, 0.5)``.
+        Expected: the translated point ``(11, -3, 3.5)``.
+        Check: the moved point against that value.
+        """
         points = torch.tensor([[[1.0, 2.0, 3.0]]])
         pose = torch.eye(4).unsqueeze(0)
         pose[0, :3, 3] = torch.tensor([10.0, -5.0, 0.5])
@@ -100,7 +132,8 @@ class TestTemporalMemoryHelpers(unittest.TestCase):
         torch.testing.assert_close(moved, torch.tensor([[[11.0, -3.0, 3.5]]]))
 
     def test_compose_poses_is_the_matrix_product_broadcast_over_the_bank(self) -> None:
-        """
+        """Test that composing poses is the matrix product broadcast over the bank.
+
         Input: one random pose per sample of two samples, and a bank of five random poses per
         sample.
         Expected: the elementwise composition is the matrix product ``lhs @ rhs`` broadcast over
@@ -116,6 +149,59 @@ class TestTemporalMemoryHelpers(unittest.TestCase):
 
         self.assertEqual(composed.shape, (2, 5, 4, 4))
         torch.testing.assert_close(composed, (lhs.double() @ rhs.double()).float())
+
+
+class TestStreamContinuity(unittest.TestCase):
+    """Check which batch lanes continue the stream of their previous frame."""
+
+    def test_follows_the_scene_and_the_time_of_every_lane(self) -> None:
+        """Test that only a lane staying in its scene and moving forward in time continues.
+
+        Input: three lanes without a previous frame; then lane 0 later in its scene, lane 1 in
+        another scene and lane 2 back at an earlier time; then a batch of one lane.
+        Expected: only a lane that stays in its scene and moves forward in time continues; a batch
+        of another size cannot be matched lane by lane and starts anew.
+        Check: the ``prev_exists`` flags of the three calls.
+        """
+        continuity = StreamContinuity()
+
+        first = continuity(["a", "b", "c"], torch.tensor([0.0, 0.0, 5.0], dtype=torch.float64))
+        second = continuity(["a", "d", "c"], torch.tensor([0.5, 0.5, 1.0], dtype=torch.float64))
+        third = continuity(["a"], torch.tensor([1.0], dtype=torch.float64))
+
+        self.assertEqual(first.tolist(), [0.0, 0.0, 0.0])
+        self.assertEqual(second.tolist(), [1.0, 0.0, 0.0])
+        self.assertEqual(third.tolist(), [0.0])
+
+    def test_a_repeated_frame_starts_a_new_stream(self) -> None:
+        """Test that a frame at the same time as the lane's previous one starts a new stream.
+
+        Input: one lane given the same scene and the same timestamp twice, as the padding slot
+        that repeats the last frame of a shorter lane.
+        Expected: a gap of zero is not later in time, so the lane starts a new stream.
+        Check: the ``prev_exists`` flag of the second call is 0.
+        """
+        continuity = StreamContinuity()
+        timestamp = torch.tensor([4.0], dtype=torch.float64)
+        continuity(["a"], timestamp)
+
+        self.assertEqual(continuity(["a"], timestamp).tolist(), [0.0])
+
+    def test_breaks_over_a_long_gap(self) -> None:
+        """Test that a lane whose gap exceeds ``max_stream_gap`` starts a new stream.
+
+        Input: two lanes whose next frames come 0.5 s and 1.5 s after their previous ones, with a
+        longest stream gap of 1 s.
+        Expected: the lane whose gap exceeds the limit starts a new stream, and the other one
+        continues.
+        Check: the ``prev_exists`` flags of the second call.
+        """
+        continuity = StreamContinuity(max_stream_gap=1.0)
+        continuity(["a", "b"], torch.tensor([0.0, 0.0], dtype=torch.float64))
+
+        prev_exists = continuity(["a", "b"], torch.tensor([0.5, 1.5], dtype=torch.float64))
+
+        self.assertEqual(prev_exists.tolist(), [1.0, 0.0])
 
 
 if __name__ == "__main__":
