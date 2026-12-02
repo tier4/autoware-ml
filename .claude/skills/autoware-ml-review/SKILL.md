@@ -48,14 +48,12 @@ the head (a force-push), review the whole PR again and say so.
 1. Read [references/rules.md](references/rules.md), and at the base commit
    `docs/framework/design.md`, `docs/contributing/adding-models.md` and
    `docs/contributing/pull-request-guidelines.md`.
-2. Pipe the diff of the scope into `python3 ${CLAUDE_SKILL_DIR}/scripts/check_diff.py`. Each hit
-   points at a possible mechanical violation; keep it only if it holds in context.
-3. Start two to four independent reviewers (subagent type `autoware-ml-reviewer`), each with the
+2. Start two to four independent reviewers (subagent type `autoware-ml-reviewer`), each with the
    PR number, the scope's commit range, the rules file and an emphasis of your choice, for
    example structure and reuse, correctness and contracts, tests and docs. Each reviews the
    scope in codebase context and returns findings with path, line, rule ID and a concrete
    failure scenario.
-4. Merge duplicates. Give each remaining finding to a fresh reviewer that tries to refute it
+3. Merge duplicates. Give each remaining finding to a fresh reviewer that tries to refute it
    against the code, running a one-line check where that is cheap. Drop what does not survive.
 
 What counts:
@@ -63,11 +61,11 @@ What counts:
 - **blocking**: a rule marked Block in `rules.md`, a correctness bug, or exported output that no
   longer matches eager or the Autoware node.
 - **should-fix**: any other rule in `rules.md`, missing tests for new behaviour, docs left stale.
-- **nit**: wording and small style. At most five per review.
+- **nit**: wording and style, including preferences no rule covers. At most five per review.
 
-Not a finding: code the PR did not change (unless the change breaks or duplicates it), anything
-pre-commit, ruff or CSpell already reports, and a preference no rule backs. The
-order of concerns and the rule IDs come from `rules.md`.
+Not a finding: code the PR did not change (unless the change breaks or duplicates it), and
+anything pre-commit, ruff or CSpell already reports. The order of concerns and the rule IDs come
+from `rules.md`.
 
 ## 3. Post (skip with `--dry-run`)
 
@@ -89,8 +87,9 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
 ```
 
 - One inline comment per blocking, should-fix or nit finding, on a line of the diff. Its body is
-  `[autoware-ml-reviewer] <severity> (<rule ID>):` followed by one to three sentences with the
-  failure scenario, and a ```` ```suggestion ```` block when the fix is a concrete edit of those lines.
+  `[autoware-ml-reviewer] <severity> (<rule ID>):`, the rule ID only when a rule applies,
+  followed by one to three sentences with the failure scenario, and a ```` ```suggestion ````
+  block when the fix is a concrete edit of those lines.
 - A line outside the diff makes GitHub reject the whole review (422): such findings, and those
   about the PR title or body, go into the review body instead.
 - Body: `[autoware-ml-reviewer] Round <k>, <scope>: <b> blocking, <s> should-fix, <n> nits.`
