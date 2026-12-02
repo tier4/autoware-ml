@@ -20,7 +20,9 @@ normal end of training. This happens in any precision, from an activation overfl
 or a learning rate the model cannot take, and under ``16-mixed`` the gradient scaler can also
 skip every step so that the weights never change. This callback watches every training batch
 on every rank and raises as soon as the run is dead, so the job exits non-zero within minutes
-and a dependent job does not start from the poisoned checkpoint.
+and a dependent job does not start from the poisoned checkpoint. Without a gradient scaler the
+first non-finite loss already reaches the weights through the optimizer step, so the callback
+raises at once; under ``16-mixed`` the scaler skips such steps, so it tolerates isolated ones.
 """
 
 from __future__ import annotations
@@ -41,10 +43,16 @@ class NonFiniteTrainingError(RuntimeError):
 
 
 class NonFiniteGuard(Callback):
-    """Stop after consecutive non-finite losses or a dead gradient scaler.
+    """Stop at a non-finite loss that reached the weights or at a dead gradient scaler.
 
-    The loss check covers every precision. The scaler check applies to ``16-mixed`` training,
-    whose precision plugin is the only one with a gradient scaler. The scaler skips the
+    The loss check covers every precision. Without a gradient scaler, as in ``32-true`` and
+    ``bf16-mixed`` training, the optimizer applies a non-finite gradient as it is, so the first
+    batch whose loss is non-finite on any rank aborts the run before a checkpoint can save the
+    NaN weights. Under ``16-mixed`` the scaler skips the optimizer step of such a batch, so only
+    ``max_consecutive_non_finite`` of them in a row abort the run.
+
+    The scaler check applies to ``16-mixed`` training, whose precision plugin is the only one
+    with a gradient scaler. The scaler skips the
     optimizer step and lowers its scale on every overflow and raises it again after a run of
     clean steps, so a small scale on its own is not fatal. The scaler is dead when it skips
     ``max_consecutive_skipped_steps`` optimizer steps in a row, or when its scale is zero or
@@ -58,8 +66,10 @@ class NonFiniteGuard(Callback):
 
         Args:
             max_consecutive_non_finite: Number of consecutive training batches with a
-                non-finite loss on any rank after which the run is aborted. A few isolated
-                overflows are normal while the gradient scaler finds its scale.
+                non-finite loss on any rank after which a run with a gradient scaler
+                (``16-mixed``) is aborted. A few isolated overflows are normal while the scaler
+                finds its scale, and it skips their optimizer steps. Without a scaler the first
+                such batch aborts the run, whatever this limit.
             max_consecutive_skipped_steps: Number of consecutive optimizer steps the gradient
                 scaler skips after which the run is aborted.
 
@@ -92,20 +102,33 @@ class NonFiniteGuard(Callback):
         return loss if isinstance(loss, torch.Tensor) else None
 
     @staticmethod
-    def _scale_of(trainer: Trainer) -> float | None:
+    def _scaler_of(trainer: Trainer) -> torch.amp.GradScaler | None:
+        """Return the trainer's gradient scaler.
+
+        Args:
+            trainer: The running trainer.
+
+        Returns:
+            The scaler, or ``None`` when the precision plugin has none, as in ``bf16-mixed``
+            and ``32-true`` training.
+        """
+        plugin = trainer.precision_plugin
+        if not isinstance(plugin, MixedPrecision | FSDPPrecision):
+            return None
+        return plugin.scaler
+
+    @classmethod
+    def _scale_of(cls, trainer: Trainer) -> float | None:
         """Return the current scale of the trainer's gradient scaler.
 
         Args:
             trainer: The running trainer.
 
         Returns:
-            The scale, or ``None`` when the precision plugin has no gradient scaler, as in
-            ``bf16-mixed`` and ``32-true`` training.
+            The scale, or ``None`` when the precision plugin has no gradient scaler.
         """
-        plugin = trainer.precision_plugin
-        if not isinstance(plugin, MixedPrecision | FSDPPrecision) or plugin.scaler is None:
-            return None
-        return float(plugin.scaler.get_scale())
+        scaler = cls._scaler_of(trainer)
+        return None if scaler is None else float(scaler.get_scale())
 
     def on_before_optimizer_step(
         self, trainer: Trainer, pl_module: LightningModule, optimizer: Optimizer
@@ -159,7 +182,8 @@ class NonFiniteGuard(Callback):
             batch_idx: Index of the batch in the epoch.
 
         Raises:
-            NonFiniteTrainingError: Raised after ``max_consecutive_non_finite`` such batches.
+            NonFiniteTrainingError: Raised at the first such batch without a gradient scaler,
+                and after ``max_consecutive_non_finite`` such batches with one.
         """
         non_finite: Float[torch.Tensor, ""] = (~torch.isfinite(loss.detach())).any().float()
         # One rank overflowing poisons the all-reduced gradients of every rank, so the
@@ -168,6 +192,13 @@ class NonFiniteGuard(Callback):
         self._consecutive_non_finite = (
             self._consecutive_non_finite + 1 if non_finite_on_any_rank else 0
         )
+        if non_finite_on_any_rank and self._scaler_of(trainer) is None:
+            raise NonFiniteTrainingError(
+                f"NonFiniteGuard: the training loss was non-finite at batch {batch_idx} of epoch "
+                f"{trainer.current_epoch} and the precision has no gradient scaler to skip the "
+                "optimizer step, so the weights are no longer finite. Typical causes are an "
+                "activation overflow, a model bug or a learning rate the model cannot take."
+            )
         if self._consecutive_non_finite >= self.max_consecutive_non_finite:
             raise NonFiniteTrainingError(
                 f"NonFiniteGuard: the training loss was non-finite on {self._consecutive_non_finite} "

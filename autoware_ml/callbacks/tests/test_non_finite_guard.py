@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for the non-finite training guard: consecutive non-finite losses, outputs
-without a loss, and the gradient scaler of fp16 training that recovers from a low scale, skips
-every step or reaches an unrecoverable scale."""
+"""Unit tests for the non-finite training guard: the first non-finite loss without a gradient
+scaler, consecutive non-finite losses under one, outputs without a loss, and the gradient scaler
+of fp16 training that recovers from a low scale, skips every step or reaches an unrecoverable
+scale."""
 
 from __future__ import annotations
 
@@ -29,11 +30,14 @@ from torch.optim import SGD
 from autoware_ml.callbacks.non_finite_guard import NonFiniteGuard, NonFiniteTrainingError
 
 
-def build_trainer(scaler: torch.amp.GradScaler | None = None) -> Trainer:
-    """Build a single-process CPU trainer, training in fp16 with ``scaler`` when one is given."""
+def build_trainer(
+    scaler: torch.amp.GradScaler | None = None, precision: str = "32-true"
+) -> Trainer:
+    """Build a single-process CPU trainer in ``precision``, or in fp16 with ``scaler`` if given."""
     trainer = Trainer(
         accelerator="cpu",
         devices=1,
+        precision=precision,
         logger=False,
         enable_checkpointing=False,
         enable_progress_bar=False,
@@ -87,15 +91,37 @@ class ScaledTraining:
 class TestNonFiniteLoss(unittest.TestCase):
     """Unit tests for the non-finite loss check."""
 
-    def test_isolated_non_finite_losses_are_tolerated(self) -> None:
-        """Test that a finite loss resets the count of non-finite ones.
+    def test_first_non_finite_loss_without_scaler_aborts(self) -> None:
+        """Test that without a gradient scaler the first non-finite loss aborts the run.
 
-        Input: losses 1, nan, 0.9, inf, nan, 0.8 with max_consecutive_non_finite=3.
-        Expected: no error, since at most two non-finite losses come in a row.
+        Input: a finite loss, then a nan loss, on a 32-true and a bf16-mixed trainer with
+        max_consecutive_non_finite=20.
+        Expected: the nan loss raises NonFiniteTrainingError, since its optimizer step has
+        already written NaN into the weights.
+        Check: the error names batch 1 and the missing gradient scaler.
+        """
+        for precision in ("32-true", "bf16-mixed"):
+            with self.subTest(precision=precision):
+                guard = NonFiniteGuard(max_consecutive_non_finite=20)
+                trainer = build_trainer(precision=precision)
+                guard.on_train_batch_end(trainer, None, {"loss": torch.tensor(1.0)}, None, 0)
+
+                with self.assertRaisesRegex(NonFiniteTrainingError, "batch 1.*no gradient scaler"):
+                    guard.on_train_batch_end(
+                        trainer, None, {"loss": torch.tensor(float("nan"))}, None, 1
+                    )
+
+    def test_isolated_non_finite_losses_with_scaler_are_tolerated(self) -> None:
+        """Test that under a gradient scaler a finite loss resets the count of non-finite ones.
+
+        Input: losses 1, nan, 0.9, inf, nan, 0.8 on a 16-mixed trainer with a CPU gradient
+        scaler and max_consecutive_non_finite=3.
+        Expected: no error, since the scaler skips those steps and at most two non-finite
+        losses come in a row.
         Check: the count of consecutive non-finite losses is 0 after the last finite loss.
         """
         guard = NonFiniteGuard(max_consecutive_non_finite=3)
-        trainer = build_trainer()
+        trainer = build_trainer(torch.amp.GradScaler("cpu"))
         losses = [1.0, float("nan"), 0.9, float("inf"), float("nan"), 0.8]
 
         for batch_idx, value in enumerate(losses):
@@ -103,15 +129,16 @@ class TestNonFiniteLoss(unittest.TestCase):
 
         self.assertEqual(guard._consecutive_non_finite, 0)
 
-    def test_consecutive_non_finite_losses_abort(self) -> None:
-        """Test that max_consecutive_non_finite non-finite losses in a row abort the run.
+    def test_consecutive_non_finite_losses_with_scaler_abort(self) -> None:
+        """Test that under a gradient scaler max_consecutive_non_finite nan losses in a row abort.
 
-        Input: three nan losses, returned as bare tensors, with max_consecutive_non_finite=3.
+        Input: three nan losses, returned as bare tensors, on a 16-mixed trainer with a CPU
+        gradient scaler and max_consecutive_non_finite=3.
         Expected: the third loss raises NonFiniteTrainingError.
         Check: the error names the three consecutive batches.
         """
         guard = NonFiniteGuard(max_consecutive_non_finite=3)
-        trainer = build_trainer()
+        trainer = build_trainer(torch.amp.GradScaler("cpu"))
         guard.on_train_batch_end(trainer, None, torch.tensor(float("nan")), None, 0)
         guard.on_train_batch_end(trainer, None, torch.tensor(float("nan")), None, 1)
 

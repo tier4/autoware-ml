@@ -245,11 +245,15 @@ summary runs that forward pass once on every rank. Set `model_summary_example_in
 skip it. The callback fails fit when the datamodule serves no training sample.
 
 The root also turns on the `NonFiniteGuard` callback for every task. It raises
-`NonFiniteTrainingError`, so the run exits non-zero instead of training on with a NaN loss,
-after `max_consecutive_non_finite` (20) batches in a row whose loss is non-finite on any rank;
-this catches overflows and model bugs in any precision. Under `16-mixed` it also raises when the
-gradient scaler skips `max_consecutive_skipped_steps` (50) optimizer steps in a row or its scale
-reaches zero; a low scale alone is not fatal, since the scaler grows it back after clean steps.
+`NonFiniteTrainingError`, so the run exits non-zero instead of training on with a NaN loss;
+this catches overflows and model bugs in any precision. Without a gradient scaler (`32-true`,
+`bf16-mixed`) it raises at the first batch whose loss is non-finite on any rank, since that
+batch's optimizer step has already written NaN into the weights. Under `16-mixed` the gradient
+scaler skips the step of such a batch, so the guard raises only after
+`max_consecutive_non_finite` (20) such batches in a row; the option has no effect in the other
+precisions. Under `16-mixed` it also raises when the gradient scaler skips
+`max_consecutive_skipped_steps` (50) optimizer steps in a row or its scale reaches zero; a low
+scale alone is not fatal, since the scaler grows it back after clean steps.
 Set `non_finite_guard: null` to turn it off.
 
 ### `logger`
