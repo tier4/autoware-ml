@@ -214,4 +214,4 @@ else
     log "WARNING: /etc is not writable; add ${INSTALL_DIR} to LD_LIBRARY_PATH yourself"
 fi
 log "Installed ${INSTALL_DIR}/${SO_NAME}"
-log "Load it before building or running the engines of plugin graphs."
+log "Point deploy.tensorrt.plugin_libraries at it to build engines for plugin graphs."

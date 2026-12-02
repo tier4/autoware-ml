@@ -74,8 +74,14 @@ from autoware_ml.models.detection3d.task_modules.match_costs import (
 )
 from autoware_ml.models.detection3d.view_transforms.depth_lss import DepthLSSTransform
 from autoware_ml.models.module_base_model import LogDictConfigs
+from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
+from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
 from autoware_ml.ops.voxelization.voxelization import VoxelsData
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+
+if IS_SPCONV_AVAILABLE:
+    from autoware_ml.models.detection3d.encoders.sparse.sparse_encoder import SparseEncoder
+    from autoware_ml.ops.spconv.sparse_conv import ExportableSparseConv3d, ExportableSubMConv3d
 
 
 class _StubVoxelEncoder(nn.Module):
@@ -127,7 +133,8 @@ class _StubMiddleEncoder(BEVMiddleEncoder):
         canvas = canvas.index_copy(0, cells, voxel_features)
         return canvas.reshape(batch_size, height, width, channels).permute(0, 3, 1, 2).contiguous()
 
-    def prepare_for_export(self) -> _StubMiddleEncoder:
+    def prepare_for_export(self, fold_batch_norm: bool = False) -> _StubMiddleEncoder:
+        del fold_batch_norm
         return _StubMiddleEncoder(self._bev_shape, exportable=True)
 
 
@@ -651,6 +658,48 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
         self.assertEqual(label_pred.dtype, torch.int64)
         self.assertTrue(torch.isfinite(bbox_pred).all())
         self.assertTrue(torch.all((score >= 0.0) & (score <= 1.0)))
+
+    @unittest.skipUnless(IS_SPCONV_AVAILABLE, "The sparse encoder is built on spconv.")
+    def test_lidar_graph_exports_the_sparse_encoder_with_folded_batch_norm(self) -> None:
+        """Test that the lidar graph carries the sparse encoder with its BatchNorm folded.
+
+        Input: the lidar-only model with a real sparse middle encoder.
+        Expected: the graph declares the sparse fusion as its ONNX transform; the encoder of
+            its export module has no BatchNorm1d and only wrappers with a bias, while the
+            model keeps its BatchNorm layers.
+        Check: the graph's transforms and the module types and biases of both encoders.
+        """
+        lidar_network = self._build_lidar_network()
+        lidar_network.pts_middle_encoder = SparseEncoder(
+            in_channels=self.middle_channels,
+            sparse_shape=[*self.bev_shape, 5],
+            output_channels=self.middle_channels,
+            dense_output_shapes=[*self.bev_shape, 1],
+        ).to(self.device)
+        model = self._build_model(lidar_network=lidar_network, camera_network=None).eval()
+
+        graphs = model.deployment_graphs()
+        assert graphs is not None
+        (graph,) = graphs
+        export_encoder = graph.module.lidar_network.pts_middle_encoder
+
+        self.assertEqual(graph.onnx_transforms, (fuse_sparse_graph,))
+        self.assertFalse(
+            any(isinstance(module, nn.BatchNorm1d) for module in export_encoder.modules())
+        )
+        wrappers = [
+            module
+            for module in export_encoder.modules()
+            if isinstance(module, (ExportableSparseConv3d, ExportableSubMConv3d))
+        ]
+        self.assertTrue(wrappers)
+        self.assertTrue(all(wrapper.bias is not None for wrapper in wrappers))
+        self.assertTrue(
+            any(
+                isinstance(module, nn.BatchNorm1d)
+                for module in model.lidar_network.pts_middle_encoder.modules()
+            )
+        )
 
     def test_deployment_refuses_a_multi_sample_batch(self) -> None:
         """Test that a multi-sample batch is refused instead of exporting only its first sample.

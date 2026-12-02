@@ -23,10 +23,15 @@ from __future__ import annotations
 import unittest
 
 from spconv.pytorch import SparseConv3d as NativeSparseConv3d
+from spconv.pytorch import SparseSequential
 from spconv.pytorch import SubMConv3d as NativeSubMConv3d
 import torch
+from torch import nn
 
-from autoware_ml.models.detection3d.encoders.sparse.sparse_encoder import SparseEncoder
+from autoware_ml.models.detection3d.encoders.sparse.sparse_encoder import (
+    SparseEncoder,
+    fold_sparse_encoder_bn,
+)
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
 from autoware_ml.ops.spconv.sparse_conv import ExportableSparseConv3d, ExportableSubMConv3d
 
@@ -84,6 +89,91 @@ class TestSparseEncoderPrepareForExport(unittest.TestCase):
         self.assertFalse(
             torch.equal(export_encoder.conv_input[0].weight, self.encoder.conv_input[0].weight)
         )
+
+    def test_prepare_for_export_passes_the_export_sort_flag_to_the_wrappers(self) -> None:
+        """Test that every exportable wrapper carries the encoder's ``export_do_sort``.
+
+        Input: an encoder built with ``export_do_sort=False`` and the default encoder.
+        Expected: the wrappers of the first export copy do not sort, those of the second do.
+        Check: ``export_do_sort`` of every wrapper of both copies.
+        """
+        encoder = SparseEncoder(
+            in_channels=32,
+            sparse_shape=[16, 16, 5],
+            output_channels=16,
+            dense_output_shapes=[2, 2, 1],
+            export_do_sort=False,
+        )
+
+        unsorted_flags = self._export_sort_flags(encoder.prepare_for_export())
+        sorted_flags = self._export_sort_flags(self.encoder.prepare_for_export())
+
+        self.assertTrue(unsorted_flags)
+        self.assertFalse(any(unsorted_flags))
+        self.assertTrue(all(sorted_flags))
+
+    def test_prepare_for_export_folds_every_batch_norm_into_its_convolution(self) -> None:
+        """Test that the folding export copy carries folded weights and biases and no BatchNorm.
+
+        Input: the encoder in eval mode, exported with ``fold_batch_norm=True``.
+        Expected: the copy has no BatchNorm1d and its first wrapper holds the input
+            convolution's weight scaled by ``gamma / sqrt(var + eps)`` and the bias
+            ``beta - mean * scale``; the encoder keeps its BatchNorm layers.
+        Check: the module types of both encoders and the first wrapper's weight and bias.
+        """
+        self.encoder.eval()
+        batch_norm = self.encoder.conv_input[1]
+
+        export_encoder = self.encoder.prepare_for_export(fold_batch_norm=True)
+
+        self.assertIsInstance(export_encoder.conv_input[0], ExportableSubMConv3d)
+        self.assertFalse(
+            any(isinstance(module, nn.BatchNorm1d) for module in export_encoder.modules())
+        )
+        self.assertTrue(
+            any(isinstance(module, nn.BatchNorm1d) for module in self.encoder.modules())
+        )
+        fold_scale = batch_norm.weight / torch.sqrt(batch_norm.running_var + batch_norm.eps)
+        # spconv weights are (out_channels, *kernel, in_channels).
+        expected_weight = self.encoder.conv_input[0].weight * fold_scale.view(-1, 1, 1, 1, 1)
+        torch.testing.assert_close(export_encoder.conv_input[0].weight, expected_weight)
+        expected_bias = batch_norm.bias - batch_norm.running_mean * fold_scale
+        self.assertIsNotNone(export_encoder.conv_input[0].bias)
+        torch.testing.assert_close(
+            export_encoder.conv_input[0].bias, expected_bias, atol=1e-6, rtol=0
+        )
+
+    def test_fold_sparse_encoder_bn_refuses_to_leave_a_batchnorm(self) -> None:
+        """Test that the fold raises on a norm that is not adjacent to its convolution.
+
+        Input: an encoder whose input block has an identity between the convolution and its
+            BatchNorm.
+        Expected: a RuntimeError saying a BatchNorm survived the fold.
+        Check: the error message.
+        """
+        encoder = SparseEncoder(
+            in_channels=4, sparse_shape=[16, 16, 9], dense_output_shapes=[2, 2, 2]
+        )
+        conv, norm = encoder.conv_input[0], encoder.conv_input[1]
+        encoder.conv_input = SparseSequential(conv, nn.Identity(), norm, encoder.conv_input[2])
+
+        with self.assertRaisesRegex(RuntimeError, "survived the export fold"):
+            fold_sparse_encoder_bn(encoder.eval())
+
+    def _export_sort_flags(self, export_encoder: SparseEncoder) -> list[bool]:
+        """Collect ``export_do_sort`` of every exportable wrapper of an export copy.
+
+        Args:
+            export_encoder: The export copy of a sparse encoder.
+
+        Returns:
+            One flag per wrapper, in module order.
+        """
+        return [
+            module.export_do_sort
+            for module in export_encoder.modules()
+            if isinstance(module, (ExportableSparseConv3d, ExportableSubMConv3d))
+        ]
 
     def test_prepare_for_export_keeps_the_grid_configuration(self) -> None:
         """Test that the export copy keeps the sparse and dense grid shapes of the original."""

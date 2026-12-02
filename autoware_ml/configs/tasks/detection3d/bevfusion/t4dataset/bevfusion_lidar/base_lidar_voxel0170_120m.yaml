@@ -5,8 +5,33 @@ voxel_size: [0.17, 0.17, 0.2]
 out_size_factor: 8
 
 model:
+  bbox_head:
+    # Export without the softmax max-subtraction so TensorRT fuses the decoder attention into
+    # one MHA kernel (0.68 -> 0.25 ms on this graph). Export only. Unfused fp16 attention can
+    # overflow, so check the deployed graph's metrics when the engine or its precision changes.
+    fuse_export_attention: true
   lidar_network:
     pts_middle_encoder:
       # (Y, X, Z) voxel grid and dense (Y, X, Z) output of the sparse encoder.
       sparse_shape: [1440, 1440, 41]
       dense_output_shapes: [180, 180, 2]
+
+deploy:
+  tensorrt:
+    # The max is the evaluation voxel budget (eval_max_voxels), the most the runtime hands
+    # the engine. Point channels: x, y, z, intensity, time lag.
+    modules:
+      bevfusion_lidar:
+        input_shapes:
+          voxels:
+            min_shape: [1000, "${max_num_points}", 5]
+            opt_shape: [80000, "${max_num_points}", 5]
+            max_shape: ["${eval_max_voxels}", "${max_num_points}", 5]
+          coors:
+            min_shape: [1000, 3]
+            opt_shape: [80000, 3]
+            max_shape: ["${eval_max_voxels}", 3]
+          num_points_per_voxel:
+            min_shape: [1000]
+            opt_shape: [80000]
+            max_shape: ["${eval_max_voxels}"]

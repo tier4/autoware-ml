@@ -45,6 +45,7 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     collect_encoder_stage_points,
 )
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
+from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
 from autoware_ml.utils.point_cloud.batching import batch_to_offset
 from autoware_ml.utils.point_cloud.structures import (
     Point,
@@ -668,6 +669,8 @@ class PTv3EncoderExportModule(ExportModule):
             input_names=input_names,
             output_names=tuple(stage_feature_names(stage_count)),
             onnx_dynamic_axes=build_ptv3_encoder_dynamic_axes(input_names, stage_count),
+            # The cpe convolutions have a bias; the plugin applies it itself.
+            onnx_transforms=(fuse_sparse_graph,),
         )
 
 
@@ -839,6 +842,7 @@ class PTv3Seg3DHeadExportModule(ExportModule):
             input_names=tuple(seg3d_head_export_input_names(self.stage_count, self.dec_depths)),
             output_names=SEG3D_HEAD_OUTPUT_NAMES,
             onnx_dynamic_axes=dynamic_axes,
+            onnx_transforms=(fuse_sparse_graph,),
         )
 
 

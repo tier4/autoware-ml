@@ -35,5 +35,14 @@ class BEVMiddleEncoder(nn.Module, ABC):
         """Return the ``(height, width)`` of the dense BEV map the encoder produces."""
 
     @abstractmethod
-    def prepare_for_export(self) -> BEVMiddleEncoder:
-        """Return an ONNX-exportable variant of the encoder, the encoder itself when it is one."""
+    def prepare_for_export(self, fold_batch_norm: bool = False) -> BEVMiddleEncoder:
+        """Return an ONNX-exportable variant of the encoder, the encoder itself when it is one.
+
+        Args:
+            fold_batch_norm: Fold each BatchNorm into the convolution before it, for a graph
+                whose convolutions become plugin nodes; TensorRT cannot fuse a BatchNorm into
+                those.
+
+        Returns:
+            The exportable encoder.
+        """

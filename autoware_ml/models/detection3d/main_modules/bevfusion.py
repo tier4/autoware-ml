@@ -62,6 +62,7 @@ from autoware_ml.models.detection3d.main_modules.bevfusions.export_wrappers impo
 )
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
+from autoware_ml.ops.spconv.onnx_fusion import fuse_sparse_graph
 from autoware_ml.ops.voxelization.voxelization import VoxelsData
 from autoware_ml.utils.deploy import ExportSpec
 
@@ -71,7 +72,8 @@ class BEVFusionLidarExportModule(ExportModule):
 
     Used when the image branch is disabled. The module holds the export copies of the lidar
     branch and the detection head, and exposes the same single-sample tensor interface as the
-    camera-lidar main body without the image inputs.
+    camera-lidar main body without the image inputs. The sparse convolutions of the graph are
+    plugin nodes, so the copy of the middle encoder carries its BatchNorm folded into them.
     """
 
     def __init__(self, lidar_network: BEVFusionLidar, bbox_head: TransFusionHead) -> None:
@@ -82,7 +84,7 @@ class BEVFusionLidarExportModule(ExportModule):
             bbox_head: The model's detection head; the graph traces its export copy.
         """
         super().__init__()
-        self.lidar_network = lidar_network.prepare_for_export()
+        self.lidar_network = lidar_network.prepare_for_export(fold_batch_norm=True)
         self.bbox_head = bbox_head.prepare_for_export()
 
     def forward(
@@ -134,6 +136,7 @@ class BEVFusionLidarExportModule(ExportModule):
                 "coors": {0: "voxels_num"},
                 "num_points_per_voxel": {0: "voxels_num"},
             },
+            onnx_transforms=(fuse_sparse_graph,),
         )
 
 

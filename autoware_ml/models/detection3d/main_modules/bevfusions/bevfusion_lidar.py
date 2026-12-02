@@ -119,13 +119,19 @@ class BEVFusionLidar(nn.Module):
         bev_features = self.pts_neck(self.pts_backbone(bev_features))
         return bev_features
 
-    def prepare_for_export(self) -> BEVFusionLidar:
+    def prepare_for_export(self, fold_batch_norm: bool = False) -> BEVFusionLidar:
         """Return an export copy of the branch with the ONNX-exportable middle encoder.
+
+        Args:
+            fold_batch_norm: Fold the middle encoder's BatchNorm into its convolutions, for a
+                graph whose sparse convolutions become plugin nodes.
 
         Returns:
             Deep copy of the branch in eval mode, its middle encoder swapped for the exportable
             variant.
         """
         lidar = deepcopy(self).eval()
-        lidar.pts_middle_encoder = lidar.pts_middle_encoder.prepare_for_export()
+        lidar.pts_middle_encoder = lidar.pts_middle_encoder.prepare_for_export(
+            fold_batch_norm=fold_batch_norm
+        )
         return lidar
