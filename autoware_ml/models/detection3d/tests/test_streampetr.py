@@ -647,12 +647,13 @@ def test_exported_head_matches_eval_forward_on_the_first_frame_of_a_stream() -> 
     )
 
 
-def test_export_wrappers_are_built_in_eval_mode() -> None:
+def test_export_modules_are_in_eval_mode() -> None:
     """
     Input: the export specs of an eval-mode model.
-    Expected: both wrappers are built in eval mode, since the exporter restores a wrapper's mode
-    onto the shared head after tracing and a training wrapper would leave the decoder dropout on.
-    Check: neither wrapper nor its head is training, and both wrappers share one head.
+    Expected: both head export modules are in eval mode, since the exporter restores a module's
+    mode onto the head they share with the model after tracing and a training module would leave
+    the decoder dropout on.
+    Check: neither module nor its head is training, and both modules hold the model's head.
     """
     model = _build_model().eval()
     batch_inputs = _build_batch_inputs(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW))
@@ -663,7 +664,8 @@ def test_export_wrappers_are_built_in_eval_mode() -> None:
     for name in ("position_embedding", "pts_head_memory"):
         assert not specs[name].module.training
         assert not specs[name].module.head.training
-    assert specs["position_embedding"].module.head is specs["pts_head_memory"].module.head
+    assert specs["position_embedding"].module.head is model.bbox_head
+    assert specs["pts_head_memory"].module.head is model.bbox_head
 
 
 def test_export_holds_the_token_grid_of_image_size() -> None:
@@ -933,8 +935,8 @@ def test_position_embedding_and_export_see_the_intrinsics_of_the_augmented_image
     Expected: the head and the exported graph see the intrinsics of the augmented images, as the
     runtime binds them, not the raw ones the batch carries.
     Check: the augmented intrinsics reproduce ``lidar2images`` and differ from the raw ones, the
-    forward passes them to ``position_embedding``, and the export binds the first sample's,
-    padded to 4 x 4.
+    forward passes them to ``position_embedding``, and the export of the first sample binds
+    its own, padded to 4 x 4.
     """
     model = _build_model().eval()
     head = model.bbox_head
@@ -946,10 +948,12 @@ def test_position_embedding_and_export_see_the_intrinsics_of_the_augmented_image
     raw_intrinsics[..., 1, 2] = IMAGE_HW[0]
     lidar2cams = torch.eye(4).repeat(batch_size, NUM_CAMS, 1, 1)
     lidar2cams[..., :3, 3] = torch.randn(batch_size, NUM_CAMS, 3)
+    images = torch.randn(batch_size, NUM_CAMS, 3, *IMAGE_HW)
+    pixel_affines = _resize_crop_flip_affines(batch_size)
     image_data = _build_images(
-        torch.randn(batch_size, NUM_CAMS, 3, *IMAGE_HW),
+        images,
         camera_intrinsics=raw_intrinsics,
-        pixel_affines=_resize_crop_flip_affines(batch_size),
+        pixel_affines=pixel_affines,
         lidar2cams=lidar2cams,
     )
     batch_inputs = build_batch_inputs(images=image_data, frame_meta=_build_frame_meta([0.0, 0.0]))
@@ -976,8 +980,18 @@ def test_position_embedding_and_export_see_the_intrinsics_of_the_augmented_image
     head.position_embedding = original
     torch.testing.assert_close(seen["intrinsics"], expected)
 
+    # The deployed graphs take one frame, so the export traces the first sample alone.
+    first_sample = build_batch_inputs(
+        images=_build_images(
+            images[:1],
+            camera_intrinsics=raw_intrinsics[:1],
+            pixel_affines=pixel_affines[:1],
+            lidar2cams=lidar2cams[:1],
+        ),
+        frame_meta=_build_frame_meta([0.0]),
+    )
     with torch.no_grad():
-        specs = model.build_export_specs(batch_inputs)
+        specs = model.build_export_specs(first_sample)
     # The export binds the first sample's augmented intrinsics, padded to 4x4.
     torch.testing.assert_close(specs["position_embedding"].args[1][..., :3, :3], expected[:1])
 
