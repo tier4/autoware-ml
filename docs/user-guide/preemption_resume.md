@@ -45,8 +45,9 @@ defaults:
 - `PeriodicCheckpoint` saves the full state `saves_per_epoch` times per epoch
   (default 4, the period is derived from the epoch length in optimizer steps)
   and at the end of every epoch, keeps the newest `keep_last` files (default 2)
-  and points `last.ckpt` at the newest one. It also saves when the run is asked to stop
-  through the stop file (see [Stopping a run by hand](#stopping-a-run-by-hand)), and on
+  and points `last.ckpt` at the newest one through a relative symlink (the checkpoint
+  directory must support symlinks; a failing link fails the save). It also saves when
+  the run is asked to stop through the stop file (see [Stopping a run by hand](#stopping-a-run-by-hand)), and on
   Ctrl-C or Lightning's SIGTERM exception of a single-process run. It does not save after
   other errors, nor on Ctrl-C or SIGTERM with several ranks: one rank may stop alone, and a
   save needs every rank. Every save happens at an optimizer step; with gradient

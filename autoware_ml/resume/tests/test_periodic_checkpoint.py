@@ -616,3 +616,22 @@ class TestPeriodicCheckpoint(unittest.TestCase):
         self.assertTrue(last.is_symlink())
         self.assertEqual(os.readlink(last), "second.ckpt")
         self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+    def test_link_last_failure_is_raised(self) -> None:
+        """Test that a filesystem refusing symlinks fails the save instead of copying.
+
+        Input: A newest checkpoint file and a symlink call that fails with an OSError.
+        Expected: The OSError, no last.ckpt and no temporary file left behind.
+        Check: The raised error and the directory listing.
+        """
+        callback = PeriodicCheckpoint(dirpath=str(self.root))
+        (self.root / "newest.ckpt").write_bytes(b"checkpoint")
+
+        with mock.patch(
+            "autoware_ml.resume.periodic_checkpoint.os.symlink",
+            side_effect=OSError("symlinks not supported"),
+        ):
+            with self.assertRaisesRegex(OSError, "symlinks not supported"):
+                callback._link_last(str(self.root / "newest.ckpt"))
+
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["newest.ckpt"])

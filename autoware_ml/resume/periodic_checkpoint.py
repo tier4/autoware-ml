@@ -28,7 +28,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-import shutil
 import warnings
 from pathlib import Path
 from typing import Any
@@ -419,20 +418,21 @@ class PeriodicCheckpoint(L.Callback):
         self.saved_paths = kept
 
     def _link_last(self, target: str) -> None:
-        """Make ``last.ckpt`` a relative symlink to ``target``, copying if links fail.
+        """Make ``last.ckpt`` a relative symlink to ``target``.
 
         The link is created under a temporary name and renamed over ``last.ckpt``, so
         a kill in between never leaves the directory without ``last.ckpt``.
 
         Args:
             target: Newest checkpoint file.
+
+        Raises:
+            OSError: Raised when the filesystem cannot create the link; the checkpoint
+                directory has to support symlinks.
         """
         last = str(self.last_path)
         tmp = f"{last}.{os.getpid()}.tmp"
         if os.path.lexists(tmp):
             os.remove(tmp)
-        try:
-            os.symlink(os.path.relpath(target, os.path.dirname(last)), tmp)
-        except OSError:
-            shutil.copy(target, tmp)
+        os.symlink(os.path.relpath(target, os.path.dirname(last)), tmp)
         os.replace(tmp, last)
