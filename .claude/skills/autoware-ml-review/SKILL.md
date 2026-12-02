@@ -6,7 +6,7 @@ disable-model-invocation: true
 context: fork
 agent: autoware-ml-reviewer
 background: false
-allowed-tools: Read Grep Glob Bash(gh pr view *) Bash(gh pr diff *) Bash(gh api user *) Bash(gh api graphql *) Bash(git fetch *) Bash(git show *) Bash(git grep *) Bash(git diff *) Bash(git log *) Bash(git rev-parse *) Bash(git status *) Bash(pixi run -e dev pre-commit run *) Bash(pixi run -e dev pytest *)
+allowed-tools: Read Grep Glob Bash(gh pr view *) Bash(gh pr diff *) Bash(gh api user --jq .login) Bash(git fetch *) Bash(git show *) Bash(git grep *) Bash(git diff *) Bash(git log *) Bash(git rev-parse *) Bash(git status *) Bash(pixi run -e dev pre-commit run *) Bash(pixi run -e dev pytest *)
 ---
 
 # Review an autoware-ml pull request
@@ -22,7 +22,7 @@ the system, or break something else, and does it change more than it says?
 
 ## 1. The PR and its state
 
-- `gh pr view <N> --repo tier4/autoware-ml --json number,title,body,url,author,isDraft,headRefOid,baseRefName,files`
+- `gh pr view <N> --repo tier4/autoware-ml --json number,title,body,url,author,isDraft,headRefOid,baseRefName,baseRefOid,files`
   and `gh pr diff <N> --repo tier4/autoware-ml`.
 - Unless `--dry-run`:
   - The caller (`gh api user --jq .login`) must be the PR's author. Otherwise stop and say so.
@@ -34,21 +34,27 @@ the system, or break something else, and does it change more than it says?
   files>` and `pixi run -e dev pytest autoware_ml/<package>` for every package the PR changes. If
   either fails, stop: post nothing and report the failures.
 - Earlier rounds: read the PR's reviews and threads (GraphQL `reviews { body commit { oid } }`
-  and `reviewThreads { isResolved path line comments { author { login } body } }`).
+  and `reviewThreads { isResolved path line comments { databaseId body } }`).
   - The newest review whose body starts with `[autoware-ml-reviewer]` gives the commit the last
     round reviewed. Without one, this is round 1.
-  - A thread that starts with `[autoware-ml-reviewer]` is settled when it is resolved or the
-    author replied with a reason. Raise it again only if the reason is wrong, and then answer in
-    that thread rather than in a new comment.
+  - A thread that starts with `[autoware-ml-reviewer]` is settled when it is resolved or its
+    last comment is a reply without that prefix (every comment comes from the author's account).
+    Raise it again only if the reply's reason is wrong, as a reply in that thread:
+    `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/comments/<databaseId of its first
+    comment>/replies -f body='[autoware-ml-reviewer] ...'`.
+  - Findings in the body of the last `[autoware-ml-reviewer]` review have no thread: re-check
+    them in this round, and those still valid go into this round's body again and count as open.
 
 ## 2. Review
 
-The scope is the whole PR in round 1. In later rounds it is only the diff since the last
-reviewed commit (`git diff <last reviewed sha> <head sha>`), still judged in codebase context,
-and earlier findings are not repeated. If the last reviewed commit is no longer an ancestor of
-the head (a force-push), review the whole PR again and say so.
+The scope is the PR's own changes, still judged in codebase context. In round 1 that is
+`<merge-base of baseRefOid and head>..<head>`. In later rounds it is only the PR's own commits
+since the last reviewed one (`git log -p --first-parent --no-merges <last reviewed sha>..<head>`),
+which leaves out changes merged in from the base branch, and earlier findings are not repeated.
+If the last reviewed commit is no longer an ancestor of the head (a force-push), review the whole
+PR again, say so, and post no new thread for a finding whose thread is settled.
 
-1. Read [references/rules.md](references/rules.md), and at the base commit
+1. Read [references/rules.md](references/rules.md), and at `baseRefOid`
    `docs/framework/design.md`, `docs/contributing/adding-models.md` and
    `docs/contributing/pull-request-guidelines.md`.
 2. Start reviewers of subagent type `autoware-ml-review-worker`: one when the scope changes
@@ -88,9 +94,10 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
   "event": "COMMENT",
   "body": "[autoware-ml-reviewer] <summary>",
   "comments": [
-    {"path": "<file>", "line": 42, "side": "RIGHT", "body": "[autoware-ml-reviewer] ..."},
+    {"path": "<file>", "line": 42, "side": "RIGHT",
+     "body": "[autoware-ml-reviewer] [<severity>] ..."},
     {"path": "<file>", "start_line": 40, "start_side": "RIGHT", "line": 44, "side": "RIGHT",
-     "body": "[autoware-ml-reviewer] ..."}
+     "body": "[autoware-ml-reviewer] [<severity>] ..."}
   ]
 }
 ```
@@ -99,16 +106,18 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
   `[autoware-ml-reviewer] [<severity>]`, for example `[autoware-ml-reviewer] [should-fix]`,
   followed by one to three sentences with the failure scenario, and a ```` ```suggestion ````
   block when the fix is a concrete edit of those lines.
-- A line outside the diff makes GitHub reject the whole review (422): such findings, and those
-  about the PR title or body, go into the review body instead.
+- A line outside the diff, or a `start_line` in another hunk than its `line`, makes GitHub reject
+  the whole review (422): such findings, and those about the PR title or body, go into the review
+  body instead.
 - Body: `[autoware-ml-reviewer] Round <k>, <scope>: <b> blocking, <s> should-fix, <n> nits.`
   (`<scope>` is `whole PR at <short sha>` or `<short sha>..<short sha>`),
   the findings that have no inline comment, the findings that repeat one from an earlier round
   (marked recurring, a candidate for the docs), and the verdict line. `<k>` is one more than the
   number of earlier `[autoware-ml-reviewer]` reviews.
-- No blocking or should-fix finding left, including unsettled ones from earlier rounds: run
-  `gh pr ready <N>` and end the body with `Ready for maintainer review.` Otherwise end it with
-  `Stays a draft until the blocking and should-fix findings are addressed.`
+- With no blocking finding left, including open ones from earlier rounds, end the body with
+  `Ready for maintainer review.`; otherwise with `Stays a draft until the blocking findings are
+  addressed.` Post the review, check that GitHub accepted it, and only then run
+  `gh pr ready <N>` for a ready verdict. Should-fix findings and nits do not keep the PR a draft.
 
 ## 4. Report back
 

@@ -1,7 +1,7 @@
 # autoware-ml rules
 
-**Block** marks rules that have stopped a merge. A style preference that no rule here covers is at
-most a nit. Anything pre-commit, ruff or CSpell reports is not a finding.
+**Block** rules are blocking findings. A style preference that no rule here covers is at most a
+nit. Anything pre-commit, ruff or CSpell reports is not a finding.
 
 ## Structure (review first)
 
