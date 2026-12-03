@@ -480,17 +480,17 @@ class TestCategoryAliasCheck(unittest.TestCase):
         """
         Test that a misspelt alias key fails instead of renaming nothing.
 
-        Input: a dataset aliasing sidewak, whose scenes list sidewalk, and another dataset
-            whose scene lists sidewak.
+        Input: a dataset aliasing sidewalk_typo, whose scenes list sidewalk, and another dataset
+            whose scene lists sidewalk_typo.
         Expected: a ValueError naming the key and the dataset, since the other dataset's
             categories do not count.
         Check: the error message.
         """
-        aliased = _dataset_params(category_aliases={"sidewak": "legacy_sidewalk"})
+        aliased = _dataset_params(category_aliases={"sidewalk_typo": "legacy_sidewalk"})
         other = DatasetParams(dataset_name="other", sample_steps=1)
-        scenarios = [self._scenario(aliased, "sidewalk"), self._scenario(other, "sidewak")]
+        scenarios = [self._scenario(aliased, "sidewalk"), self._scenario(other, "sidewalk_typo")]
 
-        with self.assertRaisesRegex(ValueError, r"\['sidewak'\] of dataset 'db'"):
+        with self.assertRaisesRegex(ValueError, r"\['sidewalk_typo'\] of dataset 'db'"):
             T4Dataset._check_category_aliases(scenarios)
 
     def test_generator_lists_the_raw_mask_category_names(self) -> None:
