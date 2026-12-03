@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verification of an export: the deployed function on TensorRT against its run in PyTorch."""
+"""Verification of an export: each graph's engine against its PyTorch module."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
 )
-from autoware_ml.deployment.graphs import run_deployment_in_torch
+from autoware_ml.deployment.graphs import record_graph_runs_in_torch
 from autoware_ml.deployment.verification.output_comparison import compare_outputs
 
 logger = logging.getLogger(__name__)
@@ -35,13 +35,13 @@ def verify_tensorrt_deployment(
     tolerance: float,
     mismatch_tolerance: float,
 ) -> bool:
-    """Compare the model outputs on TensorRT with the outputs in PyTorch, batch by batch.
+    """Compare each graph's engine with its PyTorch module, batch by batch.
 
-    Both runs are the runner's deployed function on its device: one with every graph on its
-    engine, the reference with every graph on its PyTorch module. Each backend runs the
-    batches in turn as one sequence, from a reset deployment, so a model that keeps a state
-    from batch to batch is compared batch by batch. The graph modules are switched to eval
-    mode, and each batch logs one line per model output.
+    The deployed function runs once per batch in PyTorch on the runner's device, the batches
+    in turn as one sequence from a reset deployment. Each engine then runs alone on the
+    inputs its module was passed there, and its outputs are compared with the module's, so a
+    difference is the graph's own and not one an earlier engine passed on. The graph modules
+    are switched to eval mode, and each batch logs one line per output.
 
     Args:
         runner: The deployment on its TensorRT engines. The graph modules of its
@@ -57,32 +57,37 @@ def verify_tensorrt_deployment(
     Raises:
         ValueError: When no output was compared, for want of batches or of outputs.
     """
-    for graph in runner.deployment.graphs:
+    graphs = runner.deployment.graphs
+    for graph in graphs:
         graph.module.eval()
 
-    deployment = runner.deployment
-    deployment.reset()
-    references = [run_deployment_in_torch(deployment, batch, runner.device) for batch in batches]
-    deployment.reset()
-    outputs = [runner.run(batch) for batch in batches]
-
+    runner.deployment.reset()
     passed = True
     num_compared = 0
-    for index, (reference, output) in enumerate(zip(references, outputs, strict=True)):
-        differences = compare_outputs(reference, output, tolerance, mismatch_tolerance)
-        num_compared += len(differences)
-        for difference in differences:
-            logger.info(
-                "batch %d: %s shape=%s max_diff=%.6f mean_diff=%.6f",
-                index,
-                difference.name,
-                difference.shape,
-                difference.max_diff,
-                difference.mean_diff,
+    for index, batch in enumerate(batches):
+        records = record_graph_runs_in_torch(runner.deployment, batch, runner.device)
+        for graph in graphs:
+            record = records[graph.name]
+            differences = compare_outputs(
+                record.outputs,
+                runner.run_graph(graph, record.args),
+                tolerance,
+                mismatch_tolerance,
             )
-            if difference.failure is not None:
-                logger.error("batch %d failed: %s", index, difference.failure)
-                passed = False
+            num_compared += len(differences)
+            for difference in differences:
+                logger.info(
+                    "batch %d: %s/%s shape=%s max_diff=%.6f mean_diff=%.6f",
+                    index,
+                    graph.name,
+                    difference.name,
+                    difference.shape,
+                    difference.max_diff,
+                    difference.mean_diff,
+                )
+                if difference.failure is not None:
+                    logger.error("batch %d failed in %s: %s", index, graph.name, difference.failure)
+                    passed = False
     if num_compared == 0:
         raise ValueError(f"The verification compared no output on its {len(batches)} batches.")
     return passed

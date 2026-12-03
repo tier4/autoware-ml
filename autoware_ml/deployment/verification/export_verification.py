@@ -42,9 +42,9 @@ class VerificationConfig(BaseModel):
 
     Attributes:
         enabled: Whether the deploy verifies the engines it built.
-        tolerance: Largest absolute difference a float model output may have between
+        tolerance: Largest absolute difference a float graph output may have between
             TensorRT and PyTorch.
-        mismatch_tolerance: Largest share of the elements of an integer or boolean model
+        mismatch_tolerance: Largest share of the elements of an integer or boolean graph
             output that may differ between TensorRT and PyTorch, 0 for an exact match.
         num_batches: How many of the first prediction batches are compared.
     """
@@ -104,7 +104,7 @@ def verify_export(
     Raises:
         ValueError: When the model declares no deployment graphs.
         FileNotFoundError: When an engine or a plugin library does not exist.
-        RuntimeError: When a model output differs beyond the tolerance.
+        RuntimeError: When a graph output differs beyond the tolerance.
     """
     deployment = declared_deployment(model, "deploy.verification")
     runner = TensorRTDeploymentRunner(deployment, artifacts_dir, model.device, plugin_libraries)

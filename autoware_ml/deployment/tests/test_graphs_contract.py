@@ -28,6 +28,7 @@ from autoware_ml.deployment.graphs import (
     DeploymentForward,
     DeploymentGraph,
     GraphTensor,
+    record_graph_runs_in_torch,
     run_deployment,
     run_deployment_in_torch,
     run_graph_module,
@@ -256,6 +257,61 @@ class TestRunDeploymentInTorch(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "'encoder' was run twice"):
             _run(forward)
+
+
+class TestRecordGraphRunsInTorch(unittest.TestCase):
+    """Unit tests for the record of what each graph was passed and returned in PyTorch."""
+
+    def test_each_graph_is_recorded_with_its_inputs_and_outputs(self) -> None:
+        """Test that the record holds each graph's positional inputs and named outputs.
+
+        Input: the toy deployment on ``x = [1]``: ``encoder`` doubles, the function adds 0.5,
+            ``head`` adds and subtracts one.
+        Expected: ``encoder`` passed ``[1]`` returned ``y = [2]``; ``head`` passed ``[2.5]``
+            returned ``plus = [3.5]`` and ``minus = [1.5]``.
+        Check: the args and the outputs of both records.
+        """
+        records = record_graph_runs_in_torch(
+            DeploymentDeclaration(_toy_graphs(), _toy_forward),
+            {"x": torch.tensor([1.0])},
+            torch.device("cpu"),
+        )
+        self.assertEqual(list(records), ["encoder", "head"])
+        self.assertEqual([arg.tolist() for arg in records["encoder"].args], [[1.0]])
+        self.assertEqual(
+            {k: v.tolist() for k, v in records["encoder"].outputs.items()}, {"y": [2.0]}
+        )
+        self.assertEqual([arg.tolist() for arg in records["head"].args], [[2.5]])
+        self.assertEqual(
+            {k: v.tolist() for k, v in records["head"].outputs.items()},
+            {"plus": [3.5], "minus": [1.5]},
+        )
+
+    def test_the_record_keeps_the_values_from_when_the_graph_ran(self) -> None:
+        """Test that the function changing a graph's output afterwards does not reach the record.
+
+        Input: two identity graphs; the function multiplies ``g``'s output in place by 3
+            before passing it to ``h``.
+        Expected: ``g``'s record still holds ones as its input and output; ``h``'s threes.
+        Check: the inputs and outputs of both records.
+        """
+
+        def forward(multi_task_batch_inputs, executors, device):
+            y = executors["g"].run(x=torch.ones(2))["y"]
+            return executors["h"].run(z=y.mul_(3.0))
+
+        deployment = DeploymentDeclaration(
+            (
+                DeploymentGraph("g", module=nn.Identity(), input_names=("x",), output_names=("y",)),
+                DeploymentGraph("h", module=nn.Identity(), input_names=("z",), output_names=("w",)),
+            ),
+            forward,
+        )
+        records = record_graph_runs_in_torch(deployment, None, torch.device("cpu"))
+        self.assertTrue(torch.equal(records["g"].args[0], torch.ones(2)))
+        self.assertTrue(torch.equal(records["g"].outputs["y"], torch.ones(2)))
+        self.assertTrue(torch.equal(records["h"].args[0], torch.full((2,), 3.0)))
+        self.assertTrue(torch.equal(records["h"].outputs["w"], torch.full((2,), 3.0)))
 
 
 def _run_on_runners(
