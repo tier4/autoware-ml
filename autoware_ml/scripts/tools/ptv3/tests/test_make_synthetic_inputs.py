@@ -68,6 +68,7 @@ class TestEntrypoint(unittest.TestCase):
                     "+target_neighbors=[8,8,8,8,8]",
                     "+voxel_counts=[512,64,8,2,1]",
                     f"+out={out}",
+                    f"hydra.run.dir={Path(out) / 'hydra'}",
                 ],
                 capture_output=True,
                 text=True,
