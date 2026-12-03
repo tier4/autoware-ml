@@ -20,37 +20,8 @@ contributor. Read the pages for the task at hand and follow them:
 
 ### 2. Self-review
 
-The author self-reviews every PR in rounds. Before the first round, ask the user two things:
-
-- Pace: run all rounds without stopping, or stop after each round so the user checks its findings
-  before they are fixed.
-- Place: on the PR or locally.
-
-On the PR: open it first. In each round the fresh agent posts its findings as review comments, and
-the main agent answers every comment as section 3 says. The PR thread is the record.
-
-Locally: the fresh agent reports its findings to the main agent. After the last round, summarize
-in "Additional Log and Media" of the PR description the findings of each round and how they were
-resolved.
-
-Rounds, adapted from the Anthropic code review method
-(<https://claude.dev/blog/solving-code-review-at-anthropic/>):
-
-- A round starts once the tests and lint of the coding guidelines pass. A new agent with a fresh
-  context reads the diff against the whole repo and the stated intent: does the change solve its
-  problem, fit the system, or break something else? It looks for bugs (the root cause on a bug
-  fix), code that could be simpler, and rules of the documentation the change breaks or makes out
-  of date.
-- Every finding cites a file and line and is tagged Important, Nit or Pre-existing (a bug the
-  change did not introduce). Findings are sorted by severity, with few nits. Style-only findings
-  that no documented rule covers are dropped. A finding names the whole class of a bug, so every
-  instance gets fixed.
-- The round reports the number of findings first and says plainly when there is nothing to fix.
-- The main agent checks each finding against the code, then fixes it or rejects it with a reason.
-- The next round reviews only the diff since the last round and does not repeat earlier findings.
-  Stop when a round finds nothing to fix. After three rounds, stop and reconsider the approach
-  with the user.
-- Tell the user about a finding that keeps coming back, so it can move into the documentation.
+Before a PR goes to maintainers, the author runs `/autoware-ml-review <PR number>` on the draft and
+handles its findings as the skill describes.
 
 ### 3. Review comments
 
