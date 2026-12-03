@@ -37,6 +37,9 @@ Run every command in the locked `pixi` environment or the Docker container, see
 - New tests use `unittest.TestCase` and live in the `tests` package of the module they cover.
 - The docstring of a test states its `Input:` and its `Expected:` result.
 - Test finished components and the components you changed. Do not commit throwaway tests.
+- Each new behaviour has a test that fails without the change, edge cases included (empty
+  input, the last element, order). Do not add tests that repeat another test or only check what
+  the framework already guarantees.
 
 ```bash
 # Tests of one module while you work
