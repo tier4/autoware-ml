@@ -37,6 +37,7 @@ from autoware_ml.deployment.verification.export_verification import (
     verify_export,
 )
 from autoware_ml.deployment.verification.output_comparison import OutputActivation, OutputRule
+from autoware_ml.deployment.verification.proposal_pairing import ProposalPairing
 from autoware_ml.utils.runtime import get_config_path
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
@@ -120,8 +121,8 @@ class TestVerificationConfig(unittest.TestCase):
 
         Input: an empty mapping.
         Expected: disabled, tolerance 0.01, integer outputs matched exactly, one batch, no
-            output rule.
-        Check: the five fields.
+            output rule and no pairing.
+        Check: the six fields.
         """
         cfg = VerificationConfig.model_validate({})
         self.assertFalse(cfg.enabled)
@@ -129,6 +130,7 @@ class TestVerificationConfig(unittest.TestCase):
         self.assertEqual(cfg.mismatch_tolerance, 0.0)
         self.assertEqual(cfg.num_batches, 1)
         self.assertEqual(cfg.outputs, {})
+        self.assertEqual(cfg.proposals, {})
 
     def test_output_rules_are_read_by_graph_and_output(self) -> None:
         """Test that the rules of ``outputs`` are parsed per graph and output name.
@@ -158,12 +160,39 @@ class TestVerificationConfig(unittest.TestCase):
             },
         )
 
+    def test_proposal_pairings_are_read_by_graph(self) -> None:
+        """Test that the pairings of ``proposals`` are parsed per graph name.
+
+        Input: for the graph ``head``, a pairing with its centre in rows 0 and 1.
+        Expected: the pairing, without other outputs.
+        Check: the parsed pairing.
+        """
+        pairing = {
+            "labels": "label_pred",
+            "scores": "score",
+            "centers": "bbox_pred",
+            "center_rows": [0, 1],
+            "max_center_distance": 0.01,
+            "min_score": 0.1,
+        }
+        cfg = VerificationConfig.model_validate({"proposals": {"head": pairing}})
+        expected = ProposalPairing(
+            labels="label_pred",
+            scores="score",
+            centers="bbox_pred",
+            center_rows=(0, 1),
+            max_center_distance=0.01,
+            min_score=0.1,
+        )
+        self.assertEqual(cfg.proposals, {"head": expected})
+
     def test_an_unknown_key_and_values_that_compare_nothing_are_refused(self) -> None:
         """Test that a section that would silently not gate anything is refused.
 
         Input: ``tolerances`` for ``tolerance``, zero batches, a negative and an infinite
-            tolerance, mismatch tolerances below 0 and above 1, and an output rule with
-            ``tolerances``, a negative tolerance or an unknown activation.
+            tolerance, mismatch tolerances below 0 and above 1, an output rule with
+            ``tolerances``, a negative tolerance or an unknown activation, and a pairing
+            without its distance and minimum score or with a zero distance.
         Expected: each is a validation error.
         Check: ``ValidationError`` for every case.
         """
@@ -177,6 +206,18 @@ class TestVerificationConfig(unittest.TestCase):
             {"outputs": {"head": {"heatmap": {"tolerances": 0.1}}}},
             {"outputs": {"head": {"heatmap": {"tolerance": -1.0}}}},
             {"outputs": {"head": {"heatmap": {"activation": "softmax"}}}},
+            {"proposals": {"head": {"labels": "l", "scores": "s", "centers": "c"}}},
+            {
+                "proposals": {
+                    "head": {
+                        "labels": "l",
+                        "scores": "s",
+                        "centers": "c",
+                        "max_center_distance": 0.0,
+                        "min_score": 0.1,
+                    }
+                }
+            },
         )
         for section in sections:
             with self.subTest(section=section), self.assertRaises(ValidationError):
@@ -296,6 +337,23 @@ class TestVerifyExport(unittest.TestCase):
             logs.output,
             [f"INFO:{_LOGGER}:Verified the TensorRT engines on 2 prediction batch(es)."],
         )
+
+    def test_the_proposal_pairings_reach_the_verifier(self) -> None:
+        """Test that the step hands its pairings to the verifier.
+
+        Input: the engine of the toy module and a pairing of its graph on an output
+            ``labels`` it does not declare.
+        Expected: ValueError naming ``deploy.verification.proposals`` and the graph.
+        Check: the error message.
+        """
+        pairing = ProposalPairing(
+            labels="labels", scores="y", centers="y", max_center_distance=0.01, min_score=0.0
+        )
+        cfg = self.cfg.model_copy(update={"proposals": {"scale": pairing}})
+        with self.assertRaisesRegex(
+            ValueError, r"deploy.verification.proposals names .* of the graph 'scale'"
+        ):
+            verify_export(cfg, _Model(self.module), _DataModule(), self.artifacts_dir)
 
     def test_the_engines_are_loaded_with_the_configured_plugin_libraries(self) -> None:
         """Test that the step hands its plugin libraries to the engine runner.

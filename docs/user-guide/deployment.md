@@ -449,14 +449,43 @@ model: set one measured on the model. The step shows that the engines compute
 what the graphs compute; whether the difference moves the results is for the
 [evaluation](#evaluating-the-export) to tell.
 
-The comparison is by position. The outputs of a graph that selects proposals
-with a top-k inside the export (the TransFusion head of BEVFusion and PTv3
-detection) reorder between two backends wherever two scores are close, which the
-TF32 noise alone is enough for. The PTv3 T4 bases skip them and compare the
-dense heatmap the proposals are selected from (see
-[PTv3 Deployment](../models/ptv3.md#deployment)). The only graph of BEVFusion
-lidar returns nothing but its selected proposals, which leaves nothing to compare:
-use the [evaluation](#evaluating-the-export) for it instead.
+The comparison is by position. A graph that selects proposals with a top-k
+inside the export (the TransFusion head of BEVFusion and PTv3 detection,
+`torch.topk(..., sorted=False)`) returns them in the order each backend's top-k
+chooses, so its proposal outputs differ element-wise even where every proposal
+agrees. `deploy.verification.proposals.<graph>` pairs the proposals of the two
+runs first:
+
+```yaml
+deploy:
+  verification:
+    proposals:
+      bevfusion_lidar:
+        labels: label_pred
+        scores: score
+        centers: bbox_pred
+        center_rows: [0, 1]
+        max_center_distance: 0.05
+        min_score: 0.1
+```
+
+- Two proposals pair when they have the same label and their centres are at
+  most `max_center_distance` apart, in the units of the `centers` output.
+  `center_rows` picks the rows of `centers` that hold the centre; all of them
+  when it is left out.
+- `outputs` lists the graph's other proposal outputs.
+- A proposal that scores at least `min_score` in either run has to pair, or the
+  step fails. Two proposals that both score less are not compared: at the border
+  of the top-k, two backends may select different low-scoring proposals.
+- The paired outputs are then compared element-wise under their rules in
+  `deploy.verification.outputs`. The pairing logs one line per batch,
+  `<graph>/proposals`, with the share of the proposals that found no partner.
+- A pairing must name a declared graph and its outputs.
+
+The PTv3 T4 bases skip the proposal outputs and compare the dense heatmap the
+proposals are selected from (see [PTv3 Deployment](../models/ptv3.md#deployment)).
+The only graph of BEVFusion lidar returns nothing but its selected proposals,
+which leaves nothing to compare without a pairing.
 
 ## Evaluating the Export
 
