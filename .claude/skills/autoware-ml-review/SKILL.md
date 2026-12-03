@@ -59,11 +59,8 @@ findings are not repeated. If the last reviewed commit is no longer an ancestor 
 force-push), review the whole PR again, say so, and post no new thread for a finding whose
 thread is settled.
 
-1. The rules are the project's instructions and docs, read in the worktree: `AGENTS.md` and
-   `CLAUDE.md` at the root (where present; the review starts without any instruction files, so
-   that no one's personal ones apply), `docs/contributing/` (coding and pull request guidelines,
-   adding models), `docs/framework/design.md` and the `docs/user-guide/` page of each area the PR
-   touches.
+1. The rules are `docs/contributing/` and the `docs/` pages of each area the PR touches, read in
+   the worktree.
 2. Start reviewers of subagent type `autoware-ml-review-worker`: one when the scope changes
    fewer than about 300 lines, otherwise two or three, each with an emphasis of your choice
    (for example structure and reuse, correctness and contracts, tests and docs). Give each the
