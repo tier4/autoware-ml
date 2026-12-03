@@ -101,6 +101,7 @@ function torchmetrics uses to combine that state across GPUs.
 | Suite                                      | `prefix`   | Reads                                   | State (`dist_reduce_fx`)                                  |
 | ------------------------------------------ | ---------- | --------------------------------------- | --------------------------------------------------------- |
 | `Detection3DMetricSuite`                   | `det3d`    | `EvalOutput.detection3d` frames         | per-frame box tensors as list states (`None`)             |
+| `Detection2DMetricSuite`                   | `det2d`    | `EvalOutput.detection2d` images         | per-image box tensors as list states (`None`)             |
 | `Segmentation3DConfusionMatrixMetricSuite` | `seg3d`    | `EvalOutput.segmentation3d` frames      | one confusion tensor over (filter, range) buckets (`sum`) |
 | `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-frame point tensors (`None`)                          |
 
@@ -115,14 +116,16 @@ function torchmetrics uses to combine that state across GPUs.
 The eval output is the typed `EvalOutput` of `autoware_ml/metrics/eval_output.py`. Its parts are
 optional, so a model fills the one(s) its task produces.
 
-| Type                       | Holds                                                        | One per |
-| -------------------------- | ------------------------------------------------------------ | ------- |
-| `EvalOutput`               | `detection3d` and `segmentation3d`, each optional            | batch   |
-| `Detection3DEvalOutput`    | `frames: Sequence[Detection3DEvalFrame]`                     | batch   |
-| `Detection3DEvalFrame`     | the fields below                                             | sample  |
-| `Segmentation3DEvalOutput` | `frames: Sequence[Segmentation3DEvalFrame]`                  | batch   |
-| `Segmentation3DEvalFrame`  | the fields below                                             | sample  |
-| `FrameMetaSample`          | `ego2global`, `scene_token`, `timestamp`, `lanelet_map_path` | frame   |
+| Type                       | Holds                                                            | One per |
+| -------------------------- | ---------------------------------------------------------------- | ------- |
+| `EvalOutput`               | `detection3d`, `detection2d` and `segmentation3d`, each optional | batch   |
+| `Detection3DEvalOutput`    | `frames: Sequence[Detection3DEvalFrame]`                         | batch   |
+| `Detection3DEvalFrame`     | the fields below                                                 | sample  |
+| `Detection2DEvalOutput`    | `frames: Sequence[Detection2DEvalFrame]`                         | batch   |
+| `Detection2DEvalFrame`     | the fields below                                                 | image   |
+| `Segmentation3DEvalOutput` | `frames: Sequence[Segmentation3DEvalFrame]`                      | batch   |
+| `Segmentation3DEvalFrame`  | the fields below                                                 | sample  |
+| `FrameMetaSample`          | `ego2global`, `scene_token`, `timestamp`, `lanelet_map_path`     | frame   |
 
 `Detection3DEvalFrame`:
 
@@ -134,6 +137,15 @@ optional, so a model fills the one(s) its task produces.
 | `gt_num_points` | lidar points inside every ground truth box    | a ground-truth point filter or occlusion split |
 | `is_padding`    | the frame only pads a streaming lane          | always (defaults to `False`)                   |
 | `frame_meta`    | the frame's `FrameMetaSample`                 | a region filter or a collision provider        |
+
+`Detection2DEvalFrame`, its boxes `(x_min, y_min, x_max, y_max)` in original-image pixels, which a
+model resizing its inputs maps its boxes back to:
+
+| Field         | Content                                    | Required when |
+| ------------- | ------------------------------------------ | ------------- |
+| `predictions` | decoded boxes with their scores and labels | always        |
+| `gt_bboxes`   | ground truth boxes                         | always        |
+| `gt_labels`   | class index of every ground truth box      | always        |
 
 `Segmentation3DEvalFrame`:
 
@@ -221,6 +233,7 @@ optional capability adds a concrete requirement, checked loud at the first batch
 | Capability                                       | Eval-output part                                      | External data              |
 | ------------------------------------------------ | ----------------------------------------------------- | -------------------------- |
 | detection metrics                                | `detection3d` frames                                  | none                       |
+| 2D detection metrics                             | `detection2d` images                                  | none                       |
 | segmentation metrics                             | `segmentation3d` frames, point metrics their `scores` | none                       |
 | ground-truth point filter, occlusion split       | `gt_num_points` on the detection frames               | none                       |
 | corridor filter (straight strip)                 | none                                                  | none                       |
@@ -1044,6 +1057,27 @@ and one keeping everything, differ exactly by the occlusion effect on recall.
   <text x="330" y="228" class="svg-label small" text-anchor="middle">hits -&gt; visible</text>
 </svg>
 </div>
+
+## 2D detection metrics
+
+`Detection2DMetricSuite` keeps the predictions and the ground truth of every image. Images have
+no distance or map, so the suite takes no ranges and no filters. It refuses a label outside the
+classes and a box or score that is not finite, and warns when it accumulated no image.
+
+### VOC mAP
+
+`VOCMeanAP` is the Pascal VOC mean average precision of the `VOCMetric` of mmdet 3.3.0, the metric
+AWML reports for its 2D detectors. Predictions claim, by descending score, the unclaimed ground
+truth box of their class they overlap most, when that IoU reaches the threshold. The overlaps count
+the last pixel (a box spans `x_max - x_min + 1` pixels), so the boxes must be in original-image
+pixels. The AP integrates each class's precision-recall curve by the 11 points of VOC 2007 by
+default, or exactly (`averaging: area`), and is averaged over the classes with ground truth and
+over `iou_thresholds` (0.5 by default). Ground truth boxes flagged as difficult or ignored are not
+supported: every box counts.
+
+It reports `mAP` and `mAP_<class>` at validation and test. Test adds, per threshold, `AP50` and
+`AP50_<class>` (`AP75` for 0.75), and `gt_count_<class>`. Without ground truth `mAP` is NaN, where
+`VOCMetric` reports 0.
 
 ## Segmentation metrics
 
