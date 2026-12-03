@@ -52,7 +52,8 @@ class TestEntrypoint(unittest.TestCase):
     @unittest.skipUnless(torch.cuda.is_available(), "the tool builds the model on CUDA")
     def test_writes_the_inputs_of_every_graph(self) -> None:
         """
-        Input: the bundled nuScenes PTv3 task with random weights and 512 to 1 voxels per stage.
+        Input: the bundled nuScenes multi-task PTv3 config with random weights and 512 to 1 voxels
+            per stage.
         Expected: the module builds the model, derives the export specs and writes each graph's
             inputs, so a change to what ``build_export_specs`` requires breaks this test.
         Check: exit code 0 and a ``shapes.txt`` per deployment graph.
