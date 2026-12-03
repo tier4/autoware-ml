@@ -968,7 +968,7 @@ class T4RecordsGenerator:
     ) -> Sequence[Sequence[ImageFrameDataModel]]:
         """
         Extract multi-sweep image metadata (past camera keyframes, all channels) from a T4
-        Sample, for sequence-based models. It walks the sample.prev chain (keyframe-to-keyframe).
+        Sample, for sequence-based models. It walks the annotated samples backwards (keyframe-to-keyframe).
 
         Args:
           sample: T4 Sample to walk backwards from.

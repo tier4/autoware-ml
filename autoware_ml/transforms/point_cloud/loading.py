@@ -122,8 +122,10 @@ class LoadPointsFromFile(BaseTransform):
             bev_remove_radius: Radius (x and y) within which points are removed, for example the
                 ego vehicle points. Set to 0.0 to disable point removal.
             pcd_file_format: File format to read the point clouds from: ``bin`` for the
-                ``.pcd.bin`` files, ``t4pack`` for the pack of the channel, or ``auto`` for the
-                pack when the record has a pack location and the ``.pcd.bin`` file otherwise.
+                ``.pcd.bin`` files, ``t4pack`` for the pack of the channel, ``parquet`` for the
+                Parquet file of the channel of a T4dataset 1.0 scene, or ``auto`` for the
+                Parquet file when the record has a frame index, else the pack when it has a
+                pack location, else the ``.pcd.bin`` file.
             scale_intensity: Whether to divide the intensity feature by the full scale value the
                 database declares, so the model reads it in [0, 1]. Set to False to keep the raw
                 stored intensity.
@@ -204,7 +206,18 @@ class LoadPointsFromFile(BaseTransform):
 
         Returns:
             Float32[np.ndarray, "num_points num_features"]: The points with every stored feature.
+
+        Raises:
+            ValueError: Raised when the record has a frame index, so its path names the
+              Parquet file of a channel and not a ``.pcd.bin`` file.
         """
+        if lidar_point_cloud_sample.frame_index is not None:
+            raise ValueError(
+                f"The record of {lidar_point_cloud_sample.point_cloud_path} addresses frame "
+                f"{lidar_point_cloud_sample.frame_index} of a channel file, which has no "
+                ".pcd.bin file. Set pcd_file_format to PCDFileFormat.PARQUET or "
+                "PCDFileFormat.AUTO."
+            )
         return np.fromfile(lidar_point_cloud_sample.point_cloud_path, dtype=np.float32).reshape(
             -1, lidar_point_cloud_sample.num_features
         )

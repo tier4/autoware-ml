@@ -47,6 +47,7 @@ from autoware_ml.databases.t4channel.channel_files import (
     read_channel_frame,
 )
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
+from autoware_ml.databases.t4pack.t4pack_frame import T4PackFrame
 from autoware_ml.types.sensor import Modality
 
 MANIFEST_FILENAME = "manifest.json"
@@ -295,6 +296,34 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
             self.lidar_pointcloud_num_features,
         )
 
+    def _find_t4pack_frame(self, lidar_pointcloud_path: str) -> T4PackFrame | None:
+        """
+        Look a lidar frame up in the t4pack file of its channel.
+
+        Args:
+          lidar_pointcloud_path: Path of the frame's ``.pcd.bin`` file, which need not exist,
+            or of the Parquet file of its channel.
+
+        Returns:
+          T4PackFrame | None: Location of the frame in the pack, None when the scene has no
+            pack for the channel or keeps the channel in a Parquet file, which replaces a pack.
+        """
+
+        if is_channel_file(lidar_pointcloud_path):
+            return None
+        return super()._find_t4pack_frame(lidar_pointcloud_path)
+
+    @cached_property
+    def _v0_sensor_tokens(self) -> Mapping[str, str]:
+        """0.x sensor token of every 0.x calibrated sensor token, empty for a 1.0 scene."""
+        calibrated_sensor_path = self.scene_root_path / "annotation" / "calibrated_sensor.json"
+        if self.manifest is not None or not calibrated_sensor_path.is_file():
+            return {}
+        return {
+            record["token"]: record["sensor_token"]
+            for record in json.loads(calibrated_sensor_path.read_text())
+        }
+
     def _extract_lidar_sources(self) -> Sequence[LidarSourceDataModel]:
         """
         Extract lidar sources metadata from the sensor table.
@@ -302,6 +331,9 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
         Returns:
           Sequence[LidarSourceDataModel]: One lidar source per lidar channel, in the order of
             the sensor table. A sensor record is its own calibration, so a channel has one.
+            The source of a 0.x scene keeps its 0.x sensor token, which the per-point source
+            index files of the scene are keyed by; the 1.0 sensor record carries the 0.x
+            calibrated sensor token instead.
         """
 
         lidar_source_channel_names = []
@@ -315,7 +347,9 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
             lidar_source_data_models.append(
                 LidarSourceDataModel(
                     channel_name=sensor_record.channel,
-                    sensor_token=sensor_record.token,
+                    sensor_token=self._v0_sensor_tokens.get(
+                        sensor_record.token, sensor_record.token
+                    ),
                     translation=sensor_record.translation,
                     rotation=sensor_record.rotation.rotation_matrix,
                 )

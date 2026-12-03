@@ -93,7 +93,7 @@ class TestDetection3DTables(unittest.TestCase):
                     class_catalog.max_distances({"car": row}, ["car"])
 
     def test_rejects_an_unknown_setting(self) -> None:
-        row = {"group": "g", "max_distance": 1.0, "motion_model": "static", "color": "red"}
+        row = {"group": "g", "max_distance": 1.0, "motion_model": "static", "colour": "red"}
 
         with self.assertRaises(TypeError):
             class_catalog.max_distances({"car": row}, ["car"])

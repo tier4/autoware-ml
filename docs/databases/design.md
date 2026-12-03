@@ -223,13 +223,23 @@ the camera videos, PyAV (`av`). With such a devkit installed the database genera
 with `T4V1RecordsGenerator`, for 0.x scenes as well: that devkit loads every scene as 1.0
 records. It differs from `T4RecordsGenerator` in what the 1.0 tables changed:
 
-- `sensor` and `calibrated_sensor` are one table, so `lidar_sensor_id`, `image_sensor_id` and the
-  `sensor_token` of a lidar source hold the 1.0 sensor token, which is the 0.x calibrated sensor
-  token.
+- `sensor` and `calibrated_sensor` are one table. The 1.0 sensor token is the 0.x calibrated
+  sensor token, so `lidar_sensor_id` and `image_sensor_id` are unchanged. The `sensor_token` of a
+  lidar source is the 1.0 sensor token for a 1.0 scene; for a 0.x scene it stays the 0.x sensor
+  token, which the per-point source index files are keyed by, so the records of a 0.x scene are
+  the same from both generators.
 - `sample` lists every frame of the recording. The annotated samples are the ones whose LiDAR
   frame is a key frame, which are the samples of the 0.x scene.
 - A 1.0 frame names no per-point source index file (`lidar_pointcloud_source_relative_path` is
-  null): the source of a point is a column of the LiDAR file, which no transform reads yet.
+  null): the source of a point is a column of the LiDAR file, which no transform reads yet. A
+  dataset that serves single lidar sources (`lidar_sources`) therefore rejects a 1.0 scene.
+- A box whose point count T4dataset 1.0 leaves null is recorded with no points and as invalid.
+- The distortion model is derived from the number of coefficients as for 0.x, not read from the
+  1.0 camera record, so an `equidistant` (fisheye) camera is not supported yet.
+
+The camera visualization reads image files only and cannot show the frames of a 1.0 video yet.
+PyAV and a t4-devkit with the 1.0 schema are not part of the project environment yet and have
+to be installed on top of it.
 
 See `autoware_ml/databases/t4channel/channel_files.py` and
 `autoware_ml/databases/t4dataset/t4v1_records_generator.py`.

@@ -91,6 +91,23 @@ def test_a_frame_without_labels_is_told_apart_from_the_footer(tmp_path: Path) ->
         channel_files.read_channel_frame_columns(str(path), 1, ["label"])
 
 
+def test_a_frame_without_points_carries_no_labels(tmp_path: Path) -> None:
+    # A row group without rows has no footer statistics to tell labels from nulls
+    path = tmp_path / "LIDAR_CONCAT.parquet"
+    write_channel_file(path, _frames(0, 3), labels=[[], [1, 2, 3]])
+
+    assert not channel_files.channel_frame_has_column(str(path), 0, "label")
+    assert channel_files.channel_frame_has_column(str(path), 1, "label")
+
+
+def test_a_frame_labelled_on_some_points_only_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "LIDAR_CONCAT.parquet"
+    write_channel_file(path, _frames(3), labels=[[1, None, 3]])
+
+    with pytest.raises(ValueError, match="on 2 of 3 points"):
+        channel_files.channel_frame_has_column(str(path), 0, "label")
+
+
 def test_a_rewritten_file_is_read_again(tmp_path: Path) -> None:
     path = tmp_path / "LIDAR_CONCAT.parquet"
     first, second = _frames(4, 9)

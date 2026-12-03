@@ -49,8 +49,6 @@ RING_COLUMN = "channel"
 RING_NOT_RECORDED = -1.0
 
 SEMANTIC_LABEL_COLUMN = "label"
-SOURCE_INDEX_COLUMN = "source_index"
-SOURCE_TIMESTAMP_COLUMN = "source_timestamp"
 
 
 def _file_version(path: str) -> tuple[int, int]:
@@ -143,17 +141,31 @@ def channel_frame_has_column(path: str, frame_index: int, column: str) -> bool:
       column: Column name.
 
     Returns:
-      bool: False when the file has no such column or the frame holds only nulls in it.
+      bool: True when the frame holds a value in the column on every point. False when the
+        file has no such column, the frame holds only nulls in it, or the frame has no points.
+
+    Raises:
+      IndexError: If the file holds no frame at the index.
+      ValueError: If the footer carries no null count of the column, or the frame holds a
+        value on some of its points only.
     """
 
     names = channel_frame_columns(path)
     if column not in names:
         return False
     row_group = _row_group(path, frame_index)
+    # A frame without points has no statistics, and nothing to read values for
+    if row_group.num_rows == 0:
+        return False
     statistics = row_group.column(names.index(column)).statistics
     if statistics is None or not statistics.has_null_count:
         raise ValueError(f"{path}: column {column} carries no null count statistics.")
-    return row_group.num_rows == 0 or statistics.null_count < row_group.num_rows
+    if 0 < statistics.null_count < row_group.num_rows:
+        raise ValueError(
+            f"{path}: frame {frame_index} holds column {column} on "
+            f"{row_group.num_rows - statistics.null_count} of {row_group.num_rows} points."
+        )
+    return statistics.null_count == 0
 
 
 def read_channel_frame_columns(
@@ -201,6 +213,7 @@ def read_channel_frame(
       Float32[np.ndarray, "num_points num_features"]: Raw point matrix.
 
     Raises:
+      IndexError: If the file holds no frame at the index.
       ValueError: If the file lacks one of the requested columns. Only an absent ring is
         filled, with the value the 0.x files carry for a ring that was not recorded.
     """
@@ -283,8 +296,6 @@ __all__ = [
     "POINT_MATRIX_COLUMNS",
     "RING_NOT_RECORDED",
     "SEMANTIC_LABEL_COLUMN",
-    "SOURCE_INDEX_COLUMN",
-    "SOURCE_TIMESTAMP_COLUMN",
     "channel_frame_columns",
     "channel_frame_count",
     "channel_frame_has_column",

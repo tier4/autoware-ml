@@ -199,7 +199,7 @@ class TestProjectedLayers(_CameraImageTestCase):
         self.assertIsNotNone(projections[0].colors)
 
     def test_projects_ground_truth_and_prediction_boxes(self) -> None:
-        """Each box layer becomes twelve wireframe edges colored by class."""
+        """Each box layer becomes twelve wireframe edges coloured by class."""
         box = np.array([[0.0, 0.0, 10.0, 2.0, 2.0, 2.0, 0.0]], dtype=np.float32)
         events = build_camera_events(
             {"CAM_FRONT": _centred_camera(self.image_path, focal=10.0)},
