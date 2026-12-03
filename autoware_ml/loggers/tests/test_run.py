@@ -15,19 +15,26 @@
 """Tests for the run bookkeeping shared by every experiment logger."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from omegaconf import OmegaConf
 
+from autoware_ml.builders.tests.conftest import HydraRuntime
 from autoware_ml.loggers.run import (
+    REPO_ROOT,
+    RUN_METADATA_FILENAME,
+    RunContext,
     build_run_tags,
     generate_experiment_name,
     generate_run_name,
+    generate_scratch_hydra_dir,
     load_run_metadata,
     resolve_experiment_name,
     resolve_parent_run_id,
     write_run_metadata,
+    write_run_records,
 )
 
 SAMPLE_CONFIG_NAME = "calibration_status/calibration_status_classifier/resnet18_t4dataset"
@@ -119,6 +126,7 @@ class TestRunTags:
             SAMPLE_CONFIG_NAME,
             work_dir,
             "deploy",
+            artifact_dir=tmp_path / "run",
             extra_tags={"checkpoint_path": "/tmp/model.ckpt"},
         )
 
@@ -128,9 +136,73 @@ class TestRunTags:
         assert tags["config_variant"] == "resnet18_t4dataset"
         assert tags["stage"] == "deploy"
         assert tags["hydra_dir"] == str(work_dir)
+        assert tags["artifact_dir"] == str(tmp_path / "run")
         assert tags["checkpoint_path"] == "/tmp/model.ckpt"
         assert "hostname" in tags
         assert "git_sha" in tags
+
+
+class TestRunRecords:
+    """Tests for the records a stage writes into the directory of its run."""
+
+    def test_config_overrides_and_metadata_are_persisted_in_the_artifact_dir(
+        self, tmp_path: Path, hydra_runtime: HydraRuntime
+    ) -> None:
+        """
+        Input: a test run with the extra metadata the test entrypoint passes.
+        Expected: ``config/resolved.yaml`` holds the resolved config, ``config/overrides.txt``
+            the Hydra task overrides one per line, and ``run_metadata.json`` the run identity,
+            its logger, the stage and the extra metadata.
+        Check: the three files.
+        """
+        run = RunContext(
+            logger="mlflow",
+            experiment_name=SAMPLE_EXPERIMENT_NAME,
+            run_id="0123456789abcdef",
+            run_name=SAMPLE_RUN_NAME,
+            tags={},
+            artifact_dir=tmp_path / "run",
+            hydra_dir=hydra_runtime.work_dir,
+            reopened=False,
+        )
+        cfg = OmegaConf.create({"trainer": {"max_epochs": 1}, "doubled": "${trainer.max_epochs}"})
+
+        write_run_records(
+            cfg,
+            run,
+            SAMPLE_CONFIG_NAME,
+            stage="test",
+            extra_metadata={"source_run_id": "parent-run", "checkpoint_path": "/ckpt/best.ckpt"},
+        )
+
+        assert OmegaConf.load(run.config_dir / "resolved.yaml").doubled == 1
+        overrides = (run.config_dir / "overrides.txt").read_text(encoding="utf-8")
+        assert overrides == "\n".join(hydra_runtime.overrides) + "\n"
+        metadata = json.loads((run.artifact_dir / RUN_METADATA_FILENAME).read_text("utf-8"))
+        assert metadata == {
+            "logger": "mlflow",
+            "run_id": "0123456789abcdef",
+            "experiment_name": SAMPLE_EXPERIMENT_NAME,
+            "config_name": SAMPLE_CONFIG_NAME,
+            "hydra_dir": str(hydra_runtime.work_dir),
+            "artifact_dir": str(run.artifact_dir),
+            "stage": "test",
+            "source_run_id": "parent-run",
+            "checkpoint_path": "/ckpt/best.ckpt",
+        }
+
+    def test_scratch_hydra_dir_is_dated_under_the_experiment(self) -> None:
+        hydra_dir = generate_scratch_hydra_dir(SAMPLE_EXPERIMENT_NAME, datetime(2026, 3, 17, 9))
+
+        assert hydra_dir == (
+            REPO_ROOT
+            / "mlruns"
+            / SAMPLE_EXPERIMENT_NAME
+            / "artifacts"
+            / "_hydra"
+            / "2026-03-17"
+            / "09-00-00"
+        )
 
 
 def _train_checkpoint(tmp_path: Path, config_name: str, with_metadata: bool = True) -> Path:
