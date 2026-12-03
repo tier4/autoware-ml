@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 import tempfile
 import unittest
@@ -43,6 +43,7 @@ from autoware_ml.deployment.tests.deployment_fixtures import (
     toy_deployment,
 )
 from autoware_ml.deployment.verification.output_comparison import OutputRule
+from autoware_ml.deployment.verification.proposal_pairing import ProposalPairing
 from autoware_ml.deployment.verification.tensorrt_verification import (
     verify_tensorrt_deployment,
 )
@@ -89,7 +90,7 @@ def _two_graph_forward(
 class _PerturbedTorchRunner:
     """Stands in for the TensorRT runner on the CPU: each graph's module, its float outputs
     shifted by the graph's offset and, if asked, the first element of its integer outputs
-    flipped.
+    flipped and the elements of its outputs reversed.
     """
 
     def __init__(
@@ -97,6 +98,7 @@ class _PerturbedTorchRunner:
         deployment: DeploymentDeclaration,
         offsets: Mapping[str, float],
         flip_first_label: bool,
+        reversed_graphs: Collection[str],
     ) -> None:
         """Hold the deployment and the perturbation.
 
@@ -104,11 +106,13 @@ class _PerturbedTorchRunner:
             deployment: The deployment to run.
             offsets: Added to every float output of a graph, by graph name.
             flip_first_label: Whether to change the first element of every integer output.
+            reversed_graphs: The graphs whose outputs are reversed along their last axis.
         """
         self.deployment = deployment
         self.device = torch.device("cpu")
         self.offsets = offsets
         self.flip_first_label = flip_first_label
+        self.reversed_graphs = reversed_graphs
 
     def run_graph(
         self, graph: DeploymentGraph, args: Sequence[GraphTensor]
@@ -129,6 +133,8 @@ class _PerturbedTorchRunner:
             elif self.flip_first_label:
                 outputs[name] = output.clone()
                 outputs[name][0] = 1 - output[0]
+            if graph.name in self.reversed_graphs:
+                outputs[name] = outputs[name].flip(-1)
         return outputs
 
 
@@ -176,7 +182,9 @@ class TestVerifyStatefulDeploymentOnCPU(unittest.TestCase):
             "scale", module=ScaleWithDropout().eval(), input_names=("x",), output_names=("y",)
         )
         deployment = DeploymentDeclaration((graph,), state.forward, state.reset)
-        runner = _PerturbedTorchRunner(deployment, {"scale": 0.0}, flip_first_label=False)
+        runner = _PerturbedTorchRunner(
+            deployment, {"scale": 0.0}, flip_first_label=False, reversed_graphs=()
+        )
         batches = [
             {"x": torch.tensor([1.0, 2.0])},
             {"x": torch.tensor([3.0])},
@@ -184,7 +192,9 @@ class TestVerifyStatefulDeploymentOnCPU(unittest.TestCase):
         ]
         run_deployment_in_torch(deployment, batches[0], runner.device)
 
-        passed = verify_tensorrt_deployment(runner, batches, 0.0, 0.0, output_rules={})
+        passed = verify_tensorrt_deployment(
+            runner, batches, 0.0, 0.0, output_rules={}, proposals={}
+        )
 
         self.assertTrue(passed)
         self.assertEqual(state.total.item(), 20.0)
@@ -219,7 +229,7 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
             The stand-in runner.
         """
         offsets = {"scale": scale_offset, "threshold": threshold_offset}
-        return _PerturbedTorchRunner(self.deployment, offsets, flip_first_label)
+        return _PerturbedTorchRunner(self.deployment, offsets, flip_first_label, ())
 
     def test_outputs_within_the_tolerances_pass_and_are_logged(self) -> None:
         """Test that a run within both tolerances passes, in eval mode, one line per output.
@@ -234,7 +244,12 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         runner = self._runner(0.05, 0.05, flip_first_label=False)
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
-                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules={}
+                runner,
+                self.batches,
+                tolerance=0.1,
+                mismatch_tolerance=0.0,
+                output_rules={},
+                proposals={},
             )
         self.assertTrue(passed)
         self.assertFalse(self.module.training)
@@ -261,7 +276,12 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         runner = self._runner(0.5, 0.0, flip_first_label=False)
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
-                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules={}
+                runner,
+                self.batches,
+                tolerance=0.1,
+                mismatch_tolerance=0.0,
+                output_rules={},
+                proposals={},
             )
         self.assertFalse(passed)
         errors = [line for line in logs.output if line.startswith("ERROR")]
@@ -290,12 +310,22 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         with self.assertLogs(_LOGGER, level="ERROR"):
             self.assertFalse(
                 verify_tensorrt_deployment(
-                    runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules={}
+                    runner,
+                    self.batches,
+                    tolerance=0.1,
+                    mismatch_tolerance=0.0,
+                    output_rules={},
+                    proposals={},
                 )
             )
         self.assertTrue(
             verify_tensorrt_deployment(
-                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.5, output_rules={}
+                runner,
+                self.batches,
+                tolerance=0.1,
+                mismatch_tolerance=0.5,
+                output_rules={},
+                proposals={},
             )
         )
 
@@ -316,7 +346,12 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         }
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
-                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules=rules
+                runner,
+                self.batches,
+                tolerance=0.1,
+                mismatch_tolerance=0.0,
+                output_rules=rules,
+                proposals={},
             )
         self.assertTrue(passed)
         self.assertEqual(
@@ -344,8 +379,90 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, message),
             ):
                 verify_tensorrt_deployment(
-                    runner, [], tolerance=0.1, mismatch_tolerance=0.0, output_rules=rules
+                    runner,
+                    [],
+                    tolerance=0.1,
+                    mismatch_tolerance=0.0,
+                    output_rules=rules,
+                    proposals={},
                 )
+
+    def test_a_pairing_compares_the_proposals_of_its_graph_pair_by_pair(self) -> None:
+        """Test that the outputs of a graph with a pairing are compared after the pairing.
+
+        Input: a stand-in that returns the outputs of ``threshold`` in the reverse order, and
+            a pairing of ``threshold`` on ``labels`` and ``z``.
+        Expected: element-wise the labels and ``z`` fail; paired, every output matches and
+            the pairing logs its line before the outputs of its graph.
+        Check: the return values and the logged lines of the first batch.
+        """
+        offsets = {"scale": 0.0, "threshold": 0.0}
+        runner = _PerturbedTorchRunner(self.deployment, offsets, False, {"threshold"})
+        with self.assertLogs(_LOGGER, level="ERROR"):
+            self.assertFalse(
+                verify_tensorrt_deployment(
+                    runner,
+                    self.batches,
+                    tolerance=0.1,
+                    mismatch_tolerance=0.0,
+                    output_rules={},
+                    proposals={},
+                )
+            )
+        pairing = ProposalPairing(
+            labels="labels", scores="z", centers="z", max_center_distance=0.01, min_score=0.0
+        )
+        with self.assertLogs(_LOGGER, level="INFO") as logs:
+            passed = verify_tensorrt_deployment(
+                runner,
+                self.batches,
+                tolerance=0.1,
+                mismatch_tolerance=0.0,
+                output_rules={},
+                proposals={"threshold": pairing},
+            )
+        self.assertTrue(passed)
+        self.assertEqual(
+            logs.output[1:4],
+            [
+                f"INFO:{_LOGGER}:batch 0: threshold/proposals shape=(3,) max_diff=0.000000 "
+                "mean_diff=0.000000",
+                f"INFO:{_LOGGER}:batch 0: threshold/labels shape=(3,) max_diff=0.000000 "
+                "mean_diff=0.000000",
+                f"INFO:{_LOGGER}:batch 0: threshold/z shape=(3,) max_diff=0.000000 "
+                "mean_diff=0.000000",
+            ],
+        )
+
+    def test_a_pairing_of_an_undeclared_output_is_refused(self) -> None:
+        """Test that a pairing must name outputs of a declared graph.
+
+        Input: a pairing of ``threshold`` that also names the output ``dim``.
+        Expected: ValueError naming the section, the paired outputs and the graph.
+        Check: the error message.
+        """
+        runner = self._runner(0.0, 0.0, flip_first_label=False)
+        pairing = ProposalPairing(
+            labels="labels",
+            scores="z",
+            centers="z",
+            outputs=("dim",),
+            max_center_distance=0.01,
+            min_score=0.0,
+        )
+        message = (
+            r"deploy.verification.proposals names the outputs \['dim', 'labels', 'z'\] of the "
+            "graph 'threshold'"
+        )
+        with self.assertRaisesRegex(ValueError, message):
+            verify_tensorrt_deployment(
+                runner,
+                [],
+                tolerance=0.1,
+                mismatch_tolerance=0.0,
+                output_rules={},
+                proposals={"threshold": pairing},
+            )
 
     def test_a_verification_that_compares_nothing_is_refused(self) -> None:
         """Test that the verification refuses to pass when it compared no output.
@@ -357,7 +474,7 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         runner = self._runner(0.0, 0.0, flip_first_label=False)
         with self.assertRaisesRegex(ValueError, "compared no output on its 0 batches"):
             verify_tensorrt_deployment(
-                runner, [], tolerance=0.1, mismatch_tolerance=0.0, output_rules={}
+                runner, [], tolerance=0.1, mismatch_tolerance=0.0, output_rules={}, proposals={}
             )
         rules = {
             "scale": {"y": OutputRule(skip=True)},
@@ -365,7 +482,12 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "compared no output on its 2 batches"):
             verify_tensorrt_deployment(
-                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules=rules
+                runner,
+                self.batches,
+                tolerance=0.1,
+                mismatch_tolerance=0.0,
+                output_rules=rules,
+                proposals={},
             )
 
 
@@ -398,7 +520,12 @@ class TestVerifyTensorRTDeployment(unittest.TestCase):
         self.module.train()
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
-                self.runner, self.batches, tolerance=1e-5, mismatch_tolerance=0.0, output_rules={}
+                self.runner,
+                self.batches,
+                tolerance=1e-5,
+                mismatch_tolerance=0.0,
+                output_rules={},
+                proposals={},
             )
         self.assertTrue(passed)
         self.assertFalse(self.module.training)
@@ -421,7 +548,12 @@ class TestVerifyTensorRTDeployment(unittest.TestCase):
             self.module.scale.fill_(3.0)
         with self.assertLogs(_LOGGER, level="ERROR") as logs:
             passed = verify_tensorrt_deployment(
-                self.runner, self.batches, tolerance=1e-5, mismatch_tolerance=0.0, output_rules={}
+                self.runner,
+                self.batches,
+                tolerance=1e-5,
+                mismatch_tolerance=0.0,
+                output_rules={},
+                proposals={},
             )
         self.assertFalse(passed)
         self.assertEqual(

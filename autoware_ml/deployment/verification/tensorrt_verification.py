@@ -25,6 +25,7 @@ from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
 )
 from autoware_ml.deployment.graphs import record_graph_runs_in_torch
 from autoware_ml.deployment.verification.output_comparison import OutputRule, compare_outputs
+from autoware_ml.deployment.verification.proposal_pairing import ProposalPairing
 
 logger = logging.getLogger(__name__)
 
@@ -35,14 +36,16 @@ def verify_tensorrt_deployment(
     tolerance: float,
     mismatch_tolerance: float,
     output_rules: Mapping[str, Mapping[str, OutputRule]],
+    proposals: Mapping[str, ProposalPairing],
 ) -> bool:
     """Compare each graph's engine with its PyTorch module, batch by batch.
 
     The deployed function runs once per batch in PyTorch on the runner's device, the batches
     in turn as one sequence from a reset deployment. Each engine then runs alone on the
     inputs its module was passed there, and its outputs are compared with the module's, so a
-    difference is the graph's own and not one an earlier engine passed on. The graph modules
-    are switched to eval mode, and each batch logs one line per compared output.
+    difference is the graph's own and not one an earlier engine passed on. The proposal
+    outputs of a graph with a pairing are compared pair by pair. The graph modules are
+    switched to eval mode, and each batch logs one line per compared output.
 
     Args:
         runner: The deployment on its TensorRT engines. The graph modules of its
@@ -53,23 +56,29 @@ def verify_tensorrt_deployment(
             that may differ, 0 for an exact match.
         output_rules: The rule of each output compared otherwise, by graph name and output
             name.
+        proposals: How the proposals of a graph are paired, by graph name.
 
     Returns:
         Whether every compared output of every batch passed.
 
     Raises:
-        ValueError: When a rule names a graph or an output the deployment does not declare,
-            or when no output was compared, for want of batches or of outputs.
+        ValueError: When a rule or a pairing names a graph or an output the deployment does
+            not declare, or when no output was compared, for want of batches or of outputs.
     """
     graphs = runner.deployment.graphs
     declared = {graph.name: graph.output_names for graph in graphs}
-    for graph_name, rules in output_rules.items():
-        unknown = sorted(set(rules) - set(declared.get(graph_name, ())))
-        if graph_name not in declared or unknown:
+    named = [("outputs", graph_name, sorted(rules)) for graph_name, rules in output_rules.items()]
+    named += [
+        ("proposals", graph_name, sorted(pairing.paired_outputs))
+        for graph_name, pairing in proposals.items()
+    ]
+    for section, graph_name, output_names in named:
+        if graph_name not in declared or not set(output_names) <= set(declared[graph_name]):
             raise ValueError(
-                f"deploy.verification.outputs names the outputs {sorted(rules)} of the graph "
+                f"deploy.verification.{section} names the outputs {output_names} of the graph "
                 f"{graph_name!r}; the deployment declares the graphs {declared}."
             )
+    for graph_name, rules in output_rules.items():
         skipped = [name for name, rule in rules.items() if rule.skip]
         if skipped:
             logger.info("Not comparing the outputs %s of %s.", skipped, graph_name)
@@ -84,9 +93,14 @@ def verify_tensorrt_deployment(
         records = record_graph_runs_in_torch(runner.deployment, batch, runner.device)
         for graph in graphs:
             record = records[graph.name]
-            differences = compare_outputs(
-                record.outputs,
-                runner.run_graph(graph, record.args),
+            reference, test = record.outputs, runner.run_graph(graph, record.args)
+            differences = []
+            if graph.name in proposals:
+                pairing_difference, reference, test = proposals[graph.name].pair(reference, test)
+                differences.append(pairing_difference)
+            differences += compare_outputs(
+                reference,
+                test,
                 tolerance,
                 mismatch_tolerance,
                 output_rules.get(graph.name, {}),
