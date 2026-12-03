@@ -41,7 +41,8 @@ and the rotation turns about ``(W - 1) / 2``. The scaling maps ``x`` to ``x * s`
 a pixel edge on a pixel edge but moves a pixel center by ``(s - 1) / 2``. Boxes measured on
 pixel edges, as COCO and torchvision measure them, therefore land one pixel left after a
 flip and up to a pixel off after a rotation, as the projected boxes do, and stay exact under
-the scaling.
+the scaling. ``ZoomOutCropFlipResizeImage``, for 2D detection, flips on pixel edges instead,
+see its docstring.
 """
 
 from __future__ import annotations
@@ -880,21 +881,24 @@ class ZoomOutCropParameters(NamedTuple):
 class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
     """Zoom out, crop around the 2D boxes, flip and stretch every camera image to a fixed size.
 
-    This is the geometric augmentation RT-DETR trains with (lyuwenyu/RT-DETR@df2a96c:
-    rtdetrv2_pytorch/configs/rtdetrv2/include/dataloader.yml), the ``RandomZoomOut``,
-    ``RandomIoUCrop``, ``RandomHorizontalFlip`` and ``Resize`` of torchvision applied in that
-    order, with the same parameters and the same sampling. The sampling is ported from
-    torchvision (pytorch/vision@v0.24.1: torchvision/transforms/v2/_geometry.py, Copyright (c)
-    Soumith Chintala 2016, BSD 3-Clause License):
+    These are the ``RandomZoomOut``, ``RandomIoUCrop``, ``RandomHorizontalFlip`` and
+    ``Resize`` of torchvision applied in that order, with their parameters and their
+    sampling, the geometric augmentation of SSD-style detector training. The sampling is
+    ported from torchvision v0.24.1,
+    https://github.com/pytorch/vision/blob/v0.24.1/torchvision/transforms/v2/_geometry.py,
+    Copyright (c) Soumith Chintala 2016, under the BSD 3-Clause License,
+    https://github.com/pytorch/vision/blob/v0.24.1/LICENSE. RT-DETR trains with this
+    pipeline (lyuwenyu/RT-DETR@df2a96c:
+    rtdetrv2_pytorch/configs/rtdetrv2/include/dataloader.yml).
 
     - The zoom-out places the image at a random position on a zero canvas whose sides are a
       random factor of the image sides.
     - The crop first picks a minimum IoU among ``crop_min_iou_options``, and leaves the canvas
       whole when it picks 1 or more. Otherwise it draws up to ``crop_trials`` crop boxes, each
-      a random fraction of the canvas sides with an aspect ratio in range, and keeps the first
+      a random fraction of the canvas sides with an aspect ratio in range. It keeps the first
       one that holds the middle of a box and overlaps one of the boxes whose middle it holds
-      by that IoU; once the trials run out it picks another minimum IoU. The boxes whose middle
-      is outside the crop box are dropped.
+      by that IoU. Once the trials run out it picks another minimum IoU. The boxes whose
+      middle is outside the crop box are dropped.
     - The crop is stretched to ``target_size``, its aspect ratio is not kept.
 
     Every camera draws its own augmentation. The four steps are composed into one affine and
@@ -913,25 +917,26 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
     move by the rule of :meth:`ImageSpaceTransform.apply_image_transform_to_bboxes_2d`.
 
     The flip maps ``x`` to ``W - x``, on pixel edges as torchvision flips, instead of the
-    ``W - 1 - x`` of the other image-space transforms, which take a pixel at its index: the 2D
+    ``W - 1 - x`` of the other image-space transforms, which take a pixel at its index. The 2D
     boxes this transform serves are measured on pixel edges, and with ``W - 1 - x`` every
-    flipped box would land one pixel left, a bias the detector learns (on T4 val, R18
-    detections shifted half a pixel left lose 0.7 points of AP75). The augmented intrinsics of
-    a flipped camera therefore put the principal point one pixel right of the pixel-index
-    convention, so the transform is for 2D detection only, not for the camera 3D models that
-    project through them.
+    flipped box would land one pixel left, a bias the detector would learn. The augmented
+    intrinsics of a flipped camera therefore put the principal point one pixel right of the
+    pixel-index convention, so the transform is for 2D detection only, not for the camera 3D
+    models that project through them.
 
     Unlike the official pipeline the boxes below one pixel on the crop are not dropped before
-    the resize: ``BBoxes2DMinSizeFilter`` drops them once, after this transform.
+    the resize: ``BBoxes2DMinSizeFilter`` drops them once, after this transform. A photometric
+    augmentation goes before this transform, as in the official pipeline, so the zero padding
+    stays zero.
 
     Without boxes the crop is skipped at once, as the official sampling does after drawing
     until it picks the option of no crop. The transform is for training: evaluation stretches
     the images with ``ResizeMultiviewImages`` alone. RT-DETR also stops the zoom-out and the
     crop for its last epochs (``stop_epoch`` of its data loader policy) and keeps the flip and
-    the resize; here that is a pipeline with both of their probabilities at 0.
+    the resize. Here that is a pipeline with both of their probabilities at 0.
 
     It draws from the global random state of NumPy, through ``random_source`` as the other
-    transforms do; as the number of draws of the crop depends on the boxes, it cannot augment
+    transforms do. As the number of draws of the crop depends on the boxes, it cannot augment
     every frame of a stream alike.
     """
 
@@ -951,7 +956,7 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
     ) -> None:
         """Initialize the ZoomOutCropFlipResizeImage transform.
 
-        The probabilities have no default; RT-DETR trains with 0.5, 0.8 and 0.5. The ranges,
+        The probabilities have no default. RT-DETR trains with 0.5, 0.8 and 0.5. The ranges,
         options and trials default to those of torchvision, which RT-DETR keeps.
 
         Args:
@@ -962,26 +967,40 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
             zoom_out_side_range: Minimum and maximum ratio of the canvas sides to the image
                 sides, the minimum at least 1 and at most the maximum.
             crop_scale_range: Minimum and maximum fraction of a canvas side a crop box side
-                takes, drawn for each side.
-            crop_aspect_ratio_range: Minimum and maximum width over height of a crop box.
-            crop_min_iou_options: Minimum IoUs the crop picks from; a value of 1 or more
+                takes, drawn for each side, within (0, 1].
+            crop_aspect_ratio_range: Minimum and maximum width over height of a crop box,
+                above 0.
+            crop_min_iou_options: Minimum IoUs the crop picks from. A value of 1 or more
                 means no crop. One such value is required: without it, a sample whose boxes
                 no crop box fits keeps the sampling drawing forever, which torchvision allows.
             crop_trials: Number of crop boxes drawn for one minimum IoU.
 
         Raises:
-            ValueError: If the side range of the zoom-out is below 1 or decreasing, or no
-                minimum IoU of the crop is 1 or more.
+            ValueError: If the side range of the zoom-out is below 1, the scale range of the
+                crop leaves (0, 1], its aspect ratio range is not above 0, any of the three is
+                decreasing, or no minimum IoU of the crop is 1 or more. torchvision checks
+                only the side range.
         """
         if not 1.0 <= zoom_out_side_range[0] <= zoom_out_side_range[1]:
             raise ValueError(
                 "zoom_out_side_range must hold a minimum of at least 1 and a maximum of at "
                 f"least the minimum, got {tuple(zoom_out_side_range)}."
             )
+        if not 0.0 < crop_scale_range[0] <= crop_scale_range[1] <= 1.0:
+            raise ValueError(
+                "crop_scale_range must be an increasing pair within (0, 1], got "
+                f"{tuple(crop_scale_range)}."
+            )
+        if not 0.0 < crop_aspect_ratio_range[0] <= crop_aspect_ratio_range[1]:
+            raise ValueError(
+                "crop_aspect_ratio_range must be an increasing pair above 0, got "
+                f"{tuple(crop_aspect_ratio_range)}."
+            )
         if max(crop_min_iou_options) < 1.0:
             raise ValueError(
                 "crop_min_iou_options must hold a value of 1 or more, the option of no crop, "
-                f"or a sample no crop box fits is drawn forever; got {tuple(crop_min_iou_options)}."
+                "or a sample no crop box fits is drawn forever. Got "
+                f"{tuple(crop_min_iou_options)}."
             )
         super().__init__(probability=None)
         self.target_size = tuple(target_size)
@@ -1217,7 +1236,7 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
             translation_x = paste_left - (visible_left - parameters.image_left) * scale_x
         else:
             # The visible part of the image rounds to no output pixel, or there is none. The
-            # nominal scale still moves the boxes; those on that part end narrower than a
+            # nominal scale still moves the boxes. Those on that part end narrower than a
             # pixel, which BBoxes2DMinSizeFilter drops.
             translation_y = (parameters.image_top - parameters.crop_top) * scale_y
             translation_x = (parameters.image_left - parameters.crop_left) * scale_x
@@ -1230,7 +1249,7 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
 
         if parameters.horizontal_flip:
             augmented = v2.functional.horizontal_flip(augmented)
-            # On pixel edges, as the boxes are measured; see the class docstring.
+            # On pixel edges, as the boxes are measured. See the class docstring.
             edge_flip = self.image_scale_and_translation_matrix(
                 scale_x=-1.0, scale_y=1.0, translation_x=float(target_width)
             )
