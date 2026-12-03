@@ -398,7 +398,8 @@ def create_tensorrt_builder_config(
         The builder, the strongly typed network, the ONNX parser and the builder config.
 
     Raises:
-        ValueError: If ``plugin_libraries`` is not a list of paths.
+        ValueError: If ``plugin_libraries`` is not a list of paths, or a library's plugin
+            creators were already registered.
         FileNotFoundError: If a plugin library is not a file.
         OSError: If a plugin library cannot be loaded.
     """
