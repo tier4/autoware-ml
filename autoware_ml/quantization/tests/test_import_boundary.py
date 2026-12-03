@@ -22,7 +22,7 @@ import unittest
 
 
 class TestImportBoundary(unittest.TestCase):
-    """The model base, the rules and the config load without modelopt."""
+    """The model base, the rules and the config load without modelopt; the plan loads it."""
 
     def loads_modelopt(self, statement: str) -> bool:
         """Run ``statement`` in a fresh interpreter and report whether modelopt got imported.
@@ -62,4 +62,15 @@ class TestImportBoundary(unittest.TestCase):
         )
         self.assertFalse(
             self.loads_modelopt("from autoware_ml.quantization.config import QuantizationConfig")
+        )
+
+    def test_the_plan_loads_modelopt(self) -> None:
+        """Test that the module building the quantized tree is where modelopt gets loaded.
+
+        Input: an import of ``prepare_quantized_tree`` in a fresh interpreter.
+        Expected: ``modelopt`` is imported.
+        Check: ``sys.modules`` of the interpreter.
+        """
+        self.assertTrue(
+            self.loads_modelopt("from autoware_ml.quantization.plan import prepare_quantized_tree")
         )
