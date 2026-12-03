@@ -101,7 +101,17 @@ class LoadAnnotations2DFromBoxes3D(BaseTransform):
 
         Returns:
             The sample with its per-camera 2D annotations.
+
+        Raises:
+            ValueError: If the sample already carries 2D boxes, such as boxes annotated in 2D
+                and loaded before the augmentation, which the projection would replace.
         """
+        if model_gt_sample.detection2d_gt_sample is not None:
+            raise ValueError(
+                "LoadAnnotations2DFromBoxes3D would replace the 2D boxes the sample already "
+                "carries. Keep one source of 2D boxes in the pipeline: the projection of the 3D "
+                "boxes or the loaded 2D annotations."
+            )
         # These are checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
