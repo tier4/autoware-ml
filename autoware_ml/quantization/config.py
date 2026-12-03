@@ -41,6 +41,7 @@ class Mode(StrEnum):
     """How the quantized checkpoint is produced."""
 
     PTQ = "ptq"
+    QAT = "qat"
 
 
 class CalibrationMethod(StrEnum):
@@ -51,6 +52,14 @@ class CalibrationMethod(StrEnum):
     PERCENTILE = "percentile"
     MAX = "max"
     SMOOTHQUANT = "smoothquant"
+
+
+class ScheduleType(StrEnum):
+    """Learning-rate schedule of the QAT fine-tune."""
+
+    COSINE = "cosine"
+    ONE_CYCLE = "one_cycle"
+    CONSTANT = "constant"
 
 
 class SelectorKnobsConfig(BaseModel):
@@ -150,6 +159,145 @@ class CalibrationConfig(SelectorKnobsConfig):
         return f"histogram {self.method.value}"
 
 
+class QATScheduleConfig(SelectorKnobsConfig):
+    """Learning-rate schedule of the QAT fine-tune (``quantization.qat.schedule``).
+
+    A type string or a ``{type: ..., <knobs>}`` mapping; ``QATConfig.lr`` is the peak.
+    ``cosine`` (default) anneals from the peak to ``lr * final_lr_ratio`` without warmup,
+    ``one_cycle`` warms up from ``lr / div_factor`` over ``pct_start`` of the run and then
+    anneals, ``constant`` keeps the optimizer lr. The annealing types run as a ``OneCycleLR``
+    stepped every iteration.
+    """
+
+    type: ScheduleType = ScheduleType.COSINE
+    final_lr_ratio: float = Field(default=0.01, gt=0.0, le=1.0)
+    div_factor: float = Field(default=10.0, ge=1.0)
+    pct_start: float = Field(default=0.4, ge=0.0, le=1.0)
+    final_div_factor: float = Field(default=1.0e4, ge=1.0)
+    cycle_momentum: bool = False
+    base_momentum: float = 0.85
+    max_momentum: float = 0.95
+
+    _KNOBS: ClassVar[Mapping[ScheduleType, frozenset[str]]] = {
+        ScheduleType.COSINE: frozenset({"final_lr_ratio"}),
+        ScheduleType.ONE_CYCLE: frozenset(
+            {
+                "div_factor",
+                "pct_start",
+                "final_div_factor",
+                "cycle_momentum",
+                "base_momentum",
+                "max_momentum",
+            }
+        ),
+        ScheduleType.CONSTANT: frozenset(),
+    }
+
+    @model_validator(mode="before")
+    @classmethod
+    def _type_string(cls, raw: str | Mapping[str, object]) -> Mapping[str, object]:
+        """Expand a bare type string into the mapping form.
+
+        Args:
+            raw: The block as written: a schedule type or a mapping.
+
+        Returns:
+            The mapping form of the block.
+        """
+        return {"type": raw} if isinstance(raw, str) else raw
+
+    @model_validator(mode="after")
+    def _knobs_apply_to_the_type(self) -> QATScheduleConfig:
+        """Reject the knobs of another schedule type.
+
+        Returns:
+            The validated block.
+        """
+        self.reject_foreign_knobs("quantization.qat.schedule", "type", self._KNOBS[self.type])
+        return self
+
+    def build_lightning_scheduler(
+        self, peak_lr: float
+    ) -> tuple[dict[str, object] | None, dict[str, str] | None]:
+        """Build the Hydra nodes for ``model.scheduler`` and ``model.scheduler_config``.
+
+        ``OneCycleLR`` is left partial: the optimizer builder fills in ``total_steps`` from
+        the trainer's estimated stepping batches.
+
+        Args:
+            peak_lr: The highest learning rate of the schedule.
+
+        Returns:
+            The scheduler node and the scheduler config; both ``None`` for ``constant``.
+        """
+        if self.type is ScheduleType.CONSTANT:
+            return None, None
+        scheduler: dict[str, object] = {
+            "_target_": "torch.optim.lr_scheduler.OneCycleLR",
+            "_partial_": True,
+            "max_lr": float(peak_lr),
+            "anneal_strategy": "cos",
+        }
+        if self.type is ScheduleType.COSINE:
+            # div_factor=1 and pct_start=0 leave OneCycleLR a single cosine phase from the peak.
+            scheduler.update(
+                div_factor=1.0,
+                pct_start=0.0,
+                final_div_factor=1.0 / self.final_lr_ratio,
+                cycle_momentum=False,
+            )
+        else:
+            scheduler.update(
+                div_factor=self.div_factor,
+                pct_start=self.pct_start,
+                final_div_factor=self.final_div_factor,
+                cycle_momentum=self.cycle_momentum,
+                base_momentum=self.base_momentum,
+                max_momentum=self.max_momentum,
+            )
+        return scheduler, {"interval": "step"}
+
+    def describe(self) -> str:
+        """Summarize the schedule for logs.
+
+        Returns:
+            A one-line description of the learning-rate curve.
+        """
+        if self.type is ScheduleType.CONSTANT:
+            return "constant lr"
+        if self.type is ScheduleType.COSINE:
+            return f"cosine from peak to peak x {self.final_lr_ratio:g}, no warmup"
+        return (
+            f"one_cycle: peak/{self.div_factor:g} -> peak at {self.pct_start:.0%} -> "
+            f"peak/{self.div_factor * self.final_div_factor:g}"
+            + (", momentum cycling" if self.cycle_momentum else "")
+        )
+
+
+class QATConfig(BaseModel):
+    """The fine-tune of quantization-aware training (``quantization.qat``).
+
+    Attributes:
+        epochs: Length of the fine-tune; about 10 % of the original training is usual.
+        lr: Peak learning rate; about 1 % of the original is usual.
+        schedule: The learning-rate schedule.
+        freeze_unquantized: Freeze the ``skip_quantize`` subtrees, which would otherwise
+            drift past the frozen ``amax`` of the layers after them.
+        val_check_interval: Fraction of an epoch between validations; QAT can degrade
+            inside one epoch and the best checkpoint is picked among validated states.
+        calibrate_samples: Samples (not batches) of the calibration that starts QAT.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    epochs: int
+    lr: float
+    schedule: QATScheduleConfig = QATScheduleConfig()
+    freeze_unquantized: bool = True
+    val_check_interval: float = Field(default=0.25, gt=0.0, le=1.0)
+    calibrate_samples: int = 400
+
+
 class PTQConfig(BaseModel):
     """The calibration run of post-training quantization (``quantization.ptq``).
 
@@ -176,7 +324,9 @@ class QuantizationConfig(BaseModel):
             subtree stay un-quantized.
         calibration: How activation ``amax`` is computed.
         dry_run: Log the placement and stop before calibrating.
-        ptq: The calibration run; loading a quantized checkpoint never reads it.
+        ptq: The calibration run, under ``mode: ptq`` only; loading a quantized checkpoint
+            never reads it.
+        qat: The fine-tune, under ``mode: qat`` only.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -188,6 +338,26 @@ class QuantizationConfig(BaseModel):
     calibration: CalibrationConfig = CalibrationConfig()
     dry_run: bool = False
     ptq: PTQConfig | None = None
+    qat: QATConfig | None = None
+
+    @model_validator(mode="after")
+    def _producer_block_matches_the_mode(self) -> QuantizationConfig:
+        """Reject a ``ptq`` or ``qat`` block under the other mode.
+
+        Returns:
+            The validated config.
+        """
+        if self.qat is not None and self.mode is not Mode.QAT:
+            raise ValueError(
+                f"quantization has a qat block but mode={self.mode.value!r}; set mode: qat or "
+                "drop the block."
+            )
+        if self.ptq is not None and self.mode is not Mode.PTQ:
+            raise ValueError(
+                f"quantization has a ptq block but mode={self.mode.value!r}; set mode: ptq or "
+                "drop the block (a qat config inheriting one can set ptq: null)."
+            )
+        return self
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, object] | None) -> QuantizationConfig:

@@ -19,6 +19,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+import numpy as np
+import torch
 from omegaconf import OmegaConf
 from pydantic import ValidationError
 
@@ -28,7 +30,10 @@ from autoware_ml.quantization.config import (
     Mode,
     Precision,
     PTQConfig,
+    QATConfig,
+    QATScheduleConfig,
     QuantizationConfig,
+    ScheduleType,
 )
 
 
@@ -101,15 +106,42 @@ class TestQuantizationConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "skip_quantize"):
             QuantizationConfig.from_dict({"enabled": True, "skip_quantize": "pts_backbone"})
 
-    def test_a_null_ptq_block_is_accepted(self) -> None:
-        """Test that an explicit ``ptq: null`` drops the block.
+    def test_qat_block_under_ptq_mode_is_rejected(self) -> None:
+        """Test that a ``qat`` block needs ``mode: qat``.
 
-        Input: an enabled section with ``ptq: None``.
-        Expected: a config without a ``ptq`` block.
-        Check: ``config.ptq`` is ``None``.
+        Input: a PTQ section with a ``qat`` block.
+        Expected: ``ValidationError`` naming the block and the mode.
+        Check: the error message.
         """
-        config = QuantizationConfig.from_dict({"enabled": True, "ptq": None})
+        with self.assertRaisesRegex(ValidationError, "qat block but mode='ptq'"):
+            QuantizationConfig.from_dict(
+                {"enabled": True, "mode": "ptq", "qat": {"epochs": 1, "lr": 1e-4}}
+            )
+
+    def test_ptq_block_under_qat_mode_is_rejected(self) -> None:
+        """Test that a ``ptq`` block needs ``mode: ptq``.
+
+        Input: a QAT section with a ``ptq`` block.
+        Expected: ``ValidationError`` naming the block and the mode.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(ValidationError, "ptq block but mode='qat'"):
+            QuantizationConfig.from_dict(
+                {"enabled": True, "mode": "qat", "ptq": {"calibrate_samples": 400}}
+            )
+
+    def test_a_null_ptq_block_is_accepted(self) -> None:
+        """Test that a QAT section can drop an inherited ``ptq`` block with ``null``.
+
+        Input: a QAT section with ``ptq: None`` and a ``qat`` block.
+        Expected: a config without a ``ptq`` block and with the ``qat`` block.
+        Check: ``config.ptq`` is ``None`` and ``config.qat`` equals the block.
+        """
+        config = QuantizationConfig.from_dict(
+            {"enabled": True, "mode": "qat", "ptq": None, "qat": {"epochs": 3, "lr": 1e-4}}
+        )
         self.assertIsNone(config.ptq)
+        self.assertEqual(config.qat, QATConfig(epochs=3, lr=1e-4))
 
     def test_default_precision_values(self) -> None:
         """Test that ``default_precision`` accepts ``int8`` and ``fp8`` only.
@@ -253,3 +285,231 @@ class TestPTQConfig(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValidationError, "batchsize"):
             PTQConfig.model_validate({"calibrate_samples": 400, "batchsize": 2})
+
+
+class TestQATConfig(unittest.TestCase):
+    """The QAT block requires epochs and lr, and parses its schedule and training knobs."""
+
+    def test_epochs_and_lr_required(self) -> None:
+        """Test that ``epochs`` and ``lr`` have no default.
+
+        Input: a block without ``epochs`` and a block without ``lr``.
+        Expected: ``ValidationError`` naming the missing field.
+        Check: the two error messages.
+        """
+        with self.assertRaisesRegex(ValidationError, "epochs"):
+            QATConfig.model_validate({"lr": 1e-4})
+        with self.assertRaisesRegex(ValidationError, "lr"):
+            QATConfig.model_validate({"epochs": 3})
+
+    def test_unknown_key_is_rejected(self) -> None:
+        """Test that an unknown key is refused.
+
+        Input: a block with ``work_dir``.
+        Expected: ``ValidationError`` naming the key.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(ValidationError, "work_dir"):
+            QATConfig.model_validate({"epochs": 3, "lr": 1e-4, "work_dir": "/tmp"})
+
+    def test_schedule_defaults_to_cosine(self) -> None:
+        """Test that the default schedule is the cosine one.
+
+        Input: a block with only ``epochs`` and ``lr``.
+        Expected: a cosine schedule ending at 1 % of the peak.
+        Check: the schedule type and ``final_lr_ratio``.
+        """
+        schedule = QATConfig(epochs=3, lr=1e-5).schedule
+        self.assertIs(schedule.type, ScheduleType.COSINE)
+        self.assertEqual(schedule.final_lr_ratio, 0.01)
+
+    def test_schedule_accepts_type_string(self) -> None:
+        """Test that the schedule can be given as a type string.
+
+        Input: ``schedule: constant`` and ``schedule: one_cycle``.
+        Expected: the matching schedule types.
+        Check: the parsed type of both.
+        """
+        constant = QATConfig.model_validate({"epochs": 3, "lr": 1e-5, "schedule": "constant"})
+        self.assertIs(constant.schedule.type, ScheduleType.CONSTANT)
+        one_cycle = QATConfig.model_validate({"epochs": 3, "lr": 1e-5, "schedule": "one_cycle"})
+        self.assertIs(one_cycle.schedule.type, ScheduleType.ONE_CYCLE)
+
+    def test_schedule_accepts_mapping_with_type_knobs(self) -> None:
+        """Test that the schedule can be given as a mapping with knobs.
+
+        Input: a ``one_cycle`` schedule with ``pct_start`` and ``cycle_momentum``.
+        Expected: the type and the two knobs are parsed.
+        Check: the three fields.
+        """
+        schedule = QATConfig.model_validate(
+            {
+                "epochs": 3,
+                "lr": 1e-4,
+                "schedule": {"type": "one_cycle", "pct_start": 0.3, "cycle_momentum": True},
+            }
+        ).schedule
+        self.assertIs(schedule.type, ScheduleType.ONE_CYCLE)
+        self.assertEqual(schedule.pct_start, 0.3)
+        self.assertIs(schedule.cycle_momentum, True)
+
+    def test_freeze_unquantized_defaults_true(self) -> None:
+        """Test that the un-quantized subtrees are frozen unless asked otherwise.
+
+        Input: a block without the key and a block with ``freeze_unquantized=False``.
+        Expected: ``True`` by default, ``False`` when set.
+        Check: the field of both.
+        """
+        self.assertIs(QATConfig(epochs=3, lr=1e-4).freeze_unquantized, True)
+        self.assertIs(
+            QATConfig(epochs=3, lr=1e-4, freeze_unquantized=False).freeze_unquantized, False
+        )
+
+    def test_val_check_interval_default_and_bounds(self) -> None:
+        """Test that validation runs four times an epoch by default and never zero times.
+
+        Input: a block without the key and a block with ``val_check_interval=0``.
+        Expected: 0.25 by default; zero is refused.
+        Check: the default and the error message.
+        """
+        self.assertEqual(QATConfig(epochs=3, lr=1e-4).val_check_interval, 0.25)
+        with self.assertRaisesRegex(ValidationError, "val_check_interval"):
+            QATConfig(epochs=3, lr=1e-4, val_check_interval=0.0)
+
+    def test_schedule_rejects_unknown_type(self) -> None:
+        """Test that an unknown schedule type is refused.
+
+        Input: ``schedule: linear``.
+        Expected: ``ValidationError`` naming ``schedule``.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(ValidationError, "schedule"):
+            QATConfig.model_validate({"epochs": 3, "lr": 1e-4, "schedule": "linear"})
+
+    def test_qat_config_round_trips(self) -> None:
+        """Test that a QAT section survives its serialized form.
+
+        Input: a QAT section with a ``one_cycle`` schedule and one knob.
+        Expected: ``to_dict`` reads back to an equal config.
+        Check: the equality after the round trip.
+        """
+        qat = QuantizationConfig.from_dict(
+            {
+                "enabled": True,
+                "mode": "qat",
+                "qat": {
+                    "epochs": 2,
+                    "lr": 1e-5,
+                    "schedule": {"type": "one_cycle", "div_factor": 5},
+                },
+            }
+        )
+        self.assertEqual(QuantizationConfig.from_dict(qat.to_dict()), qat)
+
+
+class TestQATScheduleConfig(unittest.TestCase):
+    """The QAT schedule validates its knobs and builds the Lightning scheduler config."""
+
+    def test_knob_must_match_type(self) -> None:
+        """Test that a knob of another schedule type, or an unknown one, is refused.
+
+        Input: ``pct_start`` under ``cosine`` and an unknown ``warmup`` key.
+        Expected: ``ValidationError`` for both.
+        Check: the two error messages.
+        """
+        with self.assertRaisesRegex(ValidationError, "do not apply to type 'cosine'"):
+            QATScheduleConfig.model_validate({"type": "cosine", "pct_start": 0.3})
+        with self.assertRaisesRegex(ValidationError, "warmup"):
+            QATScheduleConfig.model_validate({"type": "cosine", "warmup": 1})
+
+    def test_value_bounds(self) -> None:
+        """Test that out-of-range knobs are refused.
+
+        Input: ``final_lr_ratio`` 0, ``pct_start`` 1.5 and ``div_factor`` 0.5.
+        Expected: ``ValidationError`` naming the knob each time.
+        Check: the three error messages.
+        """
+        with self.assertRaisesRegex(ValidationError, "final_lr_ratio"):
+            QATScheduleConfig.model_validate({"type": "cosine", "final_lr_ratio": 0.0})
+        with self.assertRaisesRegex(ValidationError, "pct_start"):
+            QATScheduleConfig.model_validate({"type": "one_cycle", "pct_start": 1.5})
+        with self.assertRaisesRegex(ValidationError, "div_factor"):
+            QATScheduleConfig.model_validate({"type": "one_cycle", "div_factor": 0.5})
+
+    def test_cosine_builds_no_warmup_one_cycle(self) -> None:
+        """Test that the cosine schedule is a ``OneCycleLR`` without warmup.
+
+        Input: the cosine schedule with a peak lr of 1e-5.
+        Expected: a partial ``OneCycleLR`` node starting at the peak, stepped every iteration.
+        Check: the node's fields, the missing ``total_steps`` and the scheduler config.
+        """
+        scheduler, scheduler_config = QATScheduleConfig.model_validate(
+            "cosine"
+        ).build_lightning_scheduler(1e-5)
+        self.assertEqual(scheduler["_target_"], "torch.optim.lr_scheduler.OneCycleLR")
+        self.assertEqual(scheduler["max_lr"], 1e-5)
+        self.assertEqual(scheduler["div_factor"], 1.0)
+        self.assertEqual(scheduler["pct_start"], 0.0)
+        self.assertEqual(scheduler["final_div_factor"], 100.0)
+        self.assertIs(scheduler["cycle_momentum"], False)
+        self.assertNotIn("total_steps", scheduler)
+        self.assertEqual(scheduler_config, {"interval": "step"})
+
+    def test_one_cycle_passes_its_knobs(self) -> None:
+        """Test that the one-cycle schedule forwards its knobs.
+
+        Input: the ``one_cycle`` schedule with momentum cycling.
+        Expected: the default knobs and the momentum settings in the node.
+        Check: the node's fields.
+        """
+        scheduler, _ = QATScheduleConfig.model_validate(
+            {"type": "one_cycle", "cycle_momentum": True}
+        ).build_lightning_scheduler(1e-4)
+        self.assertEqual(scheduler["div_factor"], 10.0)
+        self.assertEqual(scheduler["pct_start"], 0.4)
+        self.assertEqual(scheduler["final_div_factor"], 1.0e4)
+        self.assertIs(scheduler["cycle_momentum"], True)
+        self.assertEqual(scheduler["base_momentum"], 0.85)
+
+    def test_constant_has_no_scheduler(self) -> None:
+        """Test that the constant schedule builds no scheduler.
+
+        Input: the ``constant`` schedule.
+        Expected: no scheduler node and no scheduler config.
+        Check: the returned pair is ``(None, None)``.
+        """
+        self.assertEqual(
+            QATScheduleConfig.model_validate("constant").build_lightning_scheduler(1e-5),
+            (None, None),
+        )
+
+    def test_cosine_matches_the_torch_curve(self) -> None:
+        """Test that the built node gives a cosine decay from the peak in torch.
+
+        Input: the cosine node passed to ``OneCycleLR`` over 100 steps, peak lr 1e-5.
+        Expected: the lr starts at the peak, is about half way down at step 50 and ends
+            at 1 % of the peak.
+        Check: the lr at steps 0, 50 and 99.
+        """
+        scheduler_config, _ = QATScheduleConfig.model_validate("cosine").build_lightning_scheduler(
+            1e-5
+        )
+        optimizer = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(1))], lr=1e-5)
+        scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            optimizer,
+            total_steps=100,
+            max_lr=scheduler_config["max_lr"],
+            anneal_strategy=scheduler_config["anneal_strategy"],
+            div_factor=scheduler_config["div_factor"],
+            pct_start=scheduler_config["pct_start"],
+            final_div_factor=scheduler_config["final_div_factor"],
+            cycle_momentum=scheduler_config["cycle_momentum"],
+        )
+        lrs = []
+        for _ in range(100):
+            lrs.append(optimizer.param_groups[0]["lr"])
+            optimizer.step()
+            scheduler.step()
+        np.testing.assert_allclose(lrs[0], 1e-5, rtol=1e-3)
+        np.testing.assert_allclose(lrs[50], 4.9e-6, rtol=0.05)
+        np.testing.assert_allclose(lrs[99], 1e-7, rtol=0.05)
