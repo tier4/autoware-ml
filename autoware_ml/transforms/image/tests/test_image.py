@@ -52,7 +52,7 @@ def solid_color_images(
     return color.expand(num_cameras, 3, height, width).clone()
 
 
-class _ImageTransformTestCase(unittest.TestCase):
+class ImageTransformTestCase(unittest.TestCase):
     """Builders of samples holding only camera images, shared by the image transform tests."""
 
     def setUp(self) -> None:
@@ -106,7 +106,7 @@ class _ImageTransformTestCase(unittest.TestCase):
         return torch.rand((num_cameras, 3, 4, 5), dtype=torch.float32)
 
 
-class TestPhotometricDistortion(_ImageTransformTestCase):
+class TestPhotometricDistortion(ImageTransformTestCase):
     """Unit tests for the PhotometricDistortion transform."""
 
     def distort(
@@ -279,7 +279,7 @@ class TestPhotometricDistortion(_ImageTransformTestCase):
             PhotometricDistortion(probability=None)(sample)
 
 
-class TestColorJitterWithChannelShuffle(_ImageTransformTestCase):
+class TestColorJitterWithChannelShuffle(ImageTransformTestCase):
     """Unit tests for the ColorJitterWithChannelShuffle transform."""
 
     @staticmethod
@@ -339,38 +339,59 @@ class TestColorJitterWithChannelShuffle(_ImageTransformTestCase):
 
         Input: 300 sequences of uniform draws, multiples of 1/1024, each served to the
         transform as its random state and to the ``make_params`` of torchvision's
-        RandomPhotometricDistort through torch, for a 3-channel image.
+        RandomPhotometricDistort through torch, for a 3-channel image; with the defaults, and
+        with a distinct range for every adjustment, so a factor drawn from another range
+        shows.
         Expected: the same factors, contrast position and channel order, from the same number
         of draws; every adjustment and the shuffle are both applied and skipped in some draws.
         Check: the parameters exactly, and the draw counts.
         """
-        transform = ColorJitterWithChannelShuffle()
-        official = v2.RandomPhotometricDistort()
+        cases = (
+            ("defaults", ColorJitterWithChannelShuffle(), v2.RandomPhotometricDistort()),
+            (
+                "distinct ranges",
+                ColorJitterWithChannelShuffle(
+                    brightness_range=(0.6, 0.7),
+                    contrast_range=(1.2, 1.4),
+                    saturation_range=(0.2, 0.3),
+                    hue_range=(-0.4, -0.3),
+                ),
+                v2.RandomPhotometricDistort(
+                    brightness=(0.6, 0.7),
+                    contrast=(1.2, 1.4),
+                    saturation=(0.2, 0.3),
+                    hue=(-0.4, -0.3),
+                ),
+            ),
+        )
         image = tv_tensors.Image(torch.zeros(3, 2, 2))
-        generator = np.random.default_rng(0)
-        applied = np.zeros(5, dtype=np.int64)
-        for index in range(300):
-            values = (generator.integers(0, 1024, size=20) / 1024).tolist()
-            ours_draws, official_draws = ReplayedDraws(values), ReplayedDraws(values)
-            parameters = transform.sample_parameters(3, ours_draws)
-            with official_draws.serve_torch():
-                expected = official.make_params([image])
-            with self.subTest(draw=index):
-                self.assertEqual(self._torchvision_parameters(parameters).keys(), expected.keys())
-                for key, value in self._torchvision_parameters(parameters).items():
-                    if isinstance(value, Tensor):
-                        self.assertTrue(torch.equal(value, expected[key]), key)
-                    else:
-                        self.assertEqual(value, expected[key], key)
-                self.assertEqual(ours_draws.position, official_draws.position)
-            applied += [
-                parameters.brightness_factor is not None,
-                parameters.contrast_factor is not None,
-                parameters.saturation_factor is not None,
-                parameters.hue_factor is not None,
-                parameters.channel_permutation is not None,
-            ]
-        self.assertTrue(((applied > 50) & (applied < 250)).all(), applied.tolist())
+        for name, transform, official in cases:
+            generator = np.random.default_rng(0)
+            applied = np.zeros(5, dtype=np.int64)
+            for index in range(300):
+                values = (generator.integers(0, 1024, size=20) / 1024).tolist()
+                ours_draws, official_draws = ReplayedDraws(values), ReplayedDraws(values)
+                parameters = transform.sample_parameters(3, ours_draws)
+                with official_draws.serve_torch():
+                    expected = official.make_params([image])
+                with self.subTest(case=name, draw=index):
+                    ours = self._torchvision_parameters(parameters)
+                    self.assertEqual(ours.keys(), expected.keys())
+                    for key, value in ours.items():
+                        if isinstance(value, Tensor):
+                            self.assertTrue(torch.equal(value, expected[key]), key)
+                        else:
+                            self.assertEqual(value, expected[key], key)
+                    self.assertEqual(ours_draws.position, official_draws.position)
+                applied += [
+                    parameters.brightness_factor is not None,
+                    parameters.contrast_factor is not None,
+                    parameters.saturation_factor is not None,
+                    parameters.hue_factor is not None,
+                    parameters.channel_permutation is not None,
+                ]
+            with self.subTest(case=name):
+                self.assertTrue(((applied > 50) & (applied < 250)).all(), applied.tolist())
 
     def test_rejects_ranges_it_cannot_draw_from(self) -> None:
         """Test that ranges torchvision would refuse or misuse are refused when built.
