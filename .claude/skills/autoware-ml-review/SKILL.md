@@ -32,7 +32,8 @@ paths to `gh api`: the caller's checkout may be a fork.
 - A round starts only once CI passes on that commit: every check passed or was skipped. If a
   check failed, was cancelled or is still running, or there are no checks, stop: post nothing
   and report it. Without the `run:build-and-test` label, `build-and-test-required` fails by
-  design and counts as passing.
+  design and counts as passing. `autoware-ml-review` fails until this skill has posted a
+  review, so it counts as passing too.
 - Work in a temporary worktree of that commit, so the review does not depend on the caller's
   checkout: `git worktree add --detach <dir>` in a new temporary directory, then in it
   `gh pr checkout <N> --repo tier4/autoware-ml --detach`; stop unless `git rev-parse HEAD` is
