@@ -241,7 +241,7 @@ class TestVOCMeanAP(unittest.TestCase):
         Input: ten ground truth cars and twenty predictions of score 0.5, more than the
         sixteen below which numpy's default sort is stable. Once ten predictions far below
         the cars, then one on each car. Once ten predictions one pixel off the cars, which
-        also reach the IoU, then one on each car. IoU threshold 0.75, both averagings.
+        also reach the IoU, then one on each car. IoU threshold 0.75, both averaging modes.
         Expected: the APs of ``eval_map`` of mmdet 3.3.0, which sorts with numpy's default
         quicksort: 0.8182 and 0.8111 for the first case, 0.9835 and 0.9818 for the second. A
         stable sort would give 0.5 and 1.
@@ -290,7 +290,7 @@ class TestVOCMeanAP(unittest.TestCase):
         Expected: by score the matches are true, false (the box is claimed), true, so the
         precisions are 1, 1/2, 2/3 at recalls 1/2, 1/2, 1. The 11-point AP is
         (6 * 1 + 5 * 2/3) / 11 = 0.8485, the exact AP 1/2 * 1 + 1/2 * 2/3 = 0.8333.
-        Check: ``mAP`` and ``mAP_car`` of both averagings, to float32 precision.
+        Check: ``mAP`` and ``mAP_car`` of both averaging modes, to float32 precision.
         """
         gt_bboxes = np.array([[0.0, 0.0, 19.0, 19.0], [50.0, 50.0, 69.0, 69.0]], np.float32)
         state = self._state(
