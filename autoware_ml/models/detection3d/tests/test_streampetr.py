@@ -1070,9 +1070,9 @@ class TestStreamPETRHeadGeometry(unittest.TestCase):
 
         def spy(
             img_features: Float32[torch.Tensor, "batch_size num_cams channels height width"],
-            camera_intrinsics: _CameraMatrices,
-            image_height: int,
-            image_width: int,
+            camera_intrinsics: Float32[torch.Tensor, "batch_size num_cams matrix_size matrix_size"],
+            image_height: int | Float32[torch.Tensor, ""],
+            image_width: int | Float32[torch.Tensor, ""],
             img2lidar: _CameraTransforms,
         ) -> tuple[
             Float32[torch.Tensor, "batch_size num_tokens channels"],
