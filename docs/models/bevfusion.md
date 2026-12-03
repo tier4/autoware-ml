@@ -91,6 +91,8 @@ Every main-body module returns the runtime detection interface: `bbox_pred` with
 
 Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/exports/` of a dedicated deploy run linked to the training run. Every module is stamped with its provenance and the `--release` version. Omit `--release` only for throwaway exports, which are stamped `unversioned`. TensorRT engine generation is disabled (`deploy.tensorrt.enabled=false`) because the runtime builds engines itself using the custom sparse-convolution and `bev_pool` plugins.
 
+The T4 lidar base on the 0.17 m grid (`base_lidar_voxel0170_120m.yaml`) carries the TensorRT profile of `bevfusion_lidar`, from one voxel to `eval_max_voxels`. `bevfusion_lidar` uses only the sparse convolutions, so with `libautoware_tensorrt_plugins_spconv.so` built (or the single `libautoware_tensorrt_plugins.so` of the universe package; see [TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)), an experiment on that base builds the engine with `deploy.tensorrt.enabled=true` and `'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins_spconv.so]'`.
+
 ## Runtime compatibility
 
 ### Breaking change: camera-LiDAR main body inputs
