@@ -23,6 +23,8 @@ These guidelines keep the code base consistent. Reviewers check every pull reque
   [schemas](../databases/schemas.md).
 - **Complete renames** - A rename or a new convention updates code, configs, cache paths, comments
   and docs in the same change. Search for the old name before you open the pull request.
+- **Fix every instance** - A fix covers every place with the same problem, not only the one
+  found. Search for the pattern before you open the pull request.
 
 ## Environment
 
