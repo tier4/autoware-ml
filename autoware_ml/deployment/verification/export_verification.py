@@ -28,6 +28,7 @@ from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
 )
 from autoware_ml.deployment.deployment_export import declared_deployment
+from autoware_ml.deployment.verification.output_comparison import OutputRule
 from autoware_ml.deployment.verification.tensorrt_verification import (
     verify_tensorrt_deployment,
 )
@@ -47,6 +48,8 @@ class VerificationConfig(BaseModel):
         mismatch_tolerance: Largest share of the elements of an integer or boolean graph
             output that may differ between TensorRT and PyTorch, 0 for an exact match.
         num_batches: How many of the first prediction batches are compared.
+        outputs: The rule of each graph output compared otherwise, by graph name and output
+            name.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -55,6 +58,7 @@ class VerificationConfig(BaseModel):
     tolerance: float = Field(default=0.01, ge=0, allow_inf_nan=False)
     mismatch_tolerance: float = Field(default=0.0, ge=0, le=1)
     num_batches: int = Field(default=1, ge=1)
+    outputs: dict[str, dict[str, OutputRule]] = Field(default_factory=dict)
 
     @classmethod
     def from_deploy_cfg(cls, deploy_cfg: DictConfig) -> VerificationConfig:
@@ -102,18 +106,21 @@ def verify_export(
             (``deploy.tensorrt.plugin_libraries``).
 
     Raises:
-        ValueError: When the model declares no deployment graphs.
+        ValueError: When the model declares no deployment graphs, or as
+            :func:`verify_tensorrt_deployment`.
         FileNotFoundError: When an engine or a plugin library does not exist.
-        RuntimeError: When a graph output differs beyond the tolerance.
+        RuntimeError: When a graph output differs beyond its tolerance.
     """
     deployment = declared_deployment(model, "deploy.verification")
     runner = TensorRTDeploymentRunner(deployment, artifacts_dir, model.device, plugin_libraries)
     batches = get_predict_batches(datamodule, model, model.device, cfg.num_batches)
-    if not verify_tensorrt_deployment(runner, batches, cfg.tolerance, cfg.mismatch_tolerance):
+    if not verify_tensorrt_deployment(
+        runner, batches, cfg.tolerance, cfg.mismatch_tolerance, cfg.outputs
+    ):
         raise RuntimeError(
             f"The TensorRT engines in {artifacts_dir} differ from the PyTorch model beyond "
-            f"deploy.verification.tolerance={cfg.tolerance} or "
-            f"deploy.verification.mismatch_tolerance={cfg.mismatch_tolerance}; see the failed "
-            "outputs logged above."
+            f"deploy.verification.tolerance={cfg.tolerance}, "
+            f"deploy.verification.mismatch_tolerance={cfg.mismatch_tolerance} or the "
+            "tolerances of deploy.verification.outputs; see the failed outputs logged above."
         )
     logger.info("Verified the TensorRT engines on %d prediction batch(es).", len(batches))

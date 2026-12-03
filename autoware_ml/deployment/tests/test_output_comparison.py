@@ -21,6 +21,7 @@ import unittest
 import torch
 
 from autoware_ml.deployment.verification.output_comparison import (
+    OutputRule,
     compare_output,
     compare_outputs,
 )
@@ -224,7 +225,9 @@ class TestCompareOutputs(unittest.TestCase):
         """
         reference = {"score": torch.zeros(3), "labels": torch.zeros(3, dtype=torch.int64)}
         test = {"labels": torch.zeros(3, dtype=torch.int64), "score": torch.ones(3)}
-        differences = compare_outputs(reference, test, tolerance=0.1, mismatch_tolerance=0.0)
+        differences = compare_outputs(
+            reference, test, tolerance=0.1, mismatch_tolerance=0.0, rules={}
+        )
         self.assertEqual([difference.name for difference in differences], ["score", "labels"])
         self.assertIsNotNone(differences[0].failure)
         self.assertIsNone(differences[1].failure)
@@ -240,7 +243,51 @@ class TestCompareOutputs(unittest.TestCase):
         reference = {"score": torch.zeros(3), "labels": torch.zeros(3, dtype=torch.int64)}
         test = {"score": torch.zeros(3), "boxes": torch.zeros(3)}
         with self.assertRaisesRegex(ValueError, r"missing \['labels'\], unknown \['boxes'\]"):
-            compare_outputs(reference, test, tolerance=0.1, mismatch_tolerance=0.0)
+            compare_outputs(reference, test, tolerance=0.1, mismatch_tolerance=0.0, rules={})
+
+    def test_a_skipped_output_is_left_out(self) -> None:
+        """Test that a skipped output is not compared, its name still has to match.
+
+        Input: ``score`` equal in both runs, ``labels`` all different, ``labels`` skipped.
+        Expected: one difference, ``score``, without a failure.
+        Check: the names and the failure of the differences.
+        """
+        reference = {"score": torch.zeros(3), "labels": torch.zeros(3, dtype=torch.int64)}
+        test = {"score": torch.zeros(3), "labels": torch.ones(3, dtype=torch.int64)}
+        differences = compare_outputs(
+            reference,
+            test,
+            tolerance=0.1,
+            mismatch_tolerance=0.0,
+            rules={"labels": OutputRule(skip=True)},
+        )
+        self.assertEqual([difference.name for difference in differences], ["score"])
+        self.assertIsNone(differences[0].failure)
+
+    def test_the_tolerances_of_a_rule_replace_the_shared_ones_for_its_output(self) -> None:
+        """Test that a rule's tolerances apply to its output only.
+
+        Input: ``score`` and ``center`` off by 0.5, ``labels`` with one of two elements
+            flipped; shared tolerances 0.1 and 0; rules ``score`` 1.0, ``labels`` 0.5.
+        Expected: ``score`` and ``labels`` pass on their rules, ``center`` fails on 0.1.
+        Check: which differences carry a failure.
+        """
+        reference = {
+            "score": torch.zeros(2),
+            "center": torch.zeros(2),
+            "labels": torch.zeros(2, dtype=torch.int64),
+        }
+        test = {
+            "score": torch.full((2,), 0.5),
+            "center": torch.full((2,), 0.5),
+            "labels": torch.tensor([1, 0]),
+        }
+        rules = {"score": OutputRule(tolerance=1.0), "labels": OutputRule(mismatch_tolerance=0.5)}
+        differences = compare_outputs(
+            reference, test, tolerance=0.1, mismatch_tolerance=0.0, rules=rules
+        )
+        failed = {difference.name: difference.failure is not None for difference in differences}
+        self.assertEqual(failed, {"score": False, "center": True, "labels": False})
 
 
 if __name__ == "__main__":

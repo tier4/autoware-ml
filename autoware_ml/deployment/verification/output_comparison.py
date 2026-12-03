@@ -12,16 +12,38 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Element-wise comparison of the outputs of two runs of a deployment graph."""
+"""Element-wise comparison of the outputs of two runs of a deployment graph.
+
+An :class:`OutputRule` sets how one output is compared: skipped, or with its own tolerance.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from pydantic import BaseModel, ConfigDict, Field
 import torch
 
 from autoware_ml.deployment.graphs import GraphTensor
+
+
+class OutputRule(BaseModel):
+    """How one output is compared; an unset tolerance is the one of the whole comparison.
+
+    Attributes:
+        skip: Whether the output is left out, for one whose elements two backends may give
+            in another order (the proposals a top-k selects).
+        tolerance: Largest absolute difference of a float output.
+        mismatch_tolerance: Largest share of the elements of an integer or boolean output
+            that may differ.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    skip: bool = False
+    tolerance: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    mismatch_tolerance: float | None = Field(default=None, ge=0, le=1)
 
 
 @dataclass(frozen=True)
@@ -125,6 +147,7 @@ def compare_outputs(
     test: Mapping[str, GraphTensor],
     tolerance: float,
     mismatch_tolerance: float,
+    rules: Mapping[str, OutputRule],
 ) -> list[OutputDifference]:
     """Compare the outputs of two runs of the same graph.
 
@@ -134,9 +157,10 @@ def compare_outputs(
         tolerance: Largest absolute difference a float output may have.
         mismatch_tolerance: Largest share of the elements of an integer or boolean output
             that may differ, 0 for an exact match.
+        rules: The rule of each output compared otherwise, by name.
 
     Returns:
-        One difference per output, in the order of ``reference``.
+        One difference per output that is not skipped, in the order of ``reference``.
 
     Raises:
         ValueError: When the two runs do not return the same output names.
@@ -147,7 +171,18 @@ def compare_outputs(
             f"{sorted(test)}: missing {sorted(set(reference) - set(test))}, unknown "
             f"{sorted(set(test) - set(reference))}."
         )
-    return [
-        compare_output(name, reference[name], test[name], tolerance, mismatch_tolerance)
-        for name in reference
-    ]
+    differences = []
+    for name in reference:
+        rule = rules.get(name, OutputRule())
+        if rule.skip:
+            continue
+        differences.append(
+            compare_output(
+                name,
+                reference[name],
+                test[name],
+                tolerance if rule.tolerance is None else rule.tolerance,
+                mismatch_tolerance if rule.mismatch_tolerance is None else rule.mismatch_tolerance,
+            )
+        )
+    return differences
