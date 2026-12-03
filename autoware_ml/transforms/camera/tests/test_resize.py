@@ -1419,17 +1419,17 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         """Test that the augmentation matches the official pipeline given the same draws.
 
         Input: a random 32 x 40 image with five boxes, augmented to 64 x 80 with fixed draws
-        whose image edges land on whole output pixels: a crop inside the image without
-        zoom-out; the same crop flipped; a zoom-out to 64 x 80 cropped across the edge of the
-        image; the whole zoomed-out canvas, flipped; a zoom-out to 128 x 160 kept whole and
+        whose image edges land on whole output pixels. A crop inside the image without
+        zoom-out, the same crop flipped, a zoom-out to 64 x 80 cropped across the edge of the
+        image, the whole zoomed-out canvas flipped, and a zoom-out to 128 x 160 kept whole and
         downscaled, which the antialiasing of the resize decides.
         Each crop leaves one box, whose middle is outside, partly visible. Then
         BBoxes2DMinSizeFilter.
         Expected: the official pad, crop, flip and resize of torchvision, with the boxes
-        outside the crop zeroed and sanitized: the same image, except within two pixels of
-        the edge of the image on the canvas when the crop holds part of the padding; the same
-        kept boxes and labels; the same extents, flipped ones too, as the transform flips on
-        pixel edges.
+        outside the crop zeroed and sanitized. The same image, except within two pixels of
+        the edge of the image on the canvas when the crop holds part of the padding. The same
+        kept boxes and labels, and the same extents, flipped ones too, as the transform flips
+        on pixel edges.
         Check: the image outside that band to 1e-5, the labels, the extents to 1e-4 pixel.
         """
         torch.manual_seed(0)
@@ -1503,7 +1503,7 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
     def _image_edge_band(parameters: ZoomOutCropParameters) -> Bool[Tensor, "64 80"]:
         """Mark the output pixels within two pixels of the edge of the image on the canvas.
 
-        Only a crop holding padding has such an edge; elsewhere the mask is empty.
+        Only a crop holding padding has such an edge. Elsewhere the mask is empty.
 
         Args:
             parameters: Augmentation the output was made with.
@@ -1537,7 +1537,7 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         with three boxes, without zoom-out, so a crop box can reach that IoU.
         Expected: every crop box lies on the image, its sides take 0.3 to 1 of the image sides
         with an aspect ratio in [0.5, 2], and one box whose middle it holds overlaps it by an
-        IoU of at least 0.5; the kept boxes are those whose middle it holds.
+        IoU of at least 0.5. The kept boxes are those whose middle it holds.
         Check: those bounds for every draw that crops, and that over 100 draws crop.
         """
         extents = torch.tensor(
@@ -1597,21 +1597,28 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
             self.assertGreaterEqual(float(ious.max()), 0.5)
         self.assertGreater(num_cropped, 100)
 
-    def test_rejects_a_zoom_in_and_options_without_the_no_crop(self) -> None:
+    def test_rejects_settings_the_sampling_cannot_honor(self) -> None:
         """Test that settings the sampling cannot honor are refused when built.
 
-        Input: a zoom-out side range starting below 1, a decreasing one, and minimum IoU
-        options without a value of 1 or more.
-        Expected: refused, instead of a silent zoom-in, an empty range or a sampling that
-        draws forever on a sample no crop box fits.
-        Check: the ValueError of each.
+        Input: a zoom-out side range starting below 1 and a decreasing one, a crop scale range
+        starting at 0, a decreasing one and one past 1, an aspect ratio range starting at 0,
+        minimum IoU options without a value of 1 or more, and the bounds every range may
+        reach: a side range, a scale range and an aspect ratio range of (1, 1).
+        Expected: each setting outside its bounds refused, instead of a silent zoom-in, a
+        reversed range, an empty crop or a sampling that draws forever on a sample no crop
+        box fits. The bounds accepted.
+        Check: the ValueError of each refused setting, a transform for the bounds.
         """
         cases = (
-            ("side range below 1", (0.5, 4.0), (0.0, 1.0)),
-            ("decreasing side range", (3.0, 2.0), (0.0, 1.0)),
-            ("no option of no crop", (1.0, 4.0), (0.0, 0.5, 0.9)),
+            ("side range below 1", (0.5, 4.0), (0.3, 1.0), (0.5, 2.0), (0.0, 1.0)),
+            ("decreasing side range", (3.0, 2.0), (0.3, 1.0), (0.5, 2.0), (0.0, 1.0)),
+            ("scale range from 0", (1.0, 4.0), (0.0, 1.0), (0.5, 2.0), (0.0, 1.0)),
+            ("decreasing scale range", (1.0, 4.0), (0.8, 0.4), (0.5, 2.0), (0.0, 1.0)),
+            ("scale range past 1", (1.0, 4.0), (0.3, 1.5), (0.5, 2.0), (0.0, 1.0)),
+            ("aspect ratio range from 0", (1.0, 4.0), (0.3, 1.0), (0.0, 2.0), (0.0, 1.0)),
+            ("no option of no crop", (1.0, 4.0), (0.3, 1.0), (0.5, 2.0), (0.0, 0.5, 0.9)),
         )
-        for name, side_range, options in cases:
+        for name, side_range, scale_range, aspect_ratio_range, options in cases:
             with self.subTest(case=name), self.assertRaises(ValueError):
                 ZoomOutCropFlipResizeImage(
                     target_size=ZOOM_OUT_TARGET_SIZE,
@@ -1619,8 +1626,21 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
                     crop_probability=0.8,
                     horizontal_flip_probability=0.5,
                     zoom_out_side_range=side_range,
+                    crop_scale_range=scale_range,
+                    crop_aspect_ratio_range=aspect_ratio_range,
                     crop_min_iou_options=options,
                 )
+        with self.subTest(case="bounds"):
+            ZoomOutCropFlipResizeImage(
+                target_size=ZOOM_OUT_TARGET_SIZE,
+                zoom_out_probability=0.5,
+                crop_probability=0.8,
+                horizontal_flip_probability=0.5,
+                zoom_out_side_range=(1.0, 1.0),
+                crop_scale_range=(1.0, 1.0),
+                crop_aspect_ratio_range=(1.0, 1.0),
+                crop_min_iou_options=(1.0,),
+            )
 
     def test_no_crop_without_boxes_or_when_picked(self) -> None:
         """Test that the crop leaves the canvas whole without boxes or on the no-crop option.
@@ -1664,10 +1684,10 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
 
         Input: a zoom-out of a 32 x 40 image to 64 x 80, cropped by a 48 x 56 box holding the
         whole image and part of the padding, stretched to 64 x 80, so the edges of the image
-        land at rows 6.67 and 49.33 and columns 8.57 and 65.71 of the output; an image of
+        land at rows 6.67 and 49.33 and columns 8.57 and 65.71 of the output. An image of
         ones and a random image, with the box of the whole image and two others.
         Expected: the box of the whole image lands exactly on the pasted ones, rows 7 to 49
-        and columns 9 to 66; every kept box and label matches the official pipeline, the
+        and columns 9 to 66. Every kept box and label matches the official pipeline, the
         extents within half an output pixel, the shift of rounding the image edges.
         Check: the box against the ones, the labels, the extents to 0.5 pixel.
         """
@@ -1713,7 +1733,7 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
 
     @staticmethod
     def _torchvision_draw(
-        extents: Float32[Tensor, "num_boxes 4"], crop_scale_range: tuple[float, float]
+        extents: Float32[Tensor, "num_boxes 4"],
     ) -> tuple[ZoomOutCropParameters, Bool[Tensor, " num_boxes"]]:
         """Draw the augmentation of a 32 x 40 image as the official pipeline draws it.
 
@@ -1723,7 +1743,6 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
 
         Args:
             extents: ``(x_min, y_min, x_max, y_max)`` of every box of the image.
-            crop_scale_range: Minimum and maximum fraction of a canvas side a crop side takes.
 
         Returns:
             The drawn augmentation, and which boxes the crop keeps.
@@ -1745,9 +1764,9 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
                 format="XYXY",
                 canvas_size=(canvas_height, canvas_width),
             )
-            crop = v2.RandomIoUCrop(
-                min_scale=crop_scale_range[0], max_scale=crop_scale_range[1]
-            ).make_params([tv_tensors.Image(torch.zeros(3, canvas_height, canvas_width)), boxes])
+            crop = v2.RandomIoUCrop().make_params(
+                [tv_tensors.Image(torch.zeros(3, canvas_height, canvas_width)), boxes]
+            )
         horizontal_flip = bool(torch.rand(1) < 0.5)
         parameters = ZoomOutCropParameters(
             canvas_height,
@@ -1768,40 +1787,55 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
 
         Input: 300 sequences of uniform draws, multiples of 1/1024, each served to the
         transform as its random state and to torchvision's RandomZoomOut and RandomIoUCrop
-        through torch, on a 32 x 40 image with three boxes. The crop sides take 0.25 to 1 of the
-        canvas sides, which float32 and float64 compute alike, instead of 0.3 to 1.
+        through torch, on a 32 x 40 image. Once with three boxes, once with a small box beside
+        a large one, which a crop holding only the middle of the small box overlaps by more
+        than the small one. The center fields of the boxes sit away from their middles, as
+        projected centers do.
         Expected: the same zoom-out, crop box, flip and kept boxes, from the same number of
-        draws; some draws zoom out, crop and flip.
+        draws. Some draws zoom out, crop and flip.
         Check: the parameters and kept boxes exactly, and the draw counts.
         """
-        extents = torch.tensor(
-            [[8.0, 6.0, 20.0, 16.0], [2.0, 2.0, 12.0, 10.0], [24.0, 8.0, 38.0, 30.0]]
+        cases = (
+            (
+                "three boxes",
+                torch.tensor(
+                    [[8.0, 6.0, 20.0, 16.0], [2.0, 2.0, 12.0, 10.0], [24.0, 8.0, 38.0, 30.0]]
+                ),
+            ),
+            (
+                "small box beside a large one",
+                torch.tensor([[2.0, 2.0, 6.0, 6.0], [10.0, 4.0, 40.0, 32.0]]),
+            ),
         )
         transform = ZoomOutCropFlipResizeImage(
             target_size=ZOOM_OUT_TARGET_SIZE,
             zoom_out_probability=0.5,
             crop_probability=0.8,
             horizontal_flip_probability=0.5,
-            crop_scale_range=(0.25, 1.0),
         )
-        generator = np.random.default_rng(0)
-        num_zoomed_out = num_cropped = num_flipped = 0
-        for index in range(300):
-            values = (generator.integers(0, 1024, size=5000) / 1024).tolist()
-            ours_draws, official_draws = ReplayedDraws(values), ReplayedDraws(values)
-            parameters, keep = transform.sample_augmentation(
-                ZOOM_OUT_HEIGHT, ZOOM_OUT_WIDTH, self._boxes(extents), ours_draws
-            )
-            with official_draws.serve_torch():
-                expected_parameters, expected_keep = self._torchvision_draw(extents, (0.25, 1.0))
-            with self.subTest(draw=index):
-                self.assertEqual(parameters, expected_parameters)
-                self.assertEqual(keep.tolist(), expected_keep.tolist())
-                self.assertEqual(ours_draws.position, official_draws.position)
-            num_zoomed_out += parameters.canvas_width > ZOOM_OUT_WIDTH
-            num_cropped += parameters.crop_width < parameters.canvas_width
-            num_flipped += parameters.horizontal_flip
-        self.assertGreater(min(num_zoomed_out, num_cropped, num_flipped), 50)
+        for name, extents in cases:
+            bboxes = self._boxes(extents)
+            # Centers at the top-left corners, so keeping boxes by their center fields shows.
+            bboxes[:, [Box2DFieldIndex.CENTER_X, Box2DFieldIndex.CENTER_Y]] = extents[:, :2]
+            generator = np.random.default_rng(0)
+            num_zoomed_out = num_cropped = num_flipped = 0
+            for index in range(300):
+                values = (generator.integers(0, 1024, size=5000) / 1024).tolist()
+                ours_draws, official_draws = ReplayedDraws(values), ReplayedDraws(values)
+                parameters, keep = transform.sample_augmentation(
+                    ZOOM_OUT_HEIGHT, ZOOM_OUT_WIDTH, bboxes, ours_draws
+                )
+                with official_draws.serve_torch():
+                    expected_parameters, expected_keep = self._torchvision_draw(extents)
+                with self.subTest(case=name, draw=index):
+                    self.assertEqual(parameters, expected_parameters)
+                    self.assertEqual(keep.tolist(), expected_keep.tolist())
+                    self.assertEqual(ours_draws.position, official_draws.position)
+                num_zoomed_out += parameters.canvas_width > ZOOM_OUT_WIDTH
+                num_cropped += parameters.crop_width < parameters.canvas_width
+                num_flipped += parameters.horizontal_flip
+            with self.subTest(case=name):
+                self.assertGreater(min(num_zoomed_out, num_cropped, num_flipped), 50)
 
     def test_crop_without_the_image_moves_the_boxes_out_of_it(self) -> None:
         """Test that a crop box holding none of the image gives a zero image and no box.
@@ -1835,8 +1869,8 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
 
         Input: two cameras with the same random image and boxes, and a third without boxes,
         augmented with the RT-DETR defaults under a fixed seed.
-        Expected: the output images are 64 x 80; the first two cameras differ in their images
-        and their augmented intrinsics, as each drew its own augmentation; the camera without
+        Expected: the output images are 64 x 80. The first two cameras differ in their images
+        and their augmented intrinsics, as each drew its own augmentation. The camera without
         boxes stays without boxes.
         Check: the image shapes and contents, the intrinsics and the box counts.
         """
