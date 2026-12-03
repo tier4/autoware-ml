@@ -34,6 +34,9 @@ from autoware_ml.transforms.base import BaseTransform, random_source
 # Hue is measured in degrees and the other channels in the unit range by the float HSV conversion
 HUE_PERIOD_DEGREES = 360.0
 CONTRAST_PIVOT = 0.5
+# Slack around the unit range: an antialiased resize of white or black pixels rounds a float
+# step past 1 or below 0, while images in [0, 255] leave it by far more.
+UNIT_RANGE_TOLERANCE = 1e-3
 
 
 class PhotometricDistortion(BaseTransform):
@@ -148,11 +151,15 @@ class ColorJitterParameters(NamedTuple):
 class ColorJitterWithChannelShuffle(BaseTransform):
     """Jitter the brightness, contrast, saturation and hue of every image and shuffle its channels.
 
-    This is the ``RandomPhotometricDistort`` of torchvision that RT-DETR trains with
-    (lyuwenyu/RT-DETR@df2a96c: rtdetrv2_pytorch/configs/rtdetrv2/include/dataloader.yml),
-    with the same defaults. Its sampling is ported from torchvision (pytorch/vision@v0.24.1:
-    torchvision/transforms/v2/_color.py, Copyright (c) Soumith Chintala 2016, BSD 3-Clause
-    License). Every adjustment, and the shuffle of the channels, is applied with
+    This is the ``RandomPhotometricDistort`` of torchvision, with its defaults, the
+    photometric augmentation of SSD-style detector training. Its sampling is ported from
+    torchvision v0.24.1,
+    https://github.com/pytorch/vision/blob/v0.24.1/torchvision/transforms/v2/_color.py,
+    Copyright (c) Soumith Chintala 2016, under the BSD 3-Clause License,
+    https://github.com/pytorch/vision/blob/v0.24.1/LICENSE. RT-DETR trains with it
+    (lyuwenyu/RT-DETR@df2a96c: rtdetrv2_pytorch/configs/rtdetrv2/include/dataloader.yml).
+
+    Every adjustment, and the shuffle of the channels, is applied with
     ``operation_probability`` on its own, with a factor drawn from its range. The contrast is
     adjusted before the saturation and the hue or after them, with one chance in two. The
     adjustments are the functions of torchvision on the RGB image, so they blend with a black
@@ -196,11 +203,13 @@ class ColorJitterWithChannelShuffle(BaseTransform):
             hue_range: Minimum and maximum hue shift, as a fraction of the hue circle within
                 [-0.5, 0.5].
             operation_probability: Probability of every adjustment and of the channel shuffle,
-                each drawn on its own.
+                each drawn on its own, within [0, 1].
 
         Raises:
             ValueError: If a range is decreasing, a brightness, contrast or saturation factor
-                can be negative, or a hue shift leaves [-0.5, 0.5].
+                can be negative, a hue shift leaves [-0.5, 0.5], or the probability leaves
+                [0, 1]. torchvision checks none of them when built: it draws from a reversed
+                range and fails only when it draws a negative factor or a hue shift past 0.5.
         """
         for name, (minimum, maximum), lowest, highest in (
             ("brightness_range", brightness_range, 0.0, float("inf")),
@@ -213,6 +222,10 @@ class ColorJitterWithChannelShuffle(BaseTransform):
                     f"{name} must be an increasing pair within [{lowest}, {highest}], "
                     f"got ({minimum}, {maximum})."
                 )
+        if not 0.0 <= operation_probability <= 1.0:
+            raise ValueError(
+                f"operation_probability must be within [0, 1], got {operation_probability}."
+            )
         super().__init__(probability=None)
         self.brightness_range = tuple(brightness_range)
         self.contrast_range = tuple(contrast_range)
@@ -230,8 +243,9 @@ class ColorJitterWithChannelShuffle(BaseTransform):
             Updated ModelGTSample instance with the jittered images.
 
         Raises:
-            ValueError: If the images leave the unit range, as images loaded without
-                ``normalize_to_unit`` do: the adjustments clamp them to [0, 1].
+            ValueError: If the images are not finite or leave the unit range by more than
+                ``UNIT_RANGE_TOLERANCE``, as images loaded without ``normalize_to_unit`` do.
+                The adjustments would clamp them to [0, 1].
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -239,10 +253,12 @@ class ColorJitterWithChannelShuffle(BaseTransform):
         )
         images = camera_image_data.images
         low, high = float(images.min()), float(images.max())
-        if low < 0.0 or high > 1.0:
+        finite = bool(torch.isfinite(images).all())
+        if not finite or low < -UNIT_RANGE_TOLERANCE or high > 1.0 + UNIT_RANGE_TOLERANCE:
             raise ValueError(
-                "ColorJitterWithChannelShuffle takes images in [0, 1], got values from "
-                f"{low} to {high}; load them with normalize_to_unit."
+                "ColorJitterWithChannelShuffle takes finite images in [0, 1], got values from "
+                f"{low} to {high}, finite: {finite}. Images in [0, 255] come from loading "
+                "without normalize_to_unit."
             )
         jittered = torch.stack(
             [
