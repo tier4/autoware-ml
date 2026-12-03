@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 import unittest
 
 from jaxtyping import Float32, Int64
@@ -121,6 +122,63 @@ class TestDetection2DMetricSuite(unittest.TestCase):
         self.assertEqual(values["test/mAP_pedestrian"], 0.0)
         self.assertEqual(values["test/mAP"], 0.5)
         self.assertEqual(suite.prefix, "det2d")
+
+    def test_reports_nan_without_any_image(self) -> None:
+        """Test that a suite without images reports a NaN mAP and warns.
+
+        Input: a suite computed before any update, as an empty evaluation dataset leaves it.
+        Expected: ``mAP`` alone, NaN, so the monitored key exists, and a warning naming the
+        empty dataset.
+        Check: the reported values and the warning.
+        """
+        suite = Detection2DMetricSuite(components=[VOCMeanAP()], class_names=CLASS_NAMES)
+
+        with self.assertLogs("autoware_ml.metrics.detection2d.suite", level="WARNING") as logs:
+            report = suite.result(EvalStage.VAL)
+
+        values = report.to_log_dict("val")
+        self.assertEqual(list(values), ["val/mAP"])
+        self.assertTrue(math.isnan(values["val/mAP"]))
+        self.assertIn("accumulated no image", logs.output[0])
+
+    def test_refuses_labels_outside_the_classes_and_non_finite_values(self) -> None:
+        """Test that an image the metrics would score silently wrong is refused at update.
+
+        Input: images of two classes with, in turn, a ground truth label 2, a ground truth
+        label -1, a predicted label 5, a NaN ground truth box, an infinite predicted box and a
+        NaN score.
+        Expected: each refused, instead of a box left out of every class or every match.
+        Check: the ValueError of each.
+        """
+        box = torch.tensor([[0.0, 0.0, 19.0, 19.0]])
+        nan_box = torch.tensor([[0.0, float("nan"), 19.0, 19.0]])
+        infinite_box = torch.tensor([[0.0, 0.0, float("inf"), 19.0]])
+        cases = (
+            ("ground truth label 2", box, torch.tensor([0]), box, torch.tensor([2]), 0.9),
+            ("ground truth label -1", box, torch.tensor([0]), box, torch.tensor([-1]), 0.9),
+            ("predicted label 5", box, torch.tensor([5]), box, torch.tensor([0]), 0.9),
+            ("NaN ground truth box", box, torch.tensor([0]), nan_box, torch.tensor([0]), 0.9),
+            (
+                "infinite predicted box",
+                infinite_box,
+                torch.tensor([0]),
+                box,
+                torch.tensor([0]),
+                0.9,
+            ),
+            ("NaN score", box, torch.tensor([0]), box, torch.tensor([0]), float("nan")),
+        )
+        for name, pred_bboxes, pred_labels, gt_bboxes, gt_labels, score in cases:
+            frame = Detection2DEvalFrame(
+                predictions=Detection2DSamplePredictions(
+                    bboxes_2d=pred_bboxes, scores_2d=torch.tensor([score]), labels_2d=pred_labels
+                ),
+                gt_bboxes=gt_bboxes,
+                gt_labels=gt_labels,
+            )
+            suite = Detection2DMetricSuite(components=[VOCMeanAP()], class_names=CLASS_NAMES)
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                suite.update(EvalOutput(detection2d=Detection2DEvalOutput(frames=[frame])))
 
     def test_requires_the_2d_detection_images(self) -> None:
         """Test that the suite asks for the 2D detection images and refuses an output without.

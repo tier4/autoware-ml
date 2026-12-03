@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import logging
 from typing import Any
 
 from jaxtyping import Float32, Int64
@@ -31,7 +32,10 @@ import numpy as np
 import torch
 
 from autoware_ml.metrics.base import IDENTITY, Metric, MetricFilter, MetricRange, MetricSuite
-from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
+from autoware_ml.metrics.eval_output import Detection2DEvalFrame, EvalOutput, MetricRequirements
+from autoware_ml.metrics.report import MetricReport
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -109,14 +113,16 @@ class Detection2DMetricSuite(MetricSuite[Detection2DState]):
             eval_output: The typed eval output the model built for one batch.
 
         Raises:
-            ValueError: If the eval output carries no 2D detection images.
+            ValueError: If the eval output carries no 2D detection images, or an image holds a
+                label outside the classes or a box or score that is not finite.
         """
         output = eval_output.detection2d
         if output is None:
             raise ValueError(
                 "The 2D detection suite needs the detection2d images, the eval output carries none."
             )
-        for frame in output.frames:
+        for index, frame in enumerate(output.frames):
+            self._check_frame(index, frame, len(self.class_names))
             predictions = frame.predictions
             self.pred_bboxes.append(predictions.bboxes_2d.detach().float())
             self.pred_scores.append(predictions.scores_2d.detach().float())
@@ -124,6 +130,54 @@ class Detection2DMetricSuite(MetricSuite[Detection2DState]):
             self.gt_bboxes.append(frame.gt_bboxes.detach().float())
             self.gt_labels.append(frame.gt_labels.detach().long())
             self._note_frame()
+
+    def compute(self) -> MetricReport:
+        """Run the metrics, warning when no image was accumulated.
+
+        Returns:
+            The report of the metrics, ``mAP`` NaN without images.
+        """
+        if int(self.frames_seen.item()) == 0:
+            logger.warning(
+                "Detection2DMetricSuite accumulated no image, so its metrics are NaN. Check "
+                "that the evaluation dataset is not empty."
+            )
+        return super().compute()
+
+    @staticmethod
+    def _check_frame(index: int, frame: Detection2DEvalFrame, num_classes: int) -> None:
+        """Refuse an image the metrics would score silently wrong.
+
+        A label outside the classes would leave its box out of every class, and a NaN box or
+        score out of every match, without an error.
+
+        Args:
+            index: Position of the image in its batch, for the message.
+            frame: The image.
+            num_classes: Number of classes, the labels range over ``[0, num_classes)``.
+
+        Raises:
+            ValueError: If a label is outside the classes or a box or score is not finite.
+        """
+        predictions = frame.predictions
+        for name, labels in (
+            ("ground truth", frame.gt_labels),
+            ("predicted", predictions.labels_2d),
+        ):
+            outside = labels[(labels < 0) | (labels >= num_classes)]
+            if outside.numel():
+                raise ValueError(
+                    f"Image {index} carries {name} labels {outside.unique().tolist()} outside the "
+                    f"{num_classes} classes. The evaluation pipeline has to drop the boxes of "
+                    "ignored classes."
+                )
+        for name, tensor in (
+            ("ground truth boxes", frame.gt_bboxes),
+            ("predicted boxes", predictions.bboxes_2d),
+            ("predicted scores", predictions.scores_2d),
+        ):
+            if not bool(torch.isfinite(tensor).all()):
+                raise ValueError(f"Image {index} carries {name} that are not finite.")
 
     def state_for(
         self, metric_range: MetricRange | None, metric_filter: MetricFilter

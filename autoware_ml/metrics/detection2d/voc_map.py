@@ -165,6 +165,9 @@ class VOCMeanAP(Metric[Detection2DState]):
             false_positives.append((~true_positive).astype(np.float32))
             scores.append(class_scores)
 
+        if not scores:
+            # No image: the class has no ground truth, so the mean leaves it out.
+            return 0.0, 0
         order = np.argsort(-np.concatenate(scores))
         true_positive_count = np.cumsum(np.concatenate(true_positives)[order])
         false_positive_count = np.cumsum(np.concatenate(false_positives)[order])
