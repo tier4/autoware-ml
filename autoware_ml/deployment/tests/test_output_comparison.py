@@ -21,6 +21,7 @@ import unittest
 import torch
 
 from autoware_ml.deployment.verification.output_comparison import (
+    OutputActivation,
     OutputRule,
     compare_output,
     compare_outputs,
@@ -288,6 +289,43 @@ class TestCompareOutputs(unittest.TestCase):
         )
         failed = {difference.name: difference.failure is not None for difference in differences}
         self.assertEqual(failed, {"score": False, "center": True, "labels": False})
+
+
+class TestCompareOutputActivation(unittest.TestCase):
+    """An activation compares a float output in the space the model uses it in."""
+
+    def test_the_sigmoid_compares_logits_as_scores(self) -> None:
+        """Test that logits far apart where their scores agree pass after the sigmoid.
+
+        Input: reference logits ``[-20, 0, 3]``, tested ``[-14, 0.01, 3]``, tolerance 0.01.
+        Expected: a failure on the logits; no failure after the sigmoid, whose largest
+            difference is the one at 0, ``sigmoid(0.01) - 0.5``.
+        Check: ``failure`` and ``max_diff`` of both comparisons.
+        """
+        reference = torch.tensor([-20.0, 0.0, 3.0])
+        test = torch.tensor([-14.0, 0.01, 3.0])
+        on_logits = compare_output("dense_heatmap", reference, test, 0.01, 0.0)
+        on_scores = compare_output(
+            "dense_heatmap", reference, test, 0.01, 0.0, OutputActivation.SIGMOID
+        )
+        self.assertEqual(on_logits.max_diff, 6.0)
+        self.assertIsNotNone(on_logits.failure)
+        self.assertIsNone(on_scores.failure)
+        expected = torch.tensor(0.01, dtype=torch.float64).sigmoid().item() - 0.5
+        self.assertAlmostEqual(on_scores.max_diff, expected, places=6)
+
+    def test_an_activation_on_an_integer_output_is_refused(self) -> None:
+        """Test that an activation cannot be set for labels.
+
+        Input: an int64 output with the sigmoid.
+        Expected: ValueError naming the output, the activation and the integer kind.
+        Check: the error message.
+        """
+        labels = torch.zeros(3, dtype=torch.int64)
+        with self.assertRaisesRegex(
+            ValueError, "query_labels: the activation sigmoid applies to float outputs, not integer"
+        ):
+            compare_output("query_labels", labels, labels, 0.01, 0.0, OutputActivation.SIGMOID)
 
 
 if __name__ == "__main__":
