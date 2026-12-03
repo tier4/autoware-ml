@@ -15,9 +15,9 @@
 """The typed eval output a model hands to its metric suites.
 
 A model's ``build_eval_output`` returns one :class:`EvalOutput` per batch, holding the
-3D detection, the 2D detection and the segmentation part a suite of each task reads. Every part is a sequence of
-per-frame models, so a suite loops over frames and reads typed fields instead of
-indexing a flat dict by key. The per-frame metadata the region and collision filters
+3D detection, the 2D detection and the segmentation part a suite of each task reads. Every
+part is a sequence of per-frame models, so a suite loops over frames and reads typed fields
+instead of indexing a flat dict by key. The per-frame metadata the region and collision filters
 need (ego pose, scene token, lanelet map path) travels as the dataset's own
 :class:`~autoware_ml.dataclasses.batch.frame_meta.FrameMetaSample`.
 
@@ -129,12 +129,10 @@ class Detection2DEvalFrame(BaseModel):
 
     @model_validator(mode="after")
     def _check_ground_truth(self) -> Detection2DEvalFrame:
-        """Check that the ground truth boxes have four coordinates and one label each."""
-        if self.gt_bboxes.ndim != 2 or self.gt_bboxes.shape[1] != 4:
-            raise ValueError(
-                "gt_bboxes need (x_min, y_min, x_max, y_max) per box, got shape "
-                f"{tuple(self.gt_bboxes.shape)}."
-            )
+        """Check that the ground truth boxes have one label each.
+
+        The jaxtyping annotations already refuse boxes without four coordinates.
+        """
         if self.gt_labels.shape[0] != self.gt_bboxes.shape[0]:
             raise ValueError(
                 f"gt_labels describe {self.gt_labels.shape[0]} boxes, gt_bboxes "
@@ -298,7 +296,8 @@ class MetricRequirements(BaseModel):
             missing.append("detection2d frames")
         if self.segmentation3d and segmentation is None:
             missing.append("segmentation3d frames")
-        # The metadata counts as present when every part the output holds carries it.
+        # The metadata counts as present when every 3D part the output holds carries it. 2D
+        # images carry none.
         has_frame_meta = (
             (detection is not None or segmentation is not None)
             and (detection is None or detection.check_all_frame_meta)

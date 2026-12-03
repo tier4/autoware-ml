@@ -32,6 +32,7 @@ import numpy as np
 import torch
 
 from autoware_ml.metrics.base import IDENTITY, Metric, MetricFilter, MetricRange, MetricSuite
+from autoware_ml.metrics.detection3d.naming import metric_token
 from autoware_ml.metrics.eval_output import Detection2DEvalFrame, EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
 
@@ -83,8 +84,15 @@ class Detection2DMetricSuite(MetricSuite[Detection2DState]):
                 distance to window.
 
         Raises:
-            ValueError: If a component has a filter, which images have no map for.
+            ValueError: If a component has a filter, which images have no map for, or two class
+                names give the same metric key.
         """
+        tokens = [metric_token(name) for name in class_names]
+        if len(set(tokens)) != len(tokens):
+            raise ValueError(
+                f"class_names {tuple(class_names)} give the metric keys {tokens}, two of them "
+                "the same."
+            )
         filtered = [type(c).__name__ for c in components if c.filter is not IDENTITY]
         if filtered:
             raise ValueError(
@@ -124,11 +132,11 @@ class Detection2DMetricSuite(MetricSuite[Detection2DState]):
         for index, frame in enumerate(output.frames):
             self._check_frame(index, frame, len(self.class_names))
             predictions = frame.predictions
-            self.pred_bboxes.append(predictions.bboxes_2d.detach().float())
-            self.pred_scores.append(predictions.scores_2d.detach().float())
-            self.pred_labels.append(predictions.labels_2d.detach().long())
-            self.gt_bboxes.append(frame.gt_bboxes.detach().float())
-            self.gt_labels.append(frame.gt_labels.detach().long())
+            self.pred_bboxes.append(predictions.bboxes_2d.detach())
+            self.pred_scores.append(predictions.scores_2d.detach())
+            self.pred_labels.append(predictions.labels_2d.detach())
+            self.gt_bboxes.append(frame.gt_bboxes.detach())
+            self.gt_labels.append(frame.gt_labels.detach())
             self._note_frame()
 
     def compute(self) -> MetricReport:
@@ -193,22 +201,10 @@ class Detection2DMetricSuite(MetricSuite[Detection2DState]):
         """
         del metric_range, metric_filter
         return Detection2DState(
-            pred_bboxes=[self._to_numpy(boxes) for boxes in self.pred_bboxes],
-            pred_scores=[self._to_numpy(scores) for scores in self.pred_scores],
-            pred_labels=[self._to_numpy(labels) for labels in self.pred_labels],
-            gt_bboxes=[self._to_numpy(boxes) for boxes in self.gt_bboxes],
-            gt_labels=[self._to_numpy(labels) for labels in self.gt_labels],
+            pred_bboxes=[boxes.cpu().numpy() for boxes in self.pred_bboxes],
+            pred_scores=[scores.cpu().numpy() for scores in self.pred_scores],
+            pred_labels=[labels.cpu().numpy() for labels in self.pred_labels],
+            gt_bboxes=[boxes.cpu().numpy() for boxes in self.gt_bboxes],
+            gt_labels=[labels.cpu().numpy() for labels in self.gt_labels],
             class_names=self.class_names,
         )
-
-    @staticmethod
-    def _to_numpy(tensor: torch.Tensor) -> np.ndarray:
-        """Move one accumulated tensor to a numpy array.
-
-        Args:
-            tensor: An accumulated tensor, on any device.
-
-        Returns:
-            Its values as a numpy array.
-        """
-        return tensor.cpu().numpy()

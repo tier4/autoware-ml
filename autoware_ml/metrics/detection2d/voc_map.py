@@ -1,3 +1,4 @@
+# Copyright (c) OpenMMLab. All rights reserved.
 # Copyright 2026 TIER IV, Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -23,7 +24,7 @@ and https://github.com/open-mmlab/mmdetection/blob/v3.3.0/mmdet/evaluation/funct
 
 from __future__ import annotations
 
-from jaxtyping import Bool, Float32
+from jaxtyping import Bool, Float32, Float64
 import numpy as np
 
 from autoware_ml.metrics.base import EvalStage, Metric, MetricFilter
@@ -39,7 +40,8 @@ class VOCMeanAP(Metric[Detection2DState]):
     A prediction matches the unclaimed ground truth box of its class it overlaps most, by
     descending score, when that IoU reaches the threshold. The AP of a class is the area under
     its precision-recall curve, by the 11 points of VOC 2007 or exactly. A class without a
-    ground truth box is left out of the mean and of the per-class keys, as ``VOCMetric`` does.
+    ground truth box is left out of the mean, as ``VOCMetric`` leaves it out, and gets no
+    per-class key.
 
     The overlaps keep the legacy pixel convention of ``VOCMetric``: a box spans
     ``x_max - x_min + 1`` pixels, so the boxes must be in original-image pixels for the
@@ -47,8 +49,7 @@ class VOCMeanAP(Metric[Detection2DState]):
     precisions and APs, and float64 recalls, which the 11-point AP compares with the thresholds
     of ``np.arange(0, 1.001, 0.1)``. A recall of exactly 0.3 therefore misses the threshold
     0.30000000000000004, as it does in mmdet. Ground truth boxes flagged as difficult or
-    ignored are not supported:
-    every ground truth box counts.
+    ignored are not supported: every ground truth box counts.
 
     It reports ``mAP``, the mean over classes and thresholds, and ``mAP_<class>``. Test also
     reports, per threshold, ``AP<threshold>`` and ``AP<threshold>_<class>`` (``AP50``,
@@ -74,13 +75,19 @@ class VOCMeanAP(Metric[Detection2DState]):
                 refuses any.
 
         Raises:
-            ValueError: If no threshold is given or one leaves (0, 1].
+            ValueError: If no threshold is given, one leaves (0, 1], or two give the same
+                ``AP<threshold>`` key.
         """
         super().__init__(stages, filter=filter)
         self.iou_thresholds = tuple(float(threshold) for threshold in iou_thresholds)
         if not self.iou_thresholds or not all(0.0 < t <= 1.0 for t in self.iou_thresholds):
             raise ValueError(
                 f"iou_thresholds must be one or more values in (0, 1], got {iou_thresholds}."
+            )
+        tokens = [self._threshold_token(threshold) for threshold in self.iou_thresholds]
+        if len(set(tokens)) != len(tokens):
+            raise ValueError(
+                f"iou_thresholds {iou_thresholds} give the keys {tokens}, two of them the same."
             )
         self.averaging = VOCAveragingMode(averaging)
 
@@ -92,8 +99,9 @@ class VOCMeanAP(Metric[Detection2DState]):
             stage: Evaluation stage requesting the metrics.
 
         Returns:
-            This metric's report. ``mAP`` is NaN when no class has a ground truth box, so the
-            monitored key always exists.
+            This metric's report. ``mAP`` is NaN when no class has a ground truth box, where
+            ``VOCMetric`` reports 0, so the monitored key always exists without being mistaken
+            for a score.
         """
         report = MetricReport()
         aps: dict[int, list[float]] = {}
@@ -122,7 +130,7 @@ class VOCMeanAP(Metric[Detection2DState]):
             return report
 
         for index, threshold in enumerate(self.iou_thresholds):
-            token = f"AP{round(threshold * 100):02d}"
+            token = self._threshold_token(threshold)
             report.record(token, threshold_maps[index])
             for label, class_aps in aps.items():
                 name = label_metric_name(label, state.class_names)
@@ -155,7 +163,7 @@ class VOCMeanAP(Metric[Detection2DState]):
             strict=True,
         ):
             is_class = pred_labels == label
-            class_scores = pred_scores[is_class].astype(np.float32)
+            class_scores = pred_scores[is_class]
             class_gts = gt_bboxes[gt_labels == label]
             num_gts += class_gts.shape[0]
             true_positive = self.match_image(
@@ -178,6 +186,18 @@ class VOCMeanAP(Metric[Detection2DState]):
             true_positive_count + false_positive_count, eps
         )
         return self.average_precision(recalls, precisions), num_gts
+
+    @staticmethod
+    def _threshold_token(threshold: float) -> str:
+        """Name the AP of an IoU threshold, ``AP50`` for 0.5.
+
+        Args:
+            threshold: IoU threshold.
+
+        Returns:
+            The key of its AP, the threshold in hundredths rounded to the nearest.
+        """
+        return f"AP{round(threshold * 100):02d}"
 
     @staticmethod
     def match_image(
@@ -228,8 +248,6 @@ class VOCMeanAP(Metric[Detection2DState]):
         Returns:
             The IoU of every pair.
         """
-        bboxes1 = bboxes1.astype(np.float32)
-        bboxes2 = bboxes2.astype(np.float32)
         ious = np.zeros((bboxes1.shape[0], bboxes2.shape[0]), dtype=np.float32)
         area1 = (bboxes1[:, 2] - bboxes1[:, 0] + 1) * (bboxes1[:, 3] - bboxes1[:, 1] + 1)
         area2 = (bboxes2[:, 2] - bboxes2[:, 0] + 1) * (bboxes2[:, 3] - bboxes2[:, 1] + 1)
@@ -244,7 +262,7 @@ class VOCMeanAP(Metric[Detection2DState]):
 
     def average_precision(
         self,
-        recalls: Float32[np.ndarray, " num_preds"],
+        recalls: Float64[np.ndarray, " num_preds"],
         precisions: Float32[np.ndarray, " num_preds"],
     ) -> float:
         """Integrate a precision-recall curve.
