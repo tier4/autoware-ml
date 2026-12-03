@@ -24,6 +24,7 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict
 
 from autoware_ml.databases.schemas.base_schemas import DatasetTableColumn, DataModelInterface
+from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel, Box2DDatasetSchema
 from autoware_ml.databases.schemas.box3d_schemas import Box3DDataModel, Box3DDatasetSchema
 from autoware_ml.databases.schemas.lidar_frames import LidarFrameDatasetSchema, LidarFrameDataModel
 from autoware_ml.databases.schemas.image_frames import ImageFrameDatasetSchema, ImageFrameDataModel
@@ -65,6 +66,10 @@ class DatasetTableSchema:
       # Category Schema
       CATEGORY_MAPPING: Category mapping column, which is a dictionary to save the mapping between
         category names and category indices.
+
+      # Boxes2D annotation Schema
+      BOXES_2D: 2D box annotations column, a list of the 2D boxes drawn on the camera images of
+        the sample, each naming its image frame.
 
       # Motion Schema
       MOTION: Motion column, which is a dictionary naming the source of the agent tracks
@@ -108,6 +113,11 @@ class DatasetTableSchema:
     # Boxes3D annotation Schema
     BOXES_3D = DatasetTableColumn(
         "boxes_3d", pl.List(pl.Struct(Box3DDatasetSchema.to_polars_field_schema()))
+    )
+
+    # Boxes2D annotation Schema
+    BOXES_2D = DatasetTableColumn(
+        "boxes_2d", pl.List(pl.Struct(Box2DDatasetSchema.to_polars_field_schema()))
     )
 
     # Motion Schema
@@ -158,6 +168,10 @@ class DatasetRecord(BaseModel, DataModelInterface):
       # Category data
       category_mapping: Category mapping data model.
 
+      # 2D box data
+      boxes_2d: 2D boxes drawn on the camera images of the sample. None when the dataset has no
+        2D annotation for the sample's scene, empty when it has but none for this sample.
+
       # Motion data
       motion: Motion data model of a motion forecasting scenario, None for a record of
         a perception database.
@@ -181,6 +195,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
     image_frames: Sequence[Sequence[ImageFrameDataModel]] | None
     category_mapping: CategoryMappingDataModel | None
     boxes_3d: Sequence[Box3DDataModel] | None
+    boxes_2d: Sequence[Box2DDataModel] | None = None
     motion: MotionDataModel | None = None
 
     def to_dictionary(self) -> Mapping[str, Any]:
@@ -225,6 +240,11 @@ class DatasetRecord(BaseModel, DataModelInterface):
         data_model[DatasetTableSchema.BOXES_3D.name] = (
             [box3d.to_dictionary() for box3d in self.boxes_3d]
             if self.boxes_3d is not None
+            else None
+        )
+        data_model[DatasetTableSchema.BOXES_2D.name] = (
+            [box2d.to_dictionary() for box2d in self.boxes_2d]
+            if self.boxes_2d is not None
             else None
         )
         data_model[DatasetTableSchema.MOTION.name] = (
@@ -287,6 +307,10 @@ class DatasetRecord(BaseModel, DataModelInterface):
         else:
             boxes_3d = None
 
+        boxes_2d = data_model[DatasetTableSchema.BOXES_2D.name]
+        if boxes_2d is not None:
+            boxes_2d = [Box2DDataModel.load_from_dictionary(box) for box in boxes_2d]
+
         # The same null struct guard as for the category mapping
         motion = data_model[DatasetTableSchema.MOTION.name]
         if motion is not None and any(value is not None for value in motion.values()):
@@ -310,5 +334,6 @@ class DatasetRecord(BaseModel, DataModelInterface):
             image_frames=image_frames,
             category_mapping=category_mapping,
             boxes_3d=boxes_3d,
+            boxes_2d=boxes_2d,
             motion=motion,
         )

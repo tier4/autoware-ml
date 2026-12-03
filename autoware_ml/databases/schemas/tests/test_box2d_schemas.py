@@ -1,0 +1,188 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for the 2D box schema of the records."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+import polars as pl
+from pydantic import ValidationError
+
+from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel
+from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord, DatasetTableSchema
+
+
+class TestBox2DSchema(unittest.TestCase):
+    """Unit tests for Box2DDataModel and the boxes_2d column of the records."""
+
+    @staticmethod
+    def _box(
+        params: Sequence[float], annotation_id: str = "annotation", channel: str = "CAM_FRONT"
+    ) -> Box2DDataModel:
+        """Build a car box of the given extent.
+
+        Args:
+            params: ``(x_min, y_min, x_max, y_max)`` of the box, in pixels.
+            annotation_id: ID of the annotation.
+            channel: Camera of the image the box is drawn on.
+
+        Returns:
+            The data model of the box.
+        """
+        return Box2DDataModel(
+            box2d_params=np.asarray(params, dtype=np.float64),
+            box2d_image_frame_id=f"frame_{channel}",
+            box2d_sensor_channel_name=channel,
+            box2d_annotation_id=annotation_id,
+            box2d_instance_id="instance",
+            box2d_dataset_label_name="vehicle.car",
+            box2d_label_name="car",
+            box2d_attributes={"vehicle_state.driving", "occlusion_state.none"},
+        )
+
+    @staticmethod
+    def _record(sample_id: str, boxes_2d: Sequence[Box2DDataModel] | None) -> DatasetRecord:
+        """Build a record without sensor frames that carries the given 2D boxes.
+
+        Args:
+            sample_id: ID of the sample.
+            boxes_2d: 2D boxes of the record, None for a scene without 2D annotations.
+
+        Returns:
+            The record.
+        """
+        return DatasetRecord(
+            scenario_id="scene",
+            sample_id=sample_id,
+            sample_index=0,
+            timestamp_seconds=1.0,
+            location=None,
+            vehicle_type=None,
+            scenario_name="scene",
+            lidar_frames=[],
+            lidar_sources=None,
+            image_frames=None,
+            category_mapping=None,
+            boxes_3d=None,
+            boxes_2d=boxes_2d,
+        )
+
+    def test_round_trips_through_a_parquet_table(self) -> None:
+        """Test that the 2D boxes survive a parquet file of the records table, None and [] apart.
+
+        Input: three records, one with two boxes on two cameras, one annotated with none and
+        one of a scene without 2D annotations, written to parquet with the table schema and
+        read back.
+        Expected: the boxes of the first with every field, including the sorted attributes, an
+        empty list for the second and None for the third.
+        Check: every field of every box and the boxes of each record.
+        """
+        boxes = [
+            self._box([10.0, 20.0, 110.5, 220.25], "front", "CAM_FRONT"),
+            self._box([0.0, 0.0, 1440.0, 1080.0], "back", "CAM_BACK"),
+        ]
+        records = [
+            self._record("boxes", boxes),
+            self._record("annotated_without_boxes", []),
+            self._record("not_annotated", None),
+        ]
+        frame = pl.DataFrame(
+            [record.to_dictionary() for record in records],
+            schema=DatasetTableSchema.to_polars_schema(),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "records.parquet"
+            frame.write_parquet(path)
+            restored = pl.read_parquet(path, schema=DatasetTableSchema.to_polars_schema())
+
+        loaded = [DatasetRecord.load_from_dictionary(row) for row in restored.to_dicts()]
+
+        self.assertIsNotNone(loaded[0].boxes_2d)
+        for box, expected in zip(loaded[0].boxes_2d, boxes, strict=True):
+            with self.subTest(box=expected.box2d_annotation_id):
+                np.testing.assert_array_equal(box.box2d_params, expected.box2d_params)
+                self.assertEqual(box.box2d_params.dtype, np.float64)
+                self.assertEqual(
+                    box.model_dump(exclude={"box2d_params"}),
+                    expected.model_dump(exclude={"box2d_params"}),
+                )
+        self.assertEqual(loaded[1].boxes_2d, [])
+        self.assertIsNone(loaded[2].boxes_2d)
+
+    def test_records_of_other_databases_hold_no_2d_boxes(self) -> None:
+        """Test that a record built without 2D boxes holds None, as the other databases build it.
+
+        Input: a record built without the ``boxes_2d`` argument, as the nuScenes, Argoverse 2 and
+        motion generators build theirs.
+        Expected: ``boxes_2d`` is None, and its column is null in the table.
+        Check: the attribute and the column value.
+        """
+        record = DatasetRecord(
+            scenario_id="scene",
+            sample_id="sample",
+            sample_index=0,
+            timestamp_seconds=1.0,
+            location=None,
+            vehicle_type=None,
+            scenario_name="scene",
+            lidar_frames=[],
+            lidar_sources=None,
+            image_frames=None,
+            category_mapping=None,
+            boxes_3d=None,
+        )
+
+        self.assertIsNone(record.boxes_2d)
+        self.assertIsNone(record.to_dictionary()[DatasetTableSchema.BOXES_2D.name])
+
+    def test_keeps_a_box_of_zero_width_or_height(self) -> None:
+        """Test that a box of zero width or height is kept as annotated.
+
+        Input: a box of zero width and one of zero height.
+        Expected: both accepted, as dropping them is the decision of the task.
+        Check: the extent of each.
+        """
+        for params in ([10.0, 20.0, 10.0, 30.0], [10.0, 20.0, 30.0, 20.0]):
+            with self.subTest(params=params):
+                np.testing.assert_array_equal(self._box(params).box2d_params, params)
+
+    def test_refuses_an_extent_it_cannot_hold(self) -> None:
+        """Test that a non-finite, inverted or misshaped extent is refused, naming the box.
+
+        Input: extents with a NaN, an infinity, x_min above x_max, y_min above y_max, and five
+        values.
+        Expected: each refused with the annotation id in the message, instead of a box the
+        tasks would read wrong.
+        Check: the ValidationError and its message.
+        """
+        cases = (
+            ("NaN", [10.0, float("nan"), 20.0, 30.0]),
+            ("infinity", [10.0, 20.0, float("inf"), 30.0]),
+            ("x_min above x_max", [20.0, 20.0, 10.0, 30.0]),
+            ("y_min above y_max", [10.0, 30.0, 20.0, 20.0]),
+            ("five values", [10.0, 20.0, 30.0, 40.0, 50.0]),
+        )
+        for name, params in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(ValidationError, "bad_box"):
+                self._box(params, annotation_id="bad_box")
+
+
+if __name__ == "__main__":
+    unittest.main()
