@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict
 from omegaconf import DictConfig, OmegaConf
 
 from autoware_ml.deployment.onnx.convert import convert_onnx_precision
+from autoware_ml.deployment.onnx.qdq import fold_qdq_params
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.utils.deploy import (
     ExportSpec,
@@ -112,6 +113,8 @@ class DeploymentExport:
             if should_export_stage(self.deploy_cfg.onnx):
                 validate_module_onnx_precision(export_spec.module, module_onnx_cfg)
                 export_to_onnx(export_spec, module_onnx_cfg, module_onnx_path)
+                # A graph without Q/DQ nodes is left as exported.
+                fold_qdq_params(module_onnx_path)
                 # The transforms pattern-match the raw fp32 export, so they run before the
                 # configured modifiers and the precision cast.
                 module_onnx_path = apply_onnx_transforms(
