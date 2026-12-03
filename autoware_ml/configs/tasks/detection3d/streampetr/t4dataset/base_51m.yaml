@@ -23,6 +23,7 @@ taxonomy:
 point_cloud_range: [-51.2, -51.2, -3.0, 51.2, 51.2, 5.0]
 post_center_range: [-61.2, -61.2, -10.0, 61.2, 61.2, 10.0]
 image_size: [480, 640]
+feature_size: [30, 40]
 camera_names: [CAM_FRONT, CAM_FRONT_LEFT, CAM_BACK_LEFT, CAM_FRONT_RIGHT, CAM_BACK_RIGHT]
 
 # Boxes carrying one of these (class, attribute) pairs are dropped from training and
