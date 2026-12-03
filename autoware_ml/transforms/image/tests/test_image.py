@@ -339,11 +339,11 @@ class TestColorJitterWithChannelShuffle(ImageTransformTestCase):
 
         Input: 300 sequences of uniform draws, multiples of 1/1024, each served to the
         transform as its random state and to the ``make_params`` of torchvision's
-        RandomPhotometricDistort through torch, for a 3-channel image; with the defaults, and
-        with a distinct range for every adjustment, so a factor drawn from another range
+        RandomPhotometricDistort through torch, for a 3-channel image. Once with the defaults,
+        once with a distinct range for every adjustment, so a factor drawn from another range
         shows.
         Expected: the same factors, contrast position and channel order, from the same number
-        of draws; every adjustment and the shuffle are both applied and skipped in some draws.
+        of draws. Every adjustment and the shuffle are both applied and skipped in some draws.
         Check: the parameters exactly, and the draw counts.
         """
         cases = (

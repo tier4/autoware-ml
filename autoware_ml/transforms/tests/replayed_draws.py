@@ -41,7 +41,7 @@ class ReplayedDraws(np.random.RandomState):
     Integers, ranges and permutations are mapped from one value each, the same way on both
     sides. Pick values exact in float32, such as multiples of 1/1024, so torch computes with
     them as NumPy does. Only ``rand``, ``randint``, ``uniform`` and ``permutation`` replay the
-    values; the transforms under test draw with nothing else.
+    values. The transforms under test draw with nothing else.
     """
 
     def __init__(self, values: Sequence[float]) -> None:
@@ -130,7 +130,7 @@ class ReplayedDraws(np.random.RandomState):
         """Stand in for ``torch.rand``.
 
         Args:
-            size: Shape of the draw, as integers or one sequence; ``()`` for a scalar.
+            size: Shape of the draw, as integers or one sequence, ``()`` for a scalar.
             _: Keyword arguments of ``torch.rand``, ignored.
 
         Returns:
@@ -171,7 +171,7 @@ class ReplayedDraws(np.random.RandomState):
         """Serve the values to torch and to the factor draw of torchvision within the context.
 
         Yields:
-            Nothing; the functions are restored on exit.
+            Nothing. The functions are restored on exit.
         """
         with (
             mock.patch.multiple(
