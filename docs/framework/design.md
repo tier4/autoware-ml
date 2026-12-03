@@ -243,6 +243,7 @@ These draw for every frame on its own, with the flag on as well:
 | Transform                       | Drawn per frame                                               |
 | ------------------------------- | ------------------------------------------------------------- |
 | `CalibrationMisalignment`       | rotation and translation noise of the calibration             |
+| `TieredCalibrationMisalignment` | perturbed axes, tier and noise of the calibration             |
 | `Affine`                        | affine distortion of the images                               |
 | `ShuffleCameraOrder`            | order of the cameras                                          |
 | `CropAndScale`                  | crop box of every camera                                      |
@@ -254,8 +255,9 @@ These draw for every frame on its own, with the flag on as well:
 | `LoadMultiSweepPointsFromFile`  | sweeps picked with a random `selection`                       |
 | their `probability`             | whether the transform is applied                              |
 
-Every other transform draws nothing. `CalibrationMisalignment` therefore gives every frame of a
-scene another miscalibration, which a real drive does not have. `ShuffleCameraOrder` has to run
+Every other transform draws nothing. `CalibrationMisalignment` and
+`TieredCalibrationMisalignment` therefore give every frame of a scene another miscalibration,
+which a real drive does not have. `ShuffleCameraOrder` has to run
 after a per-camera `ResizeCropFlipRotImage` in a consistent stream: the image augmentation of a
 camera belongs to its position in the camera order, which the shuffle changes from frame to frame.
 

@@ -68,6 +68,33 @@ def test_every_warmup_decay_schedule_spans_the_training_epochs(config_name: str)
     assert cfg.get("scheduler") is None, "a top-level `scheduler` key is read by nothing"
 
 
+CALIBRATION_STATUS_CONFIGS = [
+    name
+    for name in EXPERIMENT_CONFIGS
+    if "/calibration_status/calibration_status_classifier/" in name
+]
+
+
+@pytest.mark.parametrize("config_name", CALIBRATION_STATUS_CONFIGS)
+def test_calibration_status_pipelines_share_one_calibration_misalignment(config_name: str) -> None:
+    # The training and test pipelines interpolate the calibration_misalignment node of the base, so
+    # an experiment sets the noise once for both and the pipelines are never restated.
+    for overrides, small_tier_probability in (
+        ((), 0.8),
+        (("calibration_misalignment.small_tier_probability=0.9",), 0.9),
+    ):
+        cfg = compose_task(config_name, overrides)
+        node = OmegaConf.to_container(cfg.calibration_misalignment, resolve=True)
+        for split in ("train", "test"):
+            steps = OmegaConf.to_container(cfg.datasets[split].transforms.pipeline, resolve=True)
+            misalignments = [
+                step for step in steps if step["_target_"].endswith("CalibrationMisalignment")
+            ]
+
+            assert misalignments == [node], split
+            assert misalignments[0]["small_tier_probability"] == small_tier_probability, split
+
+
 @pytest.mark.parametrize("config_name", EXPERIMENT_CONFIGS)
 def test_every_database_config_names_only_arguments_of_its_database(config_name: str) -> None:
     # The database is built from the records on disk, so the model and pipeline test above does

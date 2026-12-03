@@ -76,6 +76,17 @@ single probability tensor. Class labels can be derived downstream with
 
 The training pipeline includes image undistortion, synthetic calibration perturbation, LiDAR-camera fusion, and channel-first tensor conversion. Calibration perturbation is used to generate positive training samples representing miscalibrated sensor pairs.
 
+The perturbation is the `calibration_misalignment` node of the base config, which the training and test pipelines share. It is a `TieredCalibrationMisalignment`: half of the miscalibrated cameras are wrong on one axis and the others on a random subset of axes, 80 % of them by a small error of 0.1-0.3 degrees and 5-15 cm and the others by 0.3-8 degrees and 0.15-1 m, so the classifier learns to catch a single small drift as well as a gross error. An experiment changes the noise once for both pipelines, for example:
+
+```yaml
+calibration_misalignment:
+  small_tier_probability: 0.9
+```
+
+`CalibrationMisalignment`, which perturbs every activated axis of a miscalibrated camera at once, remains available as a transform.
+
+A fine-tune of trained weights, or a run at a high learning rate, can warm the learning rate up over its first epochs with `model.scheduler.warmup_epochs` and `model.scheduler.warmup_start_lr`.
+
 ## Implementation
 
 | Path                                                                          | Description                                      |
