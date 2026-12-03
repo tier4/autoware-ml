@@ -36,6 +36,7 @@ from autoware_ml.deployment.verification.export_verification import (
     VerificationConfig,
     verify_export,
 )
+from autoware_ml.deployment.verification.output_comparison import OutputRule
 from autoware_ml.utils.runtime import get_config_path
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
@@ -118,20 +119,50 @@ class TestVerificationConfig(unittest.TestCase):
         """Test that a config without the section's keys leaves the verification off.
 
         Input: an empty mapping.
-        Expected: disabled, tolerance 0.01, integer outputs matched exactly, one batch.
-        Check: the four fields.
+        Expected: disabled, tolerance 0.01, integer outputs matched exactly, one batch, no
+            output rule.
+        Check: the five fields.
         """
         cfg = VerificationConfig.model_validate({})
         self.assertFalse(cfg.enabled)
         self.assertEqual(cfg.tolerance, 0.01)
         self.assertEqual(cfg.mismatch_tolerance, 0.0)
         self.assertEqual(cfg.num_batches, 1)
+        self.assertEqual(cfg.outputs, {})
+
+    def test_output_rules_are_read_by_graph_and_output(self) -> None:
+        """Test that the rules of ``outputs`` are parsed per graph and output name.
+
+        Input: for the graph ``head``, ``heatmap`` with tolerance 0.02 and ``labels`` skipped.
+        Expected: the two rules, the fields they leave out unset.
+        Check: the parsed rules.
+        """
+        cfg = VerificationConfig.model_validate(
+            {
+                "outputs": {
+                    "head": {
+                        "heatmap": {"tolerance": 0.02},
+                        "labels": {"skip": True},
+                    }
+                }
+            }
+        )
+        self.assertEqual(
+            cfg.outputs,
+            {
+                "head": {
+                    "heatmap": OutputRule(tolerance=0.02),
+                    "labels": OutputRule(skip=True),
+                }
+            },
+        )
 
     def test_an_unknown_key_and_values_that_compare_nothing_are_refused(self) -> None:
         """Test that a section that would silently not gate anything is refused.
 
         Input: ``tolerances`` for ``tolerance``, zero batches, a negative and an infinite
-            tolerance, and mismatch tolerances below 0 and above 1.
+            tolerance, mismatch tolerances below 0 and above 1, and an output rule with
+            ``tolerances`` or a negative tolerance.
         Expected: each is a validation error.
         Check: ``ValidationError`` for every case.
         """
@@ -142,6 +173,8 @@ class TestVerificationConfig(unittest.TestCase):
             {"tolerance": float("inf")},
             {"mismatch_tolerance": -0.1},
             {"mismatch_tolerance": 1.5},
+            {"outputs": {"head": {"heatmap": {"tolerances": 0.1}}}},
+            {"outputs": {"head": {"heatmap": {"tolerance": -1.0}}}},
         )
         for section in sections:
             with self.subTest(section=section), self.assertRaises(ValidationError):
@@ -243,6 +276,24 @@ class TestVerifyExport(unittest.TestCase):
             RuntimeError, rf"engines in {self.artifacts_dir} differ .*tolerance=1e-05"
         ):
             verify_export(self.cfg, _Model(self.module), _DataModule(), self.artifacts_dir)
+
+    def test_the_output_rules_reach_the_verifier(self) -> None:
+        """Test that the step compares an output with the tolerance its rule sets.
+
+        Input: the engine exported with scale 2, the module's scale then set to 3 (outputs
+            off by up to 2 on the two batches), and a rule giving ``scale/y`` tolerance 10.
+        Expected: the step passes.
+        Check: the logged line.
+        """
+        with torch.no_grad():
+            self.module.scale.fill_(3.0)
+        cfg = self.cfg.model_copy(update={"outputs": {"scale": {"y": OutputRule(tolerance=10.0)}}})
+        with self.assertLogs(_LOGGER, level="INFO") as logs:
+            verify_export(cfg, _Model(self.module), _DataModule(), self.artifacts_dir)
+        self.assertEqual(
+            logs.output,
+            [f"INFO:{_LOGGER}:Verified the TensorRT engines on 2 prediction batch(es)."],
+        )
 
     def test_the_engines_are_loaded_with_the_configured_plugin_libraries(self) -> None:
         """Test that the step hands its plugin libraries to the engine runner.

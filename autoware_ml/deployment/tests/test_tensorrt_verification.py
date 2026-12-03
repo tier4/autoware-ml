@@ -42,6 +42,7 @@ from autoware_ml.deployment.tests.verification_fixtures import (
     build_scale_engine,
     toy_deployment,
 )
+from autoware_ml.deployment.verification.output_comparison import OutputRule
 from autoware_ml.deployment.verification.tensorrt_verification import (
     verify_tensorrt_deployment,
 )
@@ -183,7 +184,7 @@ class TestVerifyStatefulDeploymentOnCPU(unittest.TestCase):
         ]
         run_deployment_in_torch(deployment, batches[0], runner.device)
 
-        passed = verify_tensorrt_deployment(runner, batches, 0.0, 0.0)
+        passed = verify_tensorrt_deployment(runner, batches, 0.0, 0.0, output_rules={})
 
         self.assertTrue(passed)
         self.assertEqual(state.total.item(), 20.0)
@@ -233,7 +234,7 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         runner = self._runner(0.05, 0.05, flip_first_label=False)
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
-                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0
+                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules={}
             )
         self.assertTrue(passed)
         self.assertFalse(self.module.training)
@@ -260,7 +261,7 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         runner = self._runner(0.5, 0.0, flip_first_label=False)
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
-                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0
+                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules={}
             )
         self.assertFalse(passed)
         errors = [line for line in logs.output if line.startswith("ERROR")]
@@ -289,23 +290,83 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         with self.assertLogs(_LOGGER, level="ERROR"):
             self.assertFalse(
                 verify_tensorrt_deployment(
-                    runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0
+                    runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules={}
                 )
             )
         self.assertTrue(
-            verify_tensorrt_deployment(runner, self.batches, tolerance=0.1, mismatch_tolerance=0.5)
+            verify_tensorrt_deployment(
+                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.5, output_rules={}
+            )
         )
+
+    def test_the_output_rules_reach_the_comparison_of_their_graph(self) -> None:
+        """Test that a skipped output and an output with its own tolerance pass.
+
+        Input: a stand-in that shifts every float by 0.5 and flips the first labels,
+            tolerances 0.1 and 0; ``scale/y`` with tolerance 1, ``threshold/labels`` and
+            ``threshold/z`` skipped.
+        Expected: the verification passes, logs the skipped outputs once and compares only
+            ``scale/y``.
+        Check: the return value and the logged lines.
+        """
+        runner = self._runner(0.5, 0.5, flip_first_label=True)
+        rules = {
+            "scale": {"y": OutputRule(tolerance=1.0)},
+            "threshold": {"labels": OutputRule(skip=True), "z": OutputRule(skip=True)},
+        }
+        with self.assertLogs(_LOGGER, level="INFO") as logs:
+            passed = verify_tensorrt_deployment(
+                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules=rules
+            )
+        self.assertTrue(passed)
+        self.assertEqual(
+            logs.output,
+            [
+                f"INFO:{_LOGGER}:Not comparing the outputs ['labels', 'z'] of threshold.",
+                f"INFO:{_LOGGER}:batch 0: scale/y shape=(3,) max_diff=0.500000 mean_diff=0.500000",
+                f"INFO:{_LOGGER}:batch 1: scale/y shape=(2,) max_diff=0.500000 mean_diff=0.500000",
+            ],
+        )
+
+    def test_a_rule_for_an_undeclared_graph_or_output_is_refused(self) -> None:
+        """Test that a rule must name a declared graph and one of its outputs.
+
+        Input: a rule for the graph ``scales``, and one for the output ``labels`` of ``scale``.
+        Expected: ValueError naming the rule's graph, before any graph runs.
+        Check: the error message of each case.
+        """
+        runner = self._runner(0.0, 0.0, flip_first_label=False)
+        for graph_name, output_name in (("scales", "y"), ("scale", "labels")):
+            rules = {graph_name: {output_name: OutputRule(skip=True)}}
+            message = rf"outputs \['{output_name}'\] of the graph '{graph_name}'"
+            with (
+                self.subTest(graph=graph_name, output=output_name),
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                verify_tensorrt_deployment(
+                    runner, [], tolerance=0.1, mismatch_tolerance=0.0, output_rules=rules
+                )
 
     def test_a_verification_that_compares_nothing_is_refused(self) -> None:
         """Test that the verification refuses to pass when it compared no output.
 
-        Input: no batch.
-        Expected: ValueError naming the number of batches.
-        Check: the error message.
+        Input: no batch, and two batches with every output skipped.
+        Expected: ValueError naming the number of batches, in both cases.
+        Check: the error message of each case.
         """
         runner = self._runner(0.0, 0.0, flip_first_label=False)
         with self.assertRaisesRegex(ValueError, "compared no output on its 0 batches"):
-            verify_tensorrt_deployment(runner, [], tolerance=0.1, mismatch_tolerance=0.0)
+            verify_tensorrt_deployment(
+                runner, [], tolerance=0.1, mismatch_tolerance=0.0, output_rules={}
+            )
+        rules = {
+            "scale": {"y": OutputRule(skip=True)},
+            "threshold": {"labels": OutputRule(skip=True), "z": OutputRule(skip=True)},
+        }
+        with self.assertRaisesRegex(ValueError, "compared no output on its 2 batches"):
+            verify_tensorrt_deployment(
+                runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0, output_rules=rules
+            )
 
 
 @REQUIRES_CUDA
@@ -337,7 +398,7 @@ class TestVerifyTensorRTDeployment(unittest.TestCase):
         self.module.train()
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
-                self.runner, self.batches, tolerance=1e-5, mismatch_tolerance=0.0
+                self.runner, self.batches, tolerance=1e-5, mismatch_tolerance=0.0, output_rules={}
             )
         self.assertTrue(passed)
         self.assertFalse(self.module.training)
@@ -360,7 +421,7 @@ class TestVerifyTensorRTDeployment(unittest.TestCase):
             self.module.scale.fill_(3.0)
         with self.assertLogs(_LOGGER, level="ERROR") as logs:
             passed = verify_tensorrt_deployment(
-                self.runner, self.batches, tolerance=1e-5, mismatch_tolerance=0.0
+                self.runner, self.batches, tolerance=1e-5, mismatch_tolerance=0.0, output_rules={}
             )
         self.assertFalse(passed)
         self.assertEqual(

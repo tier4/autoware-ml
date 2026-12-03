@@ -408,6 +408,29 @@ after the artifacts are written, with one log line per output
 (`batch 0: <graph>/<output> ...`). The engines are loaded with the plugin
 libraries the build loaded, `deploy.tensorrt.plugin_libraries`.
 
+A graph output can be compared otherwise under
+`deploy.verification.outputs.<graph>.<output>`; outputs without a rule take the
+section's values:
+
+```yaml
+deploy:
+  verification:
+    outputs:
+      ptv3_seg3d_head:
+        pred_labels:
+          mismatch_tolerance: 0.001
+      ptv3_det3d_head:
+        query_labels:
+          skip: true
+```
+
+- `tolerance` and `mismatch_tolerance` replace the section's for this output.
+- `skip: true` leaves the output out, for one whose elements two backends may
+  give in another order.
+
+A rule must name a declared graph and one of its outputs; anything else stops
+the step before it compares.
+
 What cannot work stops the deploy before the MLflow run exists: an unknown key
 under `deploy.verification`, an infinite tolerance and the step enabled with
 `deploy.tensorrt` disabled when the config is read, and a model without
@@ -423,8 +446,9 @@ what the graphs compute; whether the difference moves the results is for the
 The comparison is by position. The outputs of a graph that selects proposals
 with a top-k inside the export (the TransFusion head of BEVFusion and PTv3
 detection) reorder between two backends wherever two scores are close, which the
-TF32 noise alone is enough for: do not enable the step for these models, and
-use the [evaluation](#evaluating-the-export) instead.
+TF32 noise alone is enough for: skip them with a rule. The only graph of
+BEVFusion lidar returns nothing but its selected proposals, which leaves nothing
+to compare: use the [evaluation](#evaluating-the-export) for it instead.
 
 ## Evaluating the Export
 
