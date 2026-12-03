@@ -22,8 +22,8 @@ deploy:
     # Largest share of the elements of an integer or boolean output that may differ; 0: exact.
     mismatch_tolerance: 0.0
     num_batches: 1
-    # Per graph output, {graph: {output: rule}}; a rule takes skip, tolerance and
-    # mismatch_tolerance.
+    # Per graph output, {graph: {output: rule}}; a rule takes skip, tolerance,
+    # mismatch_tolerance and activation (sigmoid).
     outputs: {}
   # Opt-in scoring after the export, for a model that declares its deployment graphs: the
   # metrics and the run latency of its deployed function in PyTorch and on the TensorRT engines.

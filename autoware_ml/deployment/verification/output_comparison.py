@@ -14,18 +14,30 @@
 
 """Element-wise comparison of the outputs of two runs of a deployment graph.
 
-An :class:`OutputRule` sets how one output is compared: skipped, or with its own tolerance.
+An :class:`OutputRule` sets how one output is compared: skipped, with its own tolerance, or
+after an activation.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum, auto
 
 from pydantic import BaseModel, ConfigDict, Field
 import torch
 
 from autoware_ml.deployment.graphs import GraphTensor
+
+
+class OutputActivation(StrEnum):
+    """An activation both runs of a float output pass through before they are compared.
+
+    Attributes:
+        SIGMOID: The logistic sigmoid, for logits whose scores are what the model uses.
+    """
+
+    SIGMOID = auto()
 
 
 class OutputRule(BaseModel):
@@ -37,6 +49,7 @@ class OutputRule(BaseModel):
         tolerance: Largest absolute difference of a float output.
         mismatch_tolerance: Largest share of the elements of an integer or boolean output
             that may differ.
+        activation: Applied to both runs of a float output before the comparison.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -44,6 +57,7 @@ class OutputRule(BaseModel):
     skip: bool = False
     tolerance: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     mismatch_tolerance: float | None = Field(default=None, ge=0, le=1)
+    activation: OutputActivation | None = None
 
 
 @dataclass(frozen=True)
@@ -87,14 +101,15 @@ def compare_output(
     test: GraphTensor,
     tolerance: float,
     mismatch_tolerance: float,
+    activation: OutputActivation | None = None,
 ) -> OutputDifference:
     """Compare one output of two runs.
 
-    A float output passes when every element agrees within ``tolerance``; elements that are
-    equal, infinities included, count as no difference, and a NaN fails. An integer or
-    boolean output passes when at most a ``mismatch_tolerance`` share of its elements differ.
-    The two runs may give an output in different widths (float16 and float32, int32 and
-    int64), not in different kinds.
+    A float output passes when every element agrees within ``tolerance``, after
+    ``activation`` when one is given; elements that are equal, infinities included, count as
+    no difference, and a NaN fails. An integer or boolean output passes when at most a
+    ``mismatch_tolerance`` share of its elements differ. The two runs may give an output in
+    different widths (float16 and float32, int32 and int64), not in different kinds.
 
     Args:
         name: The output's name.
@@ -103,9 +118,13 @@ def compare_output(
         tolerance: Largest absolute difference a float output may have.
         mismatch_tolerance: Largest share of the elements of an integer or boolean output
             that may differ, 0 for an exact match.
+        activation: Applied to both runs of a float output before the comparison.
 
     Returns:
         The difference, with the failure when the output does not pass.
+
+    Raises:
+        ValueError: When an activation is given for an integer or boolean output.
     """
     shape = tuple(reference.shape)
     if test.shape != reference.shape:
@@ -118,6 +137,10 @@ def compare_output(
             f"{reference.dtype}"
         )
         return OutputDifference(name, shape, float("inf"), float("inf"), failure)
+    if activation is not None and kind != "float":
+        raise ValueError(
+            f"{name}: the activation {activation} applies to float outputs, not {kind}"
+        )
     if reference.numel() == 0:
         return OutputDifference(name, shape, 0.0, 0.0, None)
 
@@ -132,7 +155,10 @@ def compare_output(
             )
         return OutputDifference(name, shape, mismatch_ratio, mismatch_ratio, failure)
 
-    diff = (reference.double() - test.double()).abs()
+    reference, test = reference.double(), test.double()
+    if activation is OutputActivation.SIGMOID:
+        reference, test = reference.sigmoid(), test.sigmoid()
+    diff = (reference - test).abs()
     diff = torch.where(reference == test, torch.zeros_like(diff), diff)
     max_diff = diff.max().item()
     failure = None
@@ -163,7 +189,8 @@ def compare_outputs(
         One difference per output that is not skipped, in the order of ``reference``.
 
     Raises:
-        ValueError: When the two runs do not return the same output names.
+        ValueError: When the two runs do not return the same output names, or as
+            :func:`compare_output`.
     """
     if set(test) != set(reference):
         raise ValueError(
@@ -183,6 +210,7 @@ def compare_outputs(
                 test[name],
                 tolerance if rule.tolerance is None else rule.tolerance,
                 mismatch_tolerance if rule.mismatch_tolerance is None else rule.mismatch_tolerance,
+                rule.activation,
             )
         )
     return differences
