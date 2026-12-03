@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Element-wise comparison of the model outputs of two runs of a deployment."""
+"""Element-wise comparison of the outputs of two runs of a deployment graph."""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def compare_outputs(
     tolerance: float,
     mismatch_tolerance: float,
 ) -> list[OutputDifference]:
-    """Compare the model outputs of two runs of the same deployed function.
+    """Compare the outputs of two runs of the same graph.
 
     Args:
         reference: The outputs of the reference run, by name.

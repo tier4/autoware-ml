@@ -394,18 +394,19 @@ deploy:
     num_batches: 1
 ```
 
-The step runs the model's `deployment_forward()` twice on each of the first
-`num_batches` prediction batches, with every graph on its TensorRT engine and
-with every graph on its PyTorch module, and compares the model outputs by name.
-The code between the graphs is the same in both runs, so a difference comes from
-the engines. A float output passes when every element agrees within the absolute
-`tolerance`. An integer or boolean output (labels, indices, masks) has to match
-exactly; `mismatch_tolerance` lets that share of its elements differ, for labels
-that flip where two scores tie within the noise of a backend. A NaN, a shape
-mismatch and an output whose dtype changes kind (float against integer) fail. A
-failed output fails the deploy, after the artifacts are written, with one log
-line per output. The engines are loaded with the plugin libraries the build
-loaded, `deploy.tensorrt.plugin_libraries`.
+The step runs the model's `deployment_forward()` in PyTorch on each of the first
+`num_batches` prediction batches and keeps what each graph was passed and
+returned. Each engine then runs alone on the inputs its module was passed, and
+its outputs are compared with the module's by name. A difference is therefore
+the graph's own, not one an earlier engine passed on to it. A float output passes
+when every element agrees within the absolute `tolerance`. An integer or boolean
+output (labels, indices, masks) has to match exactly; `mismatch_tolerance` lets
+that share of its elements differ, for labels that flip where two scores tie
+within the noise of a backend. A NaN, a shape mismatch and an output whose dtype
+changes kind (float against integer) fail. A failed output fails the deploy,
+after the artifacts are written, with one log line per output
+(`batch 0: <graph>/<output> ...`). The engines are loaded with the plugin
+libraries the build loaded, `deploy.tensorrt.plugin_libraries`.
 
 What cannot work stops the deploy before the MLflow run exists: an unknown key
 under `deploy.verification`, an infinite tolerance and the step enabled with
