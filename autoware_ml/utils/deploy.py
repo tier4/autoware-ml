@@ -23,7 +23,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 
+import ctypes
 from dataclasses import dataclass
+import functools
 import inspect
 import logging
 from pathlib import Path
@@ -406,11 +408,45 @@ def modify_onnx_graph(onnx_path: Path, modify_graph_cfg: DictConfig) -> Path:
     return modified_path
 
 
+@functools.cache
+def load_tensorrt_plugin_library(library: str) -> None:
+    """Load one plugin library into the process, once per path; it registers its own plugins.
+
+    The library is loaded by its absolute path: the dynamic loader searches its library
+    directories, not the working directory, for a bare file name.
+
+    Args:
+        library: Path of the shared library.
+
+    Raises:
+        FileNotFoundError: If the library does not exist.
+    """
+    library_path = Path(library)
+    if not library_path.exists():
+        raise FileNotFoundError(f"TensorRT plugin library not found: {library_path}")
+    ctypes.CDLL(str(library_path.resolve()), mode=ctypes.RTLD_GLOBAL)
+    logger.info("Loaded TensorRT plugin library: %s", library_path)
+
+
 def create_tensorrt_builder_config(tensorrt_cfg: DictConfig) -> tuple[Any, Any, Any, Any]:
-    """Create TensorRT builder objects for engine generation."""
+    """Create TensorRT builder objects for engine generation.
+
+    Args:
+        tensorrt_cfg: The ``deploy.tensorrt`` section; the libraries under its
+            ``plugin_libraries`` are loaded before the ONNX parser is created, so the parser
+            finds the custom ops they implement.
+
+    Returns:
+        The builder, the strongly typed network, the ONNX parser and the builder config.
+
+    Raises:
+        FileNotFoundError: If a plugin library does not exist.
+    """
     # TODO(JonnaMat): Import tensorrt at the top.
     import tensorrt as trt  # noqa: PLC0415
 
+    for library in tensorrt_cfg.get("plugin_libraries") or ():
+        load_tensorrt_plugin_library(str(library))
     trt_logger = trt.Logger(trt.Logger.WARNING)
     trt.init_libnvinfer_plugins(trt_logger, "")
     builder = trt.Builder(trt_logger)
@@ -539,11 +575,13 @@ def build_tensorrt_engine(
     Args:
         onnx_path: The module's ONNX file.
         deploy_cfg: The ``deploy`` section; the module's shapes are read from
-            ``deploy.tensorrt.modules.<module_name>.input_shapes``.
+            ``deploy.tensorrt.modules.<module_name>.input_shapes`` and the plugin libraries
+            to load from ``deploy.tensorrt.plugin_libraries``.
         output_path: Where the ``.engine`` file goes.
         module_name: The exported module, as the export specs name it.
 
     Raises:
+        FileNotFoundError: When a plugin library does not exist.
         ValueError: When the module's ``input_shapes`` entry is wrong or missing for a dynamic
             input (see :func:`create_optimization_profile`).
         RuntimeError: When the build fails.

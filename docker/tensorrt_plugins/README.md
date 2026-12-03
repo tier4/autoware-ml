@@ -31,8 +31,16 @@ default image, the one CI builds, has no plugin library.
 
 ## Using it
 
-TensorRT has to load the library before it parses the ONNX file or deserializes the engine.
-`TensorRTEngineRunner` and `TensorRTDeploymentRunner` take its path in `plugin_libraries`.
+Point the deploy config at the library; the engine build loads it before parsing the ONNX file:
+
+```yaml
+deploy:
+  tensorrt:
+    plugin_libraries: [/opt/plugins/libautoware_tensorrt_plugins.so]
+```
+
+The same library has to be loaded before an engine is deserialized: `TensorRTEngineRunner`
+and `TensorRTDeploymentRunner` take its path in `plugin_libraries`.
 
 ## Rebuilding by hand
 

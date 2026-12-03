@@ -109,7 +109,8 @@ class _StubMiddleEncoder(BEVMiddleEncoder):
         canvas[batch_indices, :, y, x] = voxel_features
         return canvas
 
-    def prepare_for_export(self) -> _StubMiddleEncoder:
+    def prepare_for_export(self, fold_batch_norm: bool = False) -> _StubMiddleEncoder:
+        del fold_batch_norm
         return _StubMiddleEncoder(self._bev_shape, exportable=True)
 
 

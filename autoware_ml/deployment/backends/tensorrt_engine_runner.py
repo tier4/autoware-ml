@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import functools
 import logging
 from collections.abc import Mapping, Sequence
@@ -26,6 +25,7 @@ import tensorrt as trt
 import torch
 
 from autoware_ml.deployment.graphs import GraphTensor
+from autoware_ml.utils.deploy import load_tensorrt_plugin_library
 
 logger = logging.getLogger(__name__)
 
@@ -45,26 +45,6 @@ _TORCH_DTYPES: Mapping[trt.DataType, torch.dtype] = {
 #: The one TensorRT logger of the process. TensorRT keeps a raw pointer to its logger, which has
 #: to stay valid for as long as an engine created through it.
 _TENSORRT_LOGGER = trt.Logger(trt.Logger.WARNING)
-
-
-@functools.cache
-def _load_plugin_library(library: str) -> None:
-    """Load one plugin library into the process, once per path; it registers its own plugins.
-
-    The library is loaded by its absolute path: the dynamic loader searches its library
-    directories, not the working directory, for a bare file name.
-
-    Args:
-        library: Path of the shared library.
-
-    Raises:
-        FileNotFoundError: If the library does not exist.
-    """
-    library_path = Path(library)
-    if not library_path.exists():
-        raise FileNotFoundError(f"TensorRT plugin library not found: {library_path}")
-    ctypes.CDLL(str(library_path.resolve()), mode=ctypes.RTLD_GLOBAL)
-    logger.info("Loaded TensorRT plugin library: %s", library_path)
 
 
 @functools.cache
@@ -132,7 +112,7 @@ class TensorRTEngineRunner:
         if not engine_path.exists():
             raise FileNotFoundError(f"TensorRT engine not found: {engine_path}")
         for library in plugin_libraries:
-            _load_plugin_library(str(library))
+            load_tensorrt_plugin_library(str(library))
         _init_plugin_registry()
         # The runtime has to outlive the engine, so it is kept alongside it.
         self._runtime = trt.Runtime(_TENSORRT_LOGGER)

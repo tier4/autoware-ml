@@ -204,6 +204,20 @@ needs none. An entry that names no input of the module, a dynamic input without
 an entry, or a table left at the old `deploy.tensorrt.input_shapes` stops the
 build with an error naming the key.
 
+A graph with custom ops needs the library that implements them. List it under
+`deploy.tensorrt.plugin_libraries` and the build loads it before it parses the
+ONNX file:
+
+```yaml
+deploy:
+  tensorrt:
+    plugin_libraries: [/opt/plugins/libautoware_tensorrt_plugins.so]
+```
+
+An image built with `--build-arg BUILD_TENSORRT_PLUGINS=true` carries this library,
+which implements the `autoware::` sparse-convolution ops of the BEVFusion and PTv3
+graphs (see `docker/tensorrt_plugins/README.md`); the default image does not.
+
 Engines are always built strongly typed: the builder uses exactly the precisions
 the ONNX carries and never picks its own. Choose the engine's numerics with
 `deploy.onnx.precision`.
