@@ -1428,8 +1428,8 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
         Expected: the official pad, crop, flip and resize of torchvision, with the boxes
         outside the crop zeroed and sanitized: the same image, except within two pixels of
         the edge of the image on the canvas when the crop holds part of the padding; the same
-        kept boxes and labels; the same extents, flipped ones one pixel left (the pixel-index
-        flip of the repo) unless clipped at an edge.
+        kept boxes and labels; the same extents, flipped ones too, as the transform flips on
+        pixel edges.
         Check: the image outside that band to 1e-5, the labels, the extents to 1e-4 pixel.
         """
         torch.manual_seed(0)
@@ -1496,21 +1496,8 @@ class TestZoomOutCropFlipResizeImage(PinholeCameraTestCase):
                 )
                 detection2d = augmented.detection2d_gt_sample
                 self.assertEqual(detection2d.gt_labels_2d[0].tolist(), expected_labels.tolist())
-                expected_x = expected_extents[:, [0, 2]]
-                if parameters.horizontal_flip:
-                    # The pixel-index flip of the repo lands a flipped box one pixel left of the
-                    # torchvision one, which flips pixel edges, except at the right edge of the
-                    # image, where both clip.
-                    expected_x = torch.where(
-                        expected_x == ZOOM_OUT_TARGET_SIZE[1],
-                        expected_x,
-                        (expected_x - 1.0).clamp(min=0.0),
-                    )
                 extents_out = detection2d.gt_bboxes_2d[0][:, EXTENT_COLUMNS]
-                torch.testing.assert_close(extents_out[:, [0, 2]], expected_x, rtol=0, atol=1e-4)
-                torch.testing.assert_close(
-                    extents_out[:, [1, 3]], expected_extents[:, [1, 3]], rtol=0, atol=1e-4
-                )
+                torch.testing.assert_close(extents_out, expected_extents, rtol=0, atol=1e-4)
 
     @staticmethod
     def _image_edge_band(parameters: ZoomOutCropParameters) -> Bool[Tensor, "64 80"]:

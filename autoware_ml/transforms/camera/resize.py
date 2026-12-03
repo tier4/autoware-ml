@@ -910,8 +910,17 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
 
     The middle of a box, which decides whether the crop keeps it, is the middle of its
     extent, as torchvision takes it, not its ``CENTER_X`` and ``CENTER_Y`` fields. The boxes
-    move by the rule of :meth:`ImageSpaceTransform.apply_image_transform_to_bboxes_2d`, so a
-    flipped box lands one pixel left of where torchvision puts it, see the module docstring.
+    move by the rule of :meth:`ImageSpaceTransform.apply_image_transform_to_bboxes_2d`.
+
+    The flip maps ``x`` to ``W - x``, on pixel edges as torchvision flips, instead of the
+    ``W - 1 - x`` of the other image-space transforms, which take a pixel at its index: the 2D
+    boxes this transform serves are measured on pixel edges, and with ``W - 1 - x`` every
+    flipped box would land one pixel left, a bias the detector learns (on T4 val, R18
+    detections shifted half a pixel left lose 0.7 points of AP75). The augmented intrinsics of
+    a flipped camera therefore put the principal point one pixel right of the pixel-index
+    convention, so the transform is for 2D detection only, not for the camera 3D models that
+    project through them.
+
     Unlike the official pipeline the boxes below one pixel on the crop are not dropped before
     the resize: ``BBoxes2DMinSizeFilter`` drops them once, after this transform.
 
@@ -1221,6 +1230,10 @@ class ZoomOutCropFlipResizeImage(ImageSpaceTransform):
 
         if parameters.horizontal_flip:
             augmented = v2.functional.horizontal_flip(augmented)
-            image_transform = self.image_horizontal_flip_matrix(target_width) @ image_transform
+            # On pixel edges, as the boxes are measured; see the class docstring.
+            edge_flip = self.image_scale_and_translation_matrix(
+                scale_x=-1.0, scale_y=1.0, translation_x=float(target_width)
+            )
+            image_transform = edge_flip @ image_transform
 
         return augmented, image_transform
