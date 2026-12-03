@@ -197,7 +197,22 @@ class ColorJitterWithChannelShuffle(BaseTransform):
                 [-0.5, 0.5].
             operation_probability: Probability of every adjustment and of the channel shuffle,
                 each drawn on its own.
+
+        Raises:
+            ValueError: If a range is decreasing, a brightness, contrast or saturation factor
+                can be negative, or a hue shift leaves [-0.5, 0.5].
         """
+        for name, (minimum, maximum), lowest, highest in (
+            ("brightness_range", brightness_range, 0.0, float("inf")),
+            ("contrast_range", contrast_range, 0.0, float("inf")),
+            ("saturation_range", saturation_range, 0.0, float("inf")),
+            ("hue_range", hue_range, -0.5, 0.5),
+        ):
+            if not lowest <= minimum <= maximum <= highest:
+                raise ValueError(
+                    f"{name} must be an increasing pair within [{lowest}, {highest}], "
+                    f"got ({minimum}, {maximum})."
+                )
         super().__init__(probability=None)
         self.brightness_range = tuple(brightness_range)
         self.contrast_range = tuple(contrast_range)
@@ -213,11 +228,22 @@ class ColorJitterWithChannelShuffle(BaseTransform):
 
         Returns:
             Updated ModelGTSample instance with the jittered images.
+
+        Raises:
+            ValueError: If the images leave the unit range, as images loaded without
+                ``normalize_to_unit`` do: the adjustments clamp them to [0, 1].
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
+        images = camera_image_data.images
+        low, high = float(images.min()), float(images.max())
+        if low < 0.0 or high > 1.0:
+            raise ValueError(
+                "ColorJitterWithChannelShuffle takes images in [0, 1], got values from "
+                f"{low} to {high}; load them with normalize_to_unit."
+            )
         jittered = torch.stack(
             [
                 self.apply_jitter(image, self.sample_parameters(image.shape[0], None))

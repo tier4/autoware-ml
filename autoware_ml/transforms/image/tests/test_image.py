@@ -372,6 +372,39 @@ class TestColorJitterWithChannelShuffle(_ImageTransformTestCase):
             ]
         self.assertTrue(((applied > 50) & (applied < 250)).all(), applied.tolist())
 
+    def test_rejects_ranges_it_cannot_draw_from(self) -> None:
+        """Test that ranges torchvision would refuse or misuse are refused when built.
+
+        Input: a decreasing brightness range, a negative saturation factor and a hue shift
+        beyond half the hue circle.
+        Expected: refused, instead of an empty range, a negative blend or a hue that wraps.
+        Check: the ValueError of each.
+        """
+        cases = (
+            ("decreasing range", (1.2, 0.8), (0.5, 1.5), (-0.05, 0.05)),
+            ("negative factor", (0.875, 1.125), (-0.5, 1.5), (-0.05, 0.05)),
+            ("hue beyond half the circle", (0.875, 1.125), (0.5, 1.5), (-0.6, 0.6)),
+        )
+        for name, brightness_range, saturation_range, hue_range in cases:
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                ColorJitterWithChannelShuffle(
+                    brightness_range=brightness_range,
+                    saturation_range=saturation_range,
+                    hue_range=hue_range,
+                )
+
+    def test_rejects_images_outside_the_unit_range(self) -> None:
+        """Test that images loaded without the unit-range scaling are refused.
+
+        Input: random images scaled to [0, 255].
+        Expected: refused, instead of clamping every adjusted pixel to 1.
+        Check: the ValueError.
+        """
+        sample = self.build_multi_task_gt_sample(self.build_random_images() * 255.0)
+
+        with self.assertRaises(ValueError):
+            ColorJitterWithChannelShuffle()(sample)
+
     def test_every_camera_draws_its_own_jitter(self) -> None:
         """Test that the cameras draw one after another and only the pixels change.
 
