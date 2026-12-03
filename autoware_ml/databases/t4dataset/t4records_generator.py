@@ -15,23 +15,23 @@
 """Generator of the dataset records of a T4 scenario."""
 
 from collections.abc import Mapping, Sequence
+import json
 import logging
 import os
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from jaxtyping import Float32
 from PIL import Image
-from t4_devkit import T4Devkit, load_table
+from t4_devkit import T4Devkit
 from t4_devkit.dataclass.box import Box3D
 from t4_devkit.schema import (
     Attribute,
     CalibratedSensor,
-    Category,
     EgoPose,
-    Instance,
-    LidarSeg,
     Sample,
     SampleAnnotation,
     SampleData,
@@ -183,12 +183,28 @@ class T4RecordsGenerator:
                 f"Scenario {self.scenario_data.scenario_id} has no box annotation directory "
                 f"{tables_dir}."
             )
-        categories: Sequence[Category] = load_table(str(tables_dir), SchemaName.CATEGORY)
-        instances: Sequence[Instance] = load_table(str(tables_dir), SchemaName.INSTANCE)
+        categories = self._load_box_table(tables_dir / "category.json")
+        instances = self._load_box_table(tables_dir / "instance.json")
         return (
-            {instance.token: instance.category_token for instance in instances},
-            {category.token: category.name for category in categories},
+            {instance["token"]: instance["category_token"] for instance in instances},
+            {category["token"]: category["name"] for category in categories},
         )
+
+    def _load_box_table(self, table_path: Path) -> Sequence[Mapping[str, Any]]:
+        """
+        Read one of the tables the box names come from.
+
+        The table is read as plain JSON: only the tokens and the names are needed, which
+        T4dataset 0.x and 1.0 store alike, while each t4-devkit loads the tables of its format.
+
+        Args:
+          table_path: Path of the table.
+
+        Returns:
+          Sequence[Mapping[str, Any]]: Records of the table.
+        """
+
+        return json.loads(table_path.read_text())
 
     def _box_category_name(self, instance_token: str) -> str:
         """
@@ -229,30 +245,132 @@ class T4RecordsGenerator:
             f"sample steps: {self.sample_steps} and max sweeps: {MAX_SWEEPS}"
         )
 
-        for sample_index in range(0, len(self.t4_devkit_dataset.sample), self.sample_steps):
-            sample = self.t4_devkit_dataset.sample[sample_index]
+        samples = self._annotated_samples()
+        for sample_index in range(0, len(samples), self.sample_steps):
+            sample = samples[sample_index]
             t4_sample_record = self.extract_t4_sample_record(sample, sample_index)
             records.append(t4_sample_record.to_dataset_record())
 
         return records
 
-    def _index_lidarseg(self) -> Mapping[str, LidarSeg]:
+    def _annotated_samples(self) -> Sequence[Sample]:
         """
-        Semantic mask records of the scene keyed by the sample data token they annotate.
+        Samples the dataset annotates, in the order of the sample table.
 
         Returns:
-          Mapping[str, LidarSeg]: Semantic mask record of every annotated lidar frame.
+          Sequence[Sample]: Every sample of the scene, a T4dataset 0.x scene lists no other.
         """
 
-        records: dict[str, LidarSeg] = {}
+        return self.t4_devkit_dataset.sample
+
+    def _previous_annotated_sample(self, sample: Sample) -> Sample | None:
+        """
+        Annotated sample before an annotated sample.
+
+        Args:
+          sample: Annotated T4 Sample.
+
+        Returns:
+          Sample | None: The previous annotated sample, None at the start of the scene.
+        """
+
+        if not sample.prev:
+            return None
+        return self.t4_devkit_dataset.get(SchemaName.SAMPLE, sample.prev)
+
+    def _index_lidarseg(self) -> Mapping[str, str]:
+        """
+        Semantic mask file of the scene keyed by the sample data token it annotates.
+
+        Returns:
+          Mapping[str, str]: Mask file of every annotated lidar frame, relative to the scene.
+        """
+
+        filenames: dict[str, str] = {}
         for record in self.t4_devkit_dataset.lidarseg:
-            if record.sample_data_token in records:
+            if record.sample_data_token in filenames:
                 raise ValueError(
                     f"Scenario {self.scenario_data.scenario_id} holds several lidarseg records "
                     f"for sample data {record.sample_data_token}."
                 )
-            records[record.sample_data_token] = record
-        return records
+            filenames[record.sample_data_token] = record.filename
+        return filenames
+
+    def _calibration_record(self, sample_data_record: SampleData) -> CalibratedSensor:
+        """
+        Record carrying the sensor token and the sensor to ego pose of a sample data record.
+
+        Args:
+          sample_data_record: Sample data record of a sensor frame.
+
+        Returns:
+          CalibratedSensor: Calibrated sensor record of the frame.
+        """
+
+        return self.t4_devkit_dataset.get(
+            SchemaName.CALIBRATED_SENSOR, sample_data_record.calibrated_sensor_token
+        )
+
+    def _sensor_record(self, calibration_record: CalibratedSensor) -> Sensor:
+        """
+        Record carrying the channel and the modality of a calibrated sensor.
+
+        Args:
+          calibration_record: Calibration record of a sensor frame.
+
+        Returns:
+          Sensor: Sensor record of the calibration.
+        """
+
+        return self.t4_devkit_dataset.get(SchemaName.SENSOR, calibration_record.sensor_token)
+
+    def _frame_index(self, sample_data_record: SampleData) -> int | None:
+        """
+        Index of a frame inside the file of its channel.
+
+        Args:
+          sample_data_record: Sample data record of a sensor frame.
+
+        Returns:
+          int | None: None, since a T4dataset 0.x scene stores one file per frame.
+        """
+
+        return None
+
+    def _lidar_source_filename(self, sample_data_record: SampleData) -> str | None:
+        """
+        File naming the points each lidar source contributes to a lidar frame.
+
+        Args:
+          sample_data_record: Sample data record of the lidar frame.
+
+        Returns:
+          str | None: The file relative to the scene, None when the frame has none.
+        """
+
+        return sample_data_record.info_filename
+
+    def _camera_parameters(
+        self, sample_data_record: SampleData, calibration_record: CalibratedSensor
+    ) -> tuple[Sequence[Sequence[float]], Sequence[float], int | None, int | None]:
+        """
+        Intrinsic matrix, distortion coefficients and image size of a camera frame.
+
+        Args:
+          sample_data_record: Sample data record of the camera frame.
+          calibration_record: Calibration record of the camera frame.
+
+        Returns:
+          tuple: Intrinsic matrix (3, 3), distortion coefficients, image width and image
+            height in pixels, the size None when the tables do not give it.
+        """
+
+        return (
+            calibration_record.camera_intrinsic,
+            calibration_record.camera_distortion,
+            sample_data_record.width,
+            sample_data_record.height,
+        )
 
     def _extract_sample_basic_metadata(
         self, sample: Sample, sample_index: int
@@ -323,7 +441,8 @@ class T4RecordsGenerator:
             sample_annotation_record: SampleAnnotation = self.t4_devkit_dataset.get(
                 SchemaName.SAMPLE_ANNOTATION, sample_annotation_tokens[box_index]
             )
-            box3d_valid = sample_annotation_record.num_lidar_pts > 0
+            # T4dataset 1.0 leaves a count that was never made null
+            box3d_valid = (sample_annotation_record.num_lidar_pts or 0) > 0
 
             # Get attributes from the sample annotation record
             box_3d_attributes = set()
@@ -340,8 +459,8 @@ class T4RecordsGenerator:
                     box3d_instance_id=box3d.uuid,
                     box3d_dataset_label_name=box3d_category_name,
                     box3d_label_name=box3d_category_name,
-                    box3d_num_lidar_points=box3d.num_points,
-                    box3d_num_radar_points=sample_annotation_record.num_radar_pts,
+                    box3d_num_lidar_points=box3d.num_points or 0,
+                    box3d_num_radar_points=sample_annotation_record.num_radar_pts or 0,
                     box3d_valid=box3d_valid,
                     box3d_attributes=box_3d_attributes,
                     box3d_coordinate=CoordinateSystem.LIDAR_COMMON.name,
@@ -378,13 +497,13 @@ class T4RecordsGenerator:
         Returns:
           str | None: Mask path relative to the database root, None when the frame has no mask.
         """
-        lidarseg_record = self.lidarseg_by_sample_data.get(calibrated_lidar_sample_data_token)
-        if lidarseg_record is None:
+        lidarseg_filename = self.lidarseg_by_sample_data.get(calibrated_lidar_sample_data_token)
+        if lidarseg_filename is None:
             return None
 
         # The lidarseg table gives the mask path relative to the scene. Prepend the scene
         # directory, so the stored path starts at the database root as the pointcloud path does.
-        return self.relative_to_database_root(self.scene_root_path / lidarseg_record.filename)
+        return self.relative_to_database_root(self.scene_root_path / lidarseg_filename)
 
     def _find_t4pack_frame(self, lidar_pointcloud_path: str) -> T4PackFrame | None:
         """
@@ -429,9 +548,7 @@ class T4RecordsGenerator:
         sd_record: SampleData = self.t4_devkit_dataset.get(
             SchemaName.SAMPLE_DATA, calibrated_lidar_sample_data_token
         )
-        cs_record: CalibratedSensor = self.t4_devkit_dataset.get(
-            SchemaName.CALIBRATED_SENSOR, sd_record.calibrated_sensor_token
-        )
+        cs_record = self._calibration_record(sd_record)
         lidar_sensor_to_ego_matrix = convert_quaternion_to_matrix(
             rotation_quaternion=cs_record.rotation,
             translation=cs_record.translation,
@@ -460,10 +577,11 @@ class T4RecordsGenerator:
         )
 
         # The metainfo path is relative to the scene as well, so it gets the scene directory.
+        lidar_source_filename = self._lidar_source_filename(sd_record)
         lidar_pointcloud_source_relative_path = (
             None
-            if sd_record.info_filename is None
-            else self.relative_to_database_root(self.scene_root_path / sd_record.info_filename)
+            if lidar_source_filename is None
+            else self.relative_to_database_root(self.scene_root_path / lidar_source_filename)
         )
 
         lidar_frame_data_model = LidarFrameDataModel(
@@ -482,6 +600,7 @@ class T4RecordsGenerator:
             ),  # Always the identity matrix for the main lidar sensor
             lidar_pointcloud_semantic_mask_relative_path=lidar_pointcloud_semantic_mask_path,
             lidar_pointcloud_t4pack_frame=self._find_t4pack_frame(lidar_path),
+            lidar_pointcloud_frame_index=self._frame_index(sd_record),
         )
         return lidar_frame_data_model, box3d
 
@@ -506,9 +625,7 @@ class T4RecordsGenerator:
               1. Sensor frame ego pose to global matrix (4x4)
               2. Selected sensor to sensor transformation matrix (4x4)
         """
-        sensor_calibrated_sensor_record: CalibratedSensor = self.t4_devkit_dataset.get(
-            SchemaName.CALIBRATED_SENSOR, sensor_sample_data_record.calibrated_sensor_token
-        )
+        sensor_calibrated_sensor_record = self._calibration_record(sensor_sample_data_record)
         sensor_ego_pose_record: EgoPose = self.t4_devkit_dataset.get(
             SchemaName.EGO_POSE, sensor_sample_data_record.ego_pose_token
         )
@@ -575,9 +692,7 @@ class T4RecordsGenerator:
             current_sample_data_record: SampleData = self.t4_devkit_dataset.get(
                 SchemaName.SAMPLE_DATA, neighbour_token
             )
-            current_cs_record: CalibratedSensor = self.t4_devkit_dataset.get(
-                SchemaName.CALIBRATED_SENSOR, current_sample_data_record.calibrated_sensor_token
-            )
+            current_cs_record = self._calibration_record(current_sample_data_record)
             current_lidar_sensor_to_ego_matrix = convert_quaternion_to_matrix(
                 rotation_quaternion=current_cs_record.rotation,
                 translation=current_cs_record.translation,
@@ -623,6 +738,7 @@ class T4RecordsGenerator:
                     lidar_pointcloud_t4pack_frame=self._find_t4pack_frame(
                         lidar_sweep_pointcloud_path
                     ),
+                    lidar_pointcloud_frame_index=self._frame_index(current_sample_data_record),
                 )
             )
         return lidar_frame_data_models
@@ -726,12 +842,7 @@ class T4RecordsGenerator:
             sd_record: SampleData = self.t4_devkit_dataset.get(
                 SchemaName.SAMPLE_DATA, sample_data_token
             )
-            cs_record: CalibratedSensor = self.t4_devkit_dataset.get(
-                SchemaName.CALIBRATED_SENSOR, sd_record.calibrated_sensor_token
-            )
-            sensor_record: Sensor = self.t4_devkit_dataset.get(
-                SchemaName.SENSOR, cs_record.sensor_token
-            )
+            sensor_record = self._sensor_record(self._calibration_record(sd_record))
             modality = getattr(sensor_record, self.__MODALITY_STRING, None)
             modality_value = getattr(modality, self.__VALUE_STRING, None)
             if modality_value == Modality.CAMERA:
@@ -764,9 +875,7 @@ class T4RecordsGenerator:
         sd_record: SampleData = self.t4_devkit_dataset.get(
             SchemaName.SAMPLE_DATA, calibrated_camera_sample_data_token
         )
-        cs_record: CalibratedSensor = self.t4_devkit_dataset.get(
-            SchemaName.CALIBRATED_SENSOR, sd_record.calibrated_sensor_token
-        )
+        cs_record = self._calibration_record(sd_record)
         image_sensor_to_ego_matrix = convert_quaternion_to_matrix(
             rotation_quaternion=cs_record.rotation,
             translation=cs_record.translation,
@@ -786,16 +895,17 @@ class T4RecordsGenerator:
             sample_data_token=calibrated_camera_sample_data_token
         )
 
-        image_height = sd_record.height
-        image_width = sd_record.width
+        camera_intrinsic, camera_distortion, image_width, image_height = self._camera_parameters(
+            sd_record, cs_record
+        )
         if image_height is None or image_width is None:
             with Image.open(image_path) as image:
                 image_width, image_height = image.size
 
-        cam2img = np.asarray(cs_record.camera_intrinsic, dtype=np.float64)
+        cam2img = np.asarray(camera_intrinsic, dtype=np.float64)
         # A camera without distortion coefficients stores undistorted images and has no model
         # name
-        distortion_coefficients = np.asarray(cs_record.camera_distortion, dtype=np.float64).tolist()
+        distortion_coefficients = np.asarray(camera_distortion, dtype=np.float64).tolist()
 
         cam2global = image_frame_ego_pose_to_global_matrix @ image_sensor_to_ego_matrix
         global2cam = np.linalg.inv(cam2global)
@@ -822,6 +932,7 @@ class T4RecordsGenerator:
             image_frame_ego_pose_to_global_matrix=image_frame_ego_pose_to_global_matrix,
             lidar2cam=lidar2cam,
             lidar2img=lidar2img,
+            image_frame_index=self._frame_index(sd_record),
         )
 
     def _extract_image_channel_frames(
@@ -873,20 +984,15 @@ class T4RecordsGenerator:
 
         # Camera sweeps are taken from the past only. The future window is lidar only.
         for _ in range(MAX_SWEEPS):
-            if not current_sample.prev:
+            current_sample = self._previous_annotated_sample(current_sample)
+            if current_sample is None:
                 break
-
-            current_sample: Sample = self.t4_devkit_dataset.get(
-                SchemaName.SAMPLE, current_sample.prev
-            )
             self._check_lidar_channel(current_sample)
 
             current_lidar_sd_record: SampleData = self.t4_devkit_dataset.get(
                 SchemaName.SAMPLE_DATA, current_sample.data[self.lidar_channel]
             )
-            current_lidar_cs_record: CalibratedSensor = self.t4_devkit_dataset.get(
-                SchemaName.CALIBRATED_SENSOR, current_lidar_sd_record.calibrated_sensor_token
-            )
+            current_lidar_cs_record = self._calibration_record(current_lidar_sd_record)
             current_lidar_sensor_to_ego_pose_matrix = convert_quaternion_to_matrix(
                 rotation_quaternion=current_lidar_cs_record.rotation,
                 translation=current_lidar_cs_record.translation,
@@ -979,20 +1085,7 @@ class T4RecordsGenerator:
             bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
         )
 
-        # Load pointclouds, from the pack when the scene keeps only the pack. The record stores
-        # the path relative to the database root.
-        lidar_pointcloud_path = str(
-            self.database_root_path / lidar_frame_data_model.lidar_pointcloud_relative_path
-        )
-        t4pack_frame = lidar_frame_data_model.lidar_pointcloud_t4pack_frame
-        if t4pack_frame is not None and not os.path.isfile(lidar_pointcloud_path):
-            points = T4Pack.from_point_cloud_path(lidar_pointcloud_path).read_frame(
-                t4pack_frame, self.lidar_pointcloud_num_features
-            )
-        else:
-            points = np.fromfile(lidar_pointcloud_path, dtype=np.float32).reshape(
-                -1, self.lidar_pointcloud_num_features
-            )
+        points = self._read_points(lidar_frame_data_model)
         lidar_points = torch.tensor(points[:, :3], dtype=torch.float32)  # Only take the x, y, z
         # (num_of_bboxes, point_mask)
         points_in_bboxes = lidar_bboxes_3d.compute_points_in_bboxes(points=lidar_points)
@@ -1009,6 +1102,32 @@ class T4RecordsGenerator:
                 )
             )
         return updated_boxes_3d_data_models
+
+    def _read_points(
+        self, lidar_frame_data_model: LidarFrameDataModel
+    ) -> Float32[np.ndarray, "num_points num_features"]:
+        """
+        Read the points of a lidar frame, from the pack when the scene keeps only the pack.
+
+        Args:
+          lidar_frame_data_model: Lidar frame, whose path the record stores relative to the
+            database root.
+
+        Returns:
+          Float32[np.ndarray, "num_points num_features"]: The points with every stored feature.
+        """
+
+        lidar_pointcloud_path = str(
+            self.database_root_path / lidar_frame_data_model.lidar_pointcloud_relative_path
+        )
+        t4pack_frame = lidar_frame_data_model.lidar_pointcloud_t4pack_frame
+        if t4pack_frame is not None and not os.path.isfile(lidar_pointcloud_path):
+            return T4Pack.from_point_cloud_path(lidar_pointcloud_path).read_frame(
+                t4pack_frame, self.lidar_pointcloud_num_features
+            )
+        return np.fromfile(lidar_pointcloud_path, dtype=np.float32).reshape(
+            -1, self.lidar_pointcloud_num_features
+        )
 
     def extract_t4_sample_record(self, sample: Sample, sample_index: int) -> T4SampleRecord:
         """

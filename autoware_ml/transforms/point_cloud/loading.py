@@ -36,6 +36,7 @@ from autoware_ml.geometry.points.lidar_points import LiDARPoints
 from autoware_ml.transforms.base import BaseTransform
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.geometry.point_clouds import LiDARPointCloudSample
+from autoware_ml.databases.t4channel.channel_files import read_channel_frame
 from autoware_ml.databases.t4pack.t4pack import T4Pack
 from autoware_ml.types.dataset import PCDFileFormat
 from autoware_ml.types.geometry import PointFeatureName, PointFieldIndex
@@ -183,7 +184,12 @@ class LoadPointsFromFile(BaseTransform):
             return self._read_bin_points(lidar_point_cloud_sample)
         if self.pcd_file_format == PCDFileFormat.T4PACK:
             return self._read_t4pack_points(lidar_point_cloud_sample)
-        # AUTO: the pack when the record has a pack location, the .pcd.bin file otherwise
+        if self.pcd_file_format == PCDFileFormat.PARQUET:
+            return self._read_parquet_points(lidar_point_cloud_sample)
+        # AUTO: the Parquet file when the record has a frame index, the pack when it has a pack
+        # location, the .pcd.bin file otherwise
+        if lidar_point_cloud_sample.frame_index is not None:
+            return self._read_parquet_points(lidar_point_cloud_sample)
         if lidar_point_cloud_sample.t4pack_frame is None:
             return self._read_bin_points(lidar_point_cloud_sample)
         return self._read_t4pack_points(lidar_point_cloud_sample)
@@ -225,6 +231,32 @@ class LoadPointsFromFile(BaseTransform):
             )
         return T4Pack.from_point_cloud_path(lidar_point_cloud_sample.point_cloud_path).read_frame(
             lidar_point_cloud_sample.t4pack_frame, lidar_point_cloud_sample.num_features
+        )
+
+    def _read_parquet_points(
+        self, lidar_point_cloud_sample: LiDARPointCloudSample
+    ) -> Float32[np.ndarray, "num_points num_features"]:
+        """Read all features of one point cloud from the Parquet file of its channel.
+
+        Args:
+            lidar_point_cloud_sample: Metadata of the point cloud, with its frame index.
+
+        Returns:
+            Float32[np.ndarray, "num_points num_features"]: The points with every stored feature.
+
+        Raises:
+            ValueError: Raised when the record has no frame index.
+        """
+        if lidar_point_cloud_sample.frame_index is None:
+            raise ValueError(
+                f"The record of {lidar_point_cloud_sample.point_cloud_path} has no frame index. "
+                "Generate the records from the T4dataset 1.0 scene, or set pcd_file_format to "
+                "PCDFileFormat.BIN or PCDFileFormat.AUTO."
+            )
+        return read_channel_frame(
+            lidar_point_cloud_sample.point_cloud_path,
+            lidar_point_cloud_sample.frame_index,
+            lidar_point_cloud_sample.num_features,
         )
 
     def load_points_from_samples(

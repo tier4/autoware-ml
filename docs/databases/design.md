@@ -177,13 +177,14 @@ path of the loose file, so the pack is found next to it. `LoadPointsFromFile` an
 `LoadMultiSweepPointsFromFile` choose the file format with `pcd_file_format`, a
 `PCDFileFormat` from `autoware_ml.types.dataset`:
 
-| `pcd_file_format` | Reads                                                                         |
-| ----------------- | ----------------------------------------------------------------------------- |
-| `auto` (default)  | the pack when the record has a pack location, else the `.pcd.bin` file        |
-| `bin`             | the `.pcd.bin` file of every frame                                            |
-| `t4pack`          | the pack of every frame; fails on a record without a pack location            |
+| `pcd_file_format` | Reads                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `auto` (default)  | the Parquet file when the record has a frame index, else the pack when it has a pack location, else the `.pcd.bin` file   |
+| `bin`             | the `.pcd.bin` file of every frame                                                                                        |
+| `t4pack`          | the pack of every frame; fails on a record without a pack location                                                        |
+| `parquet`         | the Parquet file of the channel of a [T4dataset 1.0 scene](#t4dataset-10-scenes); fails on a record without a frame index |
 
-Both formats return the same points. A pack is read one byte range per frame. In a Hydra config:
+Every format returns the same points. A pack is read one byte range per frame. In a Hydra config:
 
 ```yaml
 - _target_: autoware_ml.transforms.multi_task.point_cloud.loading.LoadPointsFromFile
@@ -193,6 +194,45 @@ Both formats return the same points. A pack is read one byte range per frame. In
 ```
 
 See `autoware_ml/databases/t4pack/t4pack.py`.
+
+### T4dataset 1.0 scenes
+
+T4dataset 1.0 (a scene with a `manifest.json`) keeps every frame of a sensor channel in one
+file and addresses a frame by its index:
+
+| Data         | T4dataset 0.x                     | T4dataset 1.0                                             |
+| ------------ | --------------------------------- | --------------------------------------------------------- |
+| LiDAR frame  | `data/<channel>/<n>.pcd.bin`      | row group `n` of `data/<channel>/<channel>.parquet`       |
+| Point labels | `lidarseg/annotation/<token>.bin` | `label` column of the LiDAR file, null without labels     |
+| Camera frame | `data/<channel>/<n>.jpg`          | frame `n` of the AV1 video `data/<channel>/<channel>.mp4` |
+
+The records carry the index in `lidar_pointcloud_frame_index` and `image_frame_index`, and the
+path columns name the file of the channel. The frames then load through the same transforms and
+give the same data as the 0.x scene they were migrated from:
+
+- `LoadPointsFromFile` and `LoadMultiSweepPointsFromFile` rebuild the float32 point matrix of
+  the 0.x layout from the named columns of the row group. The migration drops a ring column
+  that holds `-1` on every point; the matrix gets it back.
+- `T4Segmentation3DTask` reads the `label` column when the record names the LiDAR file as the
+  semantic mask of the frame.
+- `LoadImagesFromFile` decodes the indexed frame of the video. Every frame is a keyframe, so a
+  frame decodes on its own. The video is lossy, so the pixels differ slightly from the 0.x image.
+
+Reading a 1.0 scene needs a t4-devkit that ships the 1.0 schema (`t4_devkit.schema.v1`) and, for
+the camera videos, PyAV (`av`). With such a devkit installed the database generates the records
+with `T4V1RecordsGenerator`, for 0.x scenes as well: that devkit loads every scene as 1.0
+records. It differs from `T4RecordsGenerator` in what the 1.0 tables changed:
+
+- `sensor` and `calibrated_sensor` are one table, so `lidar_sensor_id`, `image_sensor_id` and the
+  `sensor_token` of a lidar source hold the 1.0 sensor token, which is the 0.x calibrated sensor
+  token.
+- `sample` lists every frame of the recording. The annotated samples are the ones whose LiDAR
+  frame is a key frame, which are the samples of the 0.x scene.
+- A 1.0 frame names no per-point source index file (`lidar_pointcloud_source_relative_path` is
+  null): the source of a point is a column of the LiDAR file, which no transform reads yet.
+
+See `autoware_ml/databases/t4channel/channel_files.py` and
+`autoware_ml/databases/t4dataset/t4v1_records_generator.py`.
 
 ### Record Generation
 

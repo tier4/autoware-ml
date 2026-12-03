@@ -120,12 +120,14 @@ Each row corresponds to one `DatasetRecord` (a frozen Pydantic model). The Parqu
 
 ## Implementation
 
-| Path                                                     | Description                                                      |
-| -------------------------------------------------------- | -----------------------------------------------------------------|
-| `autoware_ml/databases/t4dataset/t4scenarios.py`         | T4 scenario YAML parsing and split construction                  |
-| `autoware_ml/databases/t4dataset/t4records_generator.py` | T4 annotation reading and per-sample extraction                  |
-| `autoware_ml/databases/t4dataset/t4sample_records.py`    | Intermediate `T4SampleRecord` to unified dataset row conversion  |
-| `autoware_ml/databases/t4dataset/t4dataset.py`           | T4 database orchestration with parallel processing               |
+| Path                                                        | Description                                                     |
+| ----------------------------------------------------------- | --------------------------------------------------------------- |
+| `autoware_ml/databases/t4dataset/t4scenarios.py`            | T4 scenario YAML parsing and split construction                 |
+| `autoware_ml/databases/t4dataset/t4records_generator.py`    | T4 annotation reading and per-sample extraction                 |
+| `autoware_ml/databases/t4dataset/t4v1_records_generator.py` | The same through a t4-devkit that reads T4dataset 1.0           |
+| `autoware_ml/databases/t4channel/channel_files.py`          | Readers of the T4dataset 1.0 LiDAR and camera channel files     |
+| `autoware_ml/databases/t4dataset/t4sample_records.py`       | Intermediate `T4SampleRecord` to unified dataset row conversion |
+| `autoware_ml/databases/t4dataset/t4dataset.py`              | T4 database orchestration with parallel processing              |
 
 ## Acknowledgment
 
