@@ -23,7 +23,6 @@ from omegaconf import OmegaConf
 
 from autoware_ml.builders.tests.conftest import HydraRuntime
 from autoware_ml.loggers.run import (
-    REPO_ROOT,
     RUN_METADATA_FILENAME,
     RunContext,
     build_run_tags,
@@ -191,17 +190,13 @@ class TestRunRecords:
             "checkpoint_path": "/ckpt/best.ckpt",
         }
 
-    def test_scratch_hydra_dir_is_dated_under_the_experiment(self) -> None:
-        hydra_dir = generate_scratch_hydra_dir(SAMPLE_EXPERIMENT_NAME, datetime(2026, 3, 17, 9))
+    def test_scratch_hydra_dir_is_dated_under_the_experiment(self, tmp_path: Path) -> None:
+        hydra_dir = generate_scratch_hydra_dir(
+            tmp_path, SAMPLE_EXPERIMENT_NAME, datetime(2026, 3, 17, 9)
+        )
 
         assert hydra_dir == (
-            REPO_ROOT
-            / "mlruns"
-            / SAMPLE_EXPERIMENT_NAME
-            / "artifacts"
-            / "_hydra"
-            / "2026-03-17"
-            / "09-00-00"
+            tmp_path / "tasks" / SAMPLE_EXPERIMENT_NAME / "_hydra" / "2026-03-17" / "09-00-00"
         )
 
 

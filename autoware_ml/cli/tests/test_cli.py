@@ -56,6 +56,7 @@ SAMPLE_SESSION_NAME = "centerpoint-train"
 SAMPLE_EXPERIMENT_GROUP_NAME = "ptv3_det3d_seg3d/T4Dataset-base-v1.0.0/t4dataset"
 SAMPLE_EXPERIMENT_NAME = f"{SAMPLE_EXPERIMENT_GROUP_NAME}/voxel012"
 SAMPLE_EXPERIMENT_UID = "2026.10.15.12.00.00"
+SAMPLE_WORKING_DIR = "/work"
 
 
 @pytest.fixture(autouse=True)
@@ -759,6 +760,7 @@ class TestCliRuntime:
                 "experiment_group_name": SAMPLE_EXPERIMENT_GROUP_NAME,
                 "experiment_name": "voxel012",
                 "experiment_uid": SAMPLE_EXPERIMENT_UID,
+                "working_dir": SAMPLE_WORKING_DIR,
             }
         )
         experiment_logger = MagicMock(spec=ExperimentLogger) if logger_enabled else None
@@ -849,8 +851,9 @@ class TestCliRuntime:
         assert env_updates["AUTOWARE_ML_RUN_ID"] is None
         assert env_updates["AUTOWARE_ML_RUN_REOPENED"] is None
         hydra_dir = Path(env_updates["AUTOWARE_ML_HYDRA_RUN_DIR"])
-        assert SAMPLE_EXPERIMENT_NAME in hydra_dir.as_posix()
-        assert "_hydra" in hydra_dir.parts
+        assert hydra_dir.parent.parent == (
+            Path(SAMPLE_WORKING_DIR) / "tasks" / SAMPLE_EXPERIMENT_NAME / "_hydra"
+        )
 
     def test_runtime_environment_reopens_source_run_for_resume(self, tmp_path: Path) -> None:
         config_name = "multi/ptv3/voxel012"
