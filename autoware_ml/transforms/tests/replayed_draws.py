@@ -126,12 +126,11 @@ class ReplayedDraws(np.random.RandomState):
         """
         return np.array(self._permutation(size))
 
-    def torch_rand(self, *size: int | Sequence[int], **_: object) -> Tensor:
+    def torch_rand(self, *size: int | Sequence[int]) -> Tensor:
         """Stand in for ``torch.rand``.
 
         Args:
             size: Shape of the draw, as integers or one sequence, ``()`` for a scalar.
-            _: Keyword arguments of ``torch.rand``, ignored.
 
         Returns:
             The next values in that shape, float32.
@@ -154,12 +153,11 @@ class ReplayedDraws(np.random.RandomState):
         values = self._next(math.prod(size))
         return torch.tensor([low + int(value * (high - low)) for value in values]).reshape(size)
 
-    def torch_randperm(self, size: int, **_: object) -> Tensor:
+    def torch_randperm(self, size: int) -> Tensor:
         """Stand in for ``torch.randperm(size)``.
 
         Args:
             size: Number of permuted items.
-            _: Keyword arguments of ``torch.randperm``, ignored.
 
         Returns:
             The permutation the next value selects.
