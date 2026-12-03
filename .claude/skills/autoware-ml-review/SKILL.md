@@ -128,7 +128,7 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
 - With no BLOCKING finding in this round and none open from earlier rounds, end the body with
   `Ready for maintainer review.`; otherwise with `Stays a draft until the BLOCKING findings are
   addressed.` Post the review, check that GitHub accepted it, and only then mark the PR ready for
-  a ready verdict. SHOULD-FIX and NIT findings do not keep the PR a draft.
+  a ready verdict.
 
 ## 4. Report back
 
