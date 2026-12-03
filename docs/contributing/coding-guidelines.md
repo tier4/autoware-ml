@@ -20,6 +20,8 @@ These guidelines keep the code base consistent. Reviewers check every pull reque
 - **Typed structures** - Prefer classes and enums over dictionaries.
 - **Shape annotations** - Annotate arrays and tensors with jaxtyping and a shape string, for
   example `Float[Tensor, "batch points 3"]`.
+- **Exportable models** - Every model stays ONNX-exportable and its exported output matches
+  eager. Say in the PR body when model inputs or outputs change.
 - **Validate at the entry point** - Check data where it enters the framework, with the existing
   [schemas](../databases/schemas.md).
 - **Complete renames** - A rename or a new convention updates code, configs, cache paths, comments

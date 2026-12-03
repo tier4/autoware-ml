@@ -41,15 +41,27 @@ Sign off every commit with `git commit -s`. CI checks the
 Fill out every section of the
 [PR template](https://github.com/tier4/autoware-ml/blob/main/.github/PULL_REQUEST_TEMPLATE.md).
 
-## PR Checklist
+## Draft and Ready
 
-Before marking your PR as ready:
-
-- [ ] **No new warnings**: Check CI output
-- [ ] **Documentation updated**: If you changed behavior
-- [ ] **Commit history clean**: Keep Conventional Commits format
+Open every PR as a draft. Mark it ready for review when CI passes without new warnings and no
+blocking finding of the [review](#review) is open.
 
 ## Review
+
+A review reads the change in the context of the codebase, against the PR title and body: does it
+solve its problem, fit the system, break something else, or change more than it says? It looks
+at scope and structure first, then correctness, then the rest.
+
+- **Blocking**, the PR stays a draft: the PR does more than one thing, or it has a correctness
+  bug, including exported output that no longer matches eager or the Autoware node.
+- **Should fix**: a large PR that splits into smaller ones, a broken
+  [coding guideline](coding-guidelines.md), tests short of the [Tests](coding-guidelines.md#tests)
+  rules, stale docs, or a change the title and body do not mention.
+- **Nit**: wording and style.
+
+A comment names the whole class of a problem and every place it occurs. Code the PR leaves
+alone is out of scope unless the change breaks or duplicates it. What pre-commit reports is not
+a review comment.
 
 Answer every review comment, with the fix or the reason for keeping the code. When a commit
 addresses a comment, end the reply with "Addressed in <commit link>."
@@ -71,16 +83,6 @@ We use **squash and merge** to keep history clean. Your commits will be combined
 Maintainers merge approved PRs.
 
 ## Special Cases
-
-### Draft PRs
-
-Use draft PRs for:
-
-- Work in progress (WIP)
-- Early feedback requests
-- CI testing before full review
-
-Convert to ready when complete.
 
 ### Large Changes
 
