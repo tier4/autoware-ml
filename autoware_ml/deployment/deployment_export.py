@@ -22,6 +22,7 @@ from types import MappingProxyType
 from pydantic import BaseModel, ConfigDict
 from omegaconf import DictConfig, OmegaConf
 
+from autoware_ml.deployment.onnx.convert import convert_onnx_precision
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.utils.deploy import (
     ExportSpec,
@@ -37,7 +38,6 @@ from autoware_ml.utils.deploy import (
 from autoware_ml.utils.mlflow_helpers import get_git_sha
 from autoware_ml.utils.onnx_meta import stamp_onnx_meta
 from autoware_ml.utils.onnx_precision import (
-    convert_onnx_precision,
     resolve_onnx_precision,
     should_convert_precision,
     validate_module_onnx_precision,

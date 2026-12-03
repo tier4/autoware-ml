@@ -16,7 +16,26 @@
 
 from __future__ import annotations
 
+import onnx
+
 #: Standard-domain and TensorRT-domain quantize / dequantize operators.
 QUANTIZE_OPS = frozenset({"QuantizeLinear", "TRT_FP8QuantizeLinear"})
 DEQUANTIZE_OPS = frozenset({"DequantizeLinear", "TRT_FP8DequantizeLinear"})
 QDQ_OPS = QUANTIZE_OPS | DEQUANTIZE_OPS
+
+
+def custom_op_domains(model: onnx.ModelProto) -> tuple[str, ...]:
+    """Return the domains of the graph's non-standard nodes, such as runtime plugins.
+
+    Args:
+        model: Model to read.
+
+    Returns:
+        The domains, sorted and without duplicates.
+    """
+    domains = {
+        node.domain
+        for node in model.graph.node
+        if node.domain and not node.domain.startswith("ai.onnx")
+    }
+    return tuple(sorted(domains))
