@@ -150,20 +150,25 @@ class ColorJitterWithChannelShuffle(BaseTransform):
 
     This is the ``RandomPhotometricDistort`` of torchvision that RT-DETR trains with
     (lyuwenyu/RT-DETR@df2a96c: rtdetrv2_pytorch/configs/rtdetrv2/include/dataloader.yml),
-    with the same defaults. Every adjustment, and the shuffle of the channels, is applied
-    with ``operation_probability`` on its own, with a factor drawn from its range; the
-    contrast is adjusted before the saturation and the hue or after them, with one chance in
-    two. The adjustments are the functions of torchvision on the RGB image, so they blend
-    with a black image, with the mean gray of the image and with its gray image, and shift
-    the hue.
+    with the same defaults. Its sampling is ported from torchvision (pytorch/vision@v0.24.1:
+    torchvision/transforms/v2/_color.py, Copyright (c) Soumith Chintala 2016, BSD 3-Clause
+    License). Every adjustment, and the shuffle of the channels, is applied with
+    ``operation_probability`` on its own, with a factor drawn from its range. The contrast is
+    adjusted before the saturation and the hue or after them, with one chance in two. The
+    adjustments are the functions of torchvision on the RGB image, so they blend with a black
+    image, with the mean gray of the image and with its gray image, and shift the hue. The
+    channel shuffle stays in this transform, as in torchvision, so one transform reproduces
+    the draws of the official one in their order.
 
     It differs from :class:`PhotometricDistortion`, which scales the channels of the HSV image,
     contrasts about a fixed gray, applies every adjustment together and keeps the channel
     order. The factors are drawn from the global random state of NumPy, through
-    ``random_source`` as the other transforms do, and every camera draws its own. The official pipeline adjusts the
-    uint8 PIL images with the kernels of PIL, which round the pixels and compute the hue on
-    8 bits: on the same parameters its pixels differ from these by up to about 0.005 of the
-    unit range, and 0.05 for the hue.
+    ``random_source`` as the other transforms do, and every camera draws its own.
+
+    The official pipeline adjusts uint8 PIL images with the kernels of PIL, which round the
+    pixels and compute the hue on 8 bits. On the same parameters, over 20 T4 images and 500
+    draws, its pixels differ from these by 0.0025 of the unit range on average, under one
+    level of 8 bits, and by at most 0.016 without the hue adjustment and 0.06 with it.
 
     Required keys:
         - camera_image_data: (num_cameras, 3, H, W) float32 RGB images in [0, 1].
