@@ -12,9 +12,9 @@ These guidelines keep the code base consistent. Reviewers check every pull reque
   silent defaults.
 - **No legacy layers** - No deprecated APIs, compatibility shims or aliases for old names.
 - **Linear flow** - Avoid complex branching and `try`/`except` blocks.
-- **Reuse first** - Look for existing code before writing new code, in the repository and in its
-  dependencies (PyTorch, Lightning, Hydra, Numpy and the other libraries in `pixi.lock`). Redesign it to
-  fit the new feature and keep its current users working.
+- **Reuse first** - Look for existing code before writing new code, in the repository and in the
+  libraries in `pixi.lock`, such as PyTorch, Lightning, Hydra and NumPy. Redesign it to fit the
+  new feature and keep its current users working.
 - **Fix the cause** - No special cases for one dataset or config, no monkey-patching, no silenced
   warnings.
 - **Typed structures** - Prefer classes and enums over dictionaries.

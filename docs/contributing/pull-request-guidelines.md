@@ -45,7 +45,6 @@ Fill out every section of the
 
 Before marking your PR as ready:
 
-- [ ] **Checks pass**: The tests and lint of the [Coding Guidelines](coding-guidelines.md#tests)
 - [ ] **No new warnings**: Check CI output
 - [ ] **Documentation updated**: If you changed behavior
 - [ ] **Commit history clean**: Keep Conventional Commits format
@@ -54,6 +53,12 @@ Before marking your PR as ready:
 
 Answer every review comment, with the fix or the reason for keeping the code. When a commit
 addresses a comment, end the reply with "Addressed in <commit link>."
+Resolve a comment once you addressed it. Leave it open if you disagree or solved it another way,
+so the reviewer decides.
+
+Once a review has started, push new commits instead of force-pushing, so reviewers can see the
+diff since their last review. Merge `main` into the branch instead of rebasing. The squash merge
+combines the commits.
 
 ## Merging
 
