@@ -25,7 +25,7 @@ import numpy as np
 import polars as pl
 from pydantic import ValidationError
 
-from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel
+from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel, Box2DDatasetSchema
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord, DatasetTableSchema
 
 
@@ -54,7 +54,11 @@ class TestBox2DSchema(unittest.TestCase):
             box2d_instance_id="instance",
             box2d_dataset_label_name="vehicle.car",
             box2d_label_name="car",
-            box2d_attributes={"vehicle_state.driving", "occlusion_state.none"},
+            box2d_attributes={
+                "vehicle_state.driving",
+                "occlusion_state.none",
+                "truncation_state.non-truncated",
+            },
         )
 
     @staticmethod
@@ -90,9 +94,9 @@ class TestBox2DSchema(unittest.TestCase):
         Input: three records, one with two boxes on two cameras, one annotated with none and
         one of a scene without 2D annotations, written to parquet with the table schema and
         read back.
-        Expected: the boxes of the first with every field, including the sorted attributes, an
-        empty list for the second and None for the third.
-        Check: every field of every box and the boxes of each record.
+        Expected: the boxes of the first with every field, the attributes stored sorted so a
+        cache is the same from run to run, an empty list for the second and None for the third.
+        Check: every field of every box, the stored attributes and the boxes of each record.
         """
         boxes = [
             self._box([10.0, 20.0, 110.5, 220.25], "front", "CAM_FRONT"),
@@ -125,6 +129,24 @@ class TestBox2DSchema(unittest.TestCase):
                 )
         self.assertEqual(loaded[1].boxes_2d, [])
         self.assertIsNone(loaded[2].boxes_2d)
+        stored = restored.get_column(DatasetTableSchema.BOXES_2D.name)[0][0]["box2d_attributes"]
+        self.assertEqual(
+            stored,
+            ["occlusion_state.none", "truncation_state.non-truncated", "vehicle_state.driving"],
+        )
+
+    def test_struct_fields_match_the_data_model(self) -> None:
+        """Test that the struct names the fields of the data model, in the same order.
+
+        Input: the Polars field schema of the 2D box struct and the fields of the model.
+        Expected: the same names in the same order, and the dictionary of a box holds exactly
+        those names, so a record writes every field it declares.
+        Check: the field name lists and the dictionary keys.
+        """
+        field_names = [field.name for field in Box2DDatasetSchema.to_polars_field_schema()]
+
+        self.assertEqual(field_names, list(Box2DDataModel.model_fields))
+        self.assertEqual(set(self._box([0.0, 0.0, 1.0, 1.0]).to_dictionary()), set(field_names))
 
     def test_records_of_other_databases_hold_no_2d_boxes(self) -> None:
         """Test that a record built without 2D boxes holds None, as the other databases build it.
@@ -166,8 +188,8 @@ class TestBox2DSchema(unittest.TestCase):
     def test_refuses_an_extent_it_cannot_hold(self) -> None:
         """Test that a non-finite, inverted or misshaped extent is refused, naming the box.
 
-        Input: extents with a NaN, an infinity, x_min above x_max, y_min above y_max, and five
-        values.
+        Input: extents with a NaN, an infinity, a value past float32 that the records would
+        store as inf, x_min above x_max, y_min above y_max, and five values.
         Expected: each refused with the annotation id in the message, instead of a box the
         tasks would read wrong.
         Check: the ValidationError and its message.
@@ -175,6 +197,7 @@ class TestBox2DSchema(unittest.TestCase):
         cases = (
             ("NaN", [10.0, float("nan"), 20.0, 30.0]),
             ("infinity", [10.0, 20.0, float("inf"), 30.0]),
+            ("past float32", [10.0, 20.0, 1e39, 30.0]),
             ("x_min above x_max", [20.0, 20.0, 10.0, 30.0]),
             ("y_min above y_max", [10.0, 30.0, 20.0, 20.0]),
             ("five values", [10.0, 20.0, 30.0, 40.0, 50.0]),

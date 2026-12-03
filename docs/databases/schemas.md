@@ -212,5 +212,6 @@ See [T4Dataset](t4dataset.md) for a concrete example of how these schemas are po
 | `autoware_ml/databases/schemas/lidar_sources.py`        | LiDAR source struct schema and data model                     |
 | `autoware_ml/databases/schemas/category_mapping.py`     | Category mapping struct schema and data model                 |
 | `autoware_ml/databases/schemas/box3d_schemas.py`        | 3D box struct schema and data model                           |
+| `autoware_ml/databases/schemas/box2d_schemas.py`        | 2D box struct schema and data model                           |
 | `autoware_ml/databases/schemas/motion.py`               | Motion struct schema and data model                           |
 | `autoware_ml/databases/schemas/frame_basic_metadata.py` | Shared per-frame metadata model                               |

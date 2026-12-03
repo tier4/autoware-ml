@@ -88,11 +88,15 @@ class Box2DDataModel(BaseModel, DataModelInterface):
 
     @model_validator(mode="after")
     def _check_extent(self) -> Box2DDataModel:
-        """Refuse an extent that is not finite or is inverted.
+        """
+        Refuse an extent that is not finite, also once stored in float32, or is inverted.
 
         A box of zero width or height is kept, as annotated: whether to train or evaluate on
         it is the decision of the task. The image bounds are the generator's to check, as it
         knows the size of the image.
+
+        Returns:
+          Box2DDataModel: The validated data model.
         """
         params = self.box2d_params
         if params.shape != (NUM_BOX2D_EXTENT_FIELDS,):
@@ -100,7 +104,10 @@ class Box2DDataModel(BaseModel, DataModelInterface):
                 f"Box {self.box2d_annotation_id} needs (x_min, y_min, x_max, y_max), got shape "
                 f"{params.shape}."
             )
-        if not np.isfinite(params).all():
+        # The records store float32, where a float64 extent past its range overflows to inf
+        with np.errstate(over="ignore"):
+            stored = self.box2d_params_fp32
+        if not (np.isfinite(params).all() and np.isfinite(stored).all()):
             raise ValueError(
                 f"Box {self.box2d_annotation_id} has a non-finite extent {params.tolist()}."
             )
