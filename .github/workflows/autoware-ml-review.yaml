@@ -19,6 +19,7 @@ jobs:
 
     steps:
       - name: Require an autoware-ml-reviewer review
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
