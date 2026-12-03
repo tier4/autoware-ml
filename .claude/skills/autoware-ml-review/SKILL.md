@@ -14,10 +14,8 @@ Arguments: `$ARGUMENTS`. The first is the PR number in `tier4/autoware-ml`. With
 review and report back, but post nothing and leave the PR's draft state alone.
 
 The goal is the review a maintainer would write, so their time goes to design questions, not
-to rules the PR could have followed. Review the change in the context of the codebase, not the
-diff alone: placement, reuse of existing code and callers are judged from the code around the
-change. Read it against its stated intent, the PR title and body: does it solve its problem, fit
-the system, or break something else, and does it change more than it says?
+to rules the PR could have followed. Review as the Review section of the pull request guidelines
+says.
 
 Pass `--repo tier4/autoware-ml` to every `gh pr` call, and full `repos/tier4/autoware-ml/...`
 paths to `gh api`: the caller's checkout may be a fork.
