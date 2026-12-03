@@ -339,9 +339,9 @@ class TestColorJitterWithChannelShuffle(ImageTransformTestCase):
 
         Input: 300 sequences of uniform draws, multiples of 1/1024, each served to the
         transform as its random state and to the ``make_params`` of torchvision's
-        RandomPhotometricDistort through torch, for a 3-channel image. Once with the defaults,
-        once with a distinct range for every adjustment, so a factor drawn from another range
-        shows.
+        RandomPhotometricDistort through torch, for a 3-channel image. With the defaults, with
+        a distinct range for every adjustment, so a factor drawn from another range shows, and
+        with a probability of 0.3, so a probability fixed at 0.5 shows.
         Expected: the same factors, contrast position and channel order, from the same number
         of draws. Every adjustment and the shuffle are both applied and skipped in some draws.
         Check: the parameters exactly, and the draw counts.
@@ -362,6 +362,11 @@ class TestColorJitterWithChannelShuffle(ImageTransformTestCase):
                     saturation=(0.2, 0.3),
                     hue=(-0.4, -0.3),
                 ),
+            ),
+            (
+                "probability 0.3",
+                ColorJitterWithChannelShuffle(operation_probability=0.3),
+                v2.RandomPhotometricDistort(p=0.3),
             ),
         )
         image = tv_tensors.Image(torch.zeros(3, 2, 2))
@@ -393,46 +398,93 @@ class TestColorJitterWithChannelShuffle(ImageTransformTestCase):
             with self.subTest(case=name):
                 self.assertTrue(((applied > 50) & (applied < 250)).all(), applied.tolist())
 
-    def test_rejects_ranges_it_cannot_draw_from(self) -> None:
-        """Test that ranges torchvision would refuse or misuse are refused when built.
+    def test_rejects_settings_it_cannot_draw_from(self) -> None:
+        """Test that settings outside their bounds are refused when built, the bounds accepted.
 
-        Input: a decreasing brightness range, a negative saturation factor and a hue shift
-        beyond half the hue circle.
-        Expected: refused, instead of an empty range, a negative blend or a hue that wraps.
-        Check: the ValueError of each.
+        Input: a decreasing brightness range, a negative brightness, contrast or saturation
+        factor, a hue shift just past half the hue circle and a probability above 1.
+        Then the bounds: a brightness range from 0, a contrast range of (1, 1), a hue range of
+        (-0.5, 0.5) and probabilities of 0 and 1.
+        Expected: each setting outside its bounds refused, instead of a reversed range or a
+        failure only when a bad factor is drawn. The bounds accepted.
+        Check: the ValueError of each refused setting, a transform for the bounds.
         """
         cases = (
-            ("decreasing range", (1.2, 0.8), (0.5, 1.5), (-0.05, 0.05)),
-            ("negative factor", (0.875, 1.125), (-0.5, 1.5), (-0.05, 0.05)),
-            ("hue beyond half the circle", (0.875, 1.125), (0.5, 1.5), (-0.6, 0.6)),
+            ("decreasing range", (1.2, 0.8), (0.5, 1.5), (0.5, 1.5), (-0.05, 0.05), 0.5),
+            ("negative brightness", (-0.1, 1.125), (0.5, 1.5), (0.5, 1.5), (-0.05, 0.05), 0.5),
+            ("negative contrast", (0.875, 1.125), (-0.5, 1.5), (0.5, 1.5), (-0.05, 0.05), 0.5),
+            ("negative saturation", (0.875, 1.125), (0.5, 1.5), (-0.5, 1.5), (-0.05, 0.05), 0.5),
+            (
+                "hue past half the circle",
+                (0.875, 1.125),
+                (0.5, 1.5),
+                (0.5, 1.5),
+                (-0.05, 0.51),
+                0.5,
+            ),
+            ("probability above 1", (0.875, 1.125), (0.5, 1.5), (0.5, 1.5), (-0.05, 0.05), 1.5),
         )
-        for name, brightness_range, saturation_range, hue_range in cases:
+        for name, brightness, contrast, saturation, hue, probability in cases:
             with self.subTest(case=name), self.assertRaises(ValueError):
                 ColorJitterWithChannelShuffle(
-                    brightness_range=brightness_range,
-                    saturation_range=saturation_range,
-                    hue_range=hue_range,
+                    brightness_range=brightness,
+                    contrast_range=contrast,
+                    saturation_range=saturation,
+                    hue_range=hue,
+                    operation_probability=probability,
+                )
+        for probability in (0.0, 1.0):
+            with self.subTest(case=f"bounds, probability {probability}"):
+                ColorJitterWithChannelShuffle(
+                    brightness_range=(0.0, 1.0),
+                    contrast_range=(1.0, 1.0),
+                    saturation_range=(0.0, 2.0),
+                    hue_range=(-0.5, 0.5),
+                    operation_probability=probability,
                 )
 
-    def test_rejects_images_outside_the_unit_range(self) -> None:
-        """Test that images loaded without the unit-range scaling are refused.
+    def test_checks_that_the_images_are_in_the_unit_range(self) -> None:
+        """Test that images outside the unit range are refused, a float step past it accepted.
 
-        Input: random images scaled to [0, 255].
-        Expected: refused, instead of clamping every adjusted pixel to 1.
-        Check: the ValueError.
+        Input: two random images in [0, 1], changed in one way each: both scaled to
+        [0, 255], a negative pixel, a NaN pixel or a pixel of 2 on the second camera only,
+        and pixels of 1 + 1e-7 and -1e-7, as an antialiased resize rounds white and black.
+        Expected: the first four refused, instead of clamping every adjusted pixel or passing
+        the NaN on. The last accepted.
+        Check: the ValueError of each refused sample, a jittered sample for the last.
         """
-        sample = self.build_multi_task_gt_sample(self.build_random_images() * 255.0)
-
-        with self.assertRaises(ValueError):
-            ColorJitterWithChannelShuffle()(sample)
+        images = self.build_random_images()
+        scaled = images * 255.0
+        negative = images.clone()
+        negative[0, 0, 0, 0] = -0.5
+        not_a_number = images.clone()
+        not_a_number[0, 0, 0, 0] = float("nan")
+        second_camera = images.clone()
+        second_camera[1, 0, 0, 0] = 2.0
+        cases = (
+            ("[0, 255]", scaled),
+            ("negative pixel", negative),
+            ("NaN pixel", not_a_number),
+            ("second camera only", second_camera),
+        )
+        for name, refused in cases:
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                ColorJitterWithChannelShuffle()(self.build_multi_task_gt_sample(refused))
+        rounded = images.clone()
+        rounded[0, 0, 0, 0] = 1.0 + 1e-7
+        rounded[1, 0, 0, 0] = -1e-7
+        with self.subTest(case="a float step past the unit range"):
+            output = ColorJitterWithChannelShuffle()(self.build_multi_task_gt_sample(rounded))
+            assert output.camera_image_data is not None
+            self.assertEqual(tuple(output.camera_image_data.images.shape), tuple(images.shape))
 
     def test_every_camera_draws_its_own_jitter(self) -> None:
-        """Test that the cameras draw one after another and only the pixels change.
+        """Test that the cameras draw one after another and keep their calibration.
 
         Input: three copies of one random image, jittered under a fixed seed.
         Expected: camera ``i`` holds the jitter of the ``i``-th parameters drawn under that
-        seed, the cameras differ, and the intrinsics and image augmentation matrices are
-        carried over.
+        seed, the cameras differ, and the augmented intrinsics and image augmentation
+        matrices are carried over.
         Check: the images exactly, and the carried fields.
         """
         images = self.build_random_images(num_cameras=1).repeat(3, 1, 1, 1)
