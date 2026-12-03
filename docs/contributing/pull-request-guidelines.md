@@ -68,6 +68,7 @@ Related to #456
 
 - [x] You've checked our [contribution overview](https://tier4.github.io/autoware-ml/main/contributing/contribution-overview/).
 - [x] Your PR follows our [pull request guidelines](https://tier4.github.io/autoware-ml/main/contributing/pull-request-guidelines/).
+- [x] You've run the self-review (`/autoware-ml-review <PR number>` in Claude Code) and addressed or answered each finding.
 
 ## Additional Notes
 
