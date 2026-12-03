@@ -19,21 +19,27 @@ diff alone: placement, reuse of existing code and callers are judged from the co
 change. Read it against its stated intent, the PR title and body: does it solve its problem, fit
 the system, or break something else, and does it change more than it says?
 
-Pass `--repo tier4/autoware-ml` to every `gh` call: the caller's checkout may be a fork.
+Pass `--repo tier4/autoware-ml` to every `gh pr` call, and full `repos/tier4/autoware-ml/...`
+paths to `gh api`: the caller's checkout may be a fork.
 
 ## 1. The PR and its state
 
 - Stop unless the PR is open.
 - Unless `--dry-run`, stop unless the caller is the PR's author, and turn an open, non-draft PR
   back into a draft first (say so in the report). The review decides when it is ready.
-- A round starts only once CI passes on the head commit. If a check failed or is still running,
-  stop: post nothing and report it. Without the `run:build-and-test` label,
-  `build-and-test-required` fails by design and counts as passing.
-- Work in a temporary worktree of the head commit, so the review does not depend on the
-  caller's checkout: `git worktree add --detach <dir>` in a new temporary directory, then in it
-  `gh pr checkout <N> --repo tier4/autoware-ml --detach`. Remove the worktree when the review
-  concludes, also after an early stop.
-- Earlier rounds: read the PR's reviews (with their commit), review threads and PR comments.
+- Record the head commit once; the CI check, the worktree, the stale check and `commit_id` all
+  use it.
+- A round starts only once CI passes on that commit: every check passed or was skipped. If a
+  check failed, was cancelled or is still running, or there are no checks, stop: post nothing
+  and report it. Without the `run:build-and-test` label, `build-and-test-required` fails by
+  design and counts as passing.
+- Work in a temporary worktree of that commit, so the review does not depend on the caller's
+  checkout: `git worktree add --detach <dir>` in a new temporary directory, then in it
+  `gh pr checkout <N> --repo tier4/autoware-ml --detach`; stop unless `git rev-parse HEAD` is
+  the recorded commit. Remove the worktree when the review concludes, also after an early stop.
+- Earlier rounds: read the PR's reviews (with their commit), PR comments and review threads;
+  only GraphQL gives a thread's resolution (`reviewThreads { nodes { isResolved comments {
+  nodes { body } } } }` with `gh api graphql`).
   - The newest review whose body starts with `[autoware-ml-reviewer]` gives the commit the last
     round reviewed. Without one, this is round 1.
   - A thread that starts with `[autoware-ml-reviewer]` is settled when it is resolved or its
@@ -55,21 +61,23 @@ findings are not repeated. If the last reviewed commit is no longer an ancestor 
 force-push), review the whole PR again, say so, and post no new thread for a finding whose
 thread is settled.
 
-1. The rules are the repository's docs, read in the worktree: `docs/contributing/` (coding and
-   pull request guidelines, adding models), `docs/framework/design.md` and the `docs/user-guide/`
-   page of each area the PR touches.
+1. The rules are the project's instructions and docs, read in the worktree: `AGENTS.md` and
+   `CLAUDE.md` at the root (where present; the review starts without any instruction files, so
+   that no one's personal ones apply), `docs/contributing/` (coding and pull request guidelines,
+   adding models), `docs/framework/design.md` and the `docs/user-guide/` page of each area the PR
+   touches.
 2. Start reviewers of subagent type `autoware-ml-review-worker`: one when the scope changes
    fewer than about 300 lines, otherwise two or three, each with an emphasis of your choice
    (for example structure and reuse, correctness and contracts, tests and docs). Give each the
-   PR number, its title and body, the worktree, the scope and the docs pages above. Each reviews
+   PR number, its title and body, the worktree, the scope and the files above. Each reviews
    the scope in codebase context and looks for bugs (on a bug fix, whether it fixes the root
    cause), code that could be simpler, documented rules the change breaks, docs it makes out of
    date, and changes beyond what the PR says it does. It also judges the tests: enough, so every
    new behaviour and its edge cases (empty input, last element, order) has a test that would fail
    on the bug, and not too many, so no test repeats another or only checks what the framework
-   already guarantees. Each finding names the whole class of the
-   problem and lists every instance in the scope, with path, line, the documented rule it breaks
-   (if any) and a concrete failure scenario.
+   already guarantees. Each finding names the whole class of the problem and lists every
+   instance in the scope, with path, line, the documented rule it breaks (if any) and a concrete
+   failure scenario.
 3. Merge duplicates. Give all remaining findings, with the worktree and the scope, to one fresh
    `autoware-ml-review-worker` that tries to refute each against the code, running a one-line
    check where that is cheap. Drop what does not survive.
@@ -77,11 +85,12 @@ thread is settled.
 What counts, scope and structure first, then correctness, then the rest:
 
 - **BLOCKING**: a PR that does more than one thing (the pull request guidelines: one feature or
-  fix per PR), that is changes unrelated to its stated purpose, or a large change that splits
-  into smaller PRs; the finding says what moves to which PR and what can land first. Also a
-  correctness bug, including exported output that no longer matches eager or the Autoware node.
-- **SHOULD-FIX**: a documented rule the change breaks, missing tests or tests that cannot fail on
-  the bug, docs left stale, and related changes the PR title and body do not mention.
+  fix per PR), that is changes unrelated to its stated purpose; the finding says what moves to
+  which PR and what can land first. Also a correctness bug, including exported output that no
+  longer matches eager or the Autoware node.
+- **SHOULD-FIX**: a large but focused change that splits into smaller PRs (say how), a
+  documented rule the change breaks, missing tests or tests that cannot fail on the bug, docs
+  left stale, and related changes the PR title and body do not mention.
 - **NIT**: wording and style, including preferences no documented rule covers, and redundant
   tests. At most five per review.
 
@@ -90,8 +99,8 @@ anything pre-commit, ruff or CSpell already reports.
 
 ## 3. Post (skip with `--dry-run`)
 
-Before posting, check that the PR's head commit has not moved; if it has, stop and report that
-the review is stale.
+Before posting, check that the PR's head is still the recorded commit; if it moved, stop and
+report that the review is stale.
 
 Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews --input <file>`:
 
