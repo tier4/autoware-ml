@@ -197,6 +197,17 @@ class TestBuildModel:
         assert torch.equal(model.layer.bias, bias)
         assert not model.training
 
+    def test_sets_eval_without_weights(self) -> None:
+        """
+        Input: the minimal config, no weights and ``set_eval=True``, as the tools that export
+            random weights call it.
+        Expected: every module is in eval mode, which ``build_export_specs`` requires.
+        Check: ``training`` of every module.
+        """
+        model = _build(_model_cfg(), set_eval=True)
+
+        assert not any(module.training for module in model.modules())
+
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device to move to")
     def test_moves_the_model_to_the_requested_device_without_weights(self) -> None:
         """
