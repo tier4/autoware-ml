@@ -137,6 +137,6 @@ finding as `severity path:line` with one sentence, and the PR's draft state. End
 
 > Next: go through the findings one at a time. Check each against the code first, then propose a
 > fix and apply it on the author's approval as a new signed-off commit, or reject it with a
-> reason. Reply in the thread (for a finding in the review body: a PR comment that quotes it)
-> with `Addressed in <commit URL>.` or the reason, push, then run `/autoware-ml-review <N>` again.
+> reason. Answer each as the Review section of the pull request guidelines says (for a finding in
+> the review body: a PR comment that quotes it), push, then run `/autoware-ml-review <N>` again.
 > Tell the author about every finding marked recurring, so it can move into the docs.
