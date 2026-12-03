@@ -315,12 +315,15 @@ class TestColorJitterWithChannelShuffle(_ImageTransformTestCase):
         image = torch.rand((3, 16, 20), dtype=torch.float32)
         every_adjustment = ColorJitterParameters(1.1, 0.7, 1.3, -0.04, True, [2, 0, 1])
         transform = ColorJitterWithChannelShuffle()
-        np.random.seed(0)
+        random_state = np.random.RandomState(0)
         cases = [
             ("contrast first", every_adjustment),
             ("contrast last", every_adjustment._replace(contrast_before=False)),
             ("nothing", ColorJitterParameters(None, None, None, None, True, None)),
-        ] + [(f"sampled {index}", transform.sample_parameters(3)) for index in range(200)]
+        ] + [
+            (f"sampled {index}", transform.sample_parameters(3, random_state))
+            for index in range(200)
+        ]
         official = v2.RandomPhotometricDistort()
         for name, parameters in cases:
             with self.subTest(case=name):
@@ -335,7 +338,7 @@ class TestColorJitterWithChannelShuffle(_ImageTransformTestCase):
         """Test that the transform samples the official parameters from the same draws.
 
         Input: 300 sequences of uniform draws, multiples of 1/1024, each served to the
-        transform through NumPy and to the ``make_params`` of torchvision's
+        transform as its random state and to the ``make_params`` of torchvision's
         RandomPhotometricDistort through torch, for a 3-channel image.
         Expected: the same factors, contrast position and channel order, from the same number
         of draws; every adjustment and the shuffle are both applied and skipped in some draws.
@@ -349,8 +352,7 @@ class TestColorJitterWithChannelShuffle(_ImageTransformTestCase):
         for index in range(300):
             values = (generator.integers(0, 1024, size=20) / 1024).tolist()
             ours_draws, official_draws = ReplayedDraws(values), ReplayedDraws(values)
-            with ours_draws.serve_numpy():
-                parameters = transform.sample_parameters(3)
+            parameters = transform.sample_parameters(3, ours_draws)
             with official_draws.serve_torch():
                 expected = official.make_params([image])
             with self.subTest(draw=index):
@@ -386,7 +388,10 @@ class TestColorJitterWithChannelShuffle(_ImageTransformTestCase):
         output = transform(sample)
         np.random.seed(3)
         expected = torch.stack(
-            [transform.apply_jitter(image, transform.sample_parameters(3)) for image in images]
+            [
+                transform.apply_jitter(image, transform.sample_parameters(3, None))
+                for image in images
+            ]
         )
 
         assert output.camera_image_data is not None

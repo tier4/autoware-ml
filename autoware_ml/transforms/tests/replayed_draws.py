@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""One sequence of uniform draws served to NumPy and to torch alike.
+"""One sequence of uniform draws served to a NumPy random state and to torch alike.
 
-The transforms ported from torchvision draw from NumPy, torchvision draws from torch. Serving
-both the same uniform values in the order they ask for them makes a port that draws in the
-official order and maps the draws the official way sample exactly the official parameters.
+The transforms ported from torchvision draw from a NumPy random state, torchvision draws from
+torch. Serving both the same uniform values in the order they ask for them makes a port that
+draws in the official order and maps the draws the official way sample exactly the official
+parameters.
 """
 
 from __future__ import annotations
@@ -34,12 +35,13 @@ from torch import Tensor
 from torchvision.transforms import v2
 
 
-class ReplayedDraws:
-    """Serve a fixed sequence of uniform values in [0, 1) to NumPy or torch random calls.
+class ReplayedDraws(np.random.RandomState):
+    """Serve a fixed sequence of uniform values in [0, 1) as a NumPy random state or to torch.
 
     Integers, ranges and permutations are mapped from one value each, the same way on both
     sides. Pick values exact in float32, such as multiples of 1/1024, so torch computes with
-    them as NumPy does.
+    them as NumPy does. Only ``rand``, ``randint``, ``uniform`` and ``permutation`` replay the
+    values; the transforms under test draw with nothing else.
     """
 
     def __init__(self, values: Sequence[float]) -> None:
@@ -48,6 +50,7 @@ class ReplayedDraws:
         Args:
             values: Uniform values in [0, 1), served in order.
         """
+        super().__init__(0)
         self._values = list(values)
         self.position = 0
 
@@ -76,7 +79,7 @@ class ReplayedDraws:
         index = int(self._next(1)[0] * math.factorial(size))
         return list(next(itertools.islice(itertools.permutations(range(size)), index, None)))
 
-    def numpy_rand(self, *shape: int) -> float | npt.NDArray[np.float64]:
+    def rand(self, *shape: int) -> float | npt.NDArray[np.float64]:
         """Stand in for ``np.random.rand``.
 
         Args:
@@ -89,7 +92,7 @@ class ReplayedDraws:
             return self._next(1)[0]
         return np.array(self._next(math.prod(shape))).reshape(shape)
 
-    def numpy_randint(self, high: int) -> int:
+    def randint(self, high: int) -> int:
         """Stand in for ``np.random.randint(high)``.
 
         Args:
@@ -100,7 +103,7 @@ class ReplayedDraws:
         """
         return int(self._next(1)[0] * high)
 
-    def numpy_uniform(self, low: float, high: float) -> float:
+    def uniform(self, low: float, high: float) -> float:
         """Stand in for ``np.random.uniform(low, high)``.
 
         Args:
@@ -112,7 +115,7 @@ class ReplayedDraws:
         """
         return low + self._next(1)[0] * (high - low)
 
-    def numpy_permutation(self, size: int) -> npt.NDArray[np.int64]:
+    def permutation(self, size: int) -> npt.NDArray[np.int64]:
         """Stand in for ``np.random.permutation(size)``.
 
         Args:
@@ -164,22 +167,6 @@ class ReplayedDraws:
         return torch.tensor(self._permutation(size))
 
     @contextlib.contextmanager
-    def serve_numpy(self) -> Iterator[None]:
-        """Serve the values to the random functions of NumPy within the context.
-
-        Yields:
-            Nothing; the functions are restored on exit.
-        """
-        with mock.patch.multiple(
-            np.random,
-            rand=self.numpy_rand,
-            randint=self.numpy_randint,
-            uniform=self.numpy_uniform,
-            permutation=self.numpy_permutation,
-        ):
-            yield
-
-    @contextlib.contextmanager
     def serve_torch(self) -> Iterator[None]:
         """Serve the values to torch and to the factor draw of torchvision within the context.
 
@@ -193,6 +180,6 @@ class ReplayedDraws:
                 randint=self.torch_randint,
                 randperm=self.torch_randperm,
             ),
-            mock.patch.object(v2.ColorJitter, "_generate_value", self.numpy_uniform),
+            mock.patch.object(v2.ColorJitter, "_generate_value", self.uniform),
         ):
             yield

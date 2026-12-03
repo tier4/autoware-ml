@@ -29,7 +29,7 @@ from torchvision.transforms import v2
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
-from autoware_ml.transforms.base import BaseTransform
+from autoware_ml.transforms.base import BaseTransform, random_source
 
 # Hue is measured in degrees and the other channels in the unit range by the float HSV conversion
 HUE_PERIOD_DEGREES = 360.0
@@ -159,8 +159,8 @@ class ColorJitterWithChannelShuffle(BaseTransform):
 
     It differs from :class:`PhotometricDistortion`, which scales the channels of the HSV image,
     contrasts about a fixed gray, applies every adjustment together and keeps the channel
-    order. The factors are drawn from the global random state of NumPy, as the other
-    transforms draw, and every camera draws its own. The official pipeline adjusts the
+    order. The factors are drawn from the global random state of NumPy, through
+    ``random_source`` as the other transforms do, and every camera draws its own. The official pipeline adjusts the
     uint8 PIL images with the kernels of PIL, which round the pixels and compute the hue on
     8 bits: on the same parameters its pixels differ from these by up to about 0.005 of the
     unit range, and 0.05 for the hue.
@@ -215,7 +215,7 @@ class ColorJitterWithChannelShuffle(BaseTransform):
         )
         jittered = torch.stack(
             [
-                self.apply_jitter(image, self.sample_parameters(image.shape[0]))
+                self.apply_jitter(image, self.sample_parameters(image.shape[0], None))
                 for image in camera_image_data.images
             ]
         )
@@ -225,7 +225,9 @@ class ColorJitterWithChannelShuffle(BaseTransform):
             )
         )
 
-    def sample_parameters(self, num_channels: int) -> ColorJitterParameters:
+    def sample_parameters(
+        self, num_channels: int, random_state: np.random.RandomState | None
+    ) -> ColorJitterParameters:
         """Sample the color jitter of a single image.
 
         The draws follow the order of torchvision: whether to apply and the factor of the
@@ -234,13 +236,15 @@ class ColorJitterWithChannelShuffle(BaseTransform):
 
         Args:
             num_channels: Number of channels of the image.
+            random_state: Random state to draw from, None for the global one of NumPy.
 
         Returns:
             The factors, the contrast position and the channel order of the image.
         """
+        random = random_source(random_state)
         factors = [
-            float(np.random.uniform(minimum, maximum))
-            if np.random.rand() < self.operation_probability
+            float(random.uniform(minimum, maximum))
+            if random.rand() < self.operation_probability
             else None
             for minimum, maximum in (
                 self.brightness_range,
@@ -249,10 +253,10 @@ class ColorJitterWithChannelShuffle(BaseTransform):
                 self.hue_range,
             )
         ]
-        contrast_before = bool(np.random.rand() < 0.5)
+        contrast_before = bool(random.rand() < 0.5)
         channel_permutation = (
-            np.random.permutation(num_channels).tolist()
-            if np.random.rand() < self.operation_probability
+            random.permutation(num_channels).tolist()
+            if random.rand() < self.operation_probability
             else None
         )
         return ColorJitterParameters(
