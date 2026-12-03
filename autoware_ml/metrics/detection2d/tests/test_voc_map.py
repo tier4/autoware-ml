@@ -64,11 +64,12 @@ class TestVOCMeanAP(unittest.TestCase):
         )
 
     @staticmethod
-    def _random_state(seed: int) -> Detection2DState:
+    def _random_state(seed: int, tied_scores: bool) -> Detection2DState:
         """Build six seeded images of up to 5 ground truth boxes and 9 noisy predictions.
 
         Args:
             seed: Seed of the images.
+            tied_scores: Whether to round the scores to tenths, so many of them tie.
 
         Returns:
             The state of the images.
@@ -85,10 +86,13 @@ class TestVOCMeanAP(unittest.TestCase):
             else:
                 source = np.full((num_preds, 4), 50.0, np.float32)
             pred_bboxes = (source + generator.normal(0.0, 6.0, (num_preds, 4))).astype(np.float32)
+            scores = generator.random(num_preds).astype(np.float32)
+            if tied_scores:
+                scores = np.round(scores, 1).astype(np.float32)
             images.append(
                 (
                     pred_bboxes,
-                    generator.random(num_preds).astype(np.float32),
+                    scores,
                     generator.integers(0, 3, num_preds).astype(np.int64),
                     gt_bboxes,
                     generator.integers(0, 3, num_gts).astype(np.int64),
@@ -108,69 +112,174 @@ class TestVOCMeanAP(unittest.TestCase):
         """
         return {key.name: report.metric_value(key) for key in report.metric_names()}
 
-    def test_matches_the_mmdet_voc_metric_on_seeded_images(self) -> None:
-        """Test that the APs equal those of the VOC metric of mmdet on seeded images.
+    def test_matches_mmdet_on_seeded_images(self) -> None:
+        """Test that every reported value equals that of mmdet 3.3.0 on seeded images.
 
         Input: six seeded images of noisy predictions around ground truth boxes of three
-        classes, seeds 0 and 1, IoU thresholds 0.5 and 0.75, with the 11-point and the exact
-        averaging.
-        Expected: the APs of the reference port of mmdet's ``VOCMetric`` and ``eval_map``,
-        which gives the VOC mAP of the official RT-DETR evaluation on T4 val (0.5870 against
-        0.5871).
-        Check: ``mAP``, ``AP50``, ``AP75`` and every per-class AP, exactly.
+        classes, seeds 0 and 1, and seed 2 with the scores rounded to tenths so many tie. IoU
+        thresholds 0.5 and 0.75, with the 11-point and the exact averaging, at test.
+        Expected: the values of ``eval_map`` of mmdet 3.3.0 with the legacy coordinates:
+        ``mAP``, ``AP50``, ``AP75``, their per-class APs and the ground truth counts, and
+        ``mAP_<class>``, the float32 mean of the per-class APs over the thresholds. Ties keep
+        the order of mmdet's sort.
+        Check: the whole report, exactly.
         """
         expected = {
-            (0, "eleven_points"): {
-                "mAP": 0.1056397370994091,
+            (0, False, "eleven_points"): {
                 "AP50": 0.1430976539850235,
-                "AP75": 0.06818182021379471,
                 "AP50_car": 0.21212123334407806,
                 "AP50_truck": 0.08080808073282242,
                 "AP50_pedestrian": 0.13636364042758942,
+                "AP75": 0.06818182021379471,
                 "AP75_car": 0.1818181872367859,
                 "AP75_truck": 0.022727273404598236,
                 "AP75_pedestrian": 0.0,
+                "mAP": 0.1056397370994091,
+                "mAP_car": 0.19696971774101257,
+                "mAP_truck": 0.05176767706871033,
+                "mAP_pedestrian": 0.06818182021379471,
+                "gt_count_car": 6.0,
+                "gt_count_truck": 6.0,
+                "gt_count_pedestrian": 8.0,
             },
-            (0, "area"): {
-                "mAP": 0.09683641791343689,
+            (0, False, "area"): {
                 "AP50": 0.13117283582687378,
-                "AP75": 0.0625,
                 "AP50_car": 0.1944444477558136,
                 "AP50_truck": 0.07407407462596893,
                 "AP50_pedestrian": 0.125,
+                "AP75": 0.0625,
                 "AP75_car": 0.1666666716337204,
                 "AP75_truck": 0.02083333395421505,
                 "AP75_pedestrian": 0.0,
+                "mAP": 0.09683641791343689,
+                "mAP_car": 0.1805555522441864,
+                "mAP_truck": 0.047453705221414566,
+                "mAP_pedestrian": 0.0625,
+                "gt_count_car": 6.0,
+                "gt_count_truck": 6.0,
+                "gt_count_pedestrian": 8.0,
             },
-            (1, "eleven_points"): {
-                "mAP": 0.1746031790971756,
+            (1, False, "eleven_points"): {
                 "AP50": 0.19191919267177582,
-                "AP75": 0.15728716552257538,
                 "AP50_car": 0.1515151560306549,
                 "AP50_truck": 0.3636363744735718,
                 "AP50_pedestrian": 0.06060606241226196,
+                "AP75": 0.15728716552257538,
                 "AP75_car": 0.1515151560306549,
                 "AP75_truck": 0.25974026322364807,
                 "AP75_pedestrian": 0.06060606241226196,
+                "mAP": 0.1746031790971756,
+                "mAP_car": 0.1515151560306549,
+                "mAP_truck": 0.31168830394744873,
+                "mAP_pedestrian": 0.06060606241226196,
+                "gt_count_car": 5.0,
+                "gt_count_truck": 6.0,
+                "gt_count_pedestrian": 9.0,
             },
-            (1, "area"): {
-                "mAP": 0.15996472537517548,
+            (1, False, "area"): {
                 "AP50": 0.18377424776554108,
-                "AP75": 0.13615520298480988,
                 "AP50_car": 0.13333334028720856,
                 "AP50_truck": 0.380952388048172,
                 "AP50_pedestrian": 0.03703703731298447,
+                "AP75": 0.13615520298480988,
                 "AP75_car": 0.13333334028720856,
                 "AP75_truck": 0.2380952388048172,
                 "AP75_pedestrian": 0.03703703731298447,
+                "mAP": 0.15996472537517548,
+                "mAP_car": 0.13333334028720856,
+                "mAP_truck": 0.3095238208770752,
+                "mAP_pedestrian": 0.03703703731298447,
+                "gt_count_car": 5.0,
+                "gt_count_truck": 6.0,
+                "gt_count_pedestrian": 9.0,
+            },
+            (2, True, "eleven_points"): {
+                "AP50": 0.14242424070835114,
+                "AP50_car": 0.09090909361839294,
+                "AP50_truck": 0.20000000298023224,
+                "AP50_pedestrian": 0.13636364042758942,
+                "AP75": 0.11212121695280075,
+                "AP75_car": 0.0,
+                "AP75_truck": 0.20000000298023224,
+                "AP75_pedestrian": 0.13636364042758942,
+                "mAP": 0.12727272883057594,
+                "mAP_car": 0.04545454680919647,
+                "mAP_truck": 0.20000000298023224,
+                "mAP_pedestrian": 0.13636364042758942,
+                "gt_count_car": 5.0,
+                "gt_count_truck": 12.0,
+                "gt_count_pedestrian": 5.0,
+            },
+            (2, True, "area"): {
+                "AP50": 0.12111110240221024,
+                "AP50_car": 0.07999999821186066,
+                "AP50_truck": 0.18333333730697632,
+                "AP50_pedestrian": 0.10000000149011612,
+                "AP75": 0.09444444626569748,
+                "AP75_car": 0.0,
+                "AP75_truck": 0.18333333730697632,
+                "AP75_pedestrian": 0.10000000149011612,
+                "mAP": 0.10777777433395386,
+                "mAP_car": 0.03999999910593033,
+                "mAP_truck": 0.18333333730697632,
+                "mAP_pedestrian": 0.10000000149011612,
+                "gt_count_car": 5.0,
+                "gt_count_truck": 12.0,
+                "gt_count_pedestrian": 5.0,
             },
         }
-        for (seed, averaging), expected_values in expected.items():
-            metric = VOCMeanAP(iou_thresholds=(0.5, 0.75), averaging=averaging)
-            values = self._values(metric.evaluate(self._random_state(seed), EvalStage.TEST))
-            for name, value in expected_values.items():
-                with self.subTest(seed=seed, averaging=averaging, name=name):
-                    self.assertEqual(values[name], value)
+        for (seed, tied_scores, averaging), expected_values in expected.items():
+            with self.subTest(seed=seed, averaging=averaging):
+                metric = VOCMeanAP(iou_thresholds=(0.5, 0.75), averaging=averaging)
+                state = self._random_state(seed, tied_scores)
+                values = self._values(metric.evaluate(state, EvalStage.TEST))
+                self.assertEqual(values, expected_values)
+
+    def test_ties_keep_the_order_of_mmdet(self) -> None:
+        """Test that predictions of one score are ranked and matched in the order mmdet gives.
+
+        Input: ten ground truth cars and twenty predictions of score 0.5, more than the
+        sixteen below which numpy's default sort is stable. Once ten predictions far below
+        the cars, then one on each car. Once ten predictions one pixel off the cars, which
+        also reach the IoU, then one on each car. IoU threshold 0.75, both averagings.
+        Expected: the APs of ``eval_map`` of mmdet 3.3.0, which sorts with numpy's default
+        quicksort: 0.8182 and 0.8111 for the first case, 0.9835 and 0.9818 for the second. A
+        stable sort would give 0.5 and 1.
+        Check: ``mAP``, exactly.
+        """
+        corners = np.arange(10, dtype=np.float32).reshape(10, 1) * 30.0
+        gt_bboxes = np.concatenate(
+            [corners, corners * 0.0, corners + 19.0, corners * 0.0 + 19.0], axis=1
+        )
+        cases = (
+            (
+                "ten false, then ten true",
+                gt_bboxes + np.array([0.0, 100.0, 0.0, 100.0], np.float32),
+                {"eleven_points": 0.8181818127632141, "area": 0.8111110925674438},
+            ),
+            (
+                "ten one pixel off, then ten exact",
+                gt_bboxes + np.array([1.0, 1.0, 1.0, 1.0], np.float32),
+                {"eleven_points": 0.9834710955619812, "area": 0.9818181991577148},
+            ),
+        )
+        for name, first_bboxes, expected in cases:
+            state = self._state(
+                [
+                    (
+                        np.concatenate([first_bboxes, gt_bboxes]),
+                        np.full(20, 0.5, np.float32),
+                        np.zeros(20, np.int64),
+                        gt_bboxes,
+                        np.zeros(10, np.int64),
+                    )
+                ]
+            )
+            for averaging, value in expected.items():
+                with self.subTest(case=name, averaging=averaging):
+                    metric = VOCMeanAP(iou_thresholds=(0.75,), averaging=averaging)
+                    values = self._values(metric.evaluate(state, EvalStage.VAL))
+                    self.assertEqual(values["mAP"], value)
 
     def test_ranks_by_score_and_counts_a_second_match_as_false(self) -> None:
         """Test the AP of one class on a case worked out by hand.
@@ -239,7 +348,7 @@ class TestVOCMeanAP(unittest.TestCase):
         AP is 3/11. Exact thresholds, or float32 recalls, would give 4/11.
         Check: ``mAP``, to float32 precision.
         """
-        corners = np.arange(10, dtype=np.float32)[:, None] * 30.0
+        corners = np.arange(10, dtype=np.float32).reshape(10, 1) * 30.0
         gt_bboxes = np.concatenate(
             [corners, corners * 0.0, corners + 19.0, corners * 0.0 + 19.0], 1
         )
@@ -283,15 +392,23 @@ class TestVOCMeanAP(unittest.TestCase):
         truth, ``mAP`` is NaN and alone, so the monitored key still exists.
         Check: the reported names and values.
         """
+        pred_bboxes = np.array([[0.0, 0.0, 19.0, 19.0], [40.0, 40.0, 59.0, 59.0]], np.float32)
+        pred_scores = np.array([0.9, 0.8], np.float32)
+        pred_labels = np.array([0, 1], np.int64)
         car = np.array([[0.0, 0.0, 19.0, 19.0]], np.float32)
-        predictions = (
-            np.array([[0.0, 0.0, 19.0, 19.0], [40.0, 40.0, 59.0, 59.0]], np.float32),
-            np.array([0.9, 0.8], np.float32),
-            np.array([0, 1], np.int64),
+        with_car = self._state(
+            [(pred_bboxes, pred_scores, pred_labels, car, np.array([0], np.int64))]
         )
-        with_car = self._state([(*predictions, car, np.array([0], np.int64))])
         without_gt = self._state(
-            [(*predictions, np.zeros((0, 4), np.float32), np.zeros(0, np.int64))]
+            [
+                (
+                    pred_bboxes,
+                    pred_scores,
+                    pred_labels,
+                    np.zeros((0, 4), np.float32),
+                    np.zeros(0, np.int64),
+                )
+            ]
         )
 
         values = self._values(VOCMeanAP().evaluate(with_car, EvalStage.TEST))
@@ -305,32 +422,35 @@ class TestVOCMeanAP(unittest.TestCase):
     def test_validation_reports_only_the_means(self) -> None:
         """Test that validation reports the means and test the per-threshold details.
 
-        Input: the seeded images of seed 0, thresholds 0.5 and 0.75, at both stages.
-        Expected: validation reports ``mAP`` and ``mAP_<class>``. Test adds ``AP50``,
-        ``AP75``, their per-class keys and ``gt_count_<class>``.
+        Input: the seeded images of seed 0, thresholds 0.5 and 0.57, at both stages.
+        Expected: validation reports ``mAP`` and ``mAP_<class>``. Test adds ``AP50`` and
+        ``AP57``, the threshold rounded to hundredths, their per-class keys and
+        ``gt_count_<class>``.
         Check: the reported names of each stage.
         """
-        metric = VOCMeanAP(iou_thresholds=(0.5, 0.75))
-        state = self._random_state(0)
+        metric = VOCMeanAP(iou_thresholds=(0.5, 0.57))
+        state = self._random_state(0, False)
 
         val_names = set(self._values(metric.evaluate(state, EvalStage.VAL)))
         test_names = set(self._values(metric.evaluate(state, EvalStage.TEST)))
 
         per_class = {f"mAP_{name}" for name in CLASS_NAMES}
         self.assertEqual(val_names, {"mAP"} | per_class)
-        details = {"AP50", "AP75"} | {
-            f"{prefix}_{name}" for prefix in ("AP50", "AP75", "gt_count") for name in CLASS_NAMES
+        details = {"AP50", "AP57"} | {
+            f"{prefix}_{name}" for prefix in ("AP50", "AP57", "gt_count") for name in CLASS_NAMES
         }
         self.assertEqual(test_names, val_names | details)
 
-    def test_rejects_thresholds_outside_the_unit_interval(self) -> None:
-        """Test that IoU thresholds outside (0, 1], or none, are refused when built.
+    def test_rejects_thresholds_it_cannot_report(self) -> None:
+        """Test that IoU thresholds outside (0, 1], none, or two of one key are refused.
 
-        Input: no threshold, a threshold of 0 and one of 1.5. Then the bound 1.
-        Expected: the first three refused, the bound accepted.
+        Input: no threshold, a threshold of 0, one of 1.5, the thresholds 0.5 and 0.5, and 0.5
+        and 0.501, which both round to ``AP50``. Then the bound 1.
+        Expected: the first five refused when built, instead of two values written under one
+        key at the end of the epoch. The bound accepted.
         Check: the ValueError of each refused setting, a metric for the bound.
         """
-        for thresholds in ((), (0.0,), (1.5,)):
+        for thresholds in ((), (0.0,), (1.5,), (0.5, 0.5), (0.5, 0.501)):
             with self.subTest(thresholds=thresholds), self.assertRaises(ValueError):
                 VOCMeanAP(iou_thresholds=thresholds)
         with self.subTest(thresholds=(1.0,)):

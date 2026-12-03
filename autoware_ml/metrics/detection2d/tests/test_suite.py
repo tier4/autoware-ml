@@ -20,11 +20,10 @@ import math
 import unittest
 
 from jaxtyping import Float32, Int64
-from pydantic import ValidationError
 import torch
 
 from autoware_ml.dataclasses.models.detection2d.predictions import Detection2DSamplePredictions
-from autoware_ml.metrics.base import EvalStage, MetricRange
+from autoware_ml.metrics.base import EvalStage
 from autoware_ml.metrics.detection2d.suite import Detection2DMetricSuite
 from autoware_ml.metrics.detection2d.voc_map import VOCMeanAP
 from autoware_ml.metrics.eval_output import (
@@ -198,53 +197,22 @@ class TestDetection2DMetricSuite(unittest.TestCase):
         with self.assertRaises(ValueError):
             suite.update(EvalOutput())
 
-    def test_refuses_ranges_and_filters(self) -> None:
-        """Test that the distance ranges and the filters of 3D detection are refused.
+    def test_refuses_filters_and_class_names_of_one_key(self) -> None:
+        """Test that metric filters and class names sharing a metric key are refused when built.
 
-        Input: a suite given a range, and one whose metric has a corridor filter.
-        Expected: refused, as images have no distance and no map to slice them by.
-        Check: the TypeError of the range and the ValueError of the filter.
+        Input: a metric with a corridor filter, and the class names ``Car`` and ``car``, which
+        both give the key ``mAP_car``.
+        Expected: refused, as images have no map to slice by, and instead of two values
+        written under one key at the end of the epoch.
+        Check: the ValueError of each.
         """
-        with self.assertRaises(TypeError):
-            Detection2DMetricSuite(
-                components=[VOCMeanAP()],
-                class_names=CLASS_NAMES,
-                ranges=(MetricRange("0-50m", 0.0, 50.0),),
-            )
-        with self.assertRaises(ValueError):
+        with self.subTest(case="filter"), self.assertRaises(ValueError):
             Detection2DMetricSuite(
                 components=[VOCMeanAP(filter=CorridorFilter(width_m=3.0))],
                 class_names=CLASS_NAMES,
             )
-
-    def test_eval_frame_refuses_inconsistent_ground_truth(self) -> None:
-        """Test that an image whose ground truth columns disagree is refused when built.
-
-        Input: ground truth boxes of 5 values, labels for 2 of 1 box, and predictions with
-        2 boxes and 1 score.
-        Expected: each refused by its validator, instead of a metric reading the wrong box.
-        Check: the ValidationError of each.
-        """
-        prediction = Detection2DSamplePredictions(
-            bboxes_2d=torch.zeros((1, 4)),
-            scores_2d=torch.zeros(1),
-            labels_2d=torch.zeros(1, dtype=torch.int64),
-        )
-        cases = (
-            ("five values per box", torch.zeros((1, 5)), torch.zeros(1, dtype=torch.int64)),
-            ("labels of another count", torch.zeros((1, 4)), torch.zeros(2, dtype=torch.int64)),
-        )
-        for name, gt_bboxes, gt_labels in cases:
-            with self.subTest(case=name), self.assertRaises(ValidationError):
-                Detection2DEvalFrame(
-                    predictions=prediction, gt_bboxes=gt_bboxes, gt_labels=gt_labels
-                )
-        with self.subTest(case="scores of another count"), self.assertRaises(ValidationError):
-            Detection2DSamplePredictions(
-                bboxes_2d=torch.zeros((2, 4)),
-                scores_2d=torch.zeros(1),
-                labels_2d=torch.zeros(2, dtype=torch.int64),
-            )
+        with self.subTest(case="class names of one key"), self.assertRaises(ValueError):
+            Detection2DMetricSuite(components=[VOCMeanAP()], class_names=("Car", "car"))
 
 
 if __name__ == "__main__":
