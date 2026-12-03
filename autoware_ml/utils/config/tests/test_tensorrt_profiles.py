@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The TensorRT profiles of the PTv3 T4 bases against the graphs their models declare."""
+"""The TensorRT profiles of the PTv3 and BEVFusion T4 bases against the graphs they are for."""
 
 from __future__ import annotations
 
@@ -21,10 +21,11 @@ import re
 import unittest
 
 import hydra
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.models.segmentation3d.ptv3_base import export_patch_sizes
+from autoware_ml.utils.config.settings import CONFIGS_ROOT
 from autoware_ml.utils.config.tests.config_roots import compose_task
 
 # TODO(vividf): Add the LitePT T4 experiments once their encoder graph declares the inputs its
@@ -41,6 +42,7 @@ NODE_VOXELS_NUM = (16000, 178000, 354000)
 NODE_POOLED_VOXELS_NUM_MAX = (214000, 100000, 40000, 17000)
 # The axis kinds of a pooling that count the voxels of its output level.
 _POOLED_AXIS_KINDS = ("out_voxels", "out_voxels_plus_one", "padded_voxels")
+BEVFUSION_T4_CONFIGS = CONFIGS_ROOT / "tasks/detection3d/bevfusion/t4dataset"
 
 
 class TestPTv3TensorRTProfiles(unittest.TestCase):
@@ -206,6 +208,51 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
         modules = cfg.deploy.tensorrt.get("modules") or {}
         self.assertIn(graph.name, modules, f"{graph.name} has no TensorRT profile")
         return modules[graph.name].input_shapes
+
+
+class TestBEVFusionLidarTensorRTProfile(unittest.TestCase):
+    """The ``bevfusion_lidar`` profile of the T4 lidar base on the 0.17 m grid."""
+
+    def setUp(self) -> None:
+        """Merge the lidar base over the range base it is composed with and read the profile."""
+        self.cfg = OmegaConf.merge(
+            OmegaConf.load(BEVFUSION_T4_CONFIGS / "base_120m.yaml"),
+            OmegaConf.load(BEVFUSION_T4_CONFIGS / "bevfusion_lidar/base_lidar_voxel0170_120m.yaml"),
+        )
+        self.modules = OmegaConf.to_container(self.cfg.deploy.tensorrt.modules, resolve=True)
+
+    def test_the_profile_names_the_three_inputs_of_the_graph(self) -> None:
+        """Test that the base declares one profile, of the inputs ``bevfusion_lidar`` declares.
+
+        Input: the T4 lidar base merged over the T4 range base.
+        Expected: a profile for ``bevfusion_lidar`` only, naming ``voxels``, ``coors`` and
+            ``num_points_per_voxel``.
+        Check: the module names and the input names of the profile.
+        """
+        self.assertEqual(list(self.modules), ["bevfusion_lidar"])
+        self.assertEqual(
+            set(self.modules["bevfusion_lidar"]["input_shapes"]),
+            {"voxels", "coors", "num_points_per_voxel"},
+        )
+
+    def test_the_voxel_axis_spans_one_voxel_to_the_evaluation_budget(self) -> None:
+        """Test that every input takes one voxel to ``eval_max_voxels`` on its voxel axis.
+
+        Input: the resolved profile and the ``eval_max_voxels`` and ``max_num_points`` of the
+            range base.
+        Expected: axis 0 of every input has min 1, an opt in between and ``eval_max_voxels``
+            as max; ``voxels`` holds ``max_num_points`` points of five channels in all three.
+        Check: the three shapes of every input.
+        """
+        budget, max_num_points = self.cfg.eval_max_voxels, self.cfg.max_num_points
+        tails = {"voxels": [max_num_points, 5], "coors": [3], "num_points_per_voxel": []}
+        for name, shapes in self.modules["bevfusion_lidar"]["input_shapes"].items():
+            with self.subTest(input=name):
+                optimum = shapes["opt_shape"][0]
+                self.assertEqual(shapes["min_shape"], [1, *tails[name]])
+                self.assertEqual(shapes["opt_shape"], [optimum, *tails[name]])
+                self.assertEqual(shapes["max_shape"], [budget, *tails[name]])
+                self.assertTrue(1 <= optimum <= budget)
 
 
 if __name__ == "__main__":
