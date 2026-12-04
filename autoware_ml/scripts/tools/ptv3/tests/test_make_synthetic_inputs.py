@@ -16,9 +16,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
+
+import torch
 
 
 class TestEntrypoint(unittest.TestCase):
@@ -44,6 +48,37 @@ class TestEntrypoint(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Powered by Hydra", result.stdout)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "the tool builds the model on CUDA")
+    def test_writes_the_inputs_of_every_graph(self) -> None:
+        """
+        Input: the bundled nuScenes multi-task PTv3 config with random weights and 512 to 1 voxels
+            per stage.
+        Expected: the module builds the model, derives the export specs and writes each graph's
+            inputs, so a change to what ``build_export_specs`` requires breaks this test.
+        Check: exit code 0 and a ``shapes.txt`` per deployment graph.
+        """
+        with tempfile.TemporaryDirectory() as out:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "autoware_ml.scripts.tools.ptv3.make_synthetic_inputs",
+                    "--config-name",
+                    "tasks/multi/ptv3/nuscenes/voxel005_b16_100e_nuscenes_51m",
+                    "+target_neighbors=[8,8,8,8,8]",
+                    "+voxel_counts=[512,64,8,2,1]",
+                    f"+out={out}",
+                    f"hydra.run.dir={Path(out) / 'hydra'}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for graph in ("ptv3_encoder", "ptv3_seg3d_head", "ptv3_det3d_head"):
+                self.assertTrue((Path(out) / graph / "shapes.txt").is_file(), graph)
 
 
 if __name__ == "__main__":

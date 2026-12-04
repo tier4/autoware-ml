@@ -75,3 +75,6 @@ ipython_config.py
 
 # Docker devcontainer
 .devcontainer/
+
+# Local agent rules, see AGENTS.md
+CLAUDE.local.md

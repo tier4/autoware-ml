@@ -31,13 +31,8 @@ cd autoware-ml
 
 ### Code Quality
 
-We use pre-commit hooks to enforce code quality. Run:
-
-```bash
-pre-commit run -a --config .pre-commit-config.yaml
-```
-
-The hooks check code formatting, linting, and file validity.
+See [Coding Guidelines](coding-guidelines.md) for the design, test and writing rules every pull
+request follows.
 
 ## How can I get help?
 
@@ -70,14 +65,8 @@ You can submit pull requests for:
 - Small feature additions
 - Code improvements
 
-For large changes:
-
-1. Open a GitHub Issue to propose the change and discuss the approach
-2. Wait for maintainer feedback and consensus
-3. Create a pull request referencing the issue
-4. Add documentation if relevant
-
-See [Pull Request Guidelines](pull-request-guidelines.md) for detailed instructions on creating PRs, including commit message format, DCO sign-off requirements, and PR checklist.
+See [Pull Request Guidelines](pull-request-guidelines.md) for creating a PR, including large
+changes.
 
 ### Adding Models
 

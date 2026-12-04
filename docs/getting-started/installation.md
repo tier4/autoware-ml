@@ -80,12 +80,12 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         If not installed or outdated:
 
         ```bash
+        # Install prerequisites
+        sudo apt-get install -y software-properties-common build-essential dkms
+
         # Add NVIDIA driver repository
         sudo add-apt-repository ppa:graphics-drivers/ppa
         sudo apt-get update
-
-        # Install prerequisites
-        sudo apt-get install -y software-properties-common build-essential dkms
 
         # Install NVIDIA driver (version 580 recommended)
         sudo apt-get install -y nvidia-driver-580
@@ -116,13 +116,13 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         sudo mkdir -p /etc/apt/keyrings
 
         # Add Docker's GPG key
-        curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+        sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
         sudo chmod 644 /etc/apt/keyrings/docker.asc
 
         # Add the repository
         echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
             https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | \
-            sudo tee /etc/apt/sources.list.d/docker.sources > /dev/null
+            sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
 
         # Install Docker
         sudo apt-get update
@@ -251,7 +251,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         curl -fsSL https://pixi.sh/install.sh | sh
         ```
 
-        If you prefer, you can start a new shell instead of exporting `PATH`
+        After `install.sh` you can start a new shell instead of exporting `PATH`
         manually in the current session.
 
 ---
@@ -306,7 +306,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
     cd ~/autoware-ml
     ```
 
-    Then choose **one** of the two environments below:
+    Then choose **one** of the environments below:
 
     === "Runtime / use only"
 
@@ -374,7 +374,7 @@ AUTOWARE_ML_DATA_PATH=/path/to/your/datasets
 | `AUTOWARE_ML_CONFIGS_PATH`   | External configs, see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists) | Only the bundled configs                   |
 | `AUTOWARE_ML_SCENARIOS_PATH` | Root of the scenario lists, the T4Dataset configs read `t4dataset/` below it                              | T4Dataset configs stop with an error       |
 | `AUTOWARE_ML_CACHE_PATH`     | Root of the cached record tables                                                                          | `.cache` of the repository root            |
-| `AUTOWARE_ML_WORKING_DIR`    | Root of the experiment outputs                                                                            | The repository root                        |
+| `AUTOWARE_ML_WORKING_DIR`    | Root of the outputs of a run without the MLflow logger                                                    | The repository root                        |
 
 Every setting is an absolute host path. `./docker/container.sh --run` and the
 [dev container](devcontainer.md) mount each setting that is set at the same path inside the
