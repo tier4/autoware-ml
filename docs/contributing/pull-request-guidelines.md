@@ -58,7 +58,7 @@ at scope and structure first, then correctness, then the rest.
   [coding guideline](coding-guidelines.md), tests short of the [Tests](coding-guidelines.md#tests)
   rules, stale docs, a change the title and body do not mention, or a fix that does not reach
   the root cause.
-- **Nit**: wording and style.
+- **Nit**: wording and style, code that could be simpler, and a preference no guideline covers.
 
 A comment names the whole class of a problem and every place it occurs. Code the PR leaves
 alone is out of scope unless the change breaks or duplicates it. What pre-commit reports is not
