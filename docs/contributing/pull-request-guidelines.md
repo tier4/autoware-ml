@@ -27,67 +27,51 @@ refactor/simplify-transforms
 
 ### 2. PR Title and Commit Messages
 
-Write a clear, concise title and commit message:
-
-```text
-feat: add my model implementation
-fix: handle empty point clouds in projection
-docs: add GPU troubleshooting to installation guide
-```
-
-Use conventional commit prefixes:
-
-| Prefix      | Use Case                 |
-| ----------- | ------------------------ |
-| `feat:`     | New feature              |
-| `fix:`      | Bug fix                  |
-| `docs:`     | Documentation only       |
-| `refactor:` | Code restructuring       |
-| `test:`     | Adding or updating tests |
-| `chore:`    | Maintenance tasks        |
+PR titles and commit messages follow [Conventional Commits](https://www.conventionalcommits.org/),
+for example `feat: add my model implementation`. CI checks the PR title against the types in
+[`semantic-pull-request.yaml`](https://github.com/tier4/autoware-ml/blob/main/.github/workflows/semantic-pull-request.yaml).
 
 ### 3. Signed Commits
 
-We require DCO sign-off for all commits. Use the `-s` flag: `git commit -sm "feat: add my feature"`.
+Sign off every commit with `git commit -s`. CI checks the
+[DCO](https://developercertificate.org/).
 
 ### 4. PR Description
 
-Fill out the PR template completely:
+Fill out every section of the
+[PR template](https://github.com/tier4/autoware-ml/blob/main/.github/PULL_REQUEST_TEMPLATE.md).
 
-```markdown
-## Summary
+## Draft and Ready
 
-Brief description of what this PR does.
+Open every PR as a draft. Mark it ready for review when CI passes without new warnings and no
+blocking finding of the [review](#review) is open.
 
-## Related Issues
+## Review
 
-Fixes #123
-Related to #456
+A review reads the change in the context of the codebase, against the PR title and body: does it
+solve its problem, fit the system, break something else, or change more than it says? It looks
+at scope and structure first, then correctness, then the rest.
 
-## Checklist
+- **Blocking**, the PR stays a draft: the PR does more than one thing, or it has a correctness
+  bug, including exported output that no longer matches eager or the Autoware node.
+- **Should fix**: a large PR that splits into smaller ones, a broken
+  [coding guideline](coding-guidelines.md), tests short of the [Tests](coding-guidelines.md#tests)
+  rules, stale docs, a change the title and body do not mention, or a fix that does not reach
+  the root cause.
+- **Nit**: wording and style, code that could be simpler, and a preference no guideline covers.
 
-- [x] You've checked our [contribution overview](https://tier4.github.io/autoware-ml/main/contributing/contribution-overview/).
-- [x] Your PR follows our [pull request guidelines](https://tier4.github.io/autoware-ml/main/contributing/pull-request-guidelines/).
+A comment names the whole class of a problem and every place it occurs. Code the PR leaves
+alone is out of scope unless the change breaks or duplicates it. What pre-commit or CSpell
+reports is not a review comment.
 
-## Additional Notes
+Answer every review comment, with the fix or the reason for keeping the code. When a commit
+addresses a comment, end the reply with "Addressed in <commit link>."
+Resolve a comment once you addressed it. Leave it open if you disagree or solved it another way,
+so the reviewer decides.
 
-Any context reviewers should know.
-
-## Additional Log and Media
-
-Training logs, performance metrics, images, videos, etc.
-```
-
-## PR Checklist
-
-Before marking your PR as ready:
-
-- [ ] **Pre-commit passes**: `Ctrl+Shift+P` -> `Tasks: Run Task` -> `Pre-commit: Run` in VS Code
-- [ ] **Tests pass**: `Ctrl+Shift+P` -> `Tasks: Run Task` -> `Python: Test` in VS Code
-- [ ] **CSpell passes**: `Ctrl+Shift+P` -> `Tasks: Run Task` -> `CSpell: Check` in VS Code
-- [ ] **No new warnings**: Check CI output
-- [ ] **Documentation updated**: If you changed behavior
-- [ ] **Commit history clean**: Keep Conventional Commits format
+Once a review has started, push new commits instead of force-pushing, so reviewers can see the
+diff since their last review. Merge `main` into the branch instead of rebasing. The squash merge
+combines the commits.
 
 ## Merging
 
@@ -101,23 +85,24 @@ Maintainers merge approved PRs.
 
 ## Special Cases
 
-### Draft PRs
-
-Use draft PRs for:
-
-- Work in progress (WIP)
-- Early feedback requests
-- CI testing before full review
-
-Convert to ready when complete.
-
 ### Large Changes
 
 For significant features:
 
 1. Open an issue
 2. Get buy-in on the approach
-3. Consider breaking into smaller PRs
+3. Split the change into
+   [stacked pull requests](https://docs.github.com/en/pull-requests/how-tos/stacked-pull-requests),
+   each based on the branch of the one before
+
+### Changes That Need Agreement
+
+Agree with a maintainer, in an issue or in the pull request, before you:
+
+- add or upgrade a dependency, or change `pixi.lock`
+- change the dataset schema in `autoware_ml/databases/schemas/`
+- remove or weaken a failing test
+- change a license
 
 ### Breaking Changes
 
@@ -134,39 +119,3 @@ Stuck on something?
 - Ask in the PR comments
 - Open an issue
 - Tag a maintainer (sparingly)
-
-## Examples of Good PRs
-
-A good PR:
-
-- Has a clear title and description
-- Is focused on one change
-- Includes tests
-- Updates documentation
-- Passes CI
-- Responds to feedback promptly
-
-## Quick Reference
-
-```bash
-# Add your remote
-git remote add my-remote https://github.com/my-username/autoware-ml.git
-
-# Start a new feature
-git checkout main
-git pull
-git checkout -b feature/my-feature
-
-# Make changes and commit (with DCO sign-off)
-git add .
-git commit -sm "feat: add my feature"
-
-# Push and create PR
-git push -u my-remote feature/my-feature
-# Open PR on GitHub
-
-# Update after review
-git add .
-git commit -sm "fix: correct array size"
-git push
-```
