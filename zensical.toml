@@ -47,6 +47,7 @@ nav = [
   ]},
   { "Contributing" = [
     { "Contribution Overview" = "contributing/contribution-overview.md" },
+    { "Coding Guidelines" = "contributing/coding-guidelines.md" },
     { "Adding Models" = "contributing/adding-models.md" },
     { "Pull Requests" = "contributing/pull-request-guidelines.md" },
   ]},
