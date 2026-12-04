@@ -61,8 +61,8 @@ at scope and structure first, then correctness, then the rest.
 - **Nit**: wording and style, code that could be simpler, and a preference no guideline covers.
 
 A comment names the whole class of a problem and every place it occurs. Code the PR leaves
-alone is out of scope unless the change breaks or duplicates it. What pre-commit reports is not
-a review comment.
+alone is out of scope unless the change breaks or duplicates it. What pre-commit or CSpell
+reports is not a review comment.
 
 Answer every review comment, with the fix or the reason for keeping the code. When a commit
 addresses a comment, end the reply with "Addressed in <commit link>."
