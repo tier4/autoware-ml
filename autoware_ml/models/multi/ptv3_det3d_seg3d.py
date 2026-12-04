@@ -41,9 +41,9 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
-from autoware_ml.deployment.graphs import DeploymentGraph
+from autoware_ml.deployment.graphs import DeploymentGraph, GraphTensor
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
-from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.metrics.eval_output import EvalOutput, Segmentation3DEvalOutput
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.ptv3 import PTv3Det3DBEVNeck, PTv3Det3DHeadExportModule
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
@@ -51,6 +51,7 @@ from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
     PTv3Seg3DDecoderHead,
     segmentation3d_eval_output,
+    segmentation3d_eval_output_from_scores,
     segmentation3d_point_loss,
     segmentation3d_predict_outputs,
 )
@@ -283,16 +284,67 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
     def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
         """Produce the detection and the current frame segmentation eval data.
 
+        Args:
+            batch: Model inputs of the evaluation step.
+            outputs: Raw outputs returned by :meth:`forward`.
+
+        Returns:
+            The detection frames and the segmentation frames of the batch.
+        """
+        return self._joint_eval_output(
+            batch,
+            outputs.detection3d(),
+            segmentation3d_eval_output(outputs.segmentation3d().logits, batch),
+        )
+
+    def build_deployed_eval_output(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> EvalOutput:
+        """Score the outputs of the two deployed heads as :meth:`build_eval_output` scores
+        ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from.
+            outputs: The segmentation head's ``pred_labels`` and ``pred_probs`` and the
+                detection head's outputs, as :meth:`deployment_forward` returned them.
+
+        Returns:
+            The detection frames and the segmentation frames of the batch.
+        """
+        return self._joint_eval_output(
+            multi_task_batch_inputs,
+            PTv3Det3DHeadExportModule.typed_head_outputs(outputs),
+            segmentation3d_eval_output_from_scores(
+                outputs["pred_labels"], outputs["pred_probs"], multi_task_batch_inputs
+            ),
+        )
+
+    def _joint_eval_output(
+        self,
+        batch: ModelBatchInputs,
+        det3d_outputs: Detection3DHeadOutputs,
+        segmentation3d: Segmentation3DEvalOutput,
+    ) -> EvalOutput:
+        """Decode the boxes and pair them with the segmentation frames.
+
         Frames without detection supervision contribute empty predictions and
         their (already empty) ground truth instead of being dropped: the
         detection metric state must grow by exactly one entry per frame on
         every rank, or torchmetrics' per-element list-state ``all_gather``
         deadlocks under DDP when ranks see different seg/det frame mixes.
         Empty prediction + empty ground truth is metric-neutral.
+
+        Args:
+            batch: Model inputs of the evaluation step.
+            det3d_outputs: The detection head outputs to decode.
+            segmentation3d: The segmentation frames of the batch.
+
+        Returns:
+            The detection frames and the segmentation frames of the batch.
         """
         det3d_mask = self._detection3d_frame_mask(self._detection3d_gt_batch(batch))
         predictions = list(
-            self.bbox_head.decode_outputs(outputs=outputs.detection3d()).detection3d_predictions
+            self.bbox_head.decode_outputs(outputs=det3d_outputs).detection3d_predictions
         )
         predictions = [
             prediction
@@ -308,7 +360,7 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             detection3d=detection3d_eval_output(
                 ModelPredictions(detection3d_predictions=predictions), batch
             ),
-            segmentation3d=segmentation3d_eval_output(outputs.segmentation3d().logits, batch),
+            segmentation3d=segmentation3d,
         )
 
     def decode_outputs(

@@ -32,10 +32,11 @@ from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
-from autoware_ml.deployment.graphs import DeploymentGraph
+from autoware_ml.deployment.graphs import DeploymentGraph, GraphTensor
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
     PTv3Seg3DDecoderHead,
     segmentation3d_eval_output,
+    segmentation3d_eval_output_from_scores,
     segmentation3d_point_loss,
     segmentation3d_predict_outputs,
 )
@@ -176,4 +177,24 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
             PTv3Seg3DHeadExportModule(
                 self.seg3d_head, self.EXPORT_ORDER, sparse_shape, self.encoder.stride
             ).build_deployment_graph(),
+        )
+
+    def build_deployed_eval_output(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> EvalOutput:
+        """Score the deployed labels and probabilities as :meth:`build_eval_output` scores the
+        logits of ``forward()``.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from.
+            outputs: ``pred_labels`` and ``pred_probs`` of every voxel, as
+                :meth:`deployment_forward` returned them.
+
+        Returns:
+            The segmentation frames of the batch.
+        """
+        return EvalOutput(
+            segmentation3d=segmentation3d_eval_output_from_scores(
+                outputs["pred_labels"], outputs["pred_probs"], multi_task_batch_inputs
+            )
         )
