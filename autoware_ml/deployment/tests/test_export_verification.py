@@ -36,7 +36,7 @@ from autoware_ml.deployment.verification.export_verification import (
     VerificationConfig,
     verify_export,
 )
-from autoware_ml.deployment.verification.output_comparison import OutputRule
+from autoware_ml.deployment.verification.output_comparison import OutputActivation, OutputRule
 from autoware_ml.utils.runtime import get_config_path
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
@@ -133,7 +133,8 @@ class TestVerificationConfig(unittest.TestCase):
     def test_output_rules_are_read_by_graph_and_output(self) -> None:
         """Test that the rules of ``outputs`` are parsed per graph and output name.
 
-        Input: for the graph ``head``, ``heatmap`` with tolerance 0.02 and ``labels`` skipped.
+        Input: for the graph ``head``, ``heatmap`` with the sigmoid and tolerance 0.02 and
+            ``labels`` skipped.
         Expected: the two rules, the fields they leave out unset.
         Check: the parsed rules.
         """
@@ -141,7 +142,7 @@ class TestVerificationConfig(unittest.TestCase):
             {
                 "outputs": {
                     "head": {
-                        "heatmap": {"tolerance": 0.02},
+                        "heatmap": {"activation": "sigmoid", "tolerance": 0.02},
                         "labels": {"skip": True},
                     }
                 }
@@ -151,7 +152,7 @@ class TestVerificationConfig(unittest.TestCase):
             cfg.outputs,
             {
                 "head": {
-                    "heatmap": OutputRule(tolerance=0.02),
+                    "heatmap": OutputRule(activation=OutputActivation.SIGMOID, tolerance=0.02),
                     "labels": OutputRule(skip=True),
                 }
             },
@@ -162,7 +163,7 @@ class TestVerificationConfig(unittest.TestCase):
 
         Input: ``tolerances`` for ``tolerance``, zero batches, a negative and an infinite
             tolerance, mismatch tolerances below 0 and above 1, and an output rule with
-            ``tolerances`` or a negative tolerance.
+            ``tolerances``, a negative tolerance or an unknown activation.
         Expected: each is a validation error.
         Check: ``ValidationError`` for every case.
         """
@@ -175,6 +176,7 @@ class TestVerificationConfig(unittest.TestCase):
             {"mismatch_tolerance": 1.5},
             {"outputs": {"head": {"heatmap": {"tolerances": 0.1}}}},
             {"outputs": {"head": {"heatmap": {"tolerance": -1.0}}}},
+            {"outputs": {"head": {"heatmap": {"activation": "softmax"}}}},
         )
         for section in sections:
             with self.subTest(section=section), self.assertRaises(ValidationError):
