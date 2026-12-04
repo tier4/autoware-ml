@@ -116,6 +116,15 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
   `Ready for maintainer review.`; otherwise with `Stays a draft until the BLOCKING findings are
   addressed.` Post the review, check that GitHub accepted it, and only then mark the PR ready for
   a ready verdict.
+- Once GitHub accepted the review, set the `autoware-ml-review` status on the recorded commit;
+  the `main` ruleset requires it before merge. It belongs to that commit only, so every push
+  needs a new round before merge.
+
+  ```bash
+  gh api -X POST repos/tier4/autoware-ml/statuses/<head commit> -f state=success \
+    -f context=autoware-ml-review -f target_url=<review URL> \
+    -f description="Round <k>: <b> BLOCKING"
+  ```
 
 ## 4. Report back
 
