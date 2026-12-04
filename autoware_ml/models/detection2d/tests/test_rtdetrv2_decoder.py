@@ -23,6 +23,10 @@ from jaxtyping import Float, Int32
 import torch
 from torch import Tensor
 
+from autoware_ml.dataclasses.models.detection2d.head_outputs import (
+    RTDETRv2DenoisingOutputs,
+    RTDETRv2HeadOutputs,
+)
 from autoware_ml.models.detection2d.heads.rtdetrv2_decoder import RTDETRv2Decoder
 
 NUM_CLASSES = 4
@@ -68,6 +72,23 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             eval_spatial_size=eval_spatial_size,
             eval_idx=eval_idx,
         )
+
+    @staticmethod
+    def _perturbed_decoder() -> RTDETRv2Decoder:
+        """Build the test decoder with every parameter shifted by seeded noise.
+
+        The noise keeps the box heads away from their zero initialization, so the outputs and
+        losses do not reduce to the anchors.
+
+        Returns:
+            The decoder, with the noise of a generator seeded with 4.
+        """
+        decoder = TestRTDETRv2Decoder._decoder()
+        generator = torch.Generator().manual_seed(4)
+        with torch.no_grad():
+            for _, parameter in sorted(decoder.named_parameters()):
+                parameter.add_(0.1 * torch.randn(parameter.shape, generator=generator))
+        return decoder
 
     @staticmethod
     def _feats(
@@ -178,11 +199,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             denoising queries, and the last layer at inference.
         Check: the values against the official ones, to 1e-6.
         """
-        decoder = self._decoder()
-        generator = torch.Generator().manual_seed(4)
-        with torch.no_grad():
-            for _, parameter in sorted(decoder.named_parameters()):
-                parameter.add_(0.1 * torch.randn(parameter.shape, generator=generator))
+        decoder = self._perturbed_decoder()
         feats = self._feats()
         with torch.no_grad():
             torch.manual_seed(3)
@@ -242,6 +259,135 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         for name, actual, expected in cases:
             with self.subTest(name=name):
                 torch.testing.assert_close(actual, torch.tensor(expected), rtol=0, atol=1e-6)
+
+    def test_losses_match_the_official_criterion(self) -> None:
+        """Test that the losses reproduce those of the official criterion and matcher.
+
+        Input: the decoder of the official-output test in training on three images with 3, 0
+        and 1 boxes, seed 3 for the denoising noise.
+        Expected: the 21 weighted losses that ``RTDETRCriterionv2`` with ``HungarianMatcher`` of
+        lyuwenyu/RT-DETR@df2a96c gives for the same outputs, with the official config:
+        matching costs 2, 5 and 2 with alpha 0.25, varifocal alpha 0.75, loss weights 1, 5
+        and 2; the last layer, the two earlier layers, the query selection and the
+        denoising queries of the three layers, the image without boxes included.
+        Check: the loss names and values, to 1e-6.
+        """
+        decoder = self._perturbed_decoder().train()
+        labels, boxes, counts = self._ground_truth((3, 0, 1))
+        torch.manual_seed(3)
+        outputs = decoder(self._feats(batch_size=3), labels, boxes, counts)
+        official = {
+            "loss_bbox": 1.7837367057800293,
+            "loss_bbox_aux_0": 1.6835694313049316,
+            "loss_bbox_aux_1": 1.7602158784866333,
+            "loss_bbox_dn_0": 0.9536702036857605,
+            "loss_bbox_dn_1": 0.9288254976272583,
+            "loss_bbox_dn_2": 1.2361527681350708,
+            "loss_bbox_enc_0": 1.8711411952972412,
+            "loss_giou": 2.421147584915161,
+            "loss_giou_aux_0": 2.311984062194824,
+            "loss_giou_aux_1": 2.3375117778778076,
+            "loss_giou_dn_0": 1.8049187660217285,
+            "loss_giou_dn_1": 1.7389189004898071,
+            "loss_giou_dn_2": 2.154906749725342,
+            "loss_giou_enc_0": 2.5192363262176514,
+            "loss_vfl": 0.002900470048189163,
+            "loss_vfl_aux_0": 0.021321747452020645,
+            "loss_vfl_aux_1": 0.02075129747390747,
+            "loss_vfl_dn_0": 0.32701578736305237,
+            "loss_vfl_dn_1": 0.5646520853042603,
+            "loss_vfl_dn_2": 0.35994163155555725,
+            "loss_vfl_enc_0": 0.039523012936115265,
+        }
+
+        losses = decoder.loss(outputs, labels, boxes, counts)
+
+        self.assertEqual(sorted(losses), sorted(official))
+        for name, value in official.items():
+            with self.subTest(name=name):
+                self.assertAlmostEqual(losses[name].item(), value, delta=1e-6)
+
+    def test_loss_without_boxes_trains_the_background_only(self) -> None:
+        """Test that a batch without boxes gives finite losses that reach every parameter.
+
+        Input: a decoder in training on two images without boxes, once with the padded
+        ground truth two columns wide and once with no column at all.
+        Expected: the box losses are 0 and the varifocal losses positive, as every score is
+        pushed toward 0, and the backward pass gives every parameter a gradient, so ranks with
+        and without boxes take part in the same gradient reduction.
+        Check: the loss values and the presence of every gradient.
+        """
+        for width in (2, 0):
+            with self.subTest(width=width):
+                decoder = self._decoder().train()
+                labels = torch.full((2, width), -1, dtype=torch.int32)
+                boxes = torch.zeros(2, width, 4)
+                counts = torch.zeros(2, dtype=torch.int32)
+
+                losses = decoder.loss(
+                    decoder(self._feats(), labels, boxes, counts), labels, boxes, counts
+                )
+                sum(losses.values()).backward()
+
+                for name, value in losses.items():
+                    if name.startswith("loss_vfl"):
+                        self.assertGreater(value.item(), 0.0, name)
+                    else:
+                        self.assertEqual(value.item(), 0.0, name)
+                for name, parameter in decoder.named_parameters():
+                    self.assertIsNotNone(parameter.grad, name)
+
+    def test_inference_loss_covers_the_returned_layer_only(self) -> None:
+        """Test that the loss of inference outputs covers the one layer they hold.
+
+        Input: a decoder at inference, which returns the eval_idx layer only, and the ground
+        truth.
+        Expected: the three losses of that layer, without suffix, and no others.
+        Check: the loss names.
+        """
+        decoder = self._decoder().eval()
+        labels, boxes, counts = self._ground_truth()
+
+        with torch.no_grad():
+            losses = decoder.loss(decoder(self._feats()), labels, boxes, counts)
+
+        self.assertEqual(sorted(losses), ["loss_bbox", "loss_giou", "loss_vfl"])
+
+    def test_loss_under_autocast_is_the_float32_loss_of_the_same_outputs(self) -> None:
+        """Test that the losses of half-precision outputs are computed in float32.
+
+        Input: the decoder in training under bfloat16 autocast, as training runs it, and the
+        same outputs cast to float32.
+        Expected: float32 losses equal to those of the float32 copies of the outputs, since the
+        matching and the losses cast the outputs before any arithmetic.
+        Check: the dtype of every loss and its value against the float32 copies, to 1e-6.
+        """
+        decoder = self._decoder().train()
+        labels, boxes, counts = self._ground_truth()
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            outputs = decoder(self._feats(), labels, boxes, counts)
+            losses = decoder.loss(outputs, labels, boxes, counts)
+        denoising = outputs.denoising
+        copies = RTDETRv2HeadOutputs(
+            all_cls_scores=outputs.all_cls_scores.float(),
+            all_bbox_preds=outputs.all_bbox_preds.float(),
+            encoder_cls_scores=outputs.encoder_cls_scores.float(),
+            encoder_bbox_preds=outputs.encoder_bbox_preds.float(),
+            denoising=RTDETRv2DenoisingOutputs(
+                cls_scores=denoising.cls_scores.float(),
+                bbox_preds=denoising.bbox_preds.float(),
+                positive_indices=denoising.positive_indices,
+                num_groups=denoising.num_groups,
+            ),
+        )
+
+        expected = decoder.loss(copies, labels, boxes, counts)
+
+        self.assertEqual(outputs.all_cls_scores.dtype, torch.bfloat16)
+        for name, value in losses.items():
+            with self.subTest(name=name):
+                self.assertEqual(value.dtype, torch.float32)
+                self.assertAlmostEqual(value.item(), expected[name].item(), delta=1e-6)
 
     def test_cached_anchors_are_used_at_their_size_only(self) -> None:
         """Test that the cached anchors are used at their size only.
