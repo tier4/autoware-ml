@@ -99,7 +99,12 @@ def build_ptv3_encoder(
 
 
 def build_seg3d_head(
-    num_classes: int = 3, dec_depths: Sequence[int] = (1,), patch_sizes: Sequence[int] = (4, 4)
+    num_classes: int = 3,
+    dec_depths: Sequence[int] = (1,),
+    ignore_index: int = -1,
+    class_names: Sequence[str] | None = None,
+    class_sets: Mapping[str, Sequence[str]] | None = None,
+    patch_sizes: Sequence[int] = (4, 4),
 ) -> PTv3Seg3DDecoderHead:
     """Return a small PTv3 segmentation decoder head matching the test encoder.
 
@@ -107,13 +112,18 @@ def build_seg3d_head(
         num_classes: Number of segmentation classes.
         dec_depths: Blocks of the one decoder level.
         patch_sizes: Attention window of every encoder level; the decoder level uses the first.
+        ignore_index: Target value excluded from the loss.
+        class_names: Class names in index order, needed to resolve ``class_sets``.
+        class_sets: Label sets, set name to member class names.
 
     Returns:
         A one-level decoder head over the test encoder's channels.
     """
     return PTv3Seg3DDecoderHead(
         num_classes=num_classes,
-        ignore_index=-1,
+        ignore_index=ignore_index,
+        class_names=class_names,
+        class_sets=class_sets,
         order=("z",),
         enc_channels=(8, 16),
         dec_depths=dec_depths,
