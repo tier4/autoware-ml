@@ -28,7 +28,7 @@ from tqdm import tqdm
 
 from autoware_ml.databases.base_database import BaseDatabase
 from autoware_ml.databases.database_interface import DatabaseInterface
-from autoware_ml.databases.scenarios import ScenarioData
+from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord
 from autoware_ml.databases.t4dataset.t4records_generator import MAX_SWEEPS, T4RecordsGenerator
 from autoware_ml.databases.t4dataset.t4scenarios import T4Scenarios
@@ -63,16 +63,33 @@ class T4RecordsGeneratorWorkerParams:
     box3d_pipelines: Sequence[Box3DPipeline]
 
 
+@dataclass(frozen=True)
+class T4ScenarioRecords:
+    """
+    Records of one scenario and the raw mask category names of its scene.
+
+    Attributes:
+      dataset_params: Parameters of the dataset the scenario belongs to.
+      records: Dataset records of the scenario.
+      mask_category_names: Raw names of the categories the semantic masks of the scene index,
+        before the category aliases of the dataset rename them.
+    """
+
+    dataset_params: DatasetParams
+    records: Sequence[DatasetRecord]
+    mask_category_names: frozenset[str]
+
+
 def _apply_t4_records_generator(
     t4_records_generator_worker_params: T4RecordsGeneratorWorkerParams,
-) -> Sequence[DatasetRecord]:
+) -> T4ScenarioRecords:
     """
     Submit T4 records generator to the worker pool for a worker to process.
 
     Args:
       t4_records_generator_worker_params: T4 records generator worker parameters.
     Returns:
-      Sequence[DatasetRecord]: Sequence of dataset records.
+      T4ScenarioRecords: Records of the scenario and the raw mask category names of its scene.
     """
 
     # Construct T4 records generator
@@ -87,7 +104,11 @@ def _apply_t4_records_generator(
         box3d_pipelines=t4_records_generator_worker_params.box3d_pipelines,
     )
     # Generate DatasetRecords
-    return t4_records_generator.generate_dataset_records()
+    return T4ScenarioRecords(
+        dataset_params=t4_records_generator_worker_params.scenario_data.dataset_params,
+        records=t4_records_generator.generate_dataset_records(),
+        mask_category_names=t4_records_generator.mask_category_names(),
+    )
 
 
 class T4Dataset(BaseDatabase):
@@ -276,16 +297,48 @@ class T4Dataset(BaseDatabase):
             for scenario in scenario_data.values()
         ]
 
-        flatten_records = []
         if self._num_workers > 1:
             # Run T4 records generator in multi processors
             with ProcessPoolExecutor(max_workers=self._num_workers) as executor:
                 futures = executor.map(_apply_t4_records_generator, worker_params)
-                for result in tqdm(futures, total=len(worker_params)):
-                    flatten_records.extend(result)
-                return flatten_records
+                scenario_records = list(tqdm(futures, total=len(worker_params)))
         else:
             # Run T4 records generator in a single processor
-            for worker_param in tqdm(worker_params, total=len(worker_params)):
-                flatten_records.extend(_apply_t4_records_generator(worker_param))
-            return flatten_records
+            scenario_records = [
+                _apply_t4_records_generator(worker_param)
+                for worker_param in tqdm(worker_params, total=len(worker_params))
+            ]
+
+        self._check_category_aliases(scenario_records)
+        return [record for scenario in scenario_records for record in scenario.records]
+
+    @staticmethod
+    def _check_category_aliases(scenario_records: Sequence[T4ScenarioRecords]) -> None:
+        """
+        Check that every category alias of a dataset names a mask category of the dataset.
+
+        An alias key may be absent from some scenes of a dataset, so the check runs over all
+        scenes of the dataset together: a key that matches no mask category in any of them,
+        such as a misspelt name, would otherwise rename nothing and silently keep the meaning
+        the alias exists to replace.
+
+        Args:
+          scenario_records: Records and raw mask category names of every scenario.
+
+        Raises:
+          ValueError: If an alias key of a dataset names no mask category of its scenes.
+        """
+
+        names_by_dataset: dict[DatasetParams, set[str]] = {}
+        for scenario in scenario_records:
+            names_by_dataset.setdefault(scenario.dataset_params, set()).update(
+                scenario.mask_category_names
+            )
+        for dataset_params, category_names in names_by_dataset.items():
+            unmatched = sorted(set(dataset_params.category_aliases) - category_names)
+            if unmatched:
+                raise ValueError(
+                    f"The category aliases {unmatched} of dataset "
+                    f"{dataset_params.dataset_name!r} name no mask category of its scenes; "
+                    f"the scenes have {sorted(category_names)}."
+                )

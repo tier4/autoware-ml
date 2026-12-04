@@ -387,6 +387,56 @@ class TestCliCommands:
         resume_kwarg = run_lazy_script_mock.call_args.kwargs["resume_checkpoint"]
         assert resume_kwarg == str(checkpoint_path.resolve())
 
+    def test_train_resume_latest_starts_fresh_without_a_directory(self, tmp_path: Path) -> None:
+        """
+        Test that --resume-latest starts a fresh run when its directory does not exist yet.
+
+        Input: --resume-latest naming a directory that does not exist, and --weights.
+        Expected: A fresh run initialized with the weights.
+        Check: The resume checkpoint and the weights override passed to the entrypoint.
+        """
+        weights_path = tmp_path / "init.ckpt"
+        weights_path.touch()
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            result = self.runner.invoke(
+                app,
+                [
+                    "train",
+                    "--config-name",
+                    SAMPLE_CONFIG_NAME,
+                    "--weights",
+                    str(weights_path),
+                    "--resume-latest",
+                    str(tmp_path / "missing"),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        kwargs = run_lazy_script_mock.call_args.kwargs
+        assert kwargs["resume_checkpoint"] is None
+        assert any("weights" in override for override in kwargs["hydra_overrides"])
+
+    def test_train_resume_latest_rejects_a_directory_where_nothing_loads(
+        self, tmp_path: Path
+    ) -> None:
+        """
+        Test that --resume-latest fails when the directory holds checkpoint files and none loads.
+
+        Input: --resume-latest naming a directory whose only checkpoint file is truncated.
+        Expected: The command fails naming the directory instead of starting a fresh run.
+        Check: The exit code, the output and that the entrypoint is not run.
+        """
+        (tmp_path / "last.ckpt").write_bytes(b"truncated by a kill")
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            result = self.runner.invoke(
+                app,
+                ["train", "--config-name", SAMPLE_CONFIG_NAME, "--resume-latest", str(tmp_path)],
+            )
+
+        assert result.exit_code != 0
+        assert "none of them loads" in result.output
+        run_lazy_script_mock.assert_not_called()
+
     def test_train_rejects_missing_resume_checkpoint(self) -> None:
         result = self.runner.invoke(
             app,

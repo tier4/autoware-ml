@@ -25,7 +25,7 @@ normalizes with the batch statistics exactly as the forward did and the statisti
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import torch
@@ -70,6 +70,31 @@ def frozen_batch_norm_statistics(module: nn.Module) -> Iterator[None]:
                 layer.num_batches_tracked.copy_(batch_count)
 
 
+def checkpoint_function(function: Callable[..., Any], module: nn.Module, *inputs: Any) -> Any:
+    """Run a function under a non-reentrant checkpoint whose recomputation updates no statistics.
+
+    For a part of a module that is not a module of its own, such as a few sublayers of a block
+    run through one of its methods. The checkpoint restores the random number generator state
+    for the recomputation, so dropout draws the same masks as in the forward.
+
+    Args:
+        function: Function to run, typically a bound method of ``module``.
+        module: Module whose batch normalization statistics stay frozen while ``function``
+            runs again in the backward pass. It must contain every batch normalization the
+            function uses.
+        *inputs: Inputs of the function.
+
+    Returns:
+        The outputs of the function.
+    """
+    return checkpoint(
+        function,
+        *inputs,
+        use_reentrant=False,
+        context_fn=lambda: (nullcontext(), frozen_batch_norm_statistics(module)),
+    )
+
+
 def checkpoint_block(block: nn.Module, *inputs: Any) -> Any:
     """Run a block under a non-reentrant checkpoint whose recomputation updates no statistics.
 
@@ -80,12 +105,7 @@ def checkpoint_block(block: nn.Module, *inputs: Any) -> Any:
     Returns:
         The outputs of the block.
     """
-    return checkpoint(
-        block,
-        *inputs,
-        use_reentrant=False,
-        context_fn=lambda: (nullcontext(), frozen_batch_norm_statistics(block)),
-    )
+    return checkpoint_function(block, block, *inputs)
 
 
 def checkpointing_active(module: nn.Module, activation_checkpointing: bool) -> bool:

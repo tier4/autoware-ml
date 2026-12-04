@@ -83,7 +83,7 @@ autoware-ml train --config-name <task>/<model>/<config> \
 
 # Learning rate
 autoware-ml train --config-name <task>/<model>/<config> \
-    model.optimizer.lr=0.0005
+    optimizer.lr=0.0005
 
 # Mixed precision
 autoware-ml train --config-name <task>/<model>/<config> \
@@ -121,7 +121,7 @@ autoware-ml train --config-name <task>/<model>/<config> \
 ## Performance Tips
 
 - Use mixed precision (`trainer.precision=16-mixed`) for speed
-- Enable `pin_memory=true` for faster CPU->GPU transfer
-- Use `persistent_workers=true` to avoid worker restart overhead
+- `pin_memory` and `persistent_workers` are on by default for every dataloader
+  (`datamodule.train_dataloader.pin_memory=false` turns one off)
 - Increase `num_workers` if many CPU cores are available
 - Use SSD storage for large datasets
