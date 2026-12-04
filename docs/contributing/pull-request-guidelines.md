@@ -56,7 +56,8 @@ at scope and structure first, then correctness, then the rest.
   bug, including exported output that no longer matches eager or the Autoware node.
 - **Should fix**: a large PR that splits into smaller ones, a broken
   [coding guideline](coding-guidelines.md), tests short of the [Tests](coding-guidelines.md#tests)
-  rules, stale docs, or a change the title and body do not mention.
+  rules, stale docs, a change the title and body do not mention, or a fix that does not reach
+  the root cause.
 - **Nit**: wording and style.
 
 A comment names the whole class of a problem and every place it occurs. Code the PR leaves
