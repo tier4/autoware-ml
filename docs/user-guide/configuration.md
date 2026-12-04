@@ -264,6 +264,25 @@ precisions. Under `16-mixed` it also raises when the gradient scaler skips
 scale alone is not fatal, since the scaler grows it back after clean steps.
 Set `non_finite_guard: null` to turn it off.
 
+A task that trains with an exponential moving average of its weights, as RT-DETR does, adds the
+`ExponentialMovingAverage` callback in its base config:
+
+```yaml
+callbacks:
+  ema:
+    _target_: autoware_ml.callbacks.ema.ExponentialMovingAverage
+    decay: 0.9999
+    warmup_steps: 2000
+```
+
+The average follows every optimizer step with a decay that rises from 0 towards `decay` with a
+time constant of `warmup_steps` steps: 63% of `decay` after `warmup_steps` steps, 99% after five
+times as many. Validation runs with the average, so `val/loss` and the best checkpoint
+measure it; a checkpoint saves it as its `state_dict` and the model weights as
+`current_model_state`, so evaluating or exporting a checkpoint uses the average and resuming
+continues from the model. The average holds a second copy of the model on its device, and the
+callback does not support sharded strategies.
+
 ### `logger`
 
 MLflow experiment tracking:
