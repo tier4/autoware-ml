@@ -57,6 +57,7 @@ def _loader(
     weights: list[float] | None = None,
     num_workers: int = 0,
     seed: int = 3,
+    allow_layout_change: bool = False,
 ) -> ResumableDataLoader:
     """Resumable loader over an index dataset of ``size`` samples."""
     dataset = _IndexDataset(size)
@@ -68,6 +69,7 @@ def _loader(
         collate_fn=_collate,
         num_workers=num_workers,
         persistent_workers=num_workers > 0,
+        allow_layout_change=allow_layout_change,
     )
 
 
@@ -253,21 +255,20 @@ class TestResumableDataLoader(unittest.TestCase):
 
         self.assertEqual(len(_batches(loader)), 4)
 
-    def test_changed_layout_is_refused(self) -> None:
-        """Test that a position saved with another batch size or rank count fails the resume.
+    def test_changed_batch_size_resumes_at_the_same_sample_position(self) -> None:
+        """Test that an allowed layout change resumes at the sample position, rounded down.
 
-        Input: A loader of batch size 5 on one rank and positions saved with batch size 10 on
-            one rank and with batch size 5 on two ranks.
-        Expected: A ValueError saying layout changes are not supported, for both.
-        Check: The raised error.
+        Input: A loader of batch size 5 that allows a layout change, resumed from a position of
+            3 batches of 10 on one rank.
+        Expected: The 30 consumed samples skip 6 batches of 5, leaving 2 of the 8.
+        Check: The number of batches the epoch still yields.
         """
-        for batch_size, num_replicas in ((10, 1), (5, 2)):
-            with self.subTest(batch_size=batch_size, num_replicas=num_replicas):
-                position = LoaderPosition(
-                    epoch=0, batches_yielded=3, batch_size=batch_size, num_replicas=num_replicas
-                )
-                with self.assertRaisesRegex(ValueError, "layout changes are not supported"):
-                    _loader(40, 5).resume_from(position)
+        loader = _loader(40, 5, allow_layout_change=True)
+        loader.resume_from(
+            LoaderPosition(epoch=0, batches_yielded=3, batch_size=10, num_replicas=1)
+        )
+
+        self.assertEqual(len(_batches(loader)), 8 - 6)
 
     def test_restored_mid_epoch_without_a_position_raises(self) -> None:
         """Test that a trainer resumed mid-epoch with no loader position fails the iteration.
@@ -293,6 +294,21 @@ class TestResumableDataLoader(unittest.TestCase):
         loader.trainer_batches_done = lambda: 0
 
         self.assertEqual(len(_batches(loader)), 8)
+
+    def test_changed_layout_is_refused_by_default(self) -> None:
+        """
+        Test that a position of another batch size fails the resume unless allowed.
+
+        Input: a loader of batch size 5 without ``allow_layout_change``, resumed from a
+        position saved with batch size 10.
+        Expected: the resume is refused before any batch, naming the option.
+        Check: the ValueError message.
+        """
+        loader = _loader(40, 5)
+        position = LoaderPosition(epoch=0, batches_yielded=3, batch_size=10, num_replicas=1)
+
+        with self.assertRaisesRegex(ValueError, "allow_resume_layout_change"):
+            loader.resume_from(position)
 
     def test_load_state_dict_requires_every_key(self) -> None:
         """Test that an incomplete loader state is rejected by name."""
