@@ -259,8 +259,7 @@ model:
 
   encoder:
     _target_: torch.nn.Linear
-    # The four point features LoadPointsFromFile keeps with use_dim: [0, 1, 2, 3]
-    in_features: 4
+    in_features: 4  # x, y, z, intensity (use_dim: [0, 1, 2, 3])
     out_features: 64
 
   decoder:
