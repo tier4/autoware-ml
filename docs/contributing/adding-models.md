@@ -529,8 +529,8 @@ detection3d/centerpoint/nuscenes/voxel020_second_secfpn_b16_30e_nuscenes_51m
 my_task/my_model/my_dataset/my_variant_my_dataset_51m
 ```
 
-Deploy needs an entry under `deploy.onnx.modules` for every graph the model exports, see
-[Deployment](../user-guide/deployment.md).
+Before deploying, add your model's export modules to the config, see
+[Export Modules](../user-guide/deployment.md#export-modules).
 
 ```bash
 # Train
