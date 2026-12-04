@@ -224,7 +224,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         img_neck: nn.Module,
         bbox_head: StreamPETRHead,
         log_dict_configs: LogDictConfigs,
-        feature_size: Sequence[int],
+        image_size: Sequence[int],
         auxiliary_2d_head: FocalHead2D | None = None,
         optimizer: Callable[..., Optimizer] | None = None,
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
@@ -241,8 +241,9 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             img_neck: Image neck producing the tokens the head attends to.
             bbox_head: StreamPETR query head.
             log_dict_configs: Logging configuration for training and validation.
-            feature_size: Height and width of the image feature map the exported graphs take:
-                the position embedding graph holds its token grid as constants.
+            image_size: Height and width of the camera images the exported graphs take. The
+                position embedding graph holds the token grid of their feature map as
+                constants.
             auxiliary_2d_head: Optional auxiliary 2D head that supervises the image features
                 in training; inference and the exported graphs never
                 run it. Its classes are those of ``bbox_head``, in the same order.
@@ -293,7 +294,8 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             )
         self.auxiliary_2d_head = auxiliary_2d_head
         self.partial_annotations = partial_annotations
-        self.feature_size = (int(feature_size[0]), int(feature_size[1]))
+        self.image_size = (int(image_size[0]), int(image_size[1]))
+        self.feature_size = self.image_feature_extractor.feature_size(self.image_size)
 
     def _start_streams(self) -> None:
         """Reset the temporal memory: the lanes of a new phase or epoch start new streams.
@@ -508,12 +510,17 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             Ordered mapping of module name to export specification.
 
         Raises:
-            ValueError: If the model inputs carry no images, or their feature map is not
-                ``feature_size``.
+            ValueError: If the model inputs carry no images, or images of another size than
+                ``image_size``.
         """
         image_data = batch_inputs.image_data
         if image_data is None:
             raise ValueError("The StreamPETR export needs the images of the batch.")
+        if tuple(image_data.images.shape[-2:]) != self.image_size:
+            raise ValueError(
+                f"The batch holds {tuple(image_data.images.shape[-2:])} images; the graphs are "
+                f"exported for {self.image_size} images."
+            )
         # The first sample of the batch traces the graphs, on a CPU copy of the model.
         img = image_data.images[:1].cpu()
         # The runtime binds the 4x4 intrinsics of the resized images and the inverse of the
@@ -527,11 +534,6 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         export_head = export_model.bbox_head
         with torch.no_grad():
             img_feats = export_model.image_feature_extractor(img)
-            if tuple(img_feats.shape[-2:]) != self.feature_size:
-                raise ValueError(
-                    f"The {tuple(img.shape[-2:])} images give a {tuple(img_feats.shape[-2:])} "
-                    f"feature map; the graphs are exported for a {self.feature_size} feature map."
-                )
             img_metas_pad = img.new_tensor([image_height, image_width, 3])
             pos_embed, cone = export_head.position_embedding(
                 img_feats,

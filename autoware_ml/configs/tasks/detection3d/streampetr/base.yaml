@@ -10,9 +10,6 @@ point_cloud_range: ???
 post_center_range: ???
 # Network input size [height, width] every camera image is resized and cropped to.
 image_size: ???
-# Size [height, width] of the image feature map of image_size: the token grid the exported
-# position embedding graph holds.
-feature_size: ???
 # Cameras in the order the model takes them, read by the datasets and bound by the runtime.
 camera_names: ???
 
@@ -64,7 +61,7 @@ model:
   _target_: autoware_ml.models.detection3d.streampetr.StreamPETRDetection3DModel
   _convert_: all
   metrics: ${metrics}
-  feature_size: ${feature_size}
+  image_size: ${image_size}
   log_dict_configs:
     _target_: autoware_ml.models.module_base_model.LogDictConfigs
     _convert_: all

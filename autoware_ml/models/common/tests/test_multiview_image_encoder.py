@@ -173,3 +173,43 @@ def test_pyramid_and_primary_feature_agree() -> None:
 
     torch.testing.assert_close(pyramid[0], primary)
     assert len(encode_multiview_pyramid(backbone, _FirstMapNeck(), images)) == 1
+
+
+@pytest.mark.parametrize("return_all_levels", [False, True])
+def test_feature_size_is_the_size_of_the_primary_feature(return_all_levels: bool) -> None:
+    """Test that the feature size of an image size is the size the encoder makes of it.
+
+    Input: the two-scale backbone and the projection neck, with and without
+    ``return_all_levels``, and a 35 x 50 image, which no stride divides.
+    Expected: the size of the first neck level of a real 35 x 50 image.
+    Check: ``feature_size((35, 50))`` against the shape of the encoded image.
+    """
+    encoder = MultiviewImageEncoder(
+        _TwoScaleBackbone(), _ProjectionNeck(), return_all_levels=return_all_levels
+    )
+
+    with torch.no_grad():
+        features = encoder(torch.randn(1, 1, 3, 35, 50))
+    primary = features[0] if return_all_levels else features
+
+    assert encoder.feature_size((35, 50)) == tuple(primary.shape[-2:])
+
+
+def test_feature_size_leaves_the_encoder_as_it_is() -> None:
+    """Test that the feature size is found without running the encoder on data.
+
+    Input: an encoder in training mode whose backbone ends in a batch norm, which updates its
+    running statistics on every training forward.
+    Expected: the statistics, the batch count and the training mode stay as they were.
+    Check: the batch norm buffers and ``encoder.training`` after ``feature_size``.
+    """
+    backbone = nn.Sequential(nn.Conv2d(3, 8, kernel_size=4, stride=4), nn.BatchNorm2d(8))
+    encoder = MultiviewImageEncoder(backbone, _TupleNeck()).train()
+
+    assert encoder.feature_size((32, 48)) == (8, 12)
+
+    norm = backbone[1]
+    assert encoder.training
+    torch.testing.assert_close(norm.running_mean, torch.zeros(8))
+    torch.testing.assert_close(norm.running_var, torch.ones(8))
+    assert norm.num_batches_tracked.item() == 0
