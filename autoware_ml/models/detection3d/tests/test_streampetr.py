@@ -377,13 +377,38 @@ def test_ground_truth_drops_the_vertical_velocity() -> None:
         [_collated_box(1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4, 0.9)], [torch.tensor([1])]
     )
 
-    gt_boxes, gt_labels = _ground_truth(gt_detections, torch.zeros(1, dtype=torch.bool))
+    gt_boxes, gt_labels, _ = _ground_truth(gt_detections, torch.zeros(1, dtype=torch.bool))
 
     # The head regresses [x, y, z, l, w, h, yaw, vx, vy]; the vertical velocity is dropped.
     torch.testing.assert_close(
-        gt_boxes[0], torch.tensor([[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4]])
+        gt_boxes, torch.tensor([[[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4]]])
     )
-    assert gt_labels[0].dtype == torch.int64
+    assert gt_labels.dtype == torch.int64
+
+
+def test_ground_truth_gives_a_padding_sample_no_box_and_cuts_the_padding() -> None:
+    """Test that a padding sample keeps no box and the padding ends at the largest box count.
+
+    Input: collated samples with 1, 3 and 2 boxes, the second one a padding sample.
+    Expected: the box counts are 1, 0 and 2, and the boxes and labels are 2 wide: the widest
+    sample that is not padding.
+    Check: the counts, the shapes and the labels of the valid boxes.
+    """
+    box = _collated_box(0.0, 0.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.0, 0.0, 0.0)
+    gt_detections = build_detection3d_gt_batch(
+        [box, box.repeat(3, 1), box.repeat(2, 1)],
+        [torch.tensor([1]), torch.tensor([0, 1, 2]), torch.tensor([2, 0])],
+    )
+
+    gt_boxes, gt_labels, gt_valid_bboxes = _ground_truth(
+        gt_detections, torch.tensor([False, True, False])
+    )
+
+    assert gt_valid_bboxes.tolist() == [1, 0, 2]
+    assert gt_boxes.shape == (3, 2, 9)
+    assert gt_labels.shape == (3, 2)
+    assert gt_labels[0, :1].tolist() == [1]
+    assert gt_labels[2].tolist() == [2, 0]
 
 
 def test_training_step_runs_with_denoising_queries_and_predicts() -> None:
