@@ -406,8 +406,8 @@ The base class handles:
 - **Export contract** - Derives one export specification per declared graph by running
   `deployment_forward()` once on the model inputs
 
-The `ModelSummaryExampleInput` callback collates the first training sample as the example input,
-so the model summary reports FLOPs.
+The `ModelSummaryExampleInput` callback gives the model summary an example input, see
+[Configuration](../user-guide/configuration.md#callbacks).
 
 Models can have **any internal architecture**. `forward()` takes the typed `ModelBatchInputs`
 and returns a typed `ModelOutputs` with the head outputs of every task the model predicts.
