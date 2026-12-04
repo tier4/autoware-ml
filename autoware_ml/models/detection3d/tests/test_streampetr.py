@@ -331,7 +331,7 @@ def test_forward_reads_the_stream_metadata_of_the_batch() -> None:
     assert head.stream_continuity.scene_tokens == ["db/scene_a/0"]
     assert head.stream_continuity.timestamps.dtype == torch.float64
     # The bank is stored in the map frame, so the stored pose is the frame's pose.
-    torch.testing.assert_close(head.memory_egopose[0, 0], ego2global)
+    torch.testing.assert_close(head.memory_bank.egopose[0, 0], ego2global)
 
 
 def test_checkpoint_keys_keep_the_image_encoder_prefixes() -> None:
@@ -486,7 +486,7 @@ def test_streampetr_memory_resets_when_the_lane_changes_scene() -> None:
                 torch.randn(1, NUM_CAMS, 3, *IMAGE_HW), timestamps=[0.0], scene_tokens=["a"]
             ),
         )
-        assert (head.memory_embedding[:, :topk] != 0).any()
+        assert (head.memory_bank.embedding[:, :topk] != 0).any()
         model(
             _build_batch_inputs(
                 torch.randn(1, NUM_CAMS, 3, *IMAGE_HW), timestamps=[1.0], scene_tokens=["b"]
@@ -494,9 +494,9 @@ def test_streampetr_memory_resets_when_the_lane_changes_scene() -> None:
         )
 
     # The first frame's proposals were pushed to slots [topk, 2 * topk) and must be gone.
-    assert (head.memory_embedding[:, topk:] == 0).all()
-    assert (head.memory_embedding[:, :topk] != 0).any()
-    assert torch.isfinite(head.memory_embedding).all()
+    assert (head.memory_bank.embedding[:, topk:] == 0).all()
+    assert (head.memory_bank.embedding[:, :topk] != 0).any()
+    assert torch.isfinite(head.memory_bank.embedding).all()
 
 
 def _far_pose(x: float, y: float, yaw: float) -> torch.Tensor:
@@ -559,20 +559,20 @@ def test_exported_head_matches_eval_forward_on_a_propagated_frame() -> None:
     with torch.no_grad():
         model(warm_up)
         pre_memory = (
-            head.memory_embedding.clone(),
-            head.memory_reference_point.clone(),
-            head.memory_timestamp.clone().float(),
-            head.memory_egopose.clone(),
-            head.memory_velo.clone(),
+            head.memory_bank.embedding.clone(),
+            head.memory_bank.reference_point.clone(),
+            head.memory_bank.timestamp.clone().float(),
+            head.memory_bank.egopose.clone(),
+            head.memory_bank.velo.clone(),
         )
 
         reference = model(second).detection3d().streampetr_head()
         reference_memory = (
-            head.memory_embedding,
-            head.memory_reference_point,
-            head.memory_timestamp.float(),
-            head.memory_egopose,
-            head.memory_velo,
+            head.memory_bank.embedding,
+            head.memory_bank.reference_point,
+            head.memory_bank.timestamp.float(),
+            head.memory_bank.egopose,
+            head.memory_bank.velo,
         )
 
         exported, specs = _exported_head_outputs(model, second, pose, pre_memory)
@@ -635,7 +635,7 @@ def test_exported_head_matches_eval_forward_on_the_first_frame_of_a_stream() -> 
 
     with torch.no_grad():
         reference = model(first).detection3d().streampetr_head()
-        reference_points = head.memory_reference_point
+        reference_points = head.memory_bank.reference_point
         exported, _ = _exported_head_outputs(model, first, pose, zero_bank)
 
     torch.testing.assert_close(exported["all_bbox_preds"][0].T, reference.all_bbox_preds[-1, 0])
@@ -784,14 +784,14 @@ def test_onnx_graphs_match_the_eval_forward_over_a_stream(tmp_path: Path, feedin
                 torch.from_numpy(outputs["post_memory_reference_point"][0, : head.memory_len]),
                 graph_to_vehicle,
             ),
-            in_vehicle_frame(head.memory_reference_point[0], head_to_vehicle),
+            in_vehicle_frame(head.memory_bank.reference_point[0], head_to_vehicle),
             atol=2e-3,
             rtol=0.0,
         )
         torch.testing.assert_close(
             graph_to_vehicle
             @ torch.from_numpy(outputs["post_memory_egopose"][0, : head.memory_len]).double(),
-            head_to_vehicle @ head.memory_egopose[0].double(),
+            head_to_vehicle @ head.memory_bank.egopose[0].double(),
             atol=2e-3,
             rtol=0.0,
         )
@@ -851,9 +851,10 @@ def test_rejects_a_top_k_larger_than_the_queries_of_a_frame() -> None:
     head = _build_head(memory_len=64, topk_proposals=40, num_propagated=8)
     num_layers, num_slots = head.num_decoder_layers, head.num_queries + head.num_propagated
     pose = torch.eye(4).unsqueeze(0)
-    head.pre_update_memory(torch.zeros(1, dtype=torch.float64), torch.zeros(1), pose)
+    frame_bank = head.pre_update_memory(torch.zeros(1, dtype=torch.float64), torch.zeros(1), pose)
 
     bank = head.push_memory(
+        frame_bank,
         pose,
         torch.randn(num_layers, 1, num_slots, head.num_classes),
         torch.randn(num_layers, 1, num_slots, 10),
@@ -953,11 +954,11 @@ def test_phase_hooks_start_new_streams() -> None:
     model = _build_model().eval()
     with torch.no_grad():
         model(_build_batch_inputs(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW)))
-    assert model.bbox_head.memory_embedding is not None
+    assert model.bbox_head.memory_bank is not None
 
     model.on_validation_epoch_start()
 
-    assert model.bbox_head.memory_embedding is None
+    assert model.bbox_head.memory_bank is None
     assert model.bbox_head.stream_continuity.scene_tokens is None
 
 
@@ -1068,14 +1069,19 @@ def test_memory_alignment_preserves_meter_motion_under_bf16_autocast() -> None:
     head.reset_memory()
     zero_time = torch.zeros(1, dtype=torch.float64)
     with torch.autocast("cpu", dtype=torch.bfloat16):
-        head.pre_update_memory(zero_time, torch.zeros(1), torch.inverse(first_pose).unsqueeze(0))
+        bank = head.pre_update_memory(
+            zero_time, torch.zeros(1), torch.inverse(first_pose).unsqueeze(0)
+        )
         # Store one bank entry at the first ego origin, in the global frame.
-        head.memory_reference_point[:, 0] = first_pose[:3, 3]
-        head.pre_update_memory(zero_time, torch.ones(1), torch.inverse(second_pose).unsqueeze(0))
+        bank.reference_point[:, 0] = first_pose[:3, 3]
+        head.memory_bank = bank
+        bank = head.pre_update_memory(
+            zero_time, torch.ones(1), torch.inverse(second_pose).unsqueeze(0)
+        )
 
-    assert head.memory_reference_point.dtype == torch.float32
-    assert head.memory_egopose.dtype == torch.float32
-    local_point = head.memory_reference_point[0, 0]
+    assert bank.reference_point.dtype == torch.float32
+    assert bank.egopose.dtype == torch.float32
+    local_point = bank.reference_point[0, 0]
     assert torch.allclose(local_point, torch.tensor([-2.5, 0.0, 0.0]), atol=0.05)
 
 
@@ -1114,26 +1120,27 @@ def test_memory_alignment_keeps_millimeters_under_the_cli_matmul_precision() -> 
     zero_time = torch.zeros(1, dtype=torch.float64, device=device)
 
     head.reset_memory()
-    head.pre_update_memory(
+    bank = head.pre_update_memory(
         zero_time, torch.zeros(1, device=device), torch.linalg.inv(first_pose.double()).float()
     )
     head.post_update_memory(
+        bank,
         zero_time,
         first_pose,
         torch.randn(num_layers, 1, num_slots, head.num_classes, device=device),
         boxes,
         torch.randn(num_layers, 1, num_slots, head.hidden_dim, device=device),
     )
-    head.pre_update_memory(
+    bank = head.pre_update_memory(
         zero_time, torch.ones(1, device=device), torch.linalg.inv(second_pose.double()).float()
     )
 
     relative = (torch.linalg.inv(second_pose.double()) @ first_pose.double())[0]
-    pushed_poses = head.memory_egopose[0, : head.topk_proposals].double()
+    pushed_poses = bank.egopose[0, : head.topk_proposals].double()
     assert (pushed_poses[:, :3, 3] - relative[:3, 3]).norm(dim=-1).max() < 0.01
     # The reference points the bank stores are map-frame too and move by elementwise products
     # as well, so they hold the same precision.
-    pushed_centers = head.memory_reference_point[0, : head.topk_proposals].double()
+    pushed_centers = bank.reference_point[0, : head.topk_proposals].double()
     expected_center = relative[:3, :3] @ local_center.double() + relative[:3, 3]
     assert (pushed_centers - expected_center).norm(dim=-1).max() < 0.01
 
@@ -1150,7 +1157,7 @@ def test_forward_sanitizes_nan_poisoned_memory() -> None:
 
     model(_build_batch_inputs(img, timestamps=[0.0], scene_tokens=["a"]))
     head = model.bbox_head
-    head.memory_embedding[:, :4] = float("nan")
+    head.memory_bank.embedding[:, :4] = float("nan")
     outputs = model(_build_batch_inputs(img, timestamps=[0.5], scene_tokens=["a"]))
 
     head_outputs = outputs.detection3d().streampetr_head()
