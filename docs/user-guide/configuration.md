@@ -467,8 +467,6 @@ autoware-ml train --config-name <task>/<model>/<config> \
     model.optimizer.lr=0.001,0.0005,0.0001
 ```
 
-For intelligent hyperparameter search, see [Optuna](optuna.md).
-
 ## Learn More
 
 - [Hydra Documentation](https://hydra.cc/docs/intro/)
