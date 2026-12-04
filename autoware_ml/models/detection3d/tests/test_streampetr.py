@@ -756,6 +756,21 @@ class TestStreamPETRExportedHead(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"exported for \(96, 160\) images"):
             model.build_export_specs(_build_batch_inputs(large))
 
+    def test_export_refuses_a_feature_map_of_another_layout(self) -> None:
+        """Test that the export refuses a feature map that is not the one the model derived.
+
+        Input: a model whose ``feature_size`` is the transposed ``FEATURE_HW``, the same number of
+        tokens in another layout, and a frame of ``IMAGE_HW`` images.
+        Expected: ValueError naming both sizes, instead of a position embedding graph whose tokens
+        sit in other cells than those of the image encoder graph.
+        Check: the error message.
+        """
+        model = _build_model().eval()
+        model.feature_size = (FEATURE_HW[1], FEATURE_HW[0])
+
+        with self.assertRaisesRegex(ValueError, r"makes \(12, 20\) feature maps.*for \(20, 12\)"):
+            model.build_export_specs(_build_batch_inputs(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW)))
+
 
 def _onnx_sessions(
     model: StreamPETRDetection3DModel, batch_inputs: ModelBatchInputs, directory: Path
@@ -794,22 +809,12 @@ class TestStreamPETROnnxStream(unittest.TestCase):
 
         Input: three frames of one scene kilometers from the map origin, turning, seen by six
         differently calibrated cameras; the exported graphs run in ONNX Runtime the way the node
-        runs them: a zero bank first, then the previous post bank with its ages dated. The poses
-        bound are the map-frame ones, or the identity and the motion since the previous frame.
-        Expected: the ONNX graphs predict what the eval forward predicts on every frame, either way.
+        runs them: a zero bank first, then the previous post bank with its ages dated, bound to
+        the map-frame poses. The deployed function binds the motion since the previous frame
+        instead; ``test_streampetr_export.py`` runs it on ONNX Runtime.
+        Expected: the ONNX graphs predict what the eval forward predicts on every frame.
         Check: the last-layer logits and boxes, and the post-bank reference points and poses in the
         vehicle frame.
-        """
-        for feeding in ["map_frame", "ego_relative"]:
-            with self.subTest(feeding=feeding):
-                self._assert_onnx_stream_matches_forward(feeding)
-
-    def _assert_onnx_stream_matches_forward(self, feeding: str) -> None:
-        """Run three frames through the ONNX graphs and the eval forward and compare them.
-
-        Args:
-            feeding: ``"map_frame"`` binds the map-frame poses, ``"ego_relative"`` the identity
-                and the motion since the previous frame.
         """
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         torch.manual_seed(0)
@@ -864,13 +869,8 @@ class TestStreamPETROnnxStream(unittest.TestCase):
 
         for index, pose in enumerate(poses):
             frame_time = np.float32(0.5 * index)
-            if feeding == "map_frame":
-                ego_pose = pose.double()
-                ego_pose_inv = torch.linalg.inv(ego_pose)
-            else:
-                # The bank stays in the previous vehicle frame; the motion is computed in float64.
-                ego_pose = torch.eye(4, dtype=torch.float64).unsqueeze(0)
-                ego_pose_inv = torch.linalg.inv(pose.double()) @ poses[max(index - 1, 0)].double()
+            ego_pose = pose.double()
+            ego_pose_inv = torch.linalg.inv(ego_pose)
             with torch.no_grad():
                 expected = model(frame_inputs(index)).detection3d().streampetr_head()
             img_feats = sessions["extract_img_feat"].run(None, {"img": images[index].numpy()})[0]
