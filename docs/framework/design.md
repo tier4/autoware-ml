@@ -10,14 +10,9 @@ Autoware-ML is built on a modular architecture that separates concerns into key 
 
 ```mermaid
 flowchart TB
-    subgraph Optimization [Hyperparameter Tuning]
-        Optuna[Optuna]
-    end
-
     subgraph Configuration [Configuration Layer]
         YAML[YAML Configs]
-        Optuna --> Hydra[Hydra]
-        YAML --> Hydra
+        YAML --> Hydra[Hydra]
     end
 
     subgraph TrainingPipeline [Training Pipeline]
