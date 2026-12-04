@@ -21,9 +21,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from jaxtyping import Float32
 import torch
-from torch import nn
 
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
@@ -35,60 +33,23 @@ from autoware_ml.deployment.graphs import (
     GraphTensor,
     run_deployment_in_torch,
 )
-from autoware_ml.deployment.tests.tensorrt_fixtures import build_engine
+from autoware_ml.deployment.tests.verification_fixtures import (
+    ScaleWithDropout,
+    ToyBatch,
+    build_scale_engine,
+    toy_deployment,
+)
 from autoware_ml.deployment.verification.tensorrt_verification import (
     verify_tensorrt_deployment,
 )
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
 
-#: The toy deployment's batch: one tensor named ``x``.
-_Batch = Mapping[str, Float32[torch.Tensor, "*shape"]]
-
 _LOGGER = "autoware_ml.deployment.verification.tensorrt_verification"
 
 
-class _ScaleWithDropout(nn.Module):
-    """The toy graph: a learned scale, 2 at construction, behind a dropout.
-
-    The dropout makes a run in training mode differ from the exported graph.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.scale = nn.Parameter(torch.tensor([2.0]))
-        self.dropout = nn.Dropout(0.5)
-
-    def forward(self, x: Float32[torch.Tensor, "*shape"]) -> Float32[torch.Tensor, "*shape"]:
-        """Scale the input and drop half of it in training mode.
-
-        Args:
-            x: The input.
-
-        Returns:
-            ``x`` times the scale, after the dropout.
-        """
-        return self.dropout(x * self.scale)
-
-
-def _toy_forward(
-    batch: _Batch, executors: Mapping[str, GraphExecutor], device: torch.device
-) -> Mapping[str, GraphTensor]:
-    """The toy deployed function: the one graph on the batch's ``x``.
-
-    Args:
-        batch: The batch, with ``x``.
-        executors: The ``scale`` executor.
-        device: The run device, unused: the function has no code around its graph.
-
-    Returns:
-        The graph's ``y``.
-    """
-    return executors["scale"].run(x=batch["x"])
-
-
 def _toy_forward_with_labels(
-    batch: _Batch, executors: Mapping[str, GraphExecutor], device: torch.device
+    batch: ToyBatch, executors: Mapping[str, GraphExecutor], device: torch.device
 ) -> Mapping[str, GraphTensor]:
     """The toy deployed function with an integer output: the graph's ``y`` and its labels.
 
@@ -105,7 +66,7 @@ def _toy_forward_with_labels(
 
 
 def _no_output_forward(
-    batch: _Batch, executors: Mapping[str, GraphExecutor], device: torch.device
+    batch: ToyBatch, executors: Mapping[str, GraphExecutor], device: torch.device
 ) -> Mapping[str, GraphTensor]:
     """A deployed function that runs its graph and returns no output.
 
@@ -141,7 +102,7 @@ class _PerturbedTorchRunner:
         self.offset = offset
         self.flip_first_label = flip_first_label
 
-    def run(self, batch: _Batch) -> dict[str, GraphTensor]:
+    def run(self, batch: ToyBatch) -> dict[str, GraphTensor]:
         """Run the deployed function in PyTorch and perturb its outputs.
 
         Args:
@@ -168,7 +129,7 @@ class _RunningSum:
         self.total = torch.zeros(1)
 
     def forward(
-        self, batch: _Batch, executors: Mapping[str, GraphExecutor], device: torch.device
+        self, batch: ToyBatch, executors: Mapping[str, GraphExecutor], device: torch.device
     ) -> Mapping[str, GraphTensor]:
         """Run the graph and add its ``y`` to the sum the earlier runs left.
 
@@ -195,7 +156,7 @@ class TestVerifyStatefulDeploymentOnCPU(unittest.TestCase):
         """Declare the running-sum deployment, an exact stand-in runner and three batches."""
         self.state = _RunningSum()
         graph = DeploymentGraph(
-            "scale", module=_ScaleWithDropout(), input_names=("x",), output_names=("y",)
+            "scale", module=ScaleWithDropout(), input_names=("x",), output_names=("y",)
         )
         deployment = DeploymentDeclaration((graph,), self.state.forward, self.state.reset)
         self.runner = _PerturbedTorchRunner(deployment, offset=0.0, flip_first_label=False)
@@ -236,7 +197,7 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
 
     def setUp(self) -> None:
         """Declare the toy deployment with an integer output and two batches."""
-        self.module = _ScaleWithDropout()
+        self.module = ScaleWithDropout()
         graph = DeploymentGraph(
             "scale", module=self.module, input_names=("x",), output_names=("y",)
         )
@@ -339,25 +300,9 @@ class TestVerifyTensorRTDeployment(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         artifacts_dir = Path(directory.name)
-        self.module = _ScaleWithDropout().eval()
-        onnx_path = artifacts_dir / "scale.onnx"
-        torch.onnx.export(
-            self.module,
-            (torch.ones(3),),
-            str(onnx_path),
-            input_names=["x"],
-            output_names=["y"],
-            dynamic_axes={"x": {0: "n"}, "y": {0: "n"}},
-            opset_version=17,
-            dynamo=False,
-        )
-        build_engine(onnx_path, {"x": {"min_shape": [1], "opt_shape": [3], "max_shape": [8]}})
-        self.module.to("cuda")
-        graph = DeploymentGraph(
-            "scale", module=self.module, input_names=("x",), output_names=("y",)
-        )
-        deployment = DeploymentDeclaration((graph,), _toy_forward)
-        self.runner = TensorRTDeploymentRunner(deployment, artifacts_dir, "cuda")
+        self.module = ScaleWithDropout()
+        build_scale_engine(self.module, artifacts_dir)
+        self.runner = TensorRTDeploymentRunner(toy_deployment(self.module), artifacts_dir, "cuda")
         self.batches = [
             {"x": torch.tensor([1.0, 2.0, 3.0], device="cuda")},
             {"x": torch.tensor([4.0, 5.0], device="cuda")},

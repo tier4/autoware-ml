@@ -32,7 +32,11 @@ import torch
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
-from autoware_ml.deployment.deployment_export import DeploymentExport, DeploymentExportOutputs
+from autoware_ml.deployment.deployment_export import (
+    DeploymentExport,
+    DeploymentExportOutputs,
+    declared_deployment,
+)
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.utils.deploy import ExportSpec, resolve_export_specs
@@ -565,3 +569,21 @@ class TestErrorPaths:
         with pytest.raises(ValueError, match="precision='fp16'"):
             exporter.export()
         assert list((tmp_path / "exports").iterdir()) == []
+
+
+class TestDeclaredDeployment:
+    """The steps after the export run the deployment the model declares."""
+
+    def test_a_model_without_graphs_is_refused_with_the_section_named(self) -> None:
+        """Test that a model that declares no deployment graphs has no deployment to run.
+
+        Input: a model without ``deployment_graphs()``, the section ``deploy.evaluation``.
+        Expected: ValueError that names the model class and tells to disable the section.
+        Check: the error message.
+        """
+        with pytest.raises(
+            ValueError,
+            match=r"deploy.evaluation needs the deployment graphs of _ExportModel.*"
+            r"or disable deploy.evaluation\.",
+        ):
+            declared_deployment(_ExportModel(), "deploy.evaluation")
