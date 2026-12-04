@@ -89,10 +89,13 @@ class _ChainDevkit:
 
 @pytest.fixture
 def generator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> T4RecordsGenerator:
-    (tmp_path / _DATASET_NAME / _SCENARIO_ID / _SCENARIO_VERSION / "annotation").mkdir(parents=True)
+    annotation_dir = tmp_path / _DATASET_NAME / _SCENARIO_ID / _SCENARIO_VERSION / "annotation"
+    annotation_dir.mkdir(parents=True)
+    # The generator reads the box category tables of the scene at construction
+    for table in ("category.json", "instance.json"):
+        (annotation_dir / table).write_text("[]")
     devkit = _ChainDevkit(tmp_path, num_frames=4)
     monkeypatch.setattr(t4records_generator, "T4Devkit", lambda data_root, verbose: devkit)
-    monkeypatch.setattr(t4records_generator, "load_table", lambda path, schema: [])
     dataset_params = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1)
     return T4RecordsGenerator(
         database_root_path=str(tmp_path),

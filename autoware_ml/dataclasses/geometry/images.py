@@ -197,3 +197,5 @@ class ImageSample(NamedTuple):
     # Distortion coefficients following the OpenCV convention ``(k1, k2, p1, p2[, k3[, ...]])``.
     # The length varies by distortion model (4, 5, 8, 12 or 14), empty for undistorted images.
     distortion_coefficients: Float32[Tensor, " num_coefficients"]
+    # Index of the frame in the video of its channel, None when the image is a file of its own
+    frame_index: int | None = None

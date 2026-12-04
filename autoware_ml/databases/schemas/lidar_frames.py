@@ -66,6 +66,7 @@ class LidarFrameDatasetSchema(BaseFieldSchema):
         "lidar_pointcloud_t4pack_frame",
         pl.Struct(T4PackFrameDatasetSchema.to_polars_field_schema()),
     )
+    lidar_pointcloud_frame_index = DatasetTableColumn("lidar_pointcloud_frame_index", pl.Int32)
 
 
 class LidarFrameDataModel(BaseModel, DataModelInterface):
@@ -98,6 +99,9 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
         relative to the root of the database. Set to None if it's not available.
       lidar_pointcloud_t4pack_frame: Location of the frame in the t4pack file of its channel,
         ``data/<channel>.pack``. Set to None if the scene has no pack.
+      lidar_pointcloud_frame_index: Index of the frame in the file of its channel, for a
+        T4dataset 1.0 scene, where ``lidar_pointcloud_relative_path`` names one Parquet file
+        holding every frame of the channel. Set to None if the frame is a file of its own.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
@@ -117,6 +121,7 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
     lidar_sensor_to_lidar_sweep_matrix: Float64[np.ndarray, "4 4"]
     lidar_pointcloud_semantic_mask_relative_path: str | None
     lidar_pointcloud_t4pack_frame: T4PackFrame | None = None
+    lidar_pointcloud_frame_index: int | None = None
 
     @field_validator(
         "lidar_pointcloud_relative_path",
@@ -202,6 +207,7 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
                 if self.lidar_pointcloud_t4pack_frame is None
                 else self.lidar_pointcloud_t4pack_frame.to_dictionary()
             ),
+            LidarFrameDatasetSchema.lidar_pointcloud_frame_index.name: self.lidar_pointcloud_frame_index,
         }
 
     @classmethod
@@ -254,6 +260,9 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
             ],
             lidar_pointcloud_t4pack_frame=cls.load_t4pack_frame(
                 data_model.get(LidarFrameDatasetSchema.lidar_pointcloud_t4pack_frame.name)
+            ),
+            lidar_pointcloud_frame_index=data_model.get(
+                LidarFrameDatasetSchema.lidar_pointcloud_frame_index.name
             ),
         )
 

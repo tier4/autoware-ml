@@ -17,9 +17,13 @@
 from __future__ import annotations
 
 import numpy as np
+import polars as pl
 import pytest
 
-from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
+from autoware_ml.databases.schemas.lidar_frames import (
+    LidarFrameDataModel,
+    LidarFrameDatasetSchema,
+)
 from autoware_ml.databases.schemas.utils import relative_to_database_root
 
 _SCENE = "db_default/0a1b2c3d-0000-4000-8000-000000000001/0"
@@ -71,6 +75,30 @@ def test_relative_paths_round_trip_through_the_record_table() -> None:
     assert restored.lidar_pointcloud_relative_path == f"{_SCENE}/{_POINTCLOUD_TAIL}"
     assert restored.lidar_pointcloud_source_relative_path == f"{_SCENE}/{_POINTCLOUD_TAIL}"
     assert restored.lidar_pointcloud_semantic_mask_relative_path == f"{_SCENE}/{_MASK_TAIL}"
+
+
+@pytest.mark.parametrize("frame_index", [None, 0, 270])
+def test_the_frame_index_round_trips_through_the_record_table(frame_index: int | None) -> None:
+    column = LidarFrameDatasetSchema.lidar_pointcloud_frame_index
+    frame = build_lidar_frame(f"{_SCENE}/data/LIDAR_CONCAT/LIDAR_CONCAT.parquet").model_copy(
+        update={column.name: frame_index}
+    )
+
+    table = pl.DataFrame(
+        {column.name: [frame.to_dictionary()[column.name]]}, schema={column.name: column.dtype}
+    )
+    stored = {**frame.to_dictionary(), **table.to_dicts()[0]}
+
+    assert LidarFrameDataModel.load_from_dictionary(stored).lidar_pointcloud_frame_index == (
+        frame_index
+    )
+
+
+def test_a_record_table_written_before_the_frame_index_loads_without_one() -> None:
+    stored = dict(build_lidar_frame(f"{_SCENE}/{_POINTCLOUD_TAIL}").to_dictionary())
+    del stored[LidarFrameDatasetSchema.lidar_pointcloud_frame_index.name]
+
+    assert LidarFrameDataModel.load_from_dictionary(stored).lidar_pointcloud_frame_index is None
 
 
 def test_optional_paths_stay_absent() -> None:

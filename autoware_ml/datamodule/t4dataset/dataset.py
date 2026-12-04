@@ -468,6 +468,7 @@ class T4Dataset(BaseDataset):
             image_samples.append(
                 ImageSample(
                     image_path=self._update_frame_path(image_frame.image_relative_path),
+                    frame_index=image_frame.image_frame_index,
                     camera_name=image_frame.image_sensor_channel_name,
                     timestamp=image_frame.image_timestamp_seconds,
                     camera_intrinsic=torch.tensor(image_frame.cam2img_fp32, dtype=torch.float32),
@@ -564,6 +565,9 @@ class T4Dataset(BaseDataset):
                         lidar_pointcloud_metadata[
                             LidarFrameDatasetSchema.lidar_pointcloud_t4pack_frame.name
                         ]
+                    ),
+                    frame_index=lidar_pointcloud_metadata.get(
+                        LidarFrameDatasetSchema.lidar_pointcloud_frame_index.name
                     ),
                     source_view=source_view,
                 )

@@ -31,6 +31,10 @@ from autoware_ml.databases.database_interface import DatabaseInterface
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord
 from autoware_ml.databases.t4dataset.t4records_generator import MAX_SWEEPS, T4RecordsGenerator
+from autoware_ml.databases.t4dataset.t4v1_records_generator import (
+    T4V1RecordsGenerator,
+    devkit_reads_t4dataset_v1,
+)
 from autoware_ml.databases.t4dataset.t4scenarios import T4Scenarios
 from autoware_ml.databases.box3d_pipelines.box3d_pipeline import Box3DPipeline
 from autoware_ml.databases.taxonomy import LabelVocabulary
@@ -93,7 +97,10 @@ def _apply_t4_records_generator(
     """
 
     # Construct T4 records generator
-    t4_records_generator = T4RecordsGenerator(
+    # A t4-devkit that reads T4dataset 1.0 hands out 1.0 records for every scene, 0.x ones
+    # included, so it decides the generator. An older devkit cannot load a 1.0 scene at all.
+    generator_class = T4V1RecordsGenerator if devkit_reads_t4dataset_v1() else T4RecordsGenerator
+    t4_records_generator = generator_class(
         database_root_path=t4_records_generator_worker_params.database_root_path,
         scenario_data=t4_records_generator_worker_params.scenario_data,
         lidar_channel=t4_records_generator_worker_params.lidar_channel,

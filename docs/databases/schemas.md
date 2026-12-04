@@ -95,6 +95,7 @@ Each list entry is a `LidarFrameDataModel` covering one keyframe or sweep:
 | `lidar_sensor_to_lidar_sweep_matrices`         | `Array(Float32, 4x4)` | Sensor-to-sweep transform                                    |
 | `lidar_pointcloud_semantic_mask_relative_path` | `String`              | LiDAR segmentation mask path, relative to the root (or null) |
 | `lidar_pointcloud_t4pack_frame`                | `Struct`              | Location in its t4pack file (or null), see below             |
+| `lidar_pointcloud_frame_index`                 | `Int32`               | Index in the file of its channel (or null), see below        |
 
 Every blob path of a record (point clouds, source indexes, semantic masks and the
 `image_relative_path` of the image frames) is stored relative to the root of the database that
@@ -107,6 +108,12 @@ the record, so a cached table stays valid when the database is mounted under ano
 compressed frame), `num_points` (`Int64`) and `dtypes` (`List(String)`, the t4pack type of every
 column). It is filled when the scene keeps the frames of the channel in a t4pack file, see
 [Packed LiDAR frames](design.md#packed-lidar-frames).
+
+`lidar_pointcloud_frame_index` is filled for a T4dataset 1.0 scene, where
+`lidar_pointcloud_relative_path` names the Parquet file holding every frame of the channel and
+the semantic mask path names the same file, see
+[T4dataset 1.0 scenes](design.md#t4dataset-10-scenes). The `image_frame_index` of an image frame
+is the same for the video of a camera channel.
 
 ### `lidar_sources` struct fields
 
