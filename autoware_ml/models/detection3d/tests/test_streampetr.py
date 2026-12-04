@@ -60,6 +60,8 @@ from autoware_ml.utils.deploy import ExportSpec, export_to_onnx
 
 NUM_CAMS = 6
 IMAGE_HW = (96, 160)
+#: Feature map of ``IMAGE_HW`` on the tiny backbone, at the stride of 8 the head takes.
+FEATURE_HW = (12, 20)
 CLASS_NAMES = ["car", "traffic_cone", "barrier"]
 
 
@@ -127,6 +129,7 @@ def _build_model(
         img_neck=GeneralizedLSSFPN(in_channels=[128, 256, 512], out_channels=128),
         bbox_head=_build_head(class_names=class_names),
         log_dict_configs=LogDictConfigs(prog_bar=False),
+        image_size=IMAGE_HW,
         auxiliary_2d_head=auxiliary_2d_head,
         metrics=metrics,
         partial_annotations=partial_annotations,
@@ -661,6 +664,41 @@ def test_export_wrappers_are_built_in_eval_mode() -> None:
         assert not specs[name].module.training
         assert not specs[name].module.head.training
     assert specs["position_embedding"].module.head is specs["pts_head_memory"].module.head
+
+
+def test_export_holds_the_token_grid_of_image_size() -> None:
+    """Test that the position embedding spec embeds the feature map of the configured images.
+
+    Input: the export specs of an eval model configured for and given ``IMAGE_HW`` images.
+    Expected: the graph embeds one token per camera and cell of ``FEATURE_HW``, the feature
+    map the tiny encoder makes of ``IMAGE_HW``.
+    Check: the token count of both outputs of the position embedding spec.
+    """
+    model = _build_model().eval()
+    batch_inputs = _build_batch_inputs(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW))
+
+    with torch.no_grad():
+        spec = model.build_export_specs(batch_inputs)["position_embedding"]
+        pos_embed, cone = spec.module(*spec.args)
+
+    num_tokens = NUM_CAMS * FEATURE_HW[0] * FEATURE_HW[1]
+    assert pos_embed.shape == (1, num_tokens, model.bbox_head.hidden_dim)
+    assert cone.shape == (1, num_tokens, 8)
+
+
+def test_export_refuses_images_of_another_size() -> None:
+    """Test that the export refuses a frame of another size than the configured images.
+
+    Input: a frame of images twice as large as ``IMAGE_HW``, the configured size.
+    Expected: ValueError naming the configured size, instead of an image encoder graph whose
+    token grid differs from the one of the position embedding graph.
+    Check: the error message.
+    """
+    model = _build_model().eval()
+    large = torch.randn(1, NUM_CAMS, 3, 2 * IMAGE_HW[0], 2 * IMAGE_HW[1])
+
+    with pytest.raises(ValueError, match=r"exported for \(96, 160\) images"):
+        model.build_export_specs(_build_batch_inputs(large))
 
 
 def _onnx_sessions(

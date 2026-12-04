@@ -221,6 +221,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         img_neck: nn.Module,
         bbox_head: StreamPETRHead,
         log_dict_configs: LogDictConfigs,
+        image_size: Sequence[int],
         auxiliary_2d_head: FocalHead2D | None = None,
         optimizer: Callable[..., Optimizer] | None = None,
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
@@ -237,6 +238,9 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             img_neck: Image neck producing the tokens the head attends to.
             bbox_head: StreamPETR query head.
             log_dict_configs: Logging configuration for training and validation.
+            image_size: Height and width of the camera images the exported graphs take. The
+                position embedding graph holds the token grid of their feature map as
+                constants.
             auxiliary_2d_head: Optional auxiliary 2D head that supervises the image features
                 in training; inference and the exported graphs never
                 run it. Its classes are those of ``bbox_head``, in the same order.
@@ -287,6 +291,8 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             )
         self.auxiliary_2d_head = auxiliary_2d_head
         self.partial_annotations = partial_annotations
+        self.image_size = (int(image_size[0]), int(image_size[1]))
+        self.feature_size = self.image_feature_extractor.feature_size(self.image_size)
 
     def _start_streams(self) -> None:
         """Reset the temporal memory: the lanes of a new phase or epoch start new streams.
@@ -501,11 +507,17 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             Ordered mapping of module name to export specification.
 
         Raises:
-            ValueError: If the model inputs carry no images.
+            ValueError: If the model inputs carry no images, or images of another size than
+                ``image_size``.
         """
         image_data = batch_inputs.image_data
         if image_data is None:
             raise ValueError("The StreamPETR export needs the images of the batch.")
+        if tuple(image_data.images.shape[-2:]) != self.image_size:
+            raise ValueError(
+                f"The batch holds {tuple(image_data.images.shape[-2:])} images; the graphs are "
+                f"exported for {self.image_size} images."
+            )
         # The exported modules contain no CUDA-specific ops. Tracing on CPU
         # keeps every graph constant device-neutral, which ONNX constant
         # folding requires. The first sample of the batch traces the graphs.
@@ -521,7 +533,6 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         export_head = export_model.bbox_head
         with torch.no_grad():
             img_feats = export_model.image_feature_extractor(img)
-            feature_hw = (int(img_feats.shape[-2]), int(img_feats.shape[-1]))
             img_metas_pad = img.new_tensor([image_height, image_width, 3])
             pos_embed, cone = export_head.position_embedding(
                 img_feats,
@@ -545,7 +556,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         # head after tracing, which would leave the decoder dropout active in the wrappers
         # that are run after the export (the export verification). Build them in eval mode.
         position_embedding_wrapper = _StreamPETRPositionEmbeddingExportWrapper(
-            export_head, num_cams, feature_hw
+            export_head, num_cams, self.feature_size
         ).eval()
         head_memory_wrapper = _StreamPETRHeadMemoryExportWrapper(export_head).eval()
         return {
