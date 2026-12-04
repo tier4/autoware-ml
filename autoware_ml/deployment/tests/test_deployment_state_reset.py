@@ -164,6 +164,29 @@ class _RunningSumModel(ModuleBaseModel):
         self._carried = None
 
 
+class _FailingAfterKeepingModel(_RunningSumModel):
+    """A running-sum model whose deployed inference fails after it kept its total."""
+
+    def deployment_forward(
+        self,
+        multi_task_batch_inputs: _Batch,
+        executors: Mapping[str, GraphExecutor],
+        device: torch.device,
+    ) -> _Outputs:
+        """Run one batch, keep its total, then fail.
+
+        Args:
+            multi_task_batch_inputs: The batch, with ``x``.
+            executors: The ``double`` and ``accumulate`` executors.
+            device: The run device.
+
+        Raises:
+            RuntimeError: Always, after the total is kept.
+        """
+        super().deployment_forward(multi_task_batch_inputs, executors, device)
+        raise RuntimeError("the run failed")
+
+
 class TestDeploymentStateReset(unittest.TestCase):
     """A deployed function that keeps a state starts a sequence again when it is reset."""
 
@@ -214,6 +237,20 @@ class TestDeploymentStateReset(unittest.TestCase):
 
         torch.testing.assert_close(specs["accumulate"].args[1], torch.zeros(1))
         self.assertEqual(self._total(self.batches[2]), 8.0)
+
+    def test_a_failed_tracing_run_keeps_nothing(self) -> None:
+        """Test that building the export specs resets after a tracing run that fails.
+
+        Input: a model whose deployed function keeps its total and then raises, and one batch.
+        Expected: the error of the run reaches the caller, and the total it kept is forgotten.
+        Check: the RuntimeError and that the model carries nothing.
+        """
+        model = _FailingAfterKeepingModel().eval()
+
+        with self.assertRaisesRegex(RuntimeError, "the run failed"):
+            model.build_export_specs(self.batches[0])
+
+        self.assertIsNone(model._carried)
 
     def test_a_declaration_without_a_reset_has_nothing_to_reset(self) -> None:
         """Test that a declaration that gives no reset still takes the call.
