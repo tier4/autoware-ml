@@ -12,7 +12,11 @@ Bundled configs live in `autoware_ml/configs/`:
 
 ```text
 configs/
-├── defaults/          # Base settings and module defaults
+├── database/    # Database configs of nuScenes and T4Dataset
+├── datamodule/  # Datamodule, dataset, dataloader and sampling configs
+├── defaults/    # Module defaults under defaults/modules
+├── ego/         # Ego vehicle configs
+├── metrics/     # Metric suites per dataset and task
 └── tasks/       # Experiment configs, one tree per task and model
 ```
 
@@ -109,10 +113,11 @@ for it:
   (`database_root_path`, `lidar_intensity_scale`, both from `${database}`), whether its boxes
   (`det3d_supervised`) and semantic masks (`seg3d_supervised`) supervise the run, and carry the
   task datasets (`dataset_tasks`) and the transforms of the split. The validation and predict
-  splits read the test one. A T4 dataset also carries the lanelet `map_provider` of its
-  database, resolved against its own `database_root_path`. The dataset writes every frame's
-  lanelet map path into the frame metadata, so the map-backed evaluation filters read each
-  frame's map from the corpus that served it, whichever sources a run evaluates.
+  splits read the test one. The detection3d, segmentation3d and det3d_seg3d T4 datasets also
+  carry the lanelet `map_provider` of their database, resolved against their own
+  `database_root_path`. The dataset writes every frame's lanelet map path into the frame
+  metadata, so the map-backed evaluation filters read each frame's map from the corpus that
+  served it, whichever sources a run evaluates.
 - `datamodule.sources.<name>` is a `DatasetSource` that Hydra instantiates. It names a database,
   the dataset of every split it serves (`train_dataset`, `validation_dataset`, `test_dataset`,
   `predict_dataset`, `null` for a split it stays out of), and how many times its frames appear
@@ -232,17 +237,20 @@ of its schedule, so the best checkpoint is picked at epoch resolution where it m
 Tasks validated by steps rather than epochs, or whose loss is the only training signal, set
 `dynamic_validation: null` in their base config and keep Lightning's own cadence.
 
-The root also turns on the `IterationTimer` and `DataProcessingTimer` callbacks, which log the
-step and data loading times on every batch, written out at `trainer.log_every_n_steps` like
-every other step metric, and the `RichProgressBar`, for every task. The `GradNormMonitor`
-callback logs `train/grad_norm_l2`, the norm of the gradients on every optimizer step, taken after
-AMP unscaling and before `trainer.gradient_clip_val` clips them, so the curve shows how often
-clipping is active; `grad_norm_monitor.norm_type` picks the order, `l1`, `l2` or `inf`, and names
-the logged key. The norm is local to each rank, so the callback fails fit at start under the
-sharded strategies (FSDP, DeepSpeed, model parallel); set `grad_norm_monitor: null` there. The `ModelSummaryExampleInput` callback sets the first training sample as the
-module's example input at fit start, so the model summary reports the FLOPs of one sample. The
-summary runs that forward pass once on every rank. Set `model_summary_example_input: null` to
-skip it. The callback fails fit when the datamodule serves no training sample.
+The root turns on the `RichProgressBar` and the `IterationTimer` and `DataProcessingTimer`
+callbacks for every task. The timers log the step and data loading times of every training batch,
+written out at `trainer.log_every_n_steps` like every other step metric, and only their epoch mean
+and max at validation and test. The `GradNormMonitor` callback logs `train/grad_norm_l2`, the
+norm of the gradients on every optimizer step, taken after AMP unscaling and before
+`trainer.gradient_clip_val` clips them, so the curve shows how often clipping is active.
+`grad_norm_monitor.norm_type` picks the order, `l1`, `l2` or `inf`, and names the logged key. The
+norm is local to each rank, so the callback fails fit at start under the sharded strategies
+(FSDP, DeepSpeed, model parallel). Set `grad_norm_monitor: null` there.
+
+The `ModelSummaryExampleInput` callback sets the first training sample as the module's example
+input at fit start, so the model summary reports the FLOPs of one sample. The summary runs that
+forward pass once on every rank. Set `model_summary_example_input: null` to skip it. The callback
+fails fit when the datamodule serves no training sample.
 
 The root also turns on the `NonFiniteGuard` callback for every task. It raises
 `NonFiniteTrainingError`, so the run exits non-zero instead of training on with a NaN loss;
@@ -335,9 +343,9 @@ Override any value from the command line:
 autoware-ml train --config-name <task>/<model>/<config> \
     trainer.max_epochs=100
 
-# Nested override
+# Nested override, the model reads the top-level optimizer
 autoware-ml train --config-name <task>/<model>/<config> \
-    model.optimizer.lr=0.0005
+    optimizer.lr=0.0005
 
 # Add new parameter (use + prefix)
 autoware-ml train --config-name <task>/<model>/<config> \
@@ -408,11 +416,11 @@ cache_path: ${cache_root_path}/t4dataset/
 
 The scenario config `database/t4dataset/scenarios/detection3d_segmentation3d/my_scenarios.yaml`
 reads its scenario list below `AUTOWARE_ML_SCENARIOS_PATH` and the scenes under
-`t4dataset/<dataset_name>/` of the data directory. Every T4Dataset base declares the classes the
-model trains under `taxonomy` and requires the taxonomy that folds the labels of the database onto
-those classes, and a base that evaluates collisions or crops the ego body requires the ego of
-the platform. The experiment binds a base, selects its database and overrides the taxonomy and the
-ego:
+`t4dataset/<dataset_name>/` of the data directory. Every detection and segmentation T4Dataset
+base declares the classes the model trains under `taxonomy` and requires the taxonomy that folds
+the labels of the database onto those classes, and a base that evaluates collisions or crops the
+ego body requires the ego of the platform. The experiment binds a base, selects its database and
+overrides the taxonomy and the ego:
 
 ```yaml title="/path/to/configs/tasks/segmentation3d/ptv3/t4dataset/my_experiment.yaml"
 # @package _global_
@@ -441,33 +449,6 @@ autoware-ml train --config-name segmentation3d/ptv3/t4dataset/my_experiment
 ```
 
 A config file path given to `--config-name` must lie inside the bundled or the external configs.
-
-## Debugging Configs
-
-Print the resolved config without running:
-
-```bash
-autoware-ml train --config-name <task>/<model>/<config> --cfg job
-```
-
-Print a specific section:
-
-```bash
-autoware-ml train --config-name <task>/<model>/<config> \
-    --cfg job --package model
-```
-
-## Multi-Run (Sweeps)
-
-Run parameter sweeps with `--multirun`:
-
-```bash
-autoware-ml train --config-name <task>/<model>/<config> \
-    --multirun \
-    model.optimizer.lr=0.001,0.0005,0.0001
-```
-
-For intelligent hyperparameter search, see [Optuna](optuna.md).
 
 ## Learn More
 
