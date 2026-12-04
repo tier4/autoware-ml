@@ -701,6 +701,22 @@ def test_export_refuses_images_of_another_size() -> None:
         model.build_export_specs(_build_batch_inputs(large))
 
 
+def test_export_refuses_a_feature_map_of_another_layout() -> None:
+    """Test that the export refuses a feature map that is not the one the model derived.
+
+    Input: a model whose ``feature_size`` is the transposed ``FEATURE_HW``, the same number of
+    tokens in another layout, and a frame of ``IMAGE_HW`` images.
+    Expected: ValueError naming both sizes, instead of a position embedding graph whose tokens
+    sit in other cells than those of the image encoder graph.
+    Check: the error message.
+    """
+    model = _build_model().eval()
+    model.feature_size = (FEATURE_HW[1], FEATURE_HW[0])
+
+    with pytest.raises(ValueError, match=r"makes \(12, 20\) feature maps.*for \(20, 12\)"):
+        model.build_export_specs(_build_batch_inputs(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW)))
+
+
 def _onnx_sessions(
     model: StreamPETRDetection3DModel, batch_inputs: ModelBatchInputs, directory: Path
 ) -> tuple[dict[str, ExportSpec], dict[str, onnxruntime.InferenceSession]]:

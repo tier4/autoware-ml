@@ -510,8 +510,9 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             Ordered mapping of module name to export specification.
 
         Raises:
-            ValueError: If the model inputs carry no images, or images of another size than
-                ``image_size``.
+            ValueError: If the model inputs carry no images, images of another size than
+                ``image_size``, or the image encoder makes another feature map of them than
+                ``feature_size``.
         """
         image_data = batch_inputs.image_data
         if image_data is None:
@@ -534,6 +535,12 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         export_head = export_model.bbox_head
         with torch.no_grad():
             img_feats = export_model.image_feature_extractor(img)
+            # Two layouts of one token count would otherwise export without an error.
+            if tuple(img_feats.shape[-2:]) != self.feature_size:
+                raise ValueError(
+                    f"The image encoder makes {tuple(img_feats.shape[-2:])} feature maps; the "
+                    f"position embedding graph is exported for {self.feature_size} feature maps."
+                )
             img_metas_pad = img.new_tensor([image_height, image_width, 3])
             pos_embed, cone = export_head.position_embedding(
                 img_feats,
