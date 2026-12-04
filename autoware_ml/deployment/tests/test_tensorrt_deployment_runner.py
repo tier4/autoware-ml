@@ -131,17 +131,8 @@ class TestTensorRTDeploymentRunner(unittest.TestCase):
         self.tmp_path = Path(directory.name)
         self.deployment = _toy_deployment(_Scale(), _SplitHead())
 
-    @REQUIRES_CUDA
-    def test_runner_matches_pytorch(self) -> None:
-        """Test that the runner runs the exported engines and matches the run in PyTorch.
-
-        Input: the toy graphs exported to ONNX and built into engines under their names, the
-            modules then moved to CUDA, the deployed function run on ``x = [1, 2, 3]`` in
-            PyTorch and by a runner built on ``"cuda"``.
-        Expected: the runner's outputs equal the PyTorch outputs, and the runner is on the
-            current CUDA device by its index, as its engines are.
-        Check: both outputs and the runner's ``device``.
-        """
+    def _build_engines(self) -> None:
+        """Export the toy graphs to ONNX, build their engines and move the modules to CUDA."""
         axis = {"min_shape": [1], "opt_shape": [3], "max_shape": [8]}
         for graph in self.deployment.graphs:
             onnx_path = self.tmp_path / f"{graph.name}.onnx"
@@ -158,6 +149,18 @@ class TestTensorRTDeploymentRunner(unittest.TestCase):
             build_engine(onnx_path, {name: axis for name in graph.input_names})
             graph.module.to("cuda")
 
+    @REQUIRES_CUDA
+    def test_runner_matches_pytorch(self) -> None:
+        """Test that the runner runs the exported engines and matches the run in PyTorch.
+
+        Input: the toy graphs exported to ONNX and built into engines under their names, the
+            modules then moved to CUDA, the deployed function run on ``x = [1, 2, 3]`` in
+            PyTorch and by a runner built on ``"cuda"``.
+        Expected: the runner's outputs equal the PyTorch outputs, and the runner is on the
+            current CUDA device by its index, as its engines are.
+        Check: both outputs and the runner's ``device``.
+        """
+        self._build_engines()
         cuda = torch.device("cuda")
         runner = TensorRTDeploymentRunner(self.deployment, self.tmp_path, cuda)
         self.assertEqual(runner.device, torch.device("cuda", torch.cuda.current_device()))
@@ -166,6 +169,21 @@ class TestTensorRTDeploymentRunner(unittest.TestCase):
         outputs = runner.run(batch)
         for name in ("plus", "minus"):
             torch.testing.assert_close(outputs[name], expected[name])
+
+    @REQUIRES_CUDA
+    def test_one_graph_runs_alone_on_the_inputs_it_is_given(self) -> None:
+        """Test that ``run_graph`` runs one engine on the given inputs, without the function.
+
+        Input: the toy engines, the ``head`` graph run alone on ``z = [10, 20]``.
+        Expected: ``plus`` ``[11, 21]`` and ``minus`` ``[9, 19]``, no glue added to ``z``.
+        Check: both outputs.
+        """
+        self._build_engines()
+        runner = TensorRTDeploymentRunner(self.deployment, self.tmp_path, "cuda")
+        head = self.deployment.graphs[1]
+        outputs = runner.run_graph(head, (torch.tensor([10.0, 20.0], device="cuda"),))
+        torch.testing.assert_close(outputs["plus"], torch.tensor([11.0, 21.0], device="cuda"))
+        torch.testing.assert_close(outputs["minus"], torch.tensor([9.0, 19.0], device="cuda"))
 
 
 if __name__ == "__main__":

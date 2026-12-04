@@ -29,8 +29,9 @@ before its first run.
 :class:`DeploymentGraph` and :class:`DeploymentDeclaration` are what the model declares. A
 :class:`GraphExecutor` belongs to one run: it is what the function calls, by name and checked.
 A :data:`GraphRunner` is what a backend provides to it: positional tensors in, named tensors
-out; :func:`run_graph_module` is the PyTorch one. :class:`~autoware_ml.utils.deploy.ExportSpec`
-is derived from a graph and the tensors it ran on.
+out; :func:`run_graph_module` is the PyTorch one. A :class:`GraphRunRecord` keeps what one graph
+was passed and returned in a PyTorch run. :class:`~autoware_ml.utils.deploy.ExportSpec` is
+derived from a graph and the tensors it ran on.
 """
 
 from __future__ import annotations
@@ -308,6 +309,60 @@ def run_deployment_in_torch(
     )
 
 
+@dataclass(frozen=True)
+class GraphRunRecord:
+    """What one graph was passed and returned in a run of the deployed function.
+
+    Attributes:
+        args: Copies of the graph's positional inputs, in ``input_names`` order.
+        outputs: Copies of the graph's outputs, by ``output_names``.
+    """
+
+    args: tuple[GraphTensor, ...]
+    outputs: dict[str, GraphTensor]
+
+
+def record_graph_runs_in_torch(
+    deployment: DeploymentDeclaration,
+    multi_task_batch_inputs: ModelBatchInputs,
+    device: torch.device,
+) -> dict[str, GraphRunRecord]:
+    """Run the deployed function once in PyTorch; record each graph's inputs and outputs.
+
+    The copies are taken when the graph ran, so what the function does with those tensors
+    afterwards does not reach the record. Modules run in their current mode.
+
+    Args:
+        deployment: The model's graphs and deployed function.
+        multi_task_batch_inputs: The preprocessed batch, as ``forward()`` takes it.
+        device: Device the graphs run on; the inputs of each graph are moved there.
+
+    Returns:
+        The record of each graph, by graph name.
+
+    Raises:
+        ValueError: As :func:`run_deployment_in_torch`.
+        TypeError: As :func:`run_deployment_in_torch`.
+        RuntimeError: As :func:`run_deployment_in_torch`.
+    """
+    records: dict[str, GraphRunRecord] = {}
+
+    def runner_for(graph: DeploymentGraph) -> GraphRunner:
+        def run(args: tuple[GraphTensor, ...]) -> dict[str, GraphTensor]:
+            arg_copies = tuple(arg.detach().clone() for arg in args)
+            outputs = run_graph_module(graph, args)
+            records[graph.name] = GraphRunRecord(
+                args=arg_copies,
+                outputs={name: output.detach().clone() for name, output in outputs.items()},
+            )
+            return outputs
+
+        return run
+
+    run_deployment(deployment, runner_for, multi_task_batch_inputs, device)
+    return records
+
+
 def export_spec_for_graph(graph: DeploymentGraph, args: tuple[GraphTensor, ...]) -> ExportSpec:
     """Build one graph's spec from the tensors it ran on.
 
@@ -336,10 +391,10 @@ def build_export_specs_from_deployment(
 ) -> dict[str, ExportSpec]:
     """Run the deployed function once in PyTorch and return ``{graph name: ExportSpec}``.
 
-    Each graph is traced on a copy of the tensors the function passed it, taken when the
-    graph ran, so what the function does with those tensors afterwards does not reach the
-    trace. The deployment is reset before the run and after it: the graphs are traced on the
-    first run of a sequence, and the example batch is not kept for a later one.
+    Each graph is traced on the copy of the tensors the function passed it that
+    :func:`record_graph_runs_in_torch` takes. The deployment is reset before the run and
+    after it: the graphs are traced on the first run of a sequence, and the example batch is
+    not kept for a later one.
 
     The graph modules are switched to eval first. An export wrapper starts in training
     mode, and ``torch.onnx.export`` restores the module's mode recursively when it is done:
@@ -356,21 +411,12 @@ def build_export_specs_from_deployment(
         TypeError: As :func:`run_deployment_in_torch`.
         RuntimeError: As :func:`run_deployment_in_torch`.
     """
-    trace_inputs: dict[str, tuple[GraphTensor, ...]] = {}
-
-    def runner_for(graph: DeploymentGraph) -> GraphRunner:
-        def run(args: tuple[GraphTensor, ...]) -> dict[str, GraphTensor]:
-            trace_inputs[graph.name] = tuple(arg.detach().clone() for arg in args)
-            return run_graph_module(graph, args)
-
-        return run
-
     for graph in deployment.graphs:
         graph.module.eval()
     deployment.reset()
-    run_deployment(deployment, runner_for, multi_task_batch_inputs, device)
+    records = record_graph_runs_in_torch(deployment, multi_task_batch_inputs, device)
     deployment.reset()
     return {
-        graph.name: export_spec_for_graph(graph, trace_inputs[graph.name])
+        graph.name: export_spec_for_graph(graph, records[graph.name].args)
         for graph in deployment.graphs
     }

@@ -17,7 +17,8 @@
 Each graph runs on its exported engine; the deployed function's own code, the PyTorch code
 between the graphs, runs as it does in
 :func:`~autoware_ml.deployment.graphs.run_deployment_in_torch`. A run starts from a
-preprocessed batch and ends at the model outputs the function returns.
+preprocessed batch and ends at the model outputs the function returns. ``run_graph()`` runs one
+engine alone, on the inputs it is given.
 """
 
 from __future__ import annotations
@@ -88,6 +89,20 @@ class TensorRTDeploymentRunner:
         """
         engine = self._engines[graph.name]
         return lambda args: engine.run(dict(zip(graph.input_names, args, strict=True)))
+
+    def run_graph(
+        self, graph: DeploymentGraph, args: Sequence[GraphTensor]
+    ) -> dict[str, GraphTensor]:
+        """Run one graph's engine alone, on the inputs it is given.
+
+        Args:
+            graph: One of the deployment's graphs.
+            args: The graph's inputs on the runner's device, in ``input_names`` order.
+
+        Returns:
+            The engine's outputs by name, owned by the caller.
+        """
+        return dict(self._graph_runner(graph)(tuple(args)))
 
     def run(self, batch: ModelBatchInputs) -> dict[str, GraphTensor]:
         """Run the deployed function once.
