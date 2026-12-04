@@ -24,6 +24,7 @@ import math
 from copy import deepcopy
 from dataclasses import dataclass
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import spconv.pytorch as spconv
@@ -32,6 +33,10 @@ import torch.nn as nn
 from jaxtyping import Float
 from torch.onnx.operators import shape_as_tensor
 
+from autoware_ml.models.common.activation_checkpointing import (
+    checkpoint_function,
+    checkpointing_active,
+)
 from autoware_ml.ops.indexing.operators import argsort
 from autoware_ml.ops.segment.segment_csr import segment_csr
 from autoware_ml.ops.spconv.sparse_conv import ExportableSubMConv3d
@@ -98,6 +103,8 @@ def replace_submconv3d_for_export(module: nn.Module) -> None:
                 device=child.weight.device, dtype=child.weight.dtype
             )
             exportable_child.load_state_dict(child.state_dict())
+            # A fresh module starts in training mode; the export copy it joins is in eval mode.
+            exportable_child.train(child.training)
             module._modules[name] = exportable_child
             continue
         replace_submconv3d_for_export(child)
@@ -763,6 +770,47 @@ class MLP(nn.Module):
         return self.drop(self.fc2(self.drop(self.act(self.fc1(x)))))
 
 
+class Cpe(PointSequential):
+    """Encode point positions conditioned on their sparse neighbourhood.
+
+    PTv3's conditional positional encoding applies a 3x3x3 submanifold convolution,
+    a linear projection, and layer normalization to the block input.
+    """
+
+    def __init__(self, channels: int, indice_key: str) -> None:
+        """Initialize the positional encoding.
+
+        Args:
+            channels: Input and output feature dimension.
+            indice_key: Sparse convolution indice key for the submanifold convolution.
+        """
+        super().__init__(
+            SubMConv3d(channels, channels, kernel_size=3, bias=True, indice_key=indice_key),
+            nn.Linear(channels, channels),
+            nn.LayerNorm(channels),
+        )
+
+    @torch.no_grad()
+    def fold_linear(self) -> None:
+        """Fold the linear layer into the convolution before it.
+
+        The submanifold convolution is linear in its weights, so ``Linear(W1, b1)(conv_W(x) + b0)``
+        equals ``conv_{W1 W}(x) + W1 b0 + b1``, with ``W1`` applied along the output channels of
+        the KRSC weight ``[C_out, kd, kh, kw, C_in]``. The encoding then runs as the convolution
+        followed by its layer norm. Meant for an export copy, the parameters change in place.
+        """
+        conv, linear, _ = self.children()
+        conv_weight = conv.weight.double()
+        linear_weight = linear.weight.double()
+        folded_conv_weight = (
+            linear_weight @ conv_weight.reshape(conv_weight.shape[0], -1)
+        ).reshape(conv_weight.shape)
+        folded_conv_bias = linear.bias.double() + linear_weight @ conv.bias.double()
+        conv.weight.copy_(folded_conv_weight.to(conv.weight.dtype))
+        conv.bias.copy_(folded_conv_bias.to(conv.bias.dtype))
+        self.add_module("1", nn.Identity())
+
+
 class Block(PointModule):
     """Compose positional encoding, attention, and MLP for one PTv3 block.
 
@@ -791,6 +839,7 @@ class Block(PointModule):
         enable_conv: bool = True,
         enable_attn: bool = True,
         rope_base: float | None = None,
+        activation_checkpointing: bool = False,
     ) -> None:
         """Initialize one PTv3 attention block.
 
@@ -820,6 +869,11 @@ class Block(PointModule):
                 stages.
             rope_base: Frequency base for axis-split 3D rotary embedding, or
                 ``None`` to disable it.
+            activation_checkpointing: Recompute the attention and MLP activations of the
+                block in the backward pass instead of keeping them, trading roughly a third
+                more compute for most of the block's activation memory. Training only. Worth
+                it only when training does not fit in GPU memory otherwise, see
+                ``docs/models/ptv3.md``.
 
         Raises:
             ValueError: Raised when the block would carry no operation at all.
@@ -828,15 +882,12 @@ class Block(PointModule):
         if not enable_conv and not enable_attn:
             raise ValueError("A block must enable at least one of convolution or attention.")
         self.pre_norm = pre_norm
+        self.activation_checkpointing = bool(activation_checkpointing)
         self.enable_conv = bool(enable_conv)
         self.enable_attn = bool(enable_attn)
 
         if self.enable_conv:
-            self.cpe = PointSequential(
-                SubMConv3d(channels, channels, kernel_size=3, bias=True, indice_key=cpe_indice_key),
-                nn.Linear(channels, channels),
-                nn.LayerNorm(channels),
-            )
+            self.cpe = Cpe(channels, cpe_indice_key)
             self.norm0 = None
         else:
             # No convolution to inject position, so the block normalizes on
@@ -870,20 +921,6 @@ class Block(PointModule):
             self.mlp = None
         self.drop_path = PointSequential(DropPath(drop_path) if drop_path > 0 else nn.Identity())
 
-    @torch.no_grad()
-    def fold_cpe_bias(self) -> None:
-        """Fold the bias of the positional-encoding convolution into the linear layer after it.
-
-        ``Linear(W, b)(conv(x) + c)`` equals ``Linear(W, b + W c)(conv(x))``, so the convolution
-        runs without a bias. Meant for an export copy, the parameters change in place.
-        """
-        if self.cpe is None:
-            return
-        conv, linear, _ = self.cpe.children()
-        bias = linear.bias.double() + linear.weight.double() @ conv.bias.double()
-        linear.bias.copy_(bias.to(linear.bias.dtype))
-        conv.bias = None
-
     def forward(self, point: Point) -> Point:
         """Apply convolutional positional encoding, attention, and MLP.
 
@@ -901,22 +938,74 @@ class Block(PointModule):
             point = self.norm0(point)
 
         if self.enable_attn:
-            shortcut = point.feat
-            if self.pre_norm:
-                point = self.norm1(point)
-            point = self.drop_path(self.attn(point))
-            point.feat = shortcut + point.feat
-            if not self.pre_norm:
-                point = self.norm1(point)
-
-            shortcut = point.feat
-            if self.pre_norm:
-                point = self.norm2(point)
-            point = self.drop_path(self.mlp(point))
-            point.feat = shortcut + point.feat
-            if not self.pre_norm:
-                point = self.norm2(point)
+            if checkpointing_active(self, self.activation_checkpointing):
+                # Only the features are differentiable inputs. The window metadata comes from a
+                # copy of the point taken now, so the recomputation in the backward pass reads
+                # it as the forward did, and the checkpoint restores the dropout RNG state.
+                point.feat = checkpoint_function(
+                    partial(self._attention_and_mlp, Point(point)), self, point.feat
+                )
+            else:
+                point.feat = self._attention_and_mlp(point, point.feat)
         point.sparse_conv_feat = point.sparse_conv_feat.replace_feature(point.feat)
+        return point
+
+    def _attention_and_mlp(
+        self, point: Point, feat: Float[torch.Tensor, "num_points channels"]
+    ) -> Float[torch.Tensor, "num_points channels"]:
+        """Run the attention and MLP sublayers on ``feat`` and return the new features.
+
+        Works on a shallow copy of ``point``: under activation checkpointing this function
+        runs again during the backward pass, and the copy keeps that recomputation from
+        rewriting the features of the caller's container. The tensors are shared, not copied.
+
+        Args:
+            point: Point container carrying the serialization and window metadata.
+            feat: Input features of the sublayers.
+
+        Returns:
+            Features after both residual sublayers.
+        """
+        point = Point(point)
+        point.feat = feat
+        point = self._attention_sublayer(point)
+        point = self._mlp_sublayer(point)
+        return point.feat
+
+    def _attention_sublayer(self, point: Point) -> Point:
+        """Apply the residual serialized attention sublayer.
+
+        Args:
+            point: Point container carrying the serialization and window metadata.
+
+        Returns:
+            Point container with the attention residual added to its features.
+        """
+        shortcut = point.feat
+        if self.pre_norm:
+            point = self.norm1(point)
+        point = self.drop_path(self.attn(point))
+        point.feat = shortcut + point.feat
+        if not self.pre_norm:
+            point = self.norm1(point)
+        return point
+
+    def _mlp_sublayer(self, point: Point) -> Point:
+        """Apply the residual MLP sublayer.
+
+        Args:
+            point: Point container processed by the sublayer.
+
+        Returns:
+            Point container with the MLP residual added to its features.
+        """
+        shortcut = point.feat
+        if self.pre_norm:
+            point = self.norm2(point)
+        point = self.drop_path(self.mlp(point))
+        point.feat = shortcut + point.feat
+        if not self.pre_norm:
+            point = self.norm2(point)
         return point
 
 
@@ -1195,8 +1284,8 @@ def prepare_point_module_for_export(module: nn.Module) -> None:
     """Switch a PTv3 point-module hierarchy into export mode in place.
 
     Args:
-        module: Module hierarchy whose attention, pooling, sparse-conv, and block
-            children are reconfigured for ONNX export.
+        module: Module hierarchy whose attention, pooling, sparse-conv, and
+            positional-encoding children are reconfigured for ONNX export.
     """
     replace_submconv3d_for_export(module)
     pooling_stage_index = 0
@@ -1210,8 +1299,8 @@ def prepare_point_module_for_export(module: nn.Module) -> None:
             pooling_stage_index += 1
         if hasattr(child, "shuffle_orders"):
             child.shuffle_orders = False
-        if isinstance(child, Block):
-            child.fold_cpe_bias()
+        if isinstance(child, Cpe):
+            child.fold_linear()
 
 
 def deepcopy_without_flash(module: nn.Module) -> nn.Module:
@@ -1270,6 +1359,7 @@ class PointTransformerV3Encoder(PointModule):
         enc_conv: Sequence[bool] | bool = True,
         enc_attn: Sequence[bool] | bool = True,
         enc_rope_base: Sequence[float | None] | float | None = None,
+        activation_checkpointing: bool = False,
     ) -> None:
         """Initialize the PTv3 encoder.
 
@@ -1303,6 +1393,8 @@ class PointTransformerV3Encoder(PointModule):
                 every stage.
             enc_rope_base: Rotary-embedding frequency base, either one value for
                 every stage or one per stage. ``None`` disables RoPE.
+            activation_checkpointing: Recompute the attention and MLP activations of every
+                block in the backward pass, see :class:`Block`.
         """
         super().__init__()
         self.in_channels = in_channels
@@ -1355,6 +1447,7 @@ class PointTransformerV3Encoder(PointModule):
                         enable_conv=self.enc_conv[stage_index],
                         enable_attn=self.enc_attn[stage_index],
                         rope_base=self.enc_rope_base[stage_index],
+                        activation_checkpointing=activation_checkpointing,
                     ),
                     name=f"block{block_index}",
                 )
@@ -1459,6 +1552,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
         enc_conv: Sequence[bool] = (True, True, True, False, False),
         enc_attn: Sequence[bool] = (False, False, False, True, True),
         enc_rope_base: Sequence[float | None] | float | None = 100.0,
+        activation_checkpointing: bool = False,
     ) -> None:
         """Initialize the LitePT encoder.
 
@@ -1491,6 +1585,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_conv: Per-stage convolution flags.
             enc_attn: Per-stage attention flags.
             enc_rope_base: Rotary-embedding frequency base per stage.
+            activation_checkpointing: See :class:`PointTransformerV3Encoder`.
         """
         super().__init__(
             in_channels=in_channels,
@@ -1517,6 +1612,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_conv=enc_conv,
             enc_attn=enc_attn,
             enc_rope_base=enc_rope_base,
+            activation_checkpointing=activation_checkpointing,
         )
 
 

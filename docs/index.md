@@ -51,7 +51,6 @@ icon: lucide/house
 
 - **Hydra Configuration** - Hierarchical YAML configs with runtime overrides
 - **PyTorch Lightning Core** - Scalable training with multi-GPU support
-- **Optuna Integration** - Automated hyperparameter optimization
 - **MLflow Tracking** - Experiment logging and comparison
 - **ONNX & TensorRT Export** - Production deployment with dynamic shapes
 
@@ -63,7 +62,7 @@ icon: lucide/house
 | Detection 3D                   | LiDAR         | CenterPoint        | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-hourglass: |
 | Detection 3D                   | LiDAR         | TransFusion        | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-hourglass: |
 | Detection 3D                   | Camera, LiDAR | BEVFusion          | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-hourglass: |
-| Detection 3D                   | Camera        | StreamPETR         | :lucide-hourglass: | :lucide-hourglass: | :lucide-hourglass: | :lucide-hourglass: | :lucide-hourglass: |
+| Detection 3D                   | Camera        | StreamPETR         | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-hourglass: |
 | Segmentation 3D                | LiDAR         | FRNet              | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-check:     |
 | Segmentation 3D + Detection 3D | LiDAR         | PointTransformerV3 | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-check:     | :lucide-hourglass: |
 

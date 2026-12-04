@@ -118,9 +118,9 @@ class BaseDatabase:
         cache_file_prefix_name: str,
         num_workers: int,
         vocabulary: LabelVocabulary,
-        box3d_pipelines: Sequence[Box3DPipeline],
-        lidar_intensity_scale: float,
-        lidar_pointcloud_num_features: int,
+        box3d_pipelines: Sequence[Box3DPipeline] | None = None,
+        lidar_intensity_scale: float | None = None,
+        lidar_pointcloud_num_features: int | None = None,
     ) -> None:
         ...
 
@@ -130,7 +130,7 @@ class BaseDatabase:
         raise NotImplementedError("Subclasses must implement process_scenario_records method!")
 ```
 
-To add a new dataset family, subclass `BaseDatabase` and implement `process_scenario_records()`. See [T4Dataset](t4dataset.md) for a concrete example.
+To add a new dataset family, subclass `BaseDatabase` and implement `process_scenario_records()`. See [T4Dataset](t4dataset.md) for a concrete example. A database without point clouds or boxes leaves `box3d_pipelines` and the lidar settings at their default `None`; they then render as `None` in its hash fields.
 
 ### Scenarios
 
@@ -140,6 +140,8 @@ The `scenarios` module models scenario metadata as immutable Pydantic objects. `
 class DatasetParams(BaseModel):
     dataset_name: str
     sample_steps: int
+    require_semantic_mask: bool = False
+    category_aliases: CategoryAliases = CategoryAliases()
 
 class ScenarioData(BaseModel):
     dataset_params: DatasetParams
@@ -163,6 +165,47 @@ class Scenarios(BaseModel):
 `process_scenario_records()` — Process scenarios/samples from a database to a parquet file and save it. `BaseDatabase.get_polars_schema()` delegates to `DatasetTableSchema` so records can be serialized to Parquet via `DatasetRecord.to_dictionary()`.
 
 The schema is defined in the `autoware_ml/databases/schemas/` package and covers basic frame metadata, nested LiDAR structs, and annotation fields such as category mapping and 3D boxes. The 3D box payload is modeled by `Box3DDataModel` with its struct layout defined in `Box3DDatasetSchema`, and is stored in the top-level `boxes_3d` list column. See [Dataset Schema](schemas.md) for the full column layout, nested data models, and extension guide.
+
+### Label sets, category aliases and dataset options
+
+A dataset may be annotated at a coarser specification than the classes a model trains: an
+older annotation specification may label `manmade` for what the trained classes split into
+buildings, poles, signs and barriers. A taxonomy declares such coarser labels as `class_sets`,
+each a *label set*: a name for at least two of its classes. A fine label mapped to a label set
+says that a point belongs to one of the set's classes, but not to which one.
+
+- Its points get the label index `num_classes + k` for the set at position `k`.
+- The segmentation head trains them on the summed probability of the set's classes (cross
+  entropy of the marginal, also after the voxel reduction of the targets) and leaves them out
+  of the Lovasz term.
+- Every metric skips them, because their index is outside the class range.
+
+So the dataset supervises exactly what it knows instead of forcing a guess.
+
+Raw category names are shared across datasets, but their meaning is not: `sidewalk` in an
+older specification may still contain the curbs, in a newer one not. A dataset's
+`DatasetParams.category_aliases` renames such raw names of the semantic mask categories
+(`sidewalk` to `legacy_sidewalk`) when its record table is generated; box category names are
+not renamed. The vocabulary lists the renamed categories as fine names of their own, and the
+taxonomy maps them to the class or label set they mean there. A dataset with aliases therefore
+needs a vocabulary that lists them. An alias key may be absent from some scenes of the dataset,
+but generating the records fails when it names no mask category in any of them, so a misspelt
+key does not silently keep the old meaning.
+
+`DatasetParams` has one more dataset option, `require_semantic_mask`: keep only the samples
+whose LiDAR frame has a semantic mask, for a dataset labelled at a lower rate than it was
+recorded. The labelled samples are selected first and `sample_steps` strides over them, so a
+stride does not miss the labelled frames. A scenario that contributes no records, because its
+scene has no samples or, with this option, no labelled sample, fails record generation with
+the dataset and scenario named: a scene listed in a split must contribute to it, so fix the
+scenario list instead of letting the split shrink. Only the T4Dataset records generator reads
+the dataset options; the nuScenes and Argoverse 2 scenarios reject an option set away from its
+default.
+
+The dataset options enter the database hash only when they differ from their defaults, so the
+record tables of every other database keep their hash. The label sets do not enter it: the
+taxonomy is not one of the database `hash_fields`, and the records store the raw (renamed)
+category names, which the taxonomy resolves when the records are read.
 
 ### Packed LiDAR frames
 
