@@ -43,3 +43,17 @@ class MatchCost(StrEnum):
 
     CENTER = auto()
     CORNER = auto()
+
+
+class VOCAveragingMode(StrEnum):
+    """
+    How the Pascal VOC AP integrates the precision-recall curve of a class.
+
+    Attributes:
+      ELEVEN_POINTS: Mean of the highest precision at a recall of at least 0, 0.1, ..., 1, the
+        ``11points`` of VOC 2007 and of the ``VOCMetric`` of mmdet, which AWML reports.
+      AREA: Exact area under the monotone precision envelope, the ``area`` of VOC 2010.
+    """
+
+    ELEVEN_POINTS = auto()
+    AREA = auto()
