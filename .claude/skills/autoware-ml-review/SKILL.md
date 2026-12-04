@@ -14,10 +14,8 @@ Arguments: `$ARGUMENTS`. The first is the PR number in `tier4/autoware-ml`. With
 review and report back, but post nothing and leave the PR's draft state alone.
 
 The goal is the review a maintainer would write, so their time goes to design questions, not
-to rules the PR could have followed. Review the change in the context of the codebase, not the
-diff alone: placement, reuse of existing code and callers are judged from the code around the
-change. Read it against its stated intent, the PR title and body: does it solve its problem, fit
-the system, or break something else, and does it change more than it says?
+to rules the PR could have followed. Review as the Review section of the pull request guidelines
+says.
 
 Pass `--repo tier4/autoware-ml` to every `gh pr` call, and full `repos/tier4/autoware-ml/...`
 paths to `gh api`: the caller's checkout may be a fork.
@@ -62,41 +60,25 @@ findings are not repeated. If the last reviewed commit is no longer an ancestor 
 force-push), review the whole PR again, say so, and post no new thread for a finding whose
 thread is settled.
 
-1. The rules are the project's instructions and docs, read in the worktree: `AGENTS.md` and
-   `CLAUDE.md` at the root (where present; the review starts without any instruction files, so
-   that no one's personal ones apply), `docs/contributing/` (coding and pull request guidelines,
-   adding models), `docs/framework/design.md` and the `docs/user-guide/` page of each area the PR
-   touches.
+1. The rules are `docs/contributing/` and the `docs/` pages of each area the PR touches, read in
+   the worktree.
 2. Start reviewers of subagent type `autoware-ml-review-worker`: one when the scope changes
    fewer than about 300 lines, otherwise two or three, each with an emphasis of your choice
    (for example structure and reuse, correctness and contracts, tests and docs). Give each the
    PR number, its title and body, the worktree, the scope and the files above. Each reviews
-   the scope in codebase context and looks for bugs (on a bug fix, whether it fixes the root
-   cause), code that could be simpler, documented rules the change breaks, docs it makes out of
-   date, and changes beyond what the PR says it does. It also judges the tests: enough, so every
-   new behaviour and its edge cases (empty input, last element, order) has a test that would fail
-   on the bug, and not too many, so no test repeats another or only checks what the framework
-   already guarantees. Each finding names the whole class of the problem and lists every
-   instance in the scope, with path, line, the documented rule it breaks (if any) and a concrete
-   failure scenario.
+   the scope as the Review section of the pull request guidelines says. Read the code around
+   each change and its callers, not the diff alone; on a bug fix, trace the bug to its cause;
+   for each new behaviour, try its edge cases (empty input, last element, order) against the
+   tests. Give every finding with path, line, the documented rule it breaks (if any) and a
+   concrete failure scenario.
 3. Merge duplicates. Give all remaining findings, with the worktree and the scope, to one fresh
    `autoware-ml-review-worker` that tries to refute each against the code, running a one-line
    check where that is cheap. Drop what does not survive.
 
-What counts, scope and structure first, then correctness, then the rest:
-
-- **BLOCKING**: a PR that does more than one thing (the pull request guidelines: one feature or
-  fix per PR), that is changes unrelated to its stated purpose; the finding says what moves to
-  which PR and what can land first. Also a correctness bug, including exported output that no
-  longer matches eager or the Autoware node.
-- **SHOULD-FIX**: a large but focused change that splits into smaller PRs (say how), a
-  documented rule the change breaks, missing tests or tests that cannot fail on the bug, docs
-  left stale, and related changes the PR title and body do not mention.
-- **NIT**: wording and style, including preferences no documented rule covers, and redundant
-  tests. At most five per review.
-
-Not a finding: code the PR did not change (unless the change breaks or duplicates it), and
-anything pre-commit, ruff or CSpell already reports.
+Severities are those of the Review section: Blocking is `BLOCKING`, Should fix is `SHOULD-FIX`,
+Nit is `NIT`. A BLOCKING finding on a PR that does more than one thing says what moves to which
+PR and what can land first, and a SHOULD-FIX finding that a large PR should be split says how.
+At most five NITs per review.
 
 ## 3. Post (skip with `--dry-run`)
 
@@ -134,7 +116,7 @@ Post one review with `gh api -X POST repos/tier4/autoware-ml/pulls/<N>/reviews -
 - With no BLOCKING finding in this round and none open from earlier rounds, end the body with
   `Ready for maintainer review.`; otherwise with `Stays a draft until the BLOCKING findings are
   addressed.` Post the review, check that GitHub accepted it, and only then mark the PR ready for
-  a ready verdict. SHOULD-FIX and NIT findings do not keep the PR a draft.
+  a ready verdict.
 
 ## 4. Report back
 
@@ -143,6 +125,6 @@ finding as `severity path:line` with one sentence, and the PR's draft state. End
 
 > Next: go through the findings one at a time. Check each against the code first, then propose a
 > fix and apply it on the author's approval as a new signed-off commit, or reject it with a
-> reason. Reply in the thread (for a finding in the review body: a PR comment that quotes it)
-> with `Addressed in <commit URL>.` or the reason, push, then run `/autoware-ml-review <N>` again.
+> reason. Answer each as the Review section of the pull request guidelines says (for a finding in
+> the review body: a PR comment that quotes it), push, then run `/autoware-ml-review <N>` again.
 > Tell the author about every finding marked recurring, so it can move into the docs.

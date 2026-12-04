@@ -14,7 +14,7 @@
 
 ## Additional Notes
 
-<!-- Anything else reviewers should know? -->
+<!-- How you tested the change, and anything else reviewers should know. -->
 
 ## Additional Log and Media
 
