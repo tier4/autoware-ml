@@ -52,10 +52,12 @@ from autoware_ml.utils.onnx_meta import release_to_model_version
 from autoware_ml.utils.deploy import (
     ExportSpec,
     resolve_export_specs,
+    should_export_stage,
     validate_cuda_available,
     validate_onnx_modules_exported,
     validate_onnx_names_not_configured,
 )
+from autoware_ml.utils.tensorrt_plugins import resolve_tensorrt_plugin_libraries
 from autoware_ml.utils.runtime import (
     configure_torch_runtime,
     restrict_console_logging_to_rank_zero,
@@ -185,6 +187,8 @@ def run_deploy(cfg: DictConfig) -> None:
     release = cfg.get("release", None)
     release_to_model_version(release)  # a malformed release must fail before exporting
     validate_onnx_names_not_configured(cfg.deploy.onnx)  # before the run and the model exist
+    if should_export_stage(cfg.deploy.get("tensorrt")):
+        resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)  # checked now, loaded by the build
     if release is None:
         logger.warning(
             "Deploying without --release — artifacts will be stamped 'unversioned' "
