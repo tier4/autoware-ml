@@ -1,0 +1,21 @@
+# @package deploy.tensorrt.modules.ptv3_det3d_head
+# TensorRT profile of the ptv3_det3d_head graph on the 12 cm T4 grid, by the rule of
+# segmentation3d/ptv3/t4dataset/encoder_tensorrt_voxel012_122m.yaml: the BEV neck reads the
+# last two encoder levels, 3 and 4.
+input_shapes:
+  point_feat_3:
+    min_shape: [1, 256]
+    opt_shape: [22250, 256]
+    max_shape: [40000, 256]
+  point_feat_4:
+    min_shape: [1, 512]
+    opt_shape: [11125, 512]
+    max_shape: [17000, 512]
+  pooling_cluster_3:
+    min_shape: [1]
+    opt_shape: [22250]
+    max_shape: [40000]
+  point_grid_coord_3:
+    min_shape: [1, 3]
+    opt_shape: [22250, 3]
+    max_shape: [40000, 3]
