@@ -423,6 +423,42 @@ class TestCenterPointDetection3DModel(unittest.TestCase):
         )
         self.assertEqual(list(check.deployment_outputs), ["heatmap", "reg", "height", "dim", "rot"])
 
+    def test_deployed_eval_output_equals_the_eval_output_of_forward(self) -> None:
+        """Test that the deployed head maps are scored as forward()'s outputs are.
+
+        Input: forward()'s own head maps under their deployed names, with and without the
+            velocity branch, so the two decodings start from identical tensors.
+        Expected: ``build_deployed_eval_output()`` gives the frames ``build_eval_output()``
+            gives: the same boxes, scores, labels and ground truth per sample.
+        Check: the number of frames, that every frame holds boxes, and every tensor of every
+            frame, exactly.
+        """
+        multi_task_batch_inputs = self._build_multi_task_batch_inputs()
+        for use_velocity in (True, False):
+            with self.subTest(use_velocity=use_velocity):
+                centerpoint = self._build_centerpoint(self._build_bbox_head(use_velocity)).eval()
+                with torch.no_grad():
+                    forward_outputs = centerpoint(multi_task_batch_inputs)
+                    reference = centerpoint.build_eval_output(
+                        multi_task_batch_inputs, forward_outputs
+                    )
+                    deployed = centerpoint.build_deployed_eval_output(
+                        multi_task_batch_inputs, self._head_tensors(forward_outputs)
+                    )
+                frames = deployed.detection3d.frames
+                self.assertEqual(len(frames), self.batch_size)
+                for frame, expected in zip(frames, reference.detection3d.frames, strict=True):
+                    self.assertGreater(len(frame.predictions.scores_3d), 0)
+                    for name in ("bboxes_3d", "scores_3d", "labels_3d"):
+                        torch.testing.assert_close(
+                            getattr(frame.predictions, name),
+                            getattr(expected.predictions, name),
+                            rtol=0,
+                            atol=0,
+                        )
+                    torch.testing.assert_close(frame.gt_boxes, expected.gt_boxes, rtol=0, atol=0)
+                    torch.testing.assert_close(frame.gt_labels, expected.gt_labels, rtol=0, atol=0)
+
     def test_deployment_keeps_a_canvas_for_a_sample_without_voxels(self) -> None:
         """Test that the deployment keeps a canvas for a sample without voxels.
 
