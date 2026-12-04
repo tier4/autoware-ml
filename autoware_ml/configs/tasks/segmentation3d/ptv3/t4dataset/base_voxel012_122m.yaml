@@ -4,6 +4,8 @@ defaults:
   - base_122m
   - encoder_tensorrt_voxel012_122m
   - seg3d_head_tensorrt_voxel012_122m
+  - encoder_verification_voxel012_122m
+  - seg3d_head_verification_voxel012_122m
   - _self_
 
 grid_size: 0.12

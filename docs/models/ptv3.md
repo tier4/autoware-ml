@@ -151,6 +151,17 @@ the frame. No frame is truncated or skipped here. When the node's parameters
 change, change the profiles with them; `test_tensorrt_profiles.py` derives every
 entry from the two parameters.
 
+The same bases set how the [verification](../user-guide/deployment.md#verifying-the-export)
+compares each graph, in `encoder_verification_voxel012_122m.yaml`,
+`seg3d_head_verification_voxel012_122m.yaml` and
+`det3d_head_verification_voxel012_122m.yaml`, from differences measured on the
+j6gen2 checkpoint: the encoder features within 0.1 (TF32), the segmentation
+probabilities within 0.2 with 0.1 % of the labels free to flip, and the detection
+head's `dense_heatmap` within 0.03 after the sigmoid. The detection head runs in
+fp16, and its logits differ by up to about 10 where they are far below 0; the
+scores do not. The head's other outputs are the proposals a TopK with
+`sorted=False` selects, so they are skipped.
+
 The nuScenes configs have no TensorRT profile, so they export the ONNX graphs
 only:
 
