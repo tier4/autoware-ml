@@ -133,6 +133,9 @@ def test_the_installed_devkit_decides_the_generator(
             def generate_dataset_records(self) -> list:
                 return []
 
+            def mask_category_names(self) -> frozenset[str]:
+                return frozenset()
+
         return _Generator
 
     monkeypatch.setattr(t4dataset, "devkit_reads_t4dataset_v1", lambda: reads_v1)
@@ -151,7 +154,7 @@ def test_the_installed_devkit_decides_the_generator(
         box3d_pipelines=[],
     )
 
-    assert t4dataset._apply_t4_records_generator(params) == []
+    assert t4dataset._apply_t4_records_generator(params).records == []
     assert built == ["1.0" if reads_v1 else "0.x"]
 
 

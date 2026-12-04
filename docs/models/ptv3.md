@@ -86,6 +86,22 @@ fp32. If `t4sparse` is installed (see
 The two libraries' `indice_key` caches are incompatible, so disable autocast
 around whole stages only.
 
+### Activation checkpointing
+
+`model.encoder.activation_checkpointing=true` makes every encoder and decoder block keep only
+its input during the forward pass and recompute its attention and MLP in the backward pass.
+The activations of those sublayers are most of a PTv3 model's training memory, so this saves
+most of it, at the price of running the attention and MLP forward a second time in every
+training step. It is off by default and has no effect in evaluation or export.
+
+As a reference, a large PTv3 at 6 cm voxels with one frame per GPU took 0.47 s per training
+step with checkpointing instead of 0.42 s (about 12% slower), while its peak memory per frame
+dropped from 20–36 GB to 8–15 GB.
+
+Turn it on when training runs out of GPU memory, or when it lets you fit a larger batch, more
+sweeps or a larger model that would not fit otherwise. Leave it off when the model already fits:
+the run would then only be slower.
+
 ## Evaluation
 
 ```bash

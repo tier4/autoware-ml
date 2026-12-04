@@ -36,8 +36,8 @@ checkpoint (see [Multi-head exports](#multi-head-exports)).
     quick iteration but never for a release build.
 
 This generates one ONNX (`<module>.onnx`) and one TensorRT engine
-(`<module>.engine`) per deployable module, when both stages are enabled. The
-deploy command also creates a dedicated MLflow run
+(`<module>.engine`) per deployable module, for each stage the deploy config
+enables. The deploy command also creates a dedicated MLflow run
 linked to the source training run and logs exported artifacts there.
 
 You can disable either stage during iteration:
@@ -83,7 +83,7 @@ trained parts of that model into a single export:
 
 ```bash
 autoware-ml deploy \
-    --config-name detection3d/ptv3/nuscenes/voxel005_b16_30e_nuscenes_51m \
+    --config-name multi/ptv3/nuscenes/voxel005_b16_100e_nuscenes_51m \
     --weights mlruns/ptv3_seg3d/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_50e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt \
     --weights mlruns/ptv3/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_30e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt
 ```
