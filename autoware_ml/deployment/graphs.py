@@ -35,6 +35,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 
 from jaxtyping import Shaped
 import torch
@@ -63,6 +64,10 @@ class DeploymentGraph:
         onnx_dynamic_axes: Axes dynamic by construction, ``{tensor: {dim: name}}``. They
             become the spec's ``dynamic_axes``, which the TorchScript and the ``torch.export``
             ONNX exporter both take.
+        onnx_transforms: Rewrites of the exported ``.onnx``, in order, each taking and
+            returning the file path: fusions the deployed graph needs, such as folding a
+            bias and an activation into a plugin node. Configurable surgery belongs in
+            ``deploy.onnx.modify_graph``.
     """
 
     name: str
@@ -70,6 +75,7 @@ class DeploymentGraph:
     input_names: tuple[str, ...]
     output_names: tuple[str, ...]
     onnx_dynamic_axes: Mapping[str, Mapping[int, str]] = field(default_factory=dict)
+    onnx_transforms: tuple[Callable[[Path], Path], ...] = ()
 
     def __post_init__(self) -> None:
         for kind, names in (("input_names", self.input_names), ("output_names", self.output_names)):
@@ -305,8 +311,9 @@ def export_spec_for_graph(graph: DeploymentGraph, args: tuple[GraphTensor, ...])
     """Build one graph's spec from the tensors it ran on.
 
     The trace inputs are ``args``, the tensors the deployed function passed the graph. The spec
-    takes the graph's declared input and output names. Its ``dynamic_axes`` are the graph's
-    ``onnx_dynamic_axes``, or ``None`` when the graph declares none.
+    takes the graph's declared input and output names and its ``onnx_transforms``. Its
+    ``dynamic_axes`` are the graph's ``onnx_dynamic_axes``, or ``None`` when the graph declares
+    none.
     """
     dynamic_axes = (
         {name: dict(axes) for name, axes in graph.onnx_dynamic_axes.items()}
@@ -319,6 +326,7 @@ def export_spec_for_graph(graph: DeploymentGraph, args: tuple[GraphTensor, ...])
         input_names=list(graph.input_names),
         output_names=list(graph.output_names),
         dynamic_axes=dynamic_axes,
+        onnx_transforms=graph.onnx_transforms,
     )
 
 
