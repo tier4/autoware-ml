@@ -140,9 +140,8 @@ class MyModel(ModuleBaseModel):
 1. **`forward()` reads the typed model inputs** - A `ModelBatchInputs` holds the collated
    `ModelGTBatch` as `multi_task_gt_batch`, the collated images as `image_data`, and one field
    per kind of feature the preprocessor modules computed (`voxels_data`, `range_view_data`).
-   Read what the network
-   needs from it, for example the points of `multi_task_gt_batch.point_cloud_gt_batch` or the
-   voxels of `voxels_data`.
+   Read what the network needs from it, for example the points of
+   `multi_task_gt_batch.point_cloud_gt_batch` or the voxels of `voxels_data`.
 
 2. **`compute_metrics()` receives the model inputs and outputs** - The first argument is the
    `ModelBatchInputs` of the batch, and the second is the `ModelOutputs` from `forward()`. Read
