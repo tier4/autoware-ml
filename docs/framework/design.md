@@ -414,10 +414,15 @@ and returns a typed `ModelOutputs` with the head outputs of every task the model
 `decode_outputs()` decodes them into a typed `ModelPredictions`. Both hold one optional field
 per task, so a single task model fills one field and a multi task model fills several. The
 deployment export cannot trace those dataclasses, so `deployment_forward()` flattens the batch
-into the tensors of the exported graphs and runs each graph by name. Specialized models can
-override hooks such as `decode_outputs()`, `build_eval_output()`, `get_log_batch_size()`,
-`build_optimizer_groups()` or `deployment_forward()` without leaving the shared framework
-contract.
+into the tensors of the exported graphs and runs each graph by name. A model that lacks one of
+the abstract methods fails at construction. `deployment_graphs()` returns `None` in the base
+class, so a model that never deploys leaves both deployment methods out.
+
+Specialized models still use `ModuleBaseModel` and override hooks such as `decode_outputs()`,
+`build_eval_output()`, `get_log_batch_size()`, `build_optimizer_groups()` or
+`deployment_graphs()` and `deployment_forward()` instead of a standalone `LightningModule`.
+Output decoding, for example the voxel-to-point scatter of segmentation, belongs inside the
+model, not in a separate framework pipeline.
 
 ### Deployment Pipeline
 

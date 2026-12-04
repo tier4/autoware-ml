@@ -8,63 +8,9 @@ This guide walks you through adding a new model to Autoware-ML. You'll implement
 
 ## The ModuleBaseModel Interface
 
-New models inherit from `ModuleBaseModel`, the Lightning module every Autoware-ML model shares.
-Three methods are abstract, and the others are hooks for the stage that needs them:
-
-```python
-from autoware_ml.models.module_base_model import ModuleBaseModel
-
-class MyModel(ModuleBaseModel):
-    def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
-        ...
-
-    def compute_metrics(
-        self, multi_task_batch_inputs: ModelBatchInputs, multi_task_outputs: ModelOutputs
-    ) -> MappingProxyType[str, Float32[torch.Tensor, " num_losses"]]:
-        ...
-
-    # Validation and test metrics
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
-        ...
-
-    # Predict step
-    def decode_outputs(
-        self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
-    ) -> ModelPredictions:
-        ...
-
-    # Deployment
-    def deployment_graphs(self) -> Sequence[DeploymentGraph] | None:
-        ...
-
-    def deployment_forward(
-        self,
-        multi_task_batch_inputs: ModelBatchInputs,
-        executors: Mapping[str, GraphExecutor],
-        device: torch.device,
-    ) -> Mapping[str, Shaped[torch.Tensor, "*shape"]]:
-        ...
-```
-
-The base class handles the training, validation, test and predict steps, the optimizer and
-scheduler configuration, metric logging, runtime preprocessing and the deployment export.
-`forward()` takes the typed model inputs, a `ModelBatchInputs` the `DataPreprocessor` built from
-the collated batch, and returns a `ModelOutputs` with the head outputs of every task the model
-predicts. `forward()`, `compute_metrics()` and `decode_outputs()` are abstract, so a model
-that lacks one fails at construction. `deployment_graphs()` returns `None` in the base class,
-so a model that never deploys can leave both deployment methods out. A model that deploys
-declares its graphs and writes `deployment_forward()`, the PyTorch code between them (see
-[Deployment](../user-guide/deployment.md#model-owned-export-wrappers)). `build_eval_output()`
-returns an empty `EvalOutput` by default, which is right for a model without metrics.
-
-!!! note "Extending `ModuleBaseModel`"
-    Specialized models should still use `ModuleBaseModel`. When the shared step path is not
-    enough, override hooks such as `decode_outputs()`, `build_eval_output()`,
-    `get_log_batch_size()`, `build_optimizer_groups()` or `deployment_graphs()` /
-    `deployment_forward()` instead of introducing a standalone `LightningModule`. Output
-    decoding (for example, the voxel-to-point scatter of segmentation) belongs inside the
-    model, in `forward()`, `compute_metrics()`, `build_eval_output()` and `decode_outputs()`,
-    not in a separate framework pipeline.
+New models inherit from `ModuleBaseModel`. [Framework Design](../framework/design.md#model) lists
+its methods, which of them are abstract and the defaults of the hooks. This page builds one model
+step by step.
 
 ## Requirements
 
