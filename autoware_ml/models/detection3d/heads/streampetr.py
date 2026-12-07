@@ -1106,8 +1106,11 @@ class StreamPETRHead(nn.Module):
         memory: Float[torch.Tensor, "batch_size num_tokens hidden_dim"],
         pos_embed: Float[torch.Tensor, "batch_size num_tokens hidden_dim"],
         reference_points: Float[torch.Tensor, "batch_size num_slots 3"],
-        query_attn_mask: Bool[torch.Tensor, "num_targets num_sources"] | None,
+        query_attn_mask: (
+            Bool[torch.Tensor, "num_slots+num_propagated num_slots+num_entries"] | None
+        ),
         bank: MemoryBank,
+        *,
         sanitize: bool = True,
     ) -> tuple[
         Float[torch.Tensor, "num_layers batch_size num_slots+num_propagated num_classes"],
