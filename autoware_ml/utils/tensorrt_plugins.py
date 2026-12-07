@@ -98,7 +98,9 @@ def _load_plugin_library(library: str) -> None:
     if path in _LOADED_PLUGIN_LIBRARIES:
         return
     try:
-        # RTLD_GLOBAL lets the C++ spconv it links replace symbols of the spconv Python package.
+        # RTLD_LOCAL keeps the libraries a plugin links out of the global symbol scope, where
+        # they would replace same-named symbols of Python packages (the C++ spconv breaks
+        # `import spconv`).
         ctypes.CDLL(str(path), mode=ctypes.RTLD_LOCAL)
     except OSError as error:
         raise OSError(
