@@ -10,7 +10,6 @@ defaults:
   - /defaults/modules/trainer
   - /defaults/modules/model
   - /defaults/modules/paths
-  - /defaults/modules/run
   - override /hydra/hydra_logging: none # Disable hydra's logging
   - _self_
 
