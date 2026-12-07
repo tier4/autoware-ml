@@ -17,17 +17,13 @@
 from __future__ import annotations
 
 import ctypes
-import functools
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from omegaconf import DictConfig
 from pydantic import TypeAdapter, ValidationError
-
-if TYPE_CHECKING:
-    import tensorrt as trt
+import tensorrt as trt
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +31,10 @@ logger = logging.getLogger(__name__)
 _PLUGIN_LIBRARIES_KEY = "deploy.tensorrt.plugin_libraries"
 
 _PLUGIN_LIBRARIES_ADAPTER = TypeAdapter(tuple[str, ...] | None)
+
+#: The process's TensorRT logger. TensorRT keeps a raw pointer to it in the plugins, builders
+#: and runtimes given it.
+_TENSORRT_LOGGER = trt.Logger(trt.Logger.WARNING)
 
 #: The plugin libraries loaded into this process, by resolved path.
 _LOADED_PLUGIN_LIBRARIES: set[Path] = set()
@@ -66,7 +66,7 @@ def resolve_tensorrt_plugin_libraries(tensorrt_cfg: DictConfig) -> tuple[str, ..
 
 
 def register_tensorrt_plugins(libraries: Sequence[str]) -> trt.Logger:
-    """Load plugin libraries, in order, then register TensorRT's built-in plugins once per process.
+    """Load plugin libraries, in order, then register TensorRT's built-in plugins.
 
     Args:
         libraries: Paths of the plugin libraries.
@@ -80,8 +80,8 @@ def register_tensorrt_plugins(libraries: Sequence[str]) -> trt.Logger:
     """
     for library in libraries:
         _load_plugin_library(library)
-    _register_builtin_plugins()
-    return _tensorrt_logger()
+    trt.init_libnvinfer_plugins(_TENSORRT_LOGGER, "")
+    return _TENSORRT_LOGGER
 
 
 def _load_plugin_library(library: str) -> None:
@@ -129,24 +129,3 @@ def _library_file(library: str) -> Path:
             f"TensorRT plugin library not found: {library} (resolved to {path})."
         )
     return path
-
-
-@functools.cache
-def _tensorrt_logger() -> trt.Logger:
-    """Return the process's TensorRT logger.
-
-    Returns:
-        The logger, kept for the life of the process.
-    """
-    import tensorrt as trt  # noqa: PLC0415
-
-    # TensorRT keeps a raw pointer to it in the plugins, builders and runtimes given it.
-    return trt.Logger(trt.Logger.WARNING)
-
-
-@functools.cache
-def _register_builtin_plugins() -> None:
-    """Register TensorRT's built-in plugins, once per process, with the process's logger."""
-    import tensorrt as trt  # noqa: PLC0415
-
-    trt.init_libnvinfer_plugins(_tensorrt_logger(), "")

@@ -19,12 +19,12 @@ from __future__ import annotations
 import ctypes
 from pathlib import Path
 import re
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from omegaconf import OmegaConf
+import tensorrt as trt
 
 from autoware_ml.utils import tensorrt_plugins
 from autoware_ml.utils.tensorrt_plugins import (
@@ -34,25 +34,14 @@ from autoware_ml.utils.tensorrt_plugins import (
 )
 
 
-class _FakeLogger:
-    """``tensorrt.Logger``: its severity constant and constructor."""
-
-    WARNING = 0
-
-    def __init__(self, severity: int) -> None:
-        self.severity = severity
-
-
 class _FakeTensorRT:
     """The parts of the ``tensorrt`` module the registration calls, recording the built-ins."""
 
-    Logger = _FakeLogger
-
     def __init__(self, events: list[str]) -> None:
-        self.builtin_loggers: list[_FakeLogger] = []
+        self.builtin_loggers: list[trt.Logger] = []
         self._events = events
 
-    def init_libnvinfer_plugins(self, logger: _FakeLogger, namespace: str) -> None:
+    def init_libnvinfer_plugins(self, logger: trt.Logger, namespace: str) -> None:
         del namespace
         self.builtin_loggers.append(logger)
         self._events.append("register the built-in plugins")
@@ -90,18 +79,12 @@ class _PluginLibrariesTestCase(unittest.TestCase):
             (self.directory / name).touch()
         self.loader = _FakeLibraryLoader(self.events)
         for patcher in (
-            patch.dict(sys.modules, {"tensorrt": self.tensorrt}),
+            patch.object(tensorrt_plugins, "trt", self.tensorrt),
             patch.object(tensorrt_plugins.ctypes, "CDLL", self.loader),
             patch.object(tensorrt_plugins, "_LOADED_PLUGIN_LIBRARIES", set()),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        for cached in (
-            tensorrt_plugins._tensorrt_logger,
-            tensorrt_plugins._register_builtin_plugins,
-        ):
-            cached.cache_clear()
-            self.addCleanup(cached.cache_clear)
 
     def library(self, name: str) -> str:
         """Return the path of a library file in the temporary directory.
@@ -223,13 +206,13 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
 class TestRegisterTensorrtPlugins(_PluginLibrariesTestCase):
     """Unit tests for register_tensorrt_plugins."""
 
-    def test_loads_the_libraries_then_the_builtin_plugins_once_per_process(self) -> None:
-        """Test that the libraries load in order before the built-in plugins, all once.
+    def test_loads_each_library_once_before_the_builtin_plugins_with_one_logger(self) -> None:
+        """Test that the libraries load once, in order, before the built-in plugins register.
 
         Input: two calls with ``core.so`` and ``sparse.so``, as a builder and a runner make them.
-        Expected: each library loaded once, in order, then the built-in plugins registered
-            once, with the logger both calls return.
-        Check: the recorded order, and the logger of the registration and of the two calls.
+        Expected: each library loaded once, in order, before the built-in plugins, which
+            each call registers with the logger both calls return.
+        Check: the recorded order, and the logger of the registrations and of the two calls.
         """
         libraries = [self.library("core.so"), self.library("sparse.so")]
 
@@ -237,10 +220,16 @@ class TestRegisterTensorrtPlugins(_PluginLibrariesTestCase):
         second = register_tensorrt_plugins(libraries)
 
         self.assertEqual(
-            self.events, ["load core.so", "load sparse.so", "register the built-in plugins"]
+            self.events,
+            [
+                "load core.so",
+                "load sparse.so",
+                "register the built-in plugins",
+                "register the built-in plugins",
+            ],
         )
         self.assertIs(first, second)
-        self.assertEqual(self.tensorrt.builtin_loggers, [first])
+        self.assertEqual(self.tensorrt.builtin_loggers, [first, first])
 
 
 if __name__ == "__main__":
