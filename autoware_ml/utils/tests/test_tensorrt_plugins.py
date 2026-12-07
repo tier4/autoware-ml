@@ -294,11 +294,11 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
         with self.assertRaisesRegex(ValueError, rf"{other} provides 3 .* registered 0 \(none\)"):
             _load_plugin_library(self.library("other_sparse.so"))
 
-    def test_loads_a_library_without_a_creator_entry_point_once(self) -> None:
-        """Test that a library exporting no creator entry point is loaded without the count check.
+    def test_loads_a_library_without_get_creators_once(self) -> None:
+        """Test that a library without ``getCreators`` is loaded without the count check.
 
-        Input: ``bare.so``, which registers nothing and exports neither ``getCreators`` nor
-            ``getPluginCreators``, loaded twice.
+        Input: ``bare.so``, which registers nothing and does not export ``getCreators``, loaded
+            twice.
         Expected: no error, one load.
         Check: the recorded loads.
         """

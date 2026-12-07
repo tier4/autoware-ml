@@ -14,7 +14,7 @@
 
 """The TensorRT plugin libraries a deploy config lists, and TensorRT's built-in plugins.
 
-A library whose plugin creators a library loaded before it already registered is refused.
+A library is refused when its plugin creators are already registered.
 """
 
 from __future__ import annotations
@@ -38,9 +38,6 @@ _PLUGIN_LIBRARIES_ADAPTER = TypeAdapter(tuple[str, ...] | None)
 #: The process's TensorRT logger. TensorRT keeps a raw pointer to it in the plugins, builders
 #: and runtimes given it.
 _TENSORRT_LOGGER = trt.Logger(trt.Logger.WARNING)
-
-#: The functions TensorRT reads a plugin library's creators from, for V3 and for V2 creators.
-_CREATOR_ENTRY_POINTS = ("getCreators", "getPluginCreators")
 
 #: The plugin libraries loaded into this process, by resolved path.
 _LOADED_PLUGIN_LIBRARIES: set[Path] = set()
@@ -127,7 +124,8 @@ def _load_plugin_library(library: str) -> None:
             f"registered {len(registered)} ({', '.join(registered) or 'none'}). TensorRT keeps "
             "the first creator of a name, version and namespace: a library loaded before it "
             f"({loaded or 'none from the list'}) registered the others, or it does not register "
-            f"its creators as it loads. List one library per plugin in {_PLUGIN_LIBRARIES_KEY}."
+            "its creators as it loads. Each plugin may be provided by one listed library only: "
+            f"remove the library that repeats it from {_PLUGIN_LIBRARIES_KEY}."
         )
     _LOADED_PLUGIN_LIBRARIES.add(path)
     logger.info(
@@ -178,16 +176,13 @@ def _provided_creator_count(handle: ctypes.CDLL) -> int | None:
         handle: The loaded library.
 
     Returns:
-        The count its creator entry point reports, or ``None`` if it exports none.
+        The count its ``getCreators`` reports, or ``None`` if it does not export the function.
     """
-    for entry_point in _CREATOR_ENTRY_POINTS:
-        try:
-            get_creators = getattr(handle, entry_point)
-        except AttributeError:
-            continue
-        get_creators.restype = ctypes.c_void_p
-        get_creators.argtypes = [ctypes.POINTER(ctypes.c_int32)]
-        count = ctypes.c_int32(0)
-        get_creators(ctypes.pointer(count))
-        return count.value
-    return None
+    get_creators = getattr(handle, "getCreators", None)
+    if get_creators is None:
+        return None
+    get_creators.restype = ctypes.c_void_p
+    get_creators.argtypes = [ctypes.POINTER(ctypes.c_int32)]
+    count = ctypes.c_int32(0)
+    get_creators(ctypes.pointer(count))
+    return count.value
