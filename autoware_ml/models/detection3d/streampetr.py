@@ -140,6 +140,9 @@ class _StreamPETRHeadMemoryExportWrapper(nn.Module):
     and the motion since the previous frame, ``inv(pose) @ previous_pose`` in float64 (the
     identity on a stream's first frame): the bank then stays in the previous vehicle frame, every
     number within the perception range, and the result is the same.
+
+    The wrapper decodes with the bank of its inputs and writes nothing to the head, so it can run
+    on a head whose ``forward()`` stream continues afterwards.
     """
 
     def __init__(self, head: StreamPETRHead) -> None:
