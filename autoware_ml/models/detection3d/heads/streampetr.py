@@ -548,7 +548,8 @@ class StreamPETRHead(nn.Module):
                 bank.
 
         Returns:
-            The bank of ``topk_proposals + num_entries`` entries per lane.
+            The bank of the frame led by the new proposals: ``topk_proposals`` entries more
+            than ``bank``, so the ``num_entries`` of the two is not the same axis.
         """
         with torch.autocast(device_type=all_cls_scores.device.type, enabled=False):
             rec_reference_points = all_bbox_preds[-1, :, pad_size:, :3].float()
