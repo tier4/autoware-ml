@@ -695,6 +695,30 @@ class TestGtKeepMask(unittest.TestCase):
 
         self.assertEqual(keep.tolist(), [False, True])
 
+    def test_box_at_its_cap_and_labels_below_the_class_list_are_kept(self) -> None:
+        """Test that a box exactly at its cap is kept and a negative label gets no cap.
+
+        Input: two car boxes exactly 50 m away, at (50, 0) and (30, 40) m, with a 50 m car
+        cap, and four boxes 100 m away with labels -2 to -5, with a cap below 100 m for
+        every class.
+        Expected: a box at its cap is kept, as the box-by-box rule drops only boxes beyond
+        it; labels outside the class list get no cap, so the boxes at 100 m are kept. Read
+        as indices from the end, labels -2 to -5 would take the caps of the four classes.
+        Check: the mask keeps all six boxes.
+        """
+        gt_boxes = torch.zeros((6, 7), dtype=torch.float32)
+        gt_boxes[:, :2] = torch.tensor(
+            [[50.0, 0.0], [30.0, 40.0], [100.0, 0.0], [100.0, 0.0], [0.0, 100.0], [0.0, 100.0]]
+        )
+        gt_labels = torch.tensor([0, 0, -2, -3, -4, -5])
+        max_distances = {"car": 50.0, "truck": 90.0, "bus": 90.0, "pedestrian": 40.0}
+
+        keep = gt_keep_mask(
+            gt_boxes, gt_labels, None, self.CLASS_NAMES, max_distances, min_num_points=0
+        )
+
+        self.assertEqual(keep.tolist(), [True] * 6)
+
     def test_distance_caps_combine_with_the_point_count(self) -> None:
         """Test that a box has to pass both its class's cap and the point count.
 
