@@ -54,8 +54,8 @@ MAX_DEVICE_RESIDENT_RASTERS = 16
 _device_resident: OrderedDict[int, "RegionRaster"] = OrderedDict()
 
 # Relative error bound of the float orientation determinant, below which its sign is not
-# trusted: 30 times Shewchuk's (3 + 16 eps) eps bound of the orientation predicate,
-# 3.3e-16 with eps = 2**-53.
+# trusted: 30 times the (3 + 16 eps) eps error bound of the robust orientation
+# predicate, 3.3e-16 with eps = 2**-53.
 _ORIENTATION_TOLERANCE = 1e-14
 
 # Distance, as a fraction of the cell side, below which a cell centre counts as lying on
