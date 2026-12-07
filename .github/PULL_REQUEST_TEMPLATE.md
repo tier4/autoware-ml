@@ -10,10 +10,11 @@
 
 - [ ] You've checked our [contribution overview](https://tier4.github.io/autoware-ml/contributing/contribution-overview/).
 - [ ] Your PR follows our [pull request guidelines](https://tier4.github.io/autoware-ml/contributing/pull-request-guidelines/).
+- [ ] You've run the self-review (`/autoware-ml-review <PR number>` in Claude Code) and addressed or answered each finding.
 
 ## Additional Notes
 
-<!-- Anything else reviewers should know? -->
+<!-- How you tested the change, and anything else reviewers should know. -->
 
 ## Additional Log and Media
 
