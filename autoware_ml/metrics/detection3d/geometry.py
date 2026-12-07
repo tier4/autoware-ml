@@ -81,7 +81,8 @@ def bev_corners(box: Float[np.ndarray, " num_box_params"]) -> Float64[np.ndarray
 
 
 def corner_displacement(
-    pred_box: Float[np.ndarray, " num_box_params"], gt_box: Float[np.ndarray, " num_box_params"]
+    pred_box: Float[np.ndarray, " num_pred_box_params"],
+    gt_box: Float[np.ndarray, " num_gt_box_params"],
 ) -> float:
     """Mean BEV corner distance under the best cyclic corner assignment.
 
@@ -136,7 +137,8 @@ def nearest_surface_distance(box: Float[np.ndarray, " num_box_params"]) -> float
 
 
 def signed_nearest_surface_error(
-    pred_box: Float[np.ndarray, " num_box_params"], gt_box: Float[np.ndarray, " num_box_params"]
+    pred_box: Float[np.ndarray, " num_pred_box_params"],
+    gt_box: Float[np.ndarray, " num_gt_box_params"],
 ) -> float:
     """Signed near-face error ``d_pred - d_gt`` in meters.
 
@@ -154,8 +156,8 @@ def signed_nearest_surface_error(
 
 
 def corner_displacements(
-    pred_boxes: Float[np.ndarray, "num_matches num_box_params"],
-    gt_boxes: Float[np.ndarray, "num_matches num_box_params"],
+    pred_boxes: Float[np.ndarray, "num_matches num_pred_box_params"],
+    gt_boxes: Float[np.ndarray, "num_matches num_gt_box_params"],
 ) -> Float64[np.ndarray, " num_matches"]:
     """:func:`corner_displacement` for paired boxes, ``(N, 7+)`` x ``(N, 7+)`` to ``(N,)``.
 
@@ -179,8 +181,8 @@ def corner_displacements(
 
 
 def corner_displacement_matrix(
-    pred_boxes: Float[np.ndarray, "num_predictions num_box_params"],
-    gt_boxes: Float[np.ndarray, "num_gt_boxes num_box_params"],
+    pred_boxes: Float[np.ndarray, "num_predictions num_pred_box_params"],
+    gt_boxes: Float[np.ndarray, "num_gt_boxes num_gt_box_params"],
 ) -> Float64[np.ndarray, "num_predictions num_gt_boxes"]:
     """:func:`corner_displacement` for every pair, ``(P, 7+)`` x ``(G, 7+)`` to ``(P, G)``.
 

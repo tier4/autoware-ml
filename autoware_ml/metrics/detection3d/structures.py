@@ -64,10 +64,10 @@ class Detection3DSample(BaseModel):
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
 
-    pred_boxes: Float32[torch.Tensor, "num_predictions num_box_params"]
+    pred_boxes: Float32[torch.Tensor, "num_predictions num_pred_box_params"]
     pred_scores: Float32[torch.Tensor, " num_predictions"]
     pred_labels: Int64[torch.Tensor, " num_predictions"]
-    gt_boxes: Float32[torch.Tensor, "num_gt_boxes num_box_params"]
+    gt_boxes: Float32[torch.Tensor, "num_gt_boxes num_gt_box_params"]
     gt_labels: Int64[torch.Tensor, " num_gt_boxes"]
     gt_ttc: Float32[torch.Tensor, " num_gt_boxes"] | None = None
     pred_ttc: Float32[torch.Tensor, " num_predictions"] | None = None

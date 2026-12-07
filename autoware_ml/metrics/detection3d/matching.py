@@ -49,16 +49,16 @@ from autoware_ml.types.metrics import MatchCost
 # Cost of pairing every prediction with every ground truth box of one frame and class.
 CostFunction = Callable[
     [
-        Float64[np.ndarray, "num_predictions num_box_params"],
-        Float64[np.ndarray, "num_gt_boxes num_box_params"],
+        Float64[np.ndarray, "num_predictions num_pred_box_params"],
+        Float64[np.ndarray, "num_gt_boxes num_gt_box_params"],
     ],
     Float64[np.ndarray, "num_predictions num_gt_boxes"],
 ]
 
 
 def cost_center(
-    pred_boxes: Float64[np.ndarray, "num_predictions num_box_params"],
-    gt_boxes: Float64[np.ndarray, "num_gt_boxes num_box_params"],
+    pred_boxes: Float64[np.ndarray, "num_predictions num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_gt_boxes num_gt_box_params"],
 ) -> Float64[np.ndarray, "num_predictions num_gt_boxes"]:
     """BEV center distance for every prediction and ground-truth pair, ``(P, G)``.
 
@@ -73,8 +73,8 @@ def cost_center(
 
 
 def cost_corner(
-    pred_boxes: Float64[np.ndarray, "num_predictions num_box_params"],
-    gt_boxes: Float64[np.ndarray, "num_gt_boxes num_box_params"],
+    pred_boxes: Float64[np.ndarray, "num_predictions num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_gt_boxes num_gt_box_params"],
 ) -> Float64[np.ndarray, "num_predictions num_gt_boxes"]:
     """Mean BEV corner distance for every prediction and ground-truth pair, ``(P, G)``.
 
@@ -121,7 +121,7 @@ def _distance_mask(
 
 
 def gt_keep_mask(
-    gt_boxes: Float[torch.Tensor, "num_gt_boxes num_box_params"],
+    gt_boxes: Float[torch.Tensor, "num_gt_boxes num_gt_box_params"],
     gt_labels: Int64[torch.Tensor, " num_gt_boxes"],
     gt_num_points: Int[torch.Tensor, " num_gt_boxes"] | None,
     class_names: tuple[str, ...],
@@ -600,8 +600,8 @@ def nds(mean_ap: float, errors: TpErrorSet) -> float:
 
 
 def _orientation_errors(
-    pred_boxes: Float64[np.ndarray, "num_matches num_box_params"],
-    gt_boxes: Float64[np.ndarray, "num_matches num_box_params"],
+    pred_boxes: Float64[np.ndarray, "num_matches num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_matches num_gt_box_params"],
 ) -> Float64[np.ndarray, " num_matches"]:
     """Absolute yaw error wrapped to ``[0, pi]``, per matched pair."""
     diff = np.abs(pred_boxes[:, 6] - gt_boxes[:, 6])
@@ -615,8 +615,8 @@ def _heading_scores(
 
 
 def _scale_errors(
-    pred_boxes: Float64[np.ndarray, "num_matches num_box_params"],
-    gt_boxes: Float64[np.ndarray, "num_matches num_box_params"],
+    pred_boxes: Float64[np.ndarray, "num_matches num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_matches num_gt_box_params"],
 ) -> Float64[np.ndarray, " num_matches"]:
     """``1 - IoU`` of the aligned (center- and yaw-matched) 3D dimensions."""
     pred_dims = np.maximum(pred_boxes[:, 3:6], 0.0)
@@ -630,8 +630,8 @@ def _scale_errors(
 
 
 def _velocity_errors(
-    pred_boxes: Float64[np.ndarray, "num_matches num_box_params"],
-    gt_boxes: Float64[np.ndarray, "num_matches num_box_params"],
+    pred_boxes: Float64[np.ndarray, "num_matches num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_matches num_gt_box_params"],
 ) -> Float64[np.ndarray, " num_matches"]:
     if pred_boxes.shape[1] < 9 or gt_boxes.shape[1] < 9:
         return np.ones(pred_boxes.shape[0], dtype=np.float64)
