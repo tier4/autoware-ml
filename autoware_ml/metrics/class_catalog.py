@@ -25,7 +25,7 @@ label. A group follows the order the catalog first names it in.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Self
+from typing import Self
 
 import numpy as np
 import torch
@@ -33,6 +33,10 @@ from jaxtyping import Float32, Int64
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from autoware_ml.types.metrics import MotionModel
+
+# A class catalog as a config spells it: class name to its settings, a setting being a group or
+# motion model name, a distance or speed, or a flag.
+CatalogRows = Mapping[str, Mapping[str, str | float | bool]]
 
 
 class ClassProfile(BaseModel):
@@ -253,9 +257,7 @@ class Detection3DClassTable(ClassTable):
         return self
 
     @classmethod
-    def from_catalog(
-        cls, catalog: Mapping[str, Mapping[str, Any]], class_names: Sequence[str]
-    ) -> Self:
+    def from_catalog(cls, catalog: CatalogRows, class_names: Sequence[str]) -> Self:
         """
         Build the table of the detection classes a model trains.
 
@@ -285,9 +287,7 @@ class Segmentation3DClassTable(ClassTable):
     """The segmentation classes a model trains with their behaviour groups, in label order."""
 
     @classmethod
-    def from_catalog(
-        cls, catalog: Mapping[str, Mapping[str, Any]], class_names: Sequence[str]
-    ) -> Self:
+    def from_catalog(cls, catalog: CatalogRows, class_names: Sequence[str]) -> Self:
         """
         Build the table of the segmentation classes a model trains.
 
@@ -303,9 +303,7 @@ class Segmentation3DClassTable(ClassTable):
         return cls(class_names=tuple(class_names), group_names=group_names, group_index=group_index)
 
 
-def partial_detection_classes(
-    catalog: Mapping[str, Mapping[str, Any]], class_names: Sequence[str]
-) -> list[str]:
+def partial_detection_classes(catalog: CatalogRows, class_names: Sequence[str]) -> list[str]:
     """
     Trained detection classes the partial detection score checks.
 
