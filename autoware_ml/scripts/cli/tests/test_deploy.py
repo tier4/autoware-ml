@@ -37,6 +37,7 @@ from autoware_ml.builders.tests.conftest import (
     clear_hydra_runtime,
     seed_hydra_runtime,
 )
+from autoware_ml.loggers.mlflow_logger import MLFLOW_PARENT_RUN_ID
 from autoware_ml.loggers.run import (
     CONFIG_ARTIFACTS_DIRNAME,
     RUN_METADATA_FILENAME,
@@ -169,14 +170,23 @@ def test_run_deploy_records_the_config_overrides_metadata_and_params(
     tmp_path: Path, hydra_runtime: HydraRuntime
 ) -> None:
     """
-    Input: MLflow enabled, one source checkpoint and a stubbed export.
+    Input: MLflow enabled, one source checkpoint of the training run ``train-run`` and a
+        stubbed export.
     Expected: the deploy run holds ``config/resolved.yaml``, ``config/overrides.txt`` with the
-        Hydra task overrides and ``run_metadata.json`` with the deploy stage and the source
-        checkpoints, and the config is logged as run parameters.
-    Check: the files, their content and the run parameters read back.
+        Hydra task overrides and ``run_metadata.json`` with the deploy stage, the source run
+        and the source checkpoints, the run nests under the training run and the config is
+        logged as run parameters.
+    Check: the files, their content, the lineage tags and the run parameters read back.
     """
     cfg = _deploy_cfg(tmp_path)
-    checkpoint_path = _checkpoint(tmp_path)
+    checkpoint_path = _write_checkpoint_metadata(
+        tmp_path,
+        "source",
+        run_id="train-run",
+        experiment_name=resolve_experiment_name(cfg),
+        config_name=CONFIG_NAME,
+    )
+    checkpoint_path.write_text("", encoding="utf-8")
 
     with (
         patch.object(
@@ -201,9 +211,12 @@ def test_run_deploy_records_the_config_overrides_metadata_and_params(
     assert metadata["stage"] == "deploy"
     assert metadata["run_id"] == mlflow_run.info.run_id
     assert metadata["config_name"] == HYDRA_CONFIG_NAME.removeprefix("tasks/")
-    assert metadata["source_run_id"] is None
+    assert metadata["source_run_id"] == "train-run"
     assert metadata["checkpoint_path"] == str(checkpoint_path)
     assert metadata["source_checkpoints"][0]["checkpoint_path"] == str(checkpoint_path)
+    assert metadata["source_checkpoints"][0]["run_id"] == "train-run"
+    assert mlflow_run.data.tags[MLFLOW_PARENT_RUN_ID] == "train-run"
+    assert mlflow_run.data.tags["source_run_id"] == "train-run"
     assert mlflow_run.data.params["experiment_name"] == "base"
 
 
