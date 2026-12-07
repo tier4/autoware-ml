@@ -14,7 +14,7 @@
 
 """The TensorRT plugin libraries a deploy config lists, and TensorRT's built-in plugins.
 
-A library is refused when its plugin creators are already registered in the process.
+A library is refused when it registers fewer plugin creators than it provides.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ def register_tensorrt_plugins(libraries: Sequence[str]) -> trt.Logger:
     Raises:
         FileNotFoundError: If a library is not a file.
         OSError: If a library cannot be loaded.
-        ValueError: If a library's creators were already registered in the process.
+        ValueError: If a library registered fewer plugin creators than it provides.
     """
     for library in libraries:
         _load_plugin_library(library)
