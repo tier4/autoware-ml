@@ -27,13 +27,14 @@ from dataclasses import dataclass
 import inspect
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import hydra
 import lightning as L
 import onnx
 from onnx.external_data_helper import convert_model_from_external_data
 from omegaconf import DictConfig, OmegaConf
+import tensorrt as trt
 import torch
 from torch.export import Dim
 
@@ -43,9 +44,6 @@ from autoware_ml.utils.tensorrt_plugins import (
     register_tensorrt_plugins,
     resolve_tensorrt_plugin_libraries,
 )
-
-if TYPE_CHECKING:
-    import tensorrt as trt
 
 logger = logging.getLogger(__name__)
 
@@ -402,9 +400,6 @@ def create_tensorrt_builder_config(
         FileNotFoundError: If a plugin library is not a file.
         OSError: If a plugin library cannot be loaded.
     """
-    # TODO(JonnaMat): Import tensorrt at the top.
-    import tensorrt as trt  # noqa: PLC0415
-
     trt_logger = register_tensorrt_plugins(resolve_tensorrt_plugin_libraries(tensorrt_cfg))
     builder = trt.Builder(trt_logger)
     # Always strongly typed: deploy.onnx.precision decides which dtypes the ONNX carries, and the

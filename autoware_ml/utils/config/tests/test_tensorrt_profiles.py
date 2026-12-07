@@ -28,8 +28,9 @@ from autoware_ml.models.segmentation3d.ptv3_base import export_patch_sizes
 from autoware_ml.utils.config.settings import CONFIGS_ROOT
 from autoware_ml.utils.config.tests.config_roots import compose_task
 
-# TODO(vividf): Give the LitePT T4 configs an encoder profile of the inputs their export keeps
-# (21 of these 29), and add their experiments here.
+# TODO(vividf): Add the LitePT T4 experiments once their encoder graph declares the inputs its
+# export keeps (21 of these 29) and has a profile of them. The segmentation head profile then
+# needs entries of its own for the level 1 serialization inputs it reads from the encoder profile.
 T4_PTV3_CONFIGS = (
     "tasks/segmentation3d/ptv3/t4dataset/voxel012_b16_50e_t4dataset_122m",
     "tasks/detection3d/ptv3/t4dataset/voxel012_b8_30e_t4dataset_122m",
