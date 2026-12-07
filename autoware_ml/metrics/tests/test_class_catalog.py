@@ -119,6 +119,19 @@ class TestDetection3DClassTable(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     Detection3DClassTable.from_catalog({"car": row}, ["car"])
 
+    def test_rejects_an_inconsistent_row_of_an_untrained_class(self) -> None:
+        """
+        Input: a catalog whose row of a class the model does not train has a zero distance.
+        Expected: ValueError naming max_distance, the catalog is read as a whole.
+        """
+        catalog = {
+            "car": {"group": "g", "max_distance": 1.0, "motion_model": "static"},
+            "bus": {"group": "g", "max_distance": 0.0, "motion_model": "static"},
+        }
+
+        with self.assertRaisesRegex(ValueError, "max_distance"):
+            Detection3DClassTable.from_catalog(catalog, ["car"])
+
     def test_rejects_a_group_named_like_a_trained_class(self) -> None:
         """
         Input: a class whose group carries the name of another trained class.

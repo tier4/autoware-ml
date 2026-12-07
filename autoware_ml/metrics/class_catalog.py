@@ -14,18 +14,18 @@
 
 """Metric settings of the classes of a dataset family.
 
-A class catalog holds one row per class name with the settings the metrics read for that class.
-A model trains some of the classes of the catalog. A class table selects the rows of the classes
-a model trains and lays their settings out in label order, one entry per class, so a trained
-class the catalog does not list stops the run instead of being evaluated with made up settings.
-The suites and the collision provider read the table by label. A group follows the order the
-catalog first names it in.
+A class catalog holds one row per class name with the settings the metrics read for that class,
+and reads every row into a class profile. A model trains some of the classes of the catalog. A
+class table selects the rows of the classes a model trains and lays their settings out in label
+order, one entry per class, so a trained class the catalog does not list stops the run instead of
+being evaluated with made up settings. The suites and the collision provider read the table by
+label. A group follows the order the catalog first names it in.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Self
+from typing import Any, Generic, Self, TypeVar
 
 import numpy as np
 import torch
@@ -46,51 +46,6 @@ class ClassProfile(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     group: str
-
-    @classmethod
-    def profiles(
-        cls, catalog: Mapping[str, Mapping[str, Any]], class_names: Sequence[str]
-    ) -> list[Self]:
-        """
-        Read the catalog rows of the trained classes.
-
-        Args:
-          catalog: Class name to its settings.
-          class_names: Classes the model trains, in label order.
-
-        Returns:
-          list[Self]: The settings of every trained class, in label order.
-        """
-        missing = [name for name in class_names if name not in catalog]
-        if missing:
-            raise ValueError(f"The class catalog has no row for the trained classes {missing}.")
-        return [cls.model_validate(dict(catalog[name])) for name in class_names]
-
-    @classmethod
-    def group_columns(
-        cls,
-        catalog: Mapping[str, Mapping[str, Any]],
-        class_names: Sequence[str],
-        profiles: Sequence[Self],
-    ) -> tuple[tuple[str, ...], Int64[np.ndarray, " num_classes"]]:
-        """
-        Lay the behaviour groups of the trained classes out by label.
-
-        Args:
-          catalog: Class name to its settings, its order is the order of the groups.
-          class_names: Classes the model trains, in label order.
-          profiles: Settings of every trained class, in label order.
-
-        Returns:
-          tuple[tuple[str, ...], Int64[np.ndarray, " num_classes"]]: The group names in the
-          order the catalog first names them among the trained classes, and the index of the
-          group of every class.
-        """
-        groups = [profile.group for profile in profiles]
-        group_of = dict(zip(class_names, groups, strict=True))
-        group_names = tuple(dict.fromkeys(group_of[name] for name in catalog if name in group_of))
-        group_index = np.array([group_names.index(group) for group in groups], dtype=np.int64)
-        return group_names, group_index
 
 
 class Detection3DClassProfile(ClassProfile):
@@ -126,6 +81,67 @@ class Detection3DClassProfile(ClassProfile):
 
 class Segmentation3DClassProfile(ClassProfile):
     """Metric settings of one segmentation class, as a catalog row spells them."""
+
+
+Profile = TypeVar("Profile", bound=ClassProfile)
+
+
+class ClassCatalog(BaseModel, Generic[Profile]):
+    """
+    The class catalog of one task of a dataset family, every row read into its profile.
+
+    Attributes:
+      rows: Class name to its metric settings, in the order the catalog lists the classes.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rows: dict[str, Profile]
+
+    def profiles(self, class_names: Sequence[str]) -> list[Profile]:
+        """
+        Select the rows of the trained classes.
+
+        Args:
+          class_names: Classes the model trains, in label order.
+
+        Returns:
+          list[Profile]: The settings of every trained class, in label order.
+        """
+        missing = [name for name in class_names if name not in self.rows]
+        if missing:
+            raise ValueError(f"The class catalog has no row for the trained classes {missing}.")
+        return [self.rows[name] for name in class_names]
+
+    def group_columns(
+        self, class_names: Sequence[str]
+    ) -> tuple[tuple[str, ...], Int64[np.ndarray, " num_classes"]]:
+        """
+        Lay the behaviour groups of the trained classes out by label.
+
+        Args:
+          class_names: Classes the model trains, in label order.
+
+        Returns:
+          tuple[tuple[str, ...], Int64[np.ndarray, " num_classes"]]: The group names in the
+          order the catalog first names them among the trained classes, and the index of the
+          group of every class.
+        """
+        groups = [profile.group for profile in self.profiles(class_names)]
+        trained = set(class_names)
+        group_names = tuple(
+            dict.fromkeys(profile.group for name, profile in self.rows.items() if name in trained)
+        )
+        group_index = np.array([group_names.index(group) for group in groups], dtype=np.int64)
+        return group_names, group_index
+
+
+class Detection3DClassCatalog(ClassCatalog[Detection3DClassProfile]):
+    """The detection class catalog of a dataset family."""
+
+
+class Segmentation3DClassCatalog(ClassCatalog[Segmentation3DClassProfile]):
+    """The segmentation class catalog of a dataset family."""
 
 
 class ClassTable(BaseModel):
@@ -210,10 +226,9 @@ class Detection3DClassTable(ClassTable):
         Returns:
           Self: The table.
         """
-        profiles = Detection3DClassProfile.profiles(catalog, class_names)
-        group_names, group_index = Detection3DClassProfile.group_columns(
-            catalog, class_names, profiles
-        )
+        class_catalog = Detection3DClassCatalog.model_validate({"rows": catalog})
+        profiles = class_catalog.profiles(class_names)
+        group_names, group_index = class_catalog.group_columns(class_names)
         return cls(
             class_names=tuple(class_names),
             group_names=group_names,
@@ -243,10 +258,8 @@ class Segmentation3DClassTable(ClassTable):
         Returns:
           Self: The table.
         """
-        profiles = Segmentation3DClassProfile.profiles(catalog, class_names)
-        group_names, group_index = Segmentation3DClassProfile.group_columns(
-            catalog, class_names, profiles
-        )
+        class_catalog = Segmentation3DClassCatalog.model_validate({"rows": catalog})
+        group_names, group_index = class_catalog.group_columns(class_names)
         return cls(class_names=tuple(class_names), group_names=group_names, group_index=group_index)
 
 
@@ -263,7 +276,7 @@ def partial_detection_classes(
     Returns:
       list[str]: The checked classes in class order.
     """
-    profiles = Detection3DClassProfile.profiles(catalog, class_names)
+    profiles = Detection3DClassCatalog.model_validate({"rows": catalog}).profiles(class_names)
     return [
         name
         for name, profile in zip(class_names, profiles, strict=True)
