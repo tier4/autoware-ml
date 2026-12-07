@@ -317,8 +317,7 @@ that keeps no state the reset does nothing.
 A model that declares no graphs keeps the hand-written path: it overrides
 `build_export_spec()` and returns one `end_to_end` export module plus example
 tensor inputs, or `build_export_specs()` with one spec per graph, as camera-lidar
-BEVFusion and StreamPETR do. Export treats these specs as it treats the derived
-ones. The path is kept until TransFusion, FRNet, CalibrationStatus and
+BEVFusion does. Export treats these specs as it treats the derived ones. The path is kept until TransFusion, FRNet, CalibrationStatus and
 camera-lidar BEVFusion declare `deployment_graphs()` (see the TODO in
 `ModuleBaseModel`).
 
