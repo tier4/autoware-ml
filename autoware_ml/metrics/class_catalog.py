@@ -83,12 +83,12 @@ class Segmentation3DClassProfile(ClassProfile):
     """Metric settings of one segmentation class, as a catalog row spells them."""
 
 
+# The catalogs are frozen in the class definition, not in model_config: the type checkers read
+# only the keyword, and they let a task catalog narrow ``rows`` to its own profile only when the
+# field is read-only.
 class ClassCatalog(BaseModel, frozen=True):
     """
     The class catalog of one task of a dataset family, every row read into its profile.
-
-    The catalog is frozen in the class definition so that a task catalog can narrow ``rows`` to
-    its own profile.
 
     Attributes:
       rows: Class name to its metric settings, in the order the catalog lists the classes.
@@ -145,6 +145,8 @@ class ClassCatalog(BaseModel, frozen=True):
         return group_names, group_index
 
 
+# The type checkers reject a non-frozen class that inherits from a frozen one, so the keyword is
+# repeated although pydantic inherits it.
 class Detection3DClassCatalog(ClassCatalog, frozen=True):
     """
     The detection class catalog of a dataset family.
@@ -170,6 +172,7 @@ class Detection3DClassCatalog(ClassCatalog, frozen=True):
         return tuple(self.rows[name] for name in class_names)
 
 
+# Frozen for the type checkers, as Detection3DClassCatalog.
 class Segmentation3DClassCatalog(ClassCatalog, frozen=True):
     """
     The segmentation class catalog of a dataset family.
