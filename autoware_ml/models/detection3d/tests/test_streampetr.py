@@ -371,7 +371,7 @@ def _collated_box(*values: float) -> Float32[torch.Tensor, "1 10"]:
 
 
 class TestStreamPETRModel(unittest.TestCase):
-    """The forward pass, the training and evaluation steps and the stream memory of the model."""
+    """The forward pass, the ground truth, the steps, the checkpoint keys and the stream memory."""
 
     def test_streampetr_forward_returns_per_layer_decoder_outputs(self) -> None:
         """Test that the forward returns the logits and boxes of every decoder layer and query.
@@ -636,7 +636,7 @@ def _exported_head_outputs(
 
 
 class TestStreamPETRExportedHead(unittest.TestCase):
-    """The exported head graph against the eval forward, in PyTorch."""
+    """The export specs and their checks, and the exported head graph against the eval forward."""
 
     def test_exported_head_matches_eval_forward_on_a_propagated_frame(self) -> None:
         """Test that the exported memory graph emits what the eval forward predicts and stores.
@@ -1812,7 +1812,7 @@ class TestStreamPETRAuxiliary2DHead(unittest.TestCase):
             _build_model(auxiliary_2d_head=_build_focal_head(["traffic_cone", "car", "barrier"]))
 
 
-class TestStreamPETRPartialAnnotations(unittest.TestCase):
+class TestStreamPETRModelPartialAnnotations(unittest.TestCase):
     """The partially annotated classes in the losses of both heads."""
 
     def test_partial_annotations_mask_the_cone_barrier_terms_of_unannotated_frames(self) -> None:
