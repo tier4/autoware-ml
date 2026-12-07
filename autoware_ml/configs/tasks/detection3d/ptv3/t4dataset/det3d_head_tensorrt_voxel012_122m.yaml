@@ -4,13 +4,13 @@
 # last two encoder levels, 3 and 4.
 input_shapes:
   point_feat_3:
-    min_shape: [1, 256]
-    opt_shape: [22250, 256]
-    max_shape: [40000, 256]
+    min_shape: [1, "${model.encoder.enc_channels.3}"]
+    opt_shape: [22250, "${model.encoder.enc_channels.3}"]
+    max_shape: [40000, "${model.encoder.enc_channels.3}"]
   point_feat_4:
-    min_shape: [1, 512]
-    opt_shape: [11125, 512]
-    max_shape: [17000, 512]
+    min_shape: [1, "${model.encoder.enc_channels.4}"]
+    opt_shape: [11125, "${model.encoder.enc_channels.4}"]
+    max_shape: [17000, "${model.encoder.enc_channels.4}"]
   pooling_cluster_3:
     min_shape: [1]
     opt_shape: [22250]
