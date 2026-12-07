@@ -124,6 +124,12 @@ class _ResetCountingSuite(MetricSuite[None]):
         del eval_output
 
     def state_for(self, metric_range: MetricRange | None, metric_filter: MetricFilter) -> None:
+        """Give no state: the suite only counts its resets.
+
+        Args:
+            metric_range: The range of the state, unused.
+            metric_filter: The filter of the state, unused.
+        """
         del metric_range, metric_filter
 
     def requirements(self) -> MetricRequirements:
@@ -161,7 +167,14 @@ def _build_model(
 
 
 def _cone_barrier_annotations(class_names: Sequence[str] = CLASS_NAMES) -> PartialAnnotations:
-    """Traffic cones and barriers annotated only where the frame's status says so."""
+    """Give traffic cones and barriers as annotated only where the frame's status says so.
+
+    Args:
+        class_names: Classes of the detection head.
+
+    Returns:
+        The partial annotations of the two classes.
+    """
     return PartialAnnotations(class_names, ["traffic_cone", "barrier"])
 
 
@@ -775,7 +788,16 @@ class TestStreamPETRExportedHead(unittest.TestCase):
 def _onnx_sessions(
     model: StreamPETRDetection3DModel, batch_inputs: ModelBatchInputs, directory: Path
 ) -> tuple[dict[str, ExportSpec], dict[str, onnxruntime.InferenceSession]]:
-    """Export the three graphs with the settings of the deploy config and open them."""
+    """Export the three graphs with the settings of the deploy config and open them.
+
+    Args:
+        model: The model to export.
+        batch_inputs: The frame that traces the graphs.
+        directory: Where the ONNX files are written.
+
+    Returns:
+        The export specs and an ONNX Runtime session on the CPU, both by graph name.
+    """
     specs = model.build_export_specs(batch_inputs)
     onnx_cfg = OmegaConf.create({"opset_version": 17, "dynamo": False, "do_constant_folding": True})
     sessions = {}
@@ -845,6 +867,14 @@ class TestStreamPETROnnxStream(unittest.TestCase):
         ]
 
         def frame_inputs(index: int) -> ModelBatchInputs:
+            """Give one frame of the stream, 0.5 s after the previous one.
+
+            Args:
+                index: Position of the frame in the stream.
+
+            Returns:
+                The frame's images, calibration and frame metadata.
+            """
             return build_batch_inputs(
                 images=_build_images(
                     images[index], camera_intrinsics=intrinsics, lidar2cams=lidar2cams
@@ -1078,6 +1108,18 @@ class TestStreamPETRHeadGeometry(unittest.TestCase):
             Float32[torch.Tensor, "batch_size num_tokens channels"],
             Float32[torch.Tensor, "batch_size num_tokens 8"],
         ]:
+            """Record the intrinsics the head is given, then run its position embedding.
+
+            Args:
+                img_features: The image features.
+                camera_intrinsics: The intrinsics to record.
+                image_height: Height of the input images.
+                image_width: Width of the input images.
+                img2lidar: The image-to-lidar transforms.
+
+            Returns:
+                What the head's position embedding returns.
+            """
             seen.append(camera_intrinsics)
             return original(img_features, camera_intrinsics, image_height, image_width, img2lidar)
 
@@ -1167,7 +1209,11 @@ class TestStreamPETRPhaseHooks(unittest.TestCase):
 
 @contextlib.contextmanager
 def _cli_matmul_precision() -> Iterator[None]:
-    """Run a test under the float32 matmul precision the CLI runtime sets, then restore it."""
+    """Run a test under the float32 matmul precision the CLI runtime sets, then restore it.
+
+    Yields:
+        None, with ``torch.get_float32_matmul_precision()`` set to ``"medium"`` for the body.
+    """
     previous = torch.get_float32_matmul_precision()
     torch.set_float32_matmul_precision("medium")
     try:
@@ -1283,7 +1329,15 @@ class TestStreamPETRMemoryPrecision(unittest.TestCase):
 
 
 def _with_padding(batch_inputs: ModelBatchInputs, padding: Sequence[bool]) -> ModelBatchInputs:
-    """Flag the given samples as padding slots, as a streaming batch collates them."""
+    """Flag the given samples as padding slots, as a streaming batch collates them.
+
+    Args:
+        batch_inputs: The batch.
+        padding: Whether each sample is a padding slot, one flag per sample in batch order.
+
+    Returns:
+        The batch with that padding mask.
+    """
     gt_batch = batch_inputs.multi_task_gt_batch._replace(padding_mask=torch.tensor(padding))
     return batch_inputs.replace(multi_task_gt_batch=gt_batch)
 
@@ -1291,7 +1345,15 @@ def _with_padding(batch_inputs: ModelBatchInputs, padding: Sequence[bool]) -> Mo
 def _with_cone_barrier_status(
     batch_inputs: ModelBatchInputs, status: Sequence[bool]
 ) -> ModelBatchInputs:
-    """Set the traffic-cone and barrier annotation status of every sample."""
+    """Set the traffic-cone and barrier annotation status of every sample.
+
+    Args:
+        batch_inputs: The batch.
+        status: Whether the cones and barriers of each sample are annotated, in batch order.
+
+    Returns:
+        The batch with that status.
+    """
     gt_batch = batch_inputs.multi_task_gt_batch
     detection = gt_batch.detection3d_gt_batch._replace(
         gt_traffic_cone_barrier_bbox_status=torch.tensor(status)
@@ -1307,6 +1369,12 @@ def _independent_samples(model: StreamPETRDetection3DModel) -> StreamPETRDetecti
     BatchNorm in training mode mixes the samples through its batch statistics (StreamPETR's
     VoVNet runs with ``norm_eval`` and its neck has no normalization, but the test neck has
     BatchNorm), and dropout draws its masks over the whole batch.
+
+    Args:
+        model: The model, changed in place.
+
+    Returns:
+        The same model.
     """
     for module in model.modules():
         if isinstance(module, nn.BatchNorm2d):
@@ -1318,8 +1386,12 @@ def _independent_samples(model: StreamPETRDetection3DModel) -> StreamPETRDetecti
     return model
 
 
-def _two_samples_with_boxes() -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
-    """Images of two samples and one box of class 1 for each."""
+def _two_samples_with_boxes() -> tuple[_Images, list[_CollatedBoxes], list[_Labels]]:
+    """Give the images of two samples and one box of class 1 for each.
+
+    Returns:
+        The images, the collated boxes of each sample and their labels.
+    """
     images = torch.randn(2, NUM_CAMS, 3, *IMAGE_HW)
     boxes = [
         _collated_box(1.0, 0.5, 0.5, 4.0, 2.0, 1.5, 0.2, 0.0, 0.0, 0.0),
@@ -1338,7 +1410,14 @@ AUXILIARY_2D_LOSS_KEYS = (
 
 
 def _build_focal_head(class_names: Sequence[str] = CLASS_NAMES) -> FocalHead2D:
-    # The tiny neck emits its tokens at stride 8.
+    """Build a small auxiliary 2D head at stride 8, where the tiny neck emits its tokens.
+
+    Args:
+        class_names: Classes of the head.
+
+    Returns:
+        The 2D head.
+    """
     return FocalHead2D(class_names=class_names, in_channels=128, embed_dims=32, stride=8)
 
 
@@ -1348,7 +1427,13 @@ def _with_2d_boxes(
 ) -> ModelBatchInputs:
     """Give every camera of every sample the 2D rows, of class 0, the last camera none.
 
-    The rows are laid out by Box2DFieldIndex; by default one box with its center in the middle.
+    Args:
+        batch_inputs: The batch.
+        rows: The 2D rows laid out by ``Box2DFieldIndex``, ``None`` for one box with its center
+            in the middle.
+
+    Returns:
+        The batch with those 2D boxes.
     """
     if rows is None:
         rows = torch.tensor([[10.0, 10.0, 60.0, 60.0, 35.0, 35.0]])
@@ -1567,7 +1652,14 @@ class TestStreamPETRPadding(unittest.TestCase):
 
 
 def _one_box_batch(batch_size: int = 1) -> ModelBatchInputs:
-    """Frames with one car each."""
+    """Give frames with one car each.
+
+    Args:
+        batch_size: Number of frames.
+
+    Returns:
+        The batch.
+    """
     return _build_batch_inputs(
         torch.randn(batch_size, NUM_CAMS, 3, *IMAGE_HW),
         gt_boxes=[_collated_box(0.0, 0.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.0, 0.0, 0.0)] * batch_size,
