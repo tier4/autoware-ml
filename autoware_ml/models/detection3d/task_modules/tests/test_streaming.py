@@ -22,6 +22,7 @@ import unittest
 import torch
 
 from autoware_ml.models.detection3d.task_modules.streaming import (
+    StreamContinuity,
     compose_poses,
     memory_refresh,
     pos2posemb1d,
@@ -116,6 +117,54 @@ class TestTemporalMemoryHelpers(unittest.TestCase):
 
         self.assertEqual(composed.shape, (2, 5, 4, 4))
         torch.testing.assert_close(composed, (lhs.double() @ rhs.double()).float())
+
+
+class TestStreamContinuityCompare(unittest.TestCase):
+    """Check the comparison of frames with given previous frames."""
+
+    def setUp(self) -> None:
+        """Build a continuity check that remembers one frame of two lanes."""
+        self.continuity = StreamContinuity(max_stream_gap=1.0)
+        self.continuity(["a", "b"], torch.tensor([10.0, 10.0], dtype=torch.float64))
+
+    def test_compare_gives_the_continuity_and_remembers_neither_frame(self) -> None:
+        """Test that ``compare`` judges the given frames and leaves the remembered ones alone.
+
+        Input: previous frames of scenes ``a`` and ``b`` at 20 s, frames of ``a`` and ``c``
+            0.5 s later, on a check that remembers ``a`` and ``b`` at 10 s.
+        Expected: lane 0 continues and lane 1 starts a stream; the remembered frames stay.
+        Check: ``prev_exists`` and the remembered scene tokens and timestamps.
+        """
+        prev_exists = self.continuity.compare(
+            ["a", "b"],
+            torch.tensor([20.0, 20.0], dtype=torch.float64),
+            ["a", "c"],
+            torch.tensor([20.5, 20.5], dtype=torch.float64),
+        )
+
+        torch.testing.assert_close(prev_exists, torch.tensor([1.0, 0.0]))
+        self.assertEqual(self.continuity.scene_tokens, ["a", "b"])
+        torch.testing.assert_close(
+            self.continuity.timestamps, torch.tensor([10.0, 10.0], dtype=torch.float64)
+        )
+
+    def test_compare_without_a_previous_frame_starts_every_lane(self) -> None:
+        """Test that ``compare`` starts every lane when no previous frame is given.
+
+        Input: no previous scene tokens or no previous timestamps, and frames of two lanes.
+        Expected: both lanes start a stream.
+        Check: ``prev_exists`` is zero for both inputs.
+        """
+        timestamp = torch.tensor([20.5, 20.5], dtype=torch.float64)
+        for previous_tokens, previous_timestamp in (
+            (None, None),
+            (["a", "b"], None),
+        ):
+            with self.subTest(previous_tokens=previous_tokens):
+                prev_exists = self.continuity.compare(
+                    previous_tokens, previous_timestamp, ["a", "b"], timestamp
+                )
+                torch.testing.assert_close(prev_exists, torch.zeros(2))
 
 
 if __name__ == "__main__":
