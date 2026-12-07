@@ -59,6 +59,7 @@ class TensorRTDeploymentRunner:
         ValueError: If ``device`` is not a CUDA device, or a plugin library's creators were
             already registered.
         FileNotFoundError: If a graph's engine or a plugin library does not exist.
+        OSError: If a plugin library cannot be loaded.
         RuntimeError: If an engine fails to load.
     """
 

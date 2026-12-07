@@ -215,12 +215,13 @@ class TestResolveTensorrtPluginLibraries(_PluginLibrariesTestCase):
     def test_refuses_a_value_that_is_not_a_list_of_paths(self) -> None:
         """Test that a value other than a list of strings is refused, naming the key.
 
-        Input: a bare path, true, false, 0, a mapping, and lists holding a number and a boolean.
+        Input: a bare path, true, false, 0, a mapping, and lists holding a number, a boolean
+            and null.
         Expected: ValueError naming ``deploy.tensorrt.plugin_libraries`` for each.
         Check: the error message of each value.
         """
         core = self.library("core.so")
-        for value in (core, True, False, 0, {"core": core}, [1], [True]):
+        for value in (core, True, False, 0, {"core": core}, [1], [True], [None]):
             with (
                 self.subTest(value=value),
                 self.assertRaisesRegex(
@@ -451,6 +452,18 @@ class TestRegisterTensorrtPlugins(_PluginLibrariesTestCase):
                 "load other_sparse.so",
             ],
         )
+
+    def test_registers_the_builtin_plugins_without_a_library(self) -> None:
+        """Test that a call without libraries still registers TensorRT's built-in plugins.
+
+        Input: a call with no library, as a build with the default empty list makes it.
+        Expected: nothing loaded; the built-in plugins registered with the returned logger.
+        Check: the recorded events and the logger of the registration.
+        """
+        returned = register_tensorrt_plugins(())
+
+        self.assertEqual(self.events, ["register the built-in plugins"])
+        self.assertEqual(self.tensorrt.builtin_loggers, [returned])
 
 
 if __name__ == "__main__":
