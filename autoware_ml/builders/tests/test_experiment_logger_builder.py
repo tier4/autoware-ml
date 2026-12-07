@@ -21,6 +21,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,9 +34,12 @@ from autoware_ml.builders.experiment_logger_builder import (
 from autoware_ml.builders.tests.conftest import clear_hydra_runtime, seed_hydra_runtime
 from autoware_ml.loggers.mlflow_logger import MlflowExperimentLogger
 from autoware_ml.loggers.run import (
+    AUTOWARE_ML_HYDRA_RUN_DIR_ENV,
     AUTOWARE_ML_RUN_ID_ENV,
     AUTOWARE_ML_RUN_REOPENED_ENV,
     RunSpec,
+    generate_experiment_name,
+    generate_scratch_hydra_dir,
 )
 from autoware_ml.utils.config.tests.config_roots import compose_task
 
@@ -167,6 +171,33 @@ class TestBuildExperimentLogger(ExperimentLoggerBuilderTestCase):
         self.addCleanup(clear_hydra_runtime)
 
         self.assertIsNone(build_experiment_logger(cfg))
+
+    def test_bundled_scratch_hydra_dir_matches_the_cli_one(self) -> None:
+        """
+        Input: ``default_task.yaml`` composed from the bundled configs with ``~logger``, an
+            experiment and a working directory, without the Hydra directory the CLI sets.
+        Expected: the Hydra directory the config falls back to sits where the CLI puts the
+            Hydra directory of a run without an experiment logger.
+        Check: both directories without their date and time parts.
+        """
+        os.environ.pop(AUTOWARE_ML_HYDRA_RUN_DIR_ENV, None)
+        cfg = compose_task(
+            "tasks/default_task",
+            [
+                "~logger",
+                f"working_dir={self.tmp_path}",
+                f"experiment_group_name={EXPERIMENT_GROUP_NAME}",
+                f"experiment_name={EXPERIMENT_NAME}",
+            ],
+        )
+        self.addCleanup(clear_hydra_runtime)
+        cli_hydra_dir = generate_scratch_hydra_dir(
+            self.tmp_path,
+            generate_experiment_name(EXPERIMENT_GROUP_NAME, EXPERIMENT_NAME),
+            datetime(2026, 3, 17, 9),
+        )
+
+        self.assertEqual(Path(cfg.hydra.run.dir).parent.parent, cli_hydra_dir.parent.parent)
 
 
 class TestBuildRunContext(ExperimentLoggerBuilderTestCase):
