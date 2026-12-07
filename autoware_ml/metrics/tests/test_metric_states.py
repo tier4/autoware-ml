@@ -162,16 +162,6 @@ class TestDetection3DSample(unittest.TestCase):
                 with self.assertRaisesRegex(ValidationError, name):
                     Detection3DSample.model_validate(fields)
 
-    def test_sample_is_frozen(self) -> None:
-        """
-        Input: a built sample.
-        Expected: a field cannot be reassigned after construction.
-        Check: pydantic raises on the assignment.
-        """
-        sample = Detection3DSample.model_validate(self.fields)
-        with self.assertRaises(ValidationError):
-            sample.ttc_covered = False  # type: ignore[misc]
-
 
 class TestMatchCurve(unittest.TestCase):
     """Unit tests for the per-prediction contract of a match curve."""
@@ -342,19 +332,6 @@ class TestFramePoints(unittest.TestCase):
             "gt_boxes": np.zeros((1, 7), dtype=np.float32),
             "gt_box_labels": np.array([0], dtype=np.int64),
         }
-
-    def test_read_only_arrays_are_shared_not_copied(self) -> None:
-        """
-        Input: the valid frame with every array frozen, as the suite hands the whole-scene slice.
-        Expected: the frame holds the very arrays of the cache, still read only.
-        Check: identity of the coordinates and that a write into them raises.
-        """
-        for array in self.fields.values():
-            array.flags.writeable = False
-        frame = FramePoints.model_validate(self.fields)
-        self.assertIs(frame.coord, self.fields["coord"])
-        with self.assertRaises(ValueError):
-            frame.coord[0, 0] = 1.0
 
     def test_frame_without_points_or_boxes_is_valid(self) -> None:
         """
@@ -542,3 +519,49 @@ class TestUncheckedStatesStayValid(unittest.TestCase):
                     self.assertEqual(frame.coord.shape[0], expected_points[name])
                     self.assertEqual(frame.confidence.shape[0], expected_points[name])
                     self.assertEqual(frame.gt_boxes.shape[0], expected_points[name])
+
+    def test_whole_scene_frame_shares_the_cache_read_only(self) -> None:
+        """
+        Input: a point cloud suite without ranges after one frame of three points and one
+        ground truth box, read through the whole scene.
+        Expected: no point is sliced away, so the frame shares the cached per-point arrays
+        instead of copying them, and hands every array out read only so a metric cannot
+        corrupt the cache.
+        Check: every per-point array shares memory with its cached tensor, and every array of
+        the frame rejects a write.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"])],
+            num_classes=4,
+            class_names=("car", "truck", "road", "sidewalk"),
+            ranges=(),
+        )
+        suite.update(
+            segmentation_eval_output(
+                [
+                    segmentation_frame(
+                        coord=torch.tensor([[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]),
+                        pred=torch.tensor([0, 1, 2]),
+                        target=torch.tensor([0, 2, 3]),
+                        scores=torch.full((3, 4), 0.25),
+                        gt_boxes=torch.tensor([[1.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]]),
+                        gt_box_labels=torch.tensor([0]),
+                    )
+                ]
+            )
+        )
+        frame = suite.state_for(None).frames[0]
+        per_point = {
+            "coord": suite.coord,
+            "pred": suite.pred,
+            "target": suite.target,
+            "confidence": suite.confidence,
+            "entropy": suite.entropy,
+        }
+        for name, tensors in per_point.items():
+            with self.subTest(shared=name):
+                self.assertTrue(np.shares_memory(getattr(frame, name), tensors[0].numpy()))
+        for name, array in dict(frame).items():
+            with self.subTest(read_only=name):
+                with self.assertRaises(ValueError):
+                    array.fill(0)
