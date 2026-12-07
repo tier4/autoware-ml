@@ -239,11 +239,18 @@ deploy checks the list before it builds the model and loads each library in a sy
 scope of its own, the scope the Autoware node loads it in. Do not preload one with
 `LD_PRELOAD`: in the global scope, the C++ spconv library linked by the
 sparse-convolution library (`libautoware_tensorrt_plugins_spconv.so`, or the single
-library of the universe package) breaks the `spconv` Python package. TensorRT keeps
-one implementation of each plugin, the first registered, so a library whose plugins a
-library loaded before it already registered stops the deploy with an error naming it.
-Each plugin may be provided by one listed library only: do not list, for example, the
-single library of the universe package next to the libraries of the split build.
+library of the universe package) breaks the `spconv` Python package.
+
+TensorRT keeps one implementation of each plugin for the life of a process, the first
+registered. A library that registers fewer plugins than its `getCreators` reports stops
+the deploy with an error naming it: a library loaded before it, from this list or from
+an earlier build or engine runner of the same Python process, already registered the
+others. The process cannot load that library again, so restart it with the corrected
+list. Each plugin may be provided by one listed library only: do not list, for example,
+the single library of the universe package next to the libraries of the split build.
+The check has two limits: a library that does not export `getCreators` loads with a
+warning and is not checked, and a plugin library that links another plugin library is
+not supported.
 
 Engines are always built strongly typed: the builder uses exactly the precisions
 the ONNX carries and never picks its own. Choose the engine's numerics with

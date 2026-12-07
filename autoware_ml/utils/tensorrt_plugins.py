@@ -14,7 +14,7 @@
 
 """The TensorRT plugin libraries a deploy config lists, and TensorRT's built-in plugins.
 
-A library is refused when its plugin creators are already registered.
+A library is refused when its plugin creators are already registered in the process.
 """
 
 from __future__ import annotations
@@ -41,6 +41,10 @@ _TENSORRT_LOGGER = trt.Logger(trt.Logger.WARNING)
 
 #: The plugin libraries loaded into this process, by resolved path.
 _LOADED_PLUGIN_LIBRARIES: set[Path] = set()
+
+#: The error of each plugin library refused in this process, by resolved path. A library
+#: registers its creators only the first time the process loads it.
+_REFUSED_PLUGIN_LIBRARIES: dict[Path, str] = {}
 
 
 def resolve_tensorrt_plugin_libraries(tensorrt_cfg: DictConfig) -> tuple[str, ...]:
@@ -80,7 +84,7 @@ def register_tensorrt_plugins(libraries: Sequence[str]) -> trt.Logger:
     Raises:
         FileNotFoundError: If a library is not a file.
         OSError: If a library cannot be loaded.
-        ValueError: If a library's creators were already registered.
+        ValueError: If a library's creators were already registered in the process.
     """
     for library in libraries:
         _load_plugin_library(library)
@@ -97,11 +101,14 @@ def _load_plugin_library(library: str) -> None:
     Raises:
         FileNotFoundError: If the path is not a file.
         OSError: If the dynamic loader cannot load the library or a library it depends on.
-        ValueError: If the library registered fewer creators than it provides.
+        ValueError: If the library registered fewer creators than it provides, now or when the
+            process first loaded it.
     """
     path = _library_file(library)
     if path in _LOADED_PLUGIN_LIBRARIES:
         return
+    if path in _REFUSED_PLUGIN_LIBRARIES:
+        raise ValueError(_REFUSED_PLUGIN_LIBRARIES[path])
     registry = trt.get_plugin_registry()
     before = _registered_creators(registry)
     try:
@@ -117,16 +124,24 @@ def _load_plugin_library(library: str) -> None:
         ) from error
     registered = sorted(name for name, _, _ in _registered_creators(registry) - before)
     provided = _provided_creator_count(handle)
-    if provided is not None and len(registered) < provided:
+    if provided is None:
+        logger.warning(
+            "The TensorRT plugin library %s does not export getCreators: its plugins are not "
+            "checked against the ones already registered.",
+            path,
+        )
+    elif len(registered) < provided:
         loaded = ", ".join(str(earlier) for earlier in sorted(_LOADED_PLUGIN_LIBRARIES))
-        raise ValueError(
+        _REFUSED_PLUGIN_LIBRARIES[path] = (
             f"The TensorRT plugin library {path} provides {provided} plugin creators but "
             f"registered {len(registered)} ({', '.join(registered) or 'none'}). TensorRT keeps "
-            "the first creator of a name, version and namespace: a library loaded before it "
-            f"({loaded or 'none from the list'}) registered the others, or it does not register "
-            "its creators as it loads. Each plugin may be provided by one listed library only: "
-            f"remove the library that repeats it from {_PLUGIN_LIBRARIES_KEY}."
+            "the first creator a process registers for a name, version and namespace. The "
+            f"others were registered before it, by a library of this or an earlier list "
+            f"({loaded or 'none'}) or outside {_PLUGIN_LIBRARIES_KEY}; or the library does not "
+            "register its creators as it loads. Let one library provide each plugin, and "
+            "restart the process: the library cannot register again in this one."
         )
+        raise ValueError(_REFUSED_PLUGIN_LIBRARIES[path])
     _LOADED_PLUGIN_LIBRARIES.add(path)
     logger.info(
         "Loaded TensorRT plugin library %s: %s", path, ", ".join(registered) or "no creators"
@@ -176,7 +191,8 @@ def _provided_creator_count(handle: ctypes.CDLL) -> int | None:
         handle: The loaded library.
 
     Returns:
-        The count its ``getCreators`` reports, or ``None`` if it does not export the function.
+        The count its ``getCreators`` reports, or ``None`` if neither it nor a library it
+        links exports the function.
     """
     get_creators = getattr(handle, "getCreators", None)
     if get_creators is None:

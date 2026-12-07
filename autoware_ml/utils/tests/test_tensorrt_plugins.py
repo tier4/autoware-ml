@@ -38,21 +38,31 @@ from autoware_ml.utils.tensorrt_plugins import (
 class _FakeCreator:
     """A creator in the plugin registry: the name, version and namespace that identify it."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, version: str) -> None:
         self.name = name
-        self.plugin_version = "1"
+        self.plugin_version = version
         self.plugin_namespace = ""
 
 
 class _FakeRegistry:
-    """``tensorrt.IPluginRegistry``: its creators; a name already registered stays as it is."""
+    """``tensorrt.IPluginRegistry``: its creators; the first of a name and version stays."""
 
     def __init__(self) -> None:
         self.all_creators: list[_FakeCreator] = []
 
-    def register(self, names: Sequence[str]) -> None:
-        registered = {creator.name for creator in self.all_creators}
-        self.all_creators.extend(_FakeCreator(name) for name in names if name not in registered)
+    def register(self, names: Sequence[str], version: str) -> None:
+        """Register one creator per name, except the names the version already has.
+
+        Args:
+            names: The plugin names.
+            version: The plugin version of each.
+        """
+        registered = {
+            creator.name for creator in self.all_creators if creator.plugin_version == version
+        }
+        self.all_creators.extend(
+            _FakeCreator(name, version) for name in names if name not in registered
+        )
 
 
 class _FakeTensorRT:
@@ -64,6 +74,11 @@ class _FakeTensorRT:
         self._events = events
 
     def get_plugin_registry(self) -> _FakeRegistry:
+        """Return the process's plugin registry.
+
+        Returns:
+            The fake registry.
+        """
         return self.registry
 
     def init_libnvinfer_plugins(self, logger: trt.Logger, namespace: str) -> None:
@@ -81,6 +96,11 @@ class _FakeGetCreators:
         self.argtypes: list[type] | None = None
 
     def __call__(self, count: ctypes._Pointer[ctypes.c_int32]) -> None:
+        """Write the creator count.
+
+        Args:
+            count: Where the count is written.
+        """
         count.contents.value = self.count
 
 
@@ -118,7 +138,7 @@ class _FakeLibraryLoader:
             self.failing_once.discard(name)
             raise OSError("dependency.so: cannot open shared object file")
         library = self._libraries[name]
-        self._registry.register(library.creators)
+        self._registry.register(library.creators, "1")
         return library
 
 
@@ -151,6 +171,7 @@ class _PluginLibrariesTestCase(unittest.TestCase):
             patch.object(tensorrt_plugins, "trt", self.tensorrt),
             patch.object(tensorrt_plugins.ctypes, "CDLL", self.loader),
             patch.object(tensorrt_plugins, "_LOADED_PLUGIN_LIBRARIES", set()),
+            patch.object(tensorrt_plugins, "_REFUSED_PLUGIN_LIBRARIES", {}),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -272,14 +293,14 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
         self.assertEqual(self.events, ["load core.so", "load core.so"])
 
     def test_refuses_a_library_whose_creators_a_library_loaded_before_registered(self) -> None:
-        """Test that a library registering fewer creators than it provides is refused, each time.
+        """Test that a library registering fewer creators than it provides is refused for good.
 
         Input: ``core.so`` and ``sparse.so``, then ``other_sparse.so``, which provides the two
             creators of ``sparse.so`` and one more, loaded twice.
         Expected: the first two load; ``other_sparse.so`` raises ValueError naming it, its
-            three creators, the one it registered and the libraries loaded before it, and
-            raises again on the second load, having registered none.
-        Check: the two error messages.
+            three creators, the one it registered, the libraries loaded before it and the
+            restart; the second load raises the same error without loading it again.
+        Check: the two error messages and the recorded loads.
         """
         _load_plugin_library(self.library("core.so"))
         _load_plugin_library(self.library("sparse.so"))
@@ -288,24 +309,70 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
 
         with self.assertRaisesRegex(
             ValueError,
-            rf"{other} provides 3 plugin creators but registered 1 \(SubMConv\).*{earlier}",
-        ):
+            rf"{other} provides 3 plugin creators but registered 1 \(SubMConv\).*{earlier}"
+            r".*restart the process",
+        ) as first:
             _load_plugin_library(self.library("other_sparse.so"))
-        with self.assertRaisesRegex(ValueError, rf"{other} provides 3 .* registered 0 \(none\)"):
+        with self.assertRaises(ValueError) as second:
             _load_plugin_library(self.library("other_sparse.so"))
 
-    def test_loads_a_library_without_get_creators_once(self) -> None:
-        """Test that a library without ``getCreators`` is loaded without the count check.
+        self.assertEqual(str(second.exception), str(first.exception))
+        self.assertEqual(self.events, ["load core.so", "load sparse.so", "load other_sparse.so"])
+
+    def test_refuses_a_library_whose_creator_was_registered_outside_the_list(self) -> None:
+        """Test that a creator registered by no listed library still refuses the library.
+
+        Input: ``ImplicitGemm`` version 1 registered directly in the registry, then
+            ``sparse.so``.
+        Expected: ValueError naming the one creator ``sparse.so`` registered and no library
+            loaded before it.
+        Check: the error message.
+        """
+        self.tensorrt.registry.register(["ImplicitGemm"], "1")
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"provides 2 plugin creators but registered 1 \(GetIndicePairsImplicitGemm\)"
+            r".*earlier list \(none\)",
+        ):
+            _load_plugin_library(self.library("sparse.so"))
+
+    def test_loads_a_library_next_to_another_version_of_its_plugin(self) -> None:
+        """Test that a creator of the same name and another version does not refuse a library.
+
+        Input: ``ImplicitGemm`` version 2 registered directly in the registry, then
+            ``sparse.so``, whose creators are version 1.
+        Expected: no error; the registry holds both versions.
+        Check: the versions of ``ImplicitGemm`` in the registry.
+        """
+        self.tensorrt.registry.register(["ImplicitGemm"], "2")
+
+        _load_plugin_library(self.library("sparse.so"))
+
+        self.assertEqual(
+            [
+                creator.plugin_version
+                for creator in self.tensorrt.registry.all_creators
+                if creator.name == "ImplicitGemm"
+            ],
+            ["2", "1"],
+        )
+
+    def test_loads_a_library_without_get_creators_once_with_a_warning(self) -> None:
+        """Test that a library without ``getCreators`` loads unchecked, and a warning says so.
 
         Input: ``bare.so``, which registers nothing and does not export ``getCreators``, loaded
             twice.
-        Expected: no error, one load.
-        Check: the recorded loads.
+        Expected: no error, one load, one warning naming the library.
+        Check: the recorded loads and the logged warning.
         """
-        _load_plugin_library(self.library("bare.so"))
-        _load_plugin_library(self.library("bare.so"))
+        with self.assertLogs(tensorrt_plugins.logger, "WARNING") as logged:
+            _load_plugin_library(self.library("bare.so"))
+            _load_plugin_library(self.library("bare.so"))
 
         self.assertEqual(self.events, ["load bare.so"])
+        self.assertEqual(len(logged.output), 1)
+        self.assertRegex(logged.output[0], r"bare\.so does not export getCreators")
 
 
 class TestRegisterTensorrtPlugins(_PluginLibrariesTestCase):
@@ -339,3 +406,31 @@ class TestRegisterTensorrtPlugins(_PluginLibrariesTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_refuses_a_library_whose_creators_an_earlier_call_registered(self) -> None:
+        """Test that a list without a repeat is refused after a call that registered its plugins.
+
+        Input: a call with ``core.so`` and ``sparse.so``, then a call with ``core.so`` and
+            ``other_sparse.so``.
+        Expected: the second call raises ValueError naming ``other_sparse.so`` and, among the
+            libraries of an earlier list, ``sparse.so``; it does not register the built-ins.
+        Check: the error message and the recorded order.
+        """
+        register_tensorrt_plugins([self.library("core.so"), self.library("sparse.so")])
+
+        with self.assertRaisesRegex(
+            ValueError,
+            rf"{re.escape(self.library('other_sparse.so'))} provides 3 .*"
+            rf"this or an earlier list \(.*{re.escape(self.library('sparse.so'))}\)",
+        ):
+            register_tensorrt_plugins([self.library("core.so"), self.library("other_sparse.so")])
+
+        self.assertEqual(
+            self.events,
+            [
+                "load core.so",
+                "load sparse.so",
+                "register the built-in plugins",
+                "load other_sparse.so",
+            ],
+        )
