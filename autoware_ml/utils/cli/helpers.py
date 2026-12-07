@@ -390,7 +390,6 @@ def complete_session_command_value(command_args: list[str], incomplete: str) -> 
         "train": ["--config-name", "--weights", "--resume-checkpoint"],
         "test": ["--config-name", "--weights"],
         "deploy": ["--config-name", "--weights"],
-        "mlflow": ["ui"],
     }
     return [
         option for option in command_options.get(root_command, []) if option.startswith(incomplete)
