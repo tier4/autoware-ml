@@ -45,8 +45,8 @@ OUTSIDE = -1
 INSIDE = -2
 
 # Relative error bound of the float orientation determinant, below which its sign is not
-# trusted: 15 times the classic (3 + 16 eps) eps bound of the robust orientation
-# predicate, 6.7e-16 with eps = 2**-52.
+# trusted: 30 times Shewchuk's (3 + 16 eps) eps bound of the orientation predicate,
+# 3.3e-16 with eps = 2**-53.
 _ORIENTATION_TOLERANCE = 1e-14
 
 # Distance, as a fraction of the cell side, below which a cell centre counts as lying on
@@ -243,11 +243,14 @@ class RegionRaster:
     ) -> Int[np.ndarray, " num_points"]:
         """Cell code of each point: ``INSIDE``, ``OUTSIDE`` or a border cell index."""
         tile = self.tile_cells
-        column = _floor_index((xy[:, 0] - self.origin[0]) / self.cell_size)
-        row = _floor_index((xy[:, 1] - self.origin[1]) / self.cell_size)
-        valid = (column >= 0) & (column < self.cells_x) & (row >= 0) & (row < self.cells_y)
-        column = np.where(valid, column, 0)
-        row = np.where(valid, row, 0)
+        x = (xy[:, 0] - self.origin[0]) / self.cell_size
+        y = (xy[:, 1] - self.origin[1]) / self.cell_size
+        # Compared before the cast to cell indices: NaN fails every comparison and an
+        # infinite or huge coordinate lies outside the grid, so only values int64 holds
+        # are cast, and such points are OUTSIDE, as shapely answers them.
+        valid = (x >= 0) & (x < self.cells_x) & (y >= 0) & (y < self.cells_y)
+        column = _floor_index(np.where(valid, x, 0.0))
+        row = _floor_index(np.where(valid, y, 0.0))
         tile_code = tables["tile_codes"][(column // tile) * self.tiles_y + row // tile]
         block = np.where(tile_code >= 0, tile_code, 0)
         cell_code = tables["blocks"][block * (tile * tile) + (column % tile) * tile + row % tile]
@@ -264,13 +267,8 @@ def _ring_edges(geometry) -> Float[np.ndarray, "num_edges 4"]:
 
 
 def _floor_index(values: Float[np.ndarray, " num_values"]) -> Int[np.ndarray, " num_values"]:
-    """``floor`` of an array of coordinates, as int64 indices.
-
-    A NaN or infinite coordinate casts to an index outside the grid, so its point is
-    ``OUTSIDE``, as shapely answers it; the cast's invalid-value warning is silenced.
-    """
-    with np.errstate(invalid="ignore"):
-        return np.floor(values).astype(np.int64)
+    """``floor`` of an array of finite, in-grid coordinates, as int64 indices."""
+    return np.floor(values).astype(np.int64)
 
 
 def _cell_edges(

@@ -121,11 +121,11 @@ class RegionRasterTest(unittest.TestCase):
     def test_points_far_outside_the_raster_are_outside(self) -> None:
         """Test that points far away, not finite, or just outside the region are outside.
 
-        Input: points 1000 km and 100 km away from the region, points with a NaN or an
-        infinite coordinate, and a point at the next float below x = 0, just left of the
-        region's edge there.
+        Input: points 1000 km and 100 km away from the region, a point 1e300 m away, points
+        with a NaN or an infinite coordinate, and a point at the next float below x = 0,
+        just left of the region's edge there.
         Expected: the answers equal shapely.contains, which puts all of them outside, and
-        no warning is raised for the coordinates that are not finite.
+        no coordinate too large for a cell index is cast to one, so no warning is raised.
         Check: the mask, with warnings turned into errors.
         """
         raster = RegionRaster(self.region, cell_size=0.5)
@@ -134,6 +134,7 @@ class RegionRasterTest(unittest.TestCase):
                 [-1e6, 0.0],
                 [1e6, 1e6],
                 [30.0, -1e5],
+                [1e300, 4.0],
                 [np.nan, 4.0],
                 [np.inf, 4.0],
                 [30.0, -np.inf],
@@ -190,10 +191,10 @@ class RegionRasterRoundingTest(unittest.TestCase):
         (2.3, 2.2), and points on the line from that cell's centre through the vertex, on
         both sides of the vertex, so the segment from some of them to the centre runs
         exactly through it.
-        Expected: the two edges at the vertex agree on its side, so the segment counts one
-        crossing where the ring passes through and none where it only touches, and every
-        answer equals shapely.contains. Two edges that disagree on the vertex's side
-        count zero or two crossings and put inside points outside.
+        Expected: the two edges at the vertex agree on its side, so a segment through the
+        vertex, where the ring passes through, counts one crossing, and every answer equals
+        shapely.contains. Two edges that disagree on the vertex's side count zero or two
+        crossings and put inside points outside.
         Check: the masks, which include both inside and outside points.
         """
         cases = (
@@ -210,14 +211,14 @@ class RegionRasterRoundingTest(unittest.TestCase):
                 np.testing.assert_array_equal(raster.contains(points), expected)
                 self.assertTrue(expected.any())
 
-    def test_point_within_rounding_of_an_inclined_edge(self) -> None:
-        """Test that a point on an inclined edge up to rounding is decided exactly.
+    def test_point_on_an_inclined_edge_is_decided_exactly(self) -> None:
+        """Test that a point on an inclined edge is decided exactly despite rounding.
 
         Input: the quadrilateral (14, 4), (9.5, 17), (10.5, 20), (20, 17.5) with 1 m cells
-        and the point (14.774359357439533, 5.7423085542389485), which lies on the edge from
-        (14, 4) to (20, 17.5) up to rounding.
-        Expected: the orientation determinant is within its error bound, so the point goes
-        to shapely, which puts it outside. Trusting the determinant's sign puts it inside.
+        and the point (14.774359357439533, 5.7423085542389485), which lies exactly on the
+        edge from (14, 4) to (20, 17.5), while its float orientation determinant is not 0.
+        Expected: the determinant is within its error bound, so the point goes to shapely,
+        which puts it outside. Trusting the determinant's sign puts it inside.
         Check: the mask equals shapely.contains, which is False.
         """
         region = Polygon([(14, 4), (9.5, 17), (10.5, 20), (20, 17.5)])
@@ -232,8 +233,8 @@ class RegionRasterRoundingTest(unittest.TestCase):
         """Test that cells whose centre lies on an inclined edge up to rounding are exact.
 
         Input: the clockwise triangle (0.1, 10.3), (10.3, 10.3), (0.1, 0.1) with 0.5 m
-        cells, whose edge y = x runs through 20 cell centres, most of them only up to the
-        rounding of the distance computation, and a 0.1 m grid over the triangle.
+        cells, whose edge y = x runs exactly through 20 cell centres, 9 of which get a
+        computed distance above 0 from rounding, and a 0.1 m grid over the triangle.
         Expected: all 20 cells give their points to shapely, so every answer equals
         shapely.contains. A cell whose centre counts as clear of the edge uses it as the
         parity reference and gets points on one side of the edge wrong.
