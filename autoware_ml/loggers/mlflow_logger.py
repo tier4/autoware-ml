@@ -67,6 +67,7 @@ class MlflowExperimentLogger(ExperimentLogger[MLFlowLogger]):
     run_arguments = frozenset(
         {"experiment_name", "run_name", "run_id", "tags", "artifact_location"}
     )
+    reserved_tags = frozenset({PARAM_DRIFT_TAG})
     reserved_tag_prefixes = (MLFLOW_SYSTEM_TAG_PREFIX,)
 
     def __init__(self, tags: Mapping[str, Any], trainer_logger: Mapping[str, Any]) -> None:
@@ -95,15 +96,7 @@ class MlflowExperimentLogger(ExperimentLogger[MLFlowLogger]):
 
         Returns:
             The created run.
-
-        Raises:
-            ValueError: If a tag of the config is one of the extra tags of the run.
         """
-        clashing = sorted(self.tags.keys() & spec.extra_tags.keys())
-        if clashing:
-            raise ValueError(
-                f"logger.tags must not set {clashing}, the {spec.stage} run sets them itself."
-            )
         client = MlflowClient(tracking_uri=self.tracking_uri)
         experiment_id = ensure_experiment(
             client,

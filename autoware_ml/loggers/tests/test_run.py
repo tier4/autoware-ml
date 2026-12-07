@@ -15,6 +15,7 @@
 """Tests for the run bookkeeping shared by every experiment logger."""
 
 import json
+import unittest
 from datetime import datetime
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from omegaconf import OmegaConf
 from autoware_ml.builders.tests.conftest import HydraRuntime
 from autoware_ml.loggers.run import (
     REPO_ROOT,
+    LINEAGE_TAG_KEYS,
     RUN_METADATA_FILENAME,
     RUN_TAG_KEYS,
     RunContext,
@@ -142,6 +144,42 @@ class TestRunTags:
         assert "hostname" in tags
         assert "git_sha" in tags
         assert tags.keys() == RUN_TAG_KEYS | {"checkpoint_path"}
+
+
+class TestLineageTags(unittest.TestCase):
+    """The tags a stage adds are the lineage tags the config cannot set."""
+
+    def test_tag_that_is_not_a_lineage_tag_is_refused(self) -> None:
+        """
+        Input: run tags built with the extra tag ``owner``, which is not in
+            ``LINEAGE_TAG_KEYS``.
+        Expected: the tag is refused, so the config is refused every tag a stage can add.
+        Check: a ValueError naming the tag.
+        """
+        with self.assertRaisesRegex(ValueError, "owner"):
+            build_run_tags(
+                SAMPLE_CONFIG_NAME,
+                Path("hydra"),
+                "deploy",
+                artifact_dir=Path("run"),
+                extra_tags={"owner": "alice"},
+            )
+
+    def test_lineage_tags_are_accepted(self) -> None:
+        """
+        Input: run tags built with every lineage tag.
+        Expected: the lineage tags join the default tags.
+        Check: the keys of the built tags.
+        """
+        tags = build_run_tags(
+            SAMPLE_CONFIG_NAME,
+            Path("hydra"),
+            "deploy",
+            artifact_dir=Path("run"),
+            extra_tags=dict.fromkeys(LINEAGE_TAG_KEYS, "x"),
+        )
+
+        self.assertEqual(tags.keys(), RUN_TAG_KEYS | LINEAGE_TAG_KEYS)
 
 
 class TestRunRecords:

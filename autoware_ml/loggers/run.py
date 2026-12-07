@@ -54,6 +54,10 @@ RUN_TAG_KEYS = frozenset(
         "git_sha",
     }
 )
+# Tags a test or deploy run adds to name the checkpoints and the runs it was made from.
+LINEAGE_TAG_KEYS = frozenset(
+    {"checkpoint_path", "source_run_id", "source_checkpoint_count", "source_run_ids"}
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -247,11 +251,17 @@ def build_run_tags(
         hydra_dir: Hydra output directory for the run.
         stage: Pipeline stage such as ``train``, ``test``, or ``deploy``.
         artifact_dir: Directory holding the files of the run.
-        extra_tags: Additional tags merged into the defaults.
+        extra_tags: Lineage tags merged into the defaults, keys of ``LINEAGE_TAG_KEYS``.
 
     Returns:
         Tag dictionary attached to the run.
+
+    Raises:
+        ValueError: If ``extra_tags`` has a key that is not a lineage tag.
     """
+    unknown = sorted(extra_tags.keys() - LINEAGE_TAG_KEYS)
+    if unknown:
+        raise ValueError(f"Run tags {unknown} are not lineage tags {sorted(LINEAGE_TAG_KEYS)}.")
     parts = config_name.split("/")
     tags = {
         "config_name": config_name,

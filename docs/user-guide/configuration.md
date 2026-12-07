@@ -278,8 +278,9 @@ logger:
 
 - `tags`: added to every run, common to all loggers. The tags Autoware-ML sets on every run
   (`config_name`, `task`, `model`, `config_variant`, `stage`, `hydra_dir`, `artifact_dir`,
-  `hostname`, `git_sha`), the tags a stage adds, such as the lineage tags of a deploy run, and
-  the `mlflow.` tags of the backend are refused.
+  `hostname`, `git_sha`), the lineage tags of a test or deploy run (`checkpoint_path`,
+  `source_run_id`, `source_checkpoint_count`, `source_run_ids`) and the tags of the backend
+  (`param_drift`, `mlflow.*`) are refused.
 - `trainer_logger`: arguments of the Lightning logger of the backend, here
   `lightning.pytorch.loggers.MLFlowLogger`. Autoware-ML sets the experiment, the name, the id,
   the tags and the artifact location of every run itself, so the logger refuses them here.

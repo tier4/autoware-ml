@@ -21,7 +21,7 @@ from typing import Any, ClassVar, Generic, TypeVar
 
 from lightning.pytorch.loggers import Logger
 
-from autoware_ml.loggers.run import RUN_TAG_KEYS, RunContext, RunSpec
+from autoware_ml.loggers.run import LINEAGE_TAG_KEYS, RUN_TAG_KEYS, RunContext, RunSpec
 
 TrainerLoggerT = TypeVar("TrainerLoggerT", bound=Logger)
 
@@ -41,6 +41,8 @@ class ExperimentLogger(ABC, Generic[TrainerLoggerT]):
         name: Name of the backend, recorded in the run metadata and the ONNX metadata.
         run_arguments: Arguments of the Lightning logger the experiment logger sets for every
             run, so the config must not set them.
+        reserved_tags: Tags the backend sets itself, so the tags of the config must not set
+            them.
         reserved_tag_prefixes: Prefixes of the tags the backend sets itself, so the tags of the
             config must not use them.
         tags: Tags of the config, added to every run the logger creates.
@@ -49,6 +51,7 @@ class ExperimentLogger(ABC, Generic[TrainerLoggerT]):
 
     name: ClassVar[str]
     run_arguments: ClassVar[frozenset[str]]
+    reserved_tags: ClassVar[frozenset[str]] = frozenset()
     reserved_tag_prefixes: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, tags: Mapping[str, Any], trainer_logger: Mapping[str, Any]) -> None:
@@ -69,15 +72,16 @@ class ExperimentLogger(ABC, Generic[TrainerLoggerT]):
                 "logger sets them for every run."
             )
         self.tags = {str(key): str(value) for key, value in tags.items()}
-        reserved_tags = sorted(
+        framework_tags = RUN_TAG_KEYS | LINEAGE_TAG_KEYS | self.reserved_tags
+        refused_tags = sorted(
             key
             for key in self.tags
-            if key in RUN_TAG_KEYS or key.startswith(self.reserved_tag_prefixes)
+            if key in framework_tags or key.startswith(self.reserved_tag_prefixes)
         )
-        if reserved_tags:
+        if refused_tags:
             raise ValueError(
-                f"logger.tags must not set {reserved_tags}, every run gets them from Autoware-ML "
-                f"or the {self.name} backend."
+                f"logger.tags must not set {refused_tags}, Autoware-ML or the {self.name} "
+                "backend sets them on the runs."
             )
         self.trainer_logger_arguments = dict(trainer_logger)
 

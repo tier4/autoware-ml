@@ -125,13 +125,21 @@ class TestInit(MlflowLoggerTestCase):
 
     def test_tags_set_on_every_run_are_rejected(self) -> None:
         """
-        Input: config tags that reuse a tag Autoware-ML sets on every run or an MLflow system
-            tag.
-        Expected: the logger refuses the config, so a config tag never replaces a tag the
-            stages read back, such as ``hydra_dir``.
+        Input: config tags that reuse a tag Autoware-ML sets on every run, a lineage tag of a
+            test or deploy run, the drift tag of the MLflow backend or an MLflow system tag.
+        Expected: the logger refuses the config before any stage runs, so a config tag never
+            replaces a tag the stages read back, such as ``hydra_dir``, nor fakes a lineage or
+            a drift.
         Check: a ValueError naming the tag, for each reserved tag.
         """
-        for tag in ("hydra_dir", "stage", "mlflow.runName"):
+        for tag in (
+            "hydra_dir",
+            "stage",
+            "checkpoint_path",
+            "source_run_id",
+            "param_drift",
+            "mlflow.runName",
+        ):
             with self.subTest(tag=tag):
                 with self.assertRaisesRegex(ValueError, f"logger.tags must not set.*{tag}"):
                     self.logger(tags={tag: "x"})
@@ -203,21 +211,6 @@ class TestCreateRun(MlflowLoggerTestCase):
         self.assertEqual(tags["owner"], "alice")
         self.assertEqual(run.hydra_dir, hydra_dir)
         self.assertEqual(run.tags["owner"], "alice")
-
-    def test_config_tag_set_by_the_stage_is_rejected(self) -> None:
-        """
-        Input: a config tag ``checkpoint_path`` and a deploy run that sets the same extra tag.
-        Expected: the run is not created, so the config does not replace the lineage of the
-            deploy.
-        Check: a ValueError naming the tag, and the store holds no run.
-        """
-        experiment_logger = self.logger(tags={"checkpoint_path": "x"})
-
-        with self.assertRaisesRegex(ValueError, "checkpoint_path"):
-            experiment_logger.create_run(
-                _spec(stage="deploy", extra_tags={"checkpoint_path": "/ckpt/best.ckpt"})
-            )
-        self.assertFalse((self.tmp_path / "mlruns").exists())
 
     def test_two_configs_with_the_same_experiment_share_one_experiment_and_root(self) -> None:
         """
