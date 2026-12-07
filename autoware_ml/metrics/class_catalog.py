@@ -83,19 +83,33 @@ class Segmentation3DClassProfile(ClassProfile):
     """Metric settings of one segmentation class, as a catalog row spells them."""
 
 
-class ClassCatalog(BaseModel):
+class ClassCatalog(BaseModel, frozen=True):
     """
     The class catalog of one task of a dataset family, every row read into its profile.
+
+    The catalog is frozen in the class definition so that a task catalog can narrow ``rows`` to
+    its own profile.
 
     Attributes:
       rows: Class name to its metric settings, in the order the catalog lists the classes.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(extra="forbid")
 
-    rows: dict[str, ClassProfile]
+    rows: Mapping[str, ClassProfile]
 
-    def profiles(self, class_names: Sequence[str]) -> list[ClassProfile]:
+    def check_listed(self, class_names: Sequence[str]) -> None:
+        """
+        Check that the catalog lists every trained class.
+
+        Args:
+          class_names: Classes the model trains.
+        """
+        missing = [name for name in class_names if name not in self.rows]
+        if missing:
+            raise ValueError(f"The class catalog has no row for the trained classes {missing}.")
+
+    def profiles(self, class_names: Sequence[str]) -> tuple[ClassProfile, ...]:
         """
         Select the rows of the trained classes.
 
@@ -103,12 +117,10 @@ class ClassCatalog(BaseModel):
           class_names: Classes the model trains, in label order.
 
         Returns:
-          list[ClassProfile]: The settings of every trained class, in label order.
+          tuple[ClassProfile, ...]: The settings of every trained class, in label order.
         """
-        missing = [name for name in class_names if name not in self.rows]
-        if missing:
-            raise ValueError(f"The class catalog has no row for the trained classes {missing}.")
-        return [self.rows[name] for name in class_names]
+        self.check_listed(class_names)
+        return tuple(self.rows[name] for name in class_names)
 
     def group_columns(
         self, class_names: Sequence[str]
@@ -133,7 +145,7 @@ class ClassCatalog(BaseModel):
         return group_names, group_index
 
 
-class Detection3DClassCatalog(ClassCatalog):
+class Detection3DClassCatalog(ClassCatalog, frozen=True):
     """
     The detection class catalog of a dataset family.
 
@@ -141,10 +153,24 @@ class Detection3DClassCatalog(ClassCatalog):
       rows: Detection class name to its metric settings, in catalog order.
     """
 
-    rows: dict[str, Detection3DClassProfile]
+    rows: Mapping[str, Detection3DClassProfile]
+
+    def profiles(self, class_names: Sequence[str]) -> tuple[Detection3DClassProfile, ...]:
+        """
+        Select the rows of the trained classes.
+
+        Args:
+          class_names: Detection classes the model trains, in label order.
+
+        Returns:
+          tuple[Detection3DClassProfile, ...]: The settings of every trained class, in label
+          order.
+        """
+        self.check_listed(class_names)
+        return tuple(self.rows[name] for name in class_names)
 
 
-class Segmentation3DClassCatalog(ClassCatalog):
+class Segmentation3DClassCatalog(ClassCatalog, frozen=True):
     """
     The segmentation class catalog of a dataset family.
 
@@ -152,7 +178,7 @@ class Segmentation3DClassCatalog(ClassCatalog):
       rows: Segmentation class name to its metric settings, in catalog order.
     """
 
-    rows: dict[str, Segmentation3DClassProfile]
+    rows: Mapping[str, Segmentation3DClassProfile]
 
 
 class ClassTable(BaseModel):
