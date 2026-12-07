@@ -15,9 +15,10 @@
 """Fixed-radius neighbourhood helpers for the point-level segmentation metrics.
 
 The neighbourhood-tolerant error rate and the drivable-area cluster count need
-spatial neighbour queries on a frame's points. These are thin, tested wrappers
-over ``scipy.spatial.cKDTree`` so the metric components stay focused on their own
-math.
+spatial neighbour queries on a frame's points. These are tested wrappers over
+``scipy.spatial.cKDTree``, and the tolerant error rescue first narrows its
+candidates with a ground grid of radius-wide cells, so the metric components stay
+focused on their own math.
 """
 
 from __future__ import annotations
