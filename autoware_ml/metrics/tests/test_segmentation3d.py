@@ -135,14 +135,6 @@ def test_autoware_seg3d_metric_uses_class_names_when_provided() -> None:
     assert MetricKey(name="iou_class_0") not in test.metric_names()
 
 
-def test_autoware_seg3d_metric_rejects_class_names_of_the_wrong_length() -> None:
-    # One name for three classes used to emit iou_car, iou_class_1, iou_class_2.
-    with pytest.raises(ValueError, match="class_names"):
-        Segmentation3DConfusionMatrixMetricSuite(
-            components=[IoU()], num_classes=3, ignore_index=-1, class_names=("car",)
-        )
-
-
 def test_autoware_seg3d_metric_range_buckets_are_exact() -> None:
     ranges = (
         MetricRange("0-50m", 0.0, 50.0),
@@ -211,6 +203,22 @@ def test_autoware_seg3d_frame_count_resets_with_the_suite() -> None:
     metric.update(_eval_out(torch.tensor([0]), torch.tensor([0]), _coord(1)))
 
     assert metric.result(EvalStage.TEST).metric_value(MetricKey(name="num_frames")) == 1.0
+
+
+class TestConfusionSuiteClassNames(unittest.TestCase):
+    """Unit tests for the class names the confusion suite accepts."""
+
+    def test_class_names_of_the_wrong_length_are_rejected(self) -> None:
+        """
+        Input: a suite of three classes built with one name.
+        Expected: one name would emit iou_car next to iou_class_1 and iou_class_2, so the
+        suite fails when it is built.
+        Check: ValueError naming class_names.
+        """
+        with self.assertRaisesRegex(ValueError, "class_names"):
+            Segmentation3DConfusionMatrixMetricSuite(
+                components=[IoU()], num_classes=3, ignore_index=-1, class_names=("car",)
+            )
 
 
 class TestConfusionSuiteState(unittest.TestCase):

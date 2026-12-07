@@ -22,6 +22,8 @@ stage filtering driven by each metric's ``stages``.
 
 from __future__ import annotations
 
+import unittest
+
 import pytest
 import torch
 
@@ -259,56 +261,67 @@ def test_suite_gates_metrics_by_configured_stages() -> None:
     assert MetricKey(name="mATE_default") in test.metric_names()
 
 
-def test_detection_suite_samples_do_not_share_memory_with_the_state() -> None:
-    # On the CPU .cpu() returns the cached tensor itself, so the whole-scene sample used to
-    # alias the state and an in-place edit leaked into every bucket built after it.
-    suite = Detection3DMetricSuite(
-        components=[MeanAP(stages=["test"])], class_names=("car",), ranges=()
-    )
-    boxes = torch.tensor([[10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0]])
-    suite.update(
-        detection_eval_output(
-            [
-                detection_frame(
-                    predictions=prediction(boxes, torch.tensor([0.9]), torch.tensor([0])),
-                    gt_boxes=boxes,
-                    gt_labels=torch.tensor([0]),
-                )
-            ]
+class TestDetectionSuiteState(unittest.TestCase):
+    """Unit tests for the samples the detection suite validates, caches and hands out."""
+
+    def setUp(self) -> None:
+        """Set up a one class suite without ranges and the box of one car 10 m ahead."""
+        self.suite = Detection3DMetricSuite(
+            components=[MeanAP(stages=["test"])], class_names=("car",), ranges=()
         )
-    )
+        self.boxes = torch.tensor([[10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0]])
 
-    sample = suite.state_for(None).samples[0]
-    sample.pred_boxes.fill_(-1.0)
-    sample.pred_scores.fill_(-1.0)
-    sample.pred_labels.fill_(7)
-    sample.gt_boxes.fill_(-1.0)
-    sample.gt_labels.fill_(7)
+    def test_samples_do_not_share_memory_with_the_state(self) -> None:
+        """
+        Input: a suite after one frame with one matched box, whose whole-scene sample is
+        overwritten in place.
+        Expected: the sample is a copy of the cached tensors, so the edit does not reach the
+        samples built after it.
+        Check: a second whole-scene sample still holds the boxes, score and labels of the frame.
+        """
+        self.suite.update(
+            detection_eval_output(
+                [
+                    detection_frame(
+                        predictions=prediction(self.boxes, torch.tensor([0.9]), torch.tensor([0])),
+                        gt_boxes=self.boxes,
+                        gt_labels=torch.tensor([0]),
+                    )
+                ]
+            )
+        )
 
-    fresh = suite.state_for(None).samples[0]
-    assert torch.equal(fresh.pred_boxes, boxes)
-    assert fresh.pred_scores.tolist() == pytest.approx([0.9])
-    assert fresh.pred_labels.tolist() == [0]
-    assert torch.equal(fresh.gt_boxes, boxes)
-    assert fresh.gt_labels.tolist() == [0]
+        sample = self.suite.state_for(None).samples[0]
+        sample.pred_boxes.fill_(-1.0)
+        sample.pred_scores.fill_(-1.0)
+        sample.pred_labels.fill_(7)
+        sample.gt_boxes.fill_(-1.0)
+        sample.gt_labels.fill_(7)
 
+        fresh = self.suite.state_for(None).samples[0]
+        self.assertTrue(torch.equal(fresh.pred_boxes, self.boxes))
+        self.assertAlmostEqual(fresh.pred_scores.item(), 0.9, places=6)
+        self.assertEqual(fresh.pred_labels.tolist(), [0])
+        self.assertTrue(torch.equal(fresh.gt_boxes, self.boxes))
+        self.assertEqual(fresh.gt_labels.tolist(), [0])
 
-def test_detection_suite_validates_the_frame_at_update_before_accumulating() -> None:
-    # The sample is checked once here, state_for and the range clip build theirs unchecked.
-    suite = Detection3DMetricSuite(
-        components=[MeanAP(stages=["test"])], class_names=("car",), ranges=()
-    )
-    gt_boxes = torch.tensor([[10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0]])
-    six_parameter_boxes = torch.zeros((1, 6))
-    bad_frame = detection_frame(
-        predictions=prediction(six_parameter_boxes, torch.tensor([0.9]), torch.tensor([0])),
-        gt_boxes=gt_boxes,
-        gt_labels=torch.tensor([0]),
-    )
+    def test_frame_is_validated_at_update_before_accumulating(self) -> None:
+        """
+        Input: a frame whose predicted boxes carry six parameters.
+        Expected: update validates the frame once and raises before anything is cached, the
+        samples of state_for and of the range clip are built unchecked from that cache.
+        Check: ValueError naming pred_boxes, and no cached tensor and no sample afterwards.
+        """
+        six_parameter_boxes = torch.zeros((1, 6))
+        bad_frame = detection_frame(
+            predictions=prediction(six_parameter_boxes, torch.tensor([0.9]), torch.tensor([0])),
+            gt_boxes=self.boxes,
+            gt_labels=torch.tensor([0]),
+        )
 
-    with pytest.raises(ValueError, match="pred_boxes need at least 7 parameters"):
-        suite.update(detection_eval_output([bad_frame]))
+        with self.assertRaisesRegex(ValueError, "pred_boxes need at least 7 parameters"):
+            self.suite.update(detection_eval_output([bad_frame]))
 
-    assert len(suite.pred_boxes) == 0
-    assert len(suite.gt_boxes) == 0
-    assert len(suite.state_for(None).samples) == 0
+        self.assertEqual(len(self.suite.pred_boxes), 0)
+        self.assertEqual(len(self.suite.gt_boxes), 0)
+        self.assertEqual(len(self.suite.state_for(None).samples), 0)

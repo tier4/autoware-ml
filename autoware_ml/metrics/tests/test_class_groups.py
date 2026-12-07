@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import unittest
+
 import numpy as np
 import pytest
 import torch
@@ -215,30 +217,40 @@ def test_point_suite_grouped_confidence_is_the_predicted_groups_mass() -> None:
     assert grouped.frames[0].target[0] == 1  # grouped_flat
 
 
-def test_point_suite_validates_the_frame_at_update_before_caching() -> None:
-    # The frame is checked once here, every bucket then slices the cache unchecked.
-    suite = Segmentation3DPointCloudMetricSuite(
-        components=[ErrorClusters(stages=["test"])], num_classes=4, class_names=NAMES, ranges=()
-    )
-    # The typed eval output already rejects this, so it is built unchecked to reach the suite.
-    bad_frame = Segmentation3DEvalFrame.model_construct(
-        coord=torch.zeros((1, 2)),
-        pred=torch.tensor([0]),
-        target=torch.tensor([0]),
-        scores=torch.tensor([[1.0, 0.0, 0.0, 0.0]]),
-        frame_meta=None,
-        gt_boxes=None,
-        gt_box_labels=None,
-    )
+class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
+    """Unit tests for the one validation of a frame the point cloud suite runs at update."""
 
-    eval_output = EvalOutput.model_construct(
-        detection3d=None,
-        segmentation3d=Segmentation3DEvalOutput.model_construct(frames=[bad_frame]),
-    )
+    def test_frame_is_validated_at_update_before_caching(self) -> None:
+        """
+        Input: a frame whose coordinates carry two columns, built unchecked because the typed
+        eval output already rejects it.
+        Expected: update validates the frame once and raises before anything is cached, every
+        bucket then slices that cache unchecked.
+        Check: ValueError naming coord, and no cached array and no frame afterwards.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"])],
+            num_classes=4,
+            class_names=NAMES,
+            ranges=(),
+        )
+        bad_frame = Segmentation3DEvalFrame.model_construct(
+            coord=torch.zeros((1, 2)),
+            pred=torch.tensor([0]),
+            target=torch.tensor([0]),
+            scores=torch.tensor([[1.0, 0.0, 0.0, 0.0]]),
+            frame_meta=None,
+            gt_boxes=None,
+            gt_box_labels=None,
+        )
+        eval_output = EvalOutput.model_construct(
+            detection3d=None,
+            segmentation3d=Segmentation3DEvalOutput.model_construct(frames=[bad_frame]),
+        )
 
-    with pytest.raises(ValueError, match="coord needs x, y and z"):
-        suite.update(eval_output)
+        with self.assertRaisesRegex(ValueError, "coord needs x, y and z"):
+            suite.update(eval_output)
 
-    assert len(suite.coord) == 0
-    assert len(suite.gt_boxes) == 0
-    assert len(suite.state_for(None).frames) == 0
+        self.assertEqual(len(suite.coord), 0)
+        self.assertEqual(len(suite.gt_boxes), 0)
+        self.assertEqual(len(suite.state_for(None).frames), 0)
