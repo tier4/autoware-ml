@@ -680,12 +680,12 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             raise ValueError(
                 "The deployed StreamPETR needs the images and the frame metadata of the batch."
             )
-        img = image_data.images
-        if img.shape[0] != 1:
+        if multi_task_batch_inputs.batch_size() != 1:
             raise ValueError(
                 "StreamPETR's deployed graphs take one frame, but the batch holds "
-                f"{img.shape[0]}. Deploy with batch_size=1."
+                f"{multi_task_batch_inputs.batch_size()}. Deploy with batch_size=1."
             )
+        img = image_data.images
         # The position embedding graph holds the token grid of image_size as constants.
         if tuple(img.shape[-2:]) != self.image_size:
             raise ValueError(
