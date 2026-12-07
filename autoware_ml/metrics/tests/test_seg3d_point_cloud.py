@@ -465,8 +465,8 @@ class TestPartialDetection3DScoreOnManyBoxes(unittest.TestCase):
             pred=rng.integers(0, 4, num_points),
             # -1 is the ignore index, so some points inside a box are not scored at all
             target=rng.integers(-1, 4, num_points),
-            confidence=np.zeros(0, dtype=np.float32),
-            entropy=np.zeros(0, dtype=np.float32),
+            confidence=np.zeros(num_points, dtype=np.float32),
+            entropy=np.zeros(num_points, dtype=np.float32),
             gt_boxes=boxes,
             gt_box_labels=rng.integers(0, 3, num_boxes),
         )
