@@ -208,8 +208,10 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
                 num_classes=num_grouped,
                 num_frames=num_frames,
             )
+        # Indexing the stacked state gives a view of it, so copy: an in-place edit of one
+        # bucket's matrix must not reach the synced state. The fold above allocates already.
         return ConfusionState(
-            confusion=confusion,
+            confusion=confusion.clone(),
             class_names=self.class_names,
             num_classes=self.num_classes,
             num_frames=num_frames,
