@@ -703,7 +703,8 @@ class StreamPETRHead(nn.Module):
             identity_ego_pose = identity_poses(query_pos.size(0), query_pos.size(1), query.device)
             rec_ego_motion = torch.cat(
                 [
-                    # Zero velocity and age (zeros_like exports from CUDA as a CPU constant).
+                    # Zero velocity and age. ``zeros_like`` of a tensor derived from parameters
+                    # only, like the reference points, exports from CUDA as a CPU constant.
                     reference_points[..., :3] * 0.0,
                     identity_ego_pose[..., :3, :].flatten(-2),
                 ],
@@ -725,7 +726,7 @@ class StreamPETRHead(nn.Module):
             temp_pos = self.ego_pose_pe(temp_pos, memory_ego_motion)
             temp_memory = self.ego_pose_memory(temp_memory, memory_ego_motion)
 
-        # The current queries have age zero (zeros_like exports from CUDA as a CPU constant).
+        # The current queries have age zero (``* 0.0`` for the reason above).
         query_pos = query_pos + self.time_embedding(
             pos2posemb1d(reference_points[..., :1] * 0.0, self.hidden_dim)
         )
@@ -1070,7 +1071,8 @@ class StreamPETRHead(nn.Module):
             each ``(num_layers, batch, Q + num_propagated, ...)``.
         """
         query_pos = self.query_embedding(pos2posemb3d(reference_points, self.hidden_dim // 2))
-        # Zero queries (zeros_like exports from CUDA as a CPU constant).
+        # Zero queries (``* 0.0`` for the reason in ``temporal_alignment``); a non-finite
+        # reference point gives a NaN row, as it already does in ``query_pos``.
         query = query_pos * 0.0
         query, query_pos, reference_points, temp_memory, temp_pos = self.temporal_alignment(
             query, query_pos, reference_points
