@@ -49,18 +49,18 @@ def macro(
 
 
 def class_name_token(class_index: int, class_names: tuple[str, ...] | None) -> str:
-    """Per-class key token, falling back to ``class_{index}``.
+    """Per-class key token, ``class_{index}`` when the classes carry no names.
 
     Args:
         class_index: Class index.
-        class_names: Class names in index order, or ``None``.
+        class_names: Class names in index order, one per class, or ``None``.
 
     Returns:
         The class token.
     """
-    if class_names is not None and class_index < len(class_names):
-        return class_names[class_index]
-    return f"class_{class_index}"
+    if class_names is None:
+        return f"class_{class_index}"
+    return class_names[class_index]
 
 
 class ConfusionState(BaseModel):
