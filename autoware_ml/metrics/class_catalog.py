@@ -25,7 +25,7 @@ label. A group follows the order the catalog first names it in.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Generic, Self, TypeVar
+from typing import Any, Self
 
 import numpy as np
 import torch
@@ -83,10 +83,7 @@ class Segmentation3DClassProfile(ClassProfile):
     """Metric settings of one segmentation class, as a catalog row spells them."""
 
 
-Profile = TypeVar("Profile", bound=ClassProfile)
-
-
-class ClassCatalog(BaseModel, Generic[Profile]):
+class ClassCatalog(BaseModel):
     """
     The class catalog of one task of a dataset family, every row read into its profile.
 
@@ -96,9 +93,9 @@ class ClassCatalog(BaseModel, Generic[Profile]):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    rows: dict[str, Profile]
+    rows: dict[str, ClassProfile]
 
-    def profiles(self, class_names: Sequence[str]) -> list[Profile]:
+    def profiles(self, class_names: Sequence[str]) -> list[ClassProfile]:
         """
         Select the rows of the trained classes.
 
@@ -106,7 +103,7 @@ class ClassCatalog(BaseModel, Generic[Profile]):
           class_names: Classes the model trains, in label order.
 
         Returns:
-          list[Profile]: The settings of every trained class, in label order.
+          list[ClassProfile]: The settings of every trained class, in label order.
         """
         missing = [name for name in class_names if name not in self.rows]
         if missing:
@@ -136,12 +133,26 @@ class ClassCatalog(BaseModel, Generic[Profile]):
         return group_names, group_index
 
 
-class Detection3DClassCatalog(ClassCatalog[Detection3DClassProfile]):
-    """The detection class catalog of a dataset family."""
+class Detection3DClassCatalog(ClassCatalog):
+    """
+    The detection class catalog of a dataset family.
+
+    Attributes:
+      rows: Detection class name to its metric settings, in catalog order.
+    """
+
+    rows: dict[str, Detection3DClassProfile]
 
 
-class Segmentation3DClassCatalog(ClassCatalog[Segmentation3DClassProfile]):
-    """The segmentation class catalog of a dataset family."""
+class Segmentation3DClassCatalog(ClassCatalog):
+    """
+    The segmentation class catalog of a dataset family.
+
+    Attributes:
+      rows: Segmentation class name to its metric settings, in catalog order.
+    """
+
+    rows: dict[str, Segmentation3DClassProfile]
 
 
 class ClassTable(BaseModel):
