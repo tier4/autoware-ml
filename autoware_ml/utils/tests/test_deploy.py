@@ -21,7 +21,6 @@ from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf
 import re
-import sys
 
 import onnx
 import pytest
@@ -510,13 +509,15 @@ class _FakeTensorRT:
 
     def __init__(self, events: list[str]) -> None:
         self._events = events
+        self.loggers: list[_FakeLogger] = []
 
     def Builder(self, logger: _FakeLogger) -> _FakeEngineBuilder:  # noqa: N802
-        del logger
+        self.loggers.append(logger)
         return _FakeEngineBuilder(self._events)
 
     def OnnxParser(self, network: _FakeNetwork, logger: _FakeLogger) -> None:  # noqa: N802
-        del network, logger
+        del network
+        self.loggers.append(logger)
         self._events.append("create the parser")
 
 
@@ -525,10 +526,11 @@ class _FakePluginRegistration:
 
     def __init__(self, events: list[str]) -> None:
         self._events = events
+        self.logger = _FakeLogger()
 
     def __call__(self, libraries: Sequence[str]) -> _FakeLogger:
         self._events.append(f"register the plugins of {list(libraries)}")
-        return _FakeLogger()
+        return self.logger
 
 
 class _FakeOnnxFileParse:
@@ -550,16 +552,19 @@ def test_build_tensorrt_engine_registers_the_plugin_libraries_before_the_parser_
     Input: a ``deploy.tensorrt`` listing two library files, then one with an empty list,
         built with a fake ``tensorrt`` module and plugin registration that record the calls.
     Expected: the two libraries, in order, are registered before the parser is created and
-        the file parsed; an empty list registers no library; the engine file is written.
-    Check: the recorded order of the calls and the engine file.
+        the file parsed; the builder and the parser get the logger the registration returned;
+        an empty list registers no library; the engine file is written.
+    Check: the recorded order of the calls, the recorded loggers and the engine file.
     """
     events: list[str] = []
     first = tmp_path / "first.so"
     second = tmp_path / "second.so"
     first.touch()
     second.touch()
-    monkeypatch.setitem(sys.modules, "tensorrt", _FakeTensorRT(events))
-    monkeypatch.setattr(deploy, "register_tensorrt_plugins", _FakePluginRegistration(events))
+    tensorrt = _FakeTensorRT(events)
+    registration = _FakePluginRegistration(events)
+    monkeypatch.setattr(deploy, "trt", tensorrt)
+    monkeypatch.setattr(deploy, "register_tensorrt_plugins", registration)
     monkeypatch.setattr(deploy, "parse_onnx_file", _FakeOnnxFileParse(events))
     build_steps = ["create the parser", "parse", "build"]
     engine = tmp_path / "model.engine"
@@ -571,6 +576,7 @@ def test_build_tensorrt_engine_registers_the_plugin_libraries_before_the_parser_
         "lidar",
     )
     assert events == [f"register the plugins of {[str(first), str(second)]}", *build_steps]
+    assert tensorrt.loggers == [registration.logger, registration.logger]
     assert engine.read_bytes() == b"engine"
 
     events.clear()
