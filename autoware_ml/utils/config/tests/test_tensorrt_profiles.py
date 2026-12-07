@@ -27,21 +27,23 @@ from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.models.segmentation3d.ptv3_base import export_patch_sizes
 from autoware_ml.utils.config.tests.config_roots import compose_task
 
+# TODO(vividf): Give the LitePT T4 configs an encoder profile of the inputs their export keeps
+# (21 of these 29), and add their experiments here.
 T4_PTV3_CONFIGS = (
     "tasks/segmentation3d/ptv3/t4dataset/voxel012_b16_50e_t4dataset_122m",
     "tasks/detection3d/ptv3/t4dataset/voxel012_b8_30e_t4dataset_122m",
     "tasks/multi/ptv3/t4dataset/voxel012_b8_100e_t4dataset_122m",
-    "tasks/segmentation3d/litept/t4dataset/voxel012_b16_50e_t4dataset_122m",
-    "tasks/multi/litept/t4dataset/voxel012_b8_100e_t4dataset_122m",
 )
 # ptv3.param.yaml of the autoware_ptv3 node: encoder.voxels_num, the [min, opt, max] of the
 # voxels, and encoder.pooled_voxels_num_max, the max of every pooled level.
 NODE_VOXELS_NUM = (16000, 178000, 354000)
 NODE_POOLED_VOXELS_NUM_MAX = (214000, 100000, 40000, 17000)
+# The axis kinds of a pooling that count the voxels of its output level.
+_POOLED_AXIS_KINDS = ("out_voxels", "out_voxels_plus_one", "padded_voxels")
 
 
 class TestPTv3TensorRTProfiles(unittest.TestCase):
-    """The ``deploy.tensorrt.modules`` tables of the PTv3 and LitePT T4 experiments."""
+    """The ``deploy.tensorrt.modules`` tables of the PTv3 T4 experiments."""
 
     experiments: list[tuple[str, DictConfig, tuple[DeploymentGraph, ...], list[int]]]
 
@@ -60,8 +62,7 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
     def test_every_graph_has_a_profile_of_exactly_its_dynamic_inputs(self) -> None:
         """Test that the profile of each graph names the graph's dynamic inputs, no others.
 
-        Input: the composed config and the declared graphs of every PTv3 and LitePT T4
-            experiment.
+        Input: the composed config and the declared graphs of every PTv3 T4 experiment.
         Expected: ``deploy.tensorrt.modules.<graph>.input_shapes`` lists every input of the
             graph with a dynamic axis and nothing else.
         Check: the profile's input names against the inputs in ``onnx_dynamic_axes``.
@@ -80,7 +81,7 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
         """Test that each dynamic axis takes the range the autoware_ptv3 node gives its level.
 
         Input: the composed config, the declared graphs and the attention windows of every
-            PTv3 and LitePT T4 experiment, and the node's two voxel-count parameters.
+            PTv3 T4 experiment, and the node's two voxel-count parameters.
         Expected: on every dynamic axis of every input, the three shapes hold the
             ``(min, opt, max)`` the node's rule derives for the axis name.
         Check: the three values of each dynamic axis against ``_axis_range``.
@@ -99,6 +100,46 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
                                 ),
                                 self._axis_range(axis, patch_sizes),
                             )
+
+    def test_every_static_dimension_is_the_same_in_the_three_shapes(self) -> None:
+        """Test that the three shapes of an input differ on its dynamic axes only.
+
+        Input: the composed config and the declared graphs of every PTv3 T4 experiment.
+        Expected: the minimum, optimum and maximum shapes of every input have one rank and
+            the same size on every axis that is not dynamic.
+        Check: the three shapes with their dynamic axes masked.
+        """
+        for config_name, cfg, graphs, _ in self.experiments:
+            for graph in graphs:
+                for name, shapes in self._profile(cfg, graph).items():
+                    dynamic = graph.onnx_dynamic_axes[name]
+                    static = [
+                        [None if dim in dynamic else size for dim, size in enumerate(shape)]
+                        for shape in (shapes.min_shape, shapes.opt_shape, shapes.max_shape)
+                    ]
+                    with self.subTest(config=config_name, graph=graph.name, input=name):
+                        self.assertEqual(static[0], static[1])
+                        self.assertEqual(static[0], static[2])
+
+    def test_every_feature_input_is_as_wide_as_its_encoder_level(self) -> None:
+        """Test that a ``point_feat_<L>`` input has the channel count of encoder level ``L``.
+
+        Input: the composed config and the declared graphs of every PTv3 T4 experiment.
+        Expected: the second axis of every ``point_feat_<L>`` shape is
+            ``model.encoder.enc_channels[L]``.
+        Check: the optimum shape's width of each feature input.
+        """
+        for config_name, cfg, graphs, _ in self.experiments:
+            for graph in graphs:
+                for name, shapes in self._profile(cfg, graph).items():
+                    feature = re.fullmatch(r"point_feat_(\d+)", name)
+                    if feature is None:
+                        continue
+                    with self.subTest(config=config_name, graph=graph.name, input=name):
+                        self.assertEqual(
+                            shapes.opt_shape[1],
+                            cfg.model.encoder.enc_channels[int(feature.group(1))],
+                        )
 
     @staticmethod
     def _level_range(level: int) -> tuple[int, int, int]:
@@ -135,7 +176,14 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
         """
         pooling = re.fullmatch(r"serialized_pooling_(\d+)_(\w+)", axis)
         kind = pooling.group(2) if pooling else axis
-        level = 0 if pooling is None else int(pooling.group(1)) + (kind != "in_voxels")
+        if pooling is None and kind in ("num_voxels", "padded_voxels"):
+            level = 0
+        elif pooling is not None and kind == "in_voxels":
+            level = int(pooling.group(1))
+        elif pooling is not None and kind in _POOLED_AXIS_KINDS:
+            level = int(pooling.group(1)) + 1
+        else:
+            raise ValueError(f"No range is known for the dynamic axis {axis!r}.")
         counts = TestPTv3TensorRTProfiles._level_range(level)
         if kind == "padded_voxels":
             window = patch_sizes[level]

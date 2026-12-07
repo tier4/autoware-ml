@@ -11,7 +11,7 @@ workspace_size: 17179869184
 # sized by level-L voxels takes the node's stage_profile_counts: voxels_num on level 0, and
 # [1, voxels_num opt >> L, pooled_voxels_num_max] on a pooled level. indptr is a CSR offset
 # array (count + 1); patch_order rounds a count up to whole attention windows (512 on every
-# level). test_tensorrt_profiles.py derives every entry from the two node parameters.
+# level). test_tensorrt_profiles.py derives every dynamic axis from the two node parameters.
 # A frame outside a range is refused by the engine runner, naming the input; the node clips
 # such a frame instead. The 418 j6gen2 validation and test frames (single sweep) lie inside:
 # level 0 62798-193964, level 1 26771-98880, level 2 10487-44939, level 3 3674-18606,

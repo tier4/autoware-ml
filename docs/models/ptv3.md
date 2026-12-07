@@ -120,17 +120,15 @@ PointTransformerV3 ONNX export is available. The PTv3 configs keep
 `deploy.tensorrt.enabled=false`: the `ptv3_encoder` and `ptv3_seg3d_head` engines
 need the sparse convolution and `SegmentCSR` plugins
 (`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`, `SegmentCSR`) of
-`autoware_tensorrt_plugins`, which the image does not include. Its split build
-puts them in two libraries, `libautoware_tensorrt_plugins.so` and
-`libautoware_tensorrt_plugins_spconv.so`, and a deploy lists both; the single
-library of the universe package holds all three (see
+`autoware_tensorrt_plugins`, which the image does not include. A deploy lists the
+libraries that hold them (see
 [TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)).
 
-The T4 bases on the 12 cm grid (`segmentation3d`, `detection3d` and `multi`, and
-the LitePT configs built on them) carry the TensorRT profile of every graph, in
+The T4 bases on the 12 cm grid (`segmentation3d`, `detection3d` and `multi`) carry
+the TensorRT profile of every graph, in
 `encoder_tensorrt_voxel012_122m.yaml`, `seg3d_head_tensorrt_voxel012_122m.yaml`
 and `det3d_head_tensorrt_voxel012_122m.yaml`. With the libraries built, a deploy of
-one of their experiments builds the engines as well:
+one of their PTv3 experiments builds the engines as well:
 
 ```bash
 autoware-ml deploy \
@@ -149,7 +147,12 @@ node's engines accept and nothing beyond. The preprocessing keeps up to
 then stops with an error naming the input and the range, where the node clips
 the frame. No frame is truncated or skipped here. When the node's parameters
 change, change the profiles with them; `test_tensorrt_profiles.py` derives every
-entry from the two parameters.
+dynamic axis from the two parameters.
+
+The LitePT configs built on these bases inherit the profiles, but the encoder they
+export has fewer inputs than the encoder profile names (see the export contract in
+[LitePT](litept.md)), and the engine build refuses a profile entry that is not an
+input. They export the ONNX graphs only.
 
 The nuScenes configs have no TensorRT profile, so they export the ONNX graphs
 only:
