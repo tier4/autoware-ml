@@ -56,7 +56,8 @@ class TensorRTDeploymentRunner:
         plugin_libraries: Custom plugin libraries the engines were built with.
 
     Raises:
-        ValueError: If ``device`` is not a CUDA device.
+        ValueError: If ``device`` is not a CUDA device, or a plugin library's creators were
+            already registered.
         FileNotFoundError: If a graph's engine or a plugin library does not exist.
         RuntimeError: If an engine fails to load.
     """

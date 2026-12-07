@@ -38,30 +38,33 @@ from autoware_ml.utils.tensorrt_plugins import (
 class _FakeCreator:
     """A creator in the plugin registry: the name, version and namespace that identify it."""
 
-    def __init__(self, name: str, version: str) -> None:
+    def __init__(self, name: str, version: str, namespace: str) -> None:
         self.name = name
         self.plugin_version = version
-        self.plugin_namespace = ""
+        self.plugin_namespace = namespace
 
 
 class _FakeRegistry:
-    """``tensorrt.IPluginRegistry``: its creators; the first of a name and version stays."""
+    """``tensorrt.IPluginRegistry``: the first creator of a name, version and namespace stays."""
 
     def __init__(self) -> None:
         self.all_creators: list[_FakeCreator] = []
 
-    def register(self, names: Sequence[str], version: str) -> None:
-        """Register one creator per name, except the names the version already has.
+    def register(self, names: Sequence[str], version: str, namespace: str) -> None:
+        """Register one creator per name, except the names the version and namespace have.
 
         Args:
             names: The plugin names.
             version: The plugin version of each.
+            namespace: The plugin namespace of each.
         """
         registered = {
-            creator.name for creator in self.all_creators if creator.plugin_version == version
+            creator.name
+            for creator in self.all_creators
+            if (creator.plugin_version, creator.plugin_namespace) == (version, namespace)
         }
         self.all_creators.extend(
-            _FakeCreator(name, version) for name in names if name not in registered
+            _FakeCreator(name, version, namespace) for name in names if name not in registered
         )
 
 
@@ -138,7 +141,7 @@ class _FakeLibraryLoader:
             self.failing_once.discard(name)
             raise OSError("dependency.so: cannot open shared object file")
         library = self._libraries[name]
-        self._registry.register(library.creators, "1")
+        self._registry.register(library.creators, "1", "")
         return library
 
 
@@ -146,8 +149,8 @@ class _PluginLibrariesTestCase(unittest.TestCase):
     """Plugin library files in a temporary directory, loaded through fake ``tensorrt`` and CDLL.
 
     ``core.so`` and ``sparse.so`` provide creators of their own; ``other_sparse.so`` provides
-    the two of ``sparse.so`` and one more; ``bare.so`` registers nothing and exports no
-    ``getCreators``.
+    the two of ``sparse.so`` and one more; ``empty.so`` provides none; ``bare.so`` registers
+    nothing and exports no ``getCreators``.
     """
 
     def setUp(self) -> None:
@@ -162,6 +165,7 @@ class _PluginLibrariesTestCase(unittest.TestCase):
             "other_sparse.so": _FakePluginLibrary(
                 ["GetIndicePairsImplicitGemm", "ImplicitGemm", "SubMConv"], True
             ),
+            "empty.so": _FakePluginLibrary([], True),
             "bare.so": _FakePluginLibrary([], False),
         }
         for name in libraries:
@@ -319,44 +323,61 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
         self.assertEqual(str(second.exception), str(first.exception))
         self.assertEqual(self.events, ["load core.so", "load sparse.so", "load other_sparse.so"])
 
-    def test_refuses_a_library_whose_creator_was_registered_outside_the_list(self) -> None:
-        """Test that a creator registered by no listed library still refuses the library.
+    def test_refuses_a_library_whose_creators_were_registered_outside_the_list(self) -> None:
+        """Test that creators registered by no listed library still refuse the library.
 
-        Input: ``ImplicitGemm`` version 1 registered directly in the registry, then
+        Input: the two creators of ``sparse.so`` registered directly in the registry, then
             ``sparse.so``.
-        Expected: ValueError naming the one creator ``sparse.so`` registered and no library
+        Expected: ValueError saying it registered none of its two creators, with no library
             loaded before it.
         Check: the error message.
         """
-        self.tensorrt.registry.register(["ImplicitGemm"], "1")
+        self.tensorrt.registry.register(["GetIndicePairsImplicitGemm", "ImplicitGemm"], "1", "")
 
         with self.assertRaisesRegex(
             ValueError,
-            r"provides 2 plugin creators but registered 1 \(GetIndicePairsImplicitGemm\)"
-            r".*earlier list \(none\)",
+            r"provides 2 plugin creators but registered 0 \(none\).*earlier list \(none\)",
         ):
             _load_plugin_library(self.library("sparse.so"))
 
-    def test_loads_a_library_next_to_another_version_of_its_plugin(self) -> None:
-        """Test that a creator of the same name and another version does not refuse a library.
+    def test_loads_a_library_next_to_another_version_or_namespace_of_its_plugin(self) -> None:
+        """Test that the same name under another version or namespace does not refuse a library.
 
-        Input: ``ImplicitGemm`` version 2 registered directly in the registry, then
-            ``sparse.so``, whose creators are version 1.
-        Expected: no error; the registry holds both versions.
-        Check: the versions of ``ImplicitGemm`` in the registry.
+        Input: ``ImplicitGemm`` registered directly with version 2, and with version 1 in the
+            namespace ``other``, then ``sparse.so``, whose creators are version 1 without a
+            namespace.
+        Expected: no error; the registry holds the three ``ImplicitGemm`` creators.
+        Check: the versions and namespaces of ``ImplicitGemm`` in the registry.
         """
-        self.tensorrt.registry.register(["ImplicitGemm"], "2")
+        self.tensorrt.registry.register(["ImplicitGemm"], "2", "")
+        self.tensorrt.registry.register(["ImplicitGemm"], "1", "other")
 
         _load_plugin_library(self.library("sparse.so"))
 
         self.assertEqual(
             [
-                creator.plugin_version
+                (creator.plugin_version, creator.plugin_namespace)
                 for creator in self.tensorrt.registry.all_creators
                 if creator.name == "ImplicitGemm"
             ],
-            ["2", "1"],
+            [("2", ""), ("1", "other"), ("1", "")],
         )
+
+    def test_logs_the_plugins_each_library_registered(self) -> None:
+        """Test that each load logs the library with the plugins it registered.
+
+        Input: ``core.so``, then ``empty.so``, which provides no creator.
+        Expected: one info record per library: the two plugins of ``core.so`` by name, and
+            ``no creators`` for ``empty.so``.
+        Check: the logged records.
+        """
+        with self.assertLogs(tensorrt_plugins.logger, "INFO") as logged:
+            _load_plugin_library(self.library("core.so"))
+            _load_plugin_library(self.library("empty.so"))
+
+        self.assertEqual(len(logged.output), 2)
+        self.assertRegex(logged.output[0], r"core\.so: Argsort, SegmentCSR$")
+        self.assertRegex(logged.output[1], r"empty\.so: no creators$")
 
     def test_loads_a_library_without_get_creators_once_with_a_warning(self) -> None:
         """Test that a library without ``getCreators`` loads unchecked, and a warning says so.
@@ -403,10 +424,6 @@ class TestRegisterTensorrtPlugins(_PluginLibrariesTestCase):
         self.assertIs(first, second)
         self.assertEqual(self.tensorrt.builtin_loggers, [first, first])
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_refuses_a_library_whose_creators_an_earlier_call_registered(self) -> None:
         """Test that a list without a repeat is refused after a call that registered its plugins.
 
@@ -434,3 +451,7 @@ if __name__ == "__main__":
                 "load other_sparse.so",
             ],
         )
+
+
+if __name__ == "__main__":
+    unittest.main()
