@@ -24,7 +24,7 @@ segmentation head and is not part of the detection path.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
@@ -32,11 +32,15 @@ import torch
 import torch.nn as nn
 from torch.onnx.operators import shape_as_tensor
 
-from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
+from autoware_ml.dataclasses.models.detection3d.head_outputs import (
+    Detection3DHeadOutputs,
+    TransFusionHeadOutputs,
+    TransFusionSeparateHeadOutputs,
+)
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
-from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule
+from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule, GraphTensor
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
@@ -388,6 +392,34 @@ class PTv3Det3DHeadExportModule(ExportModule):
             onnx_dynamic_axes=det3d_head_export_dynamic_axes(self.stage_count),
         )
 
+    @staticmethod
+    def typed_head_outputs(outputs: Mapping[str, GraphTensor]) -> Detection3DHeadOutputs:
+        """Put the graph's named outputs back into the typed outputs the head returns.
+
+        Args:
+            outputs: The outputs of the graph by name; ``vel`` only when the head has a
+                velocity branch. Other names are ignored.
+
+        Returns:
+            The detection head outputs ``forward()`` returns for the same tensors.
+        """
+        return Detection3DHeadOutputs(
+            center_head_outputs=None,
+            transfusion_head_outputs=TransFusionHeadOutputs(
+                dense_heatmap=outputs["dense_heatmap"],
+                query_heatmap_score=outputs["query_heatmap_score"],
+                query_labels=outputs["query_labels"],
+                separate_head_outputs=TransFusionSeparateHeadOutputs(
+                    heatmap=outputs["heatmap"],
+                    center=outputs["center"],
+                    height=outputs["height"],
+                    dim=outputs["dim"],
+                    rot=outputs["rot"],
+                    vel=outputs.get("vel"),
+                ),
+            ),
+        )
+
 
 class PTv3Detection3DModel(PTv3BaseModel):
     """Compose the PTv3 encoder with dense BEV detection heads."""
@@ -532,4 +564,23 @@ class PTv3Detection3DModel(PTv3BaseModel):
             PTv3Det3DHeadExportModule(
                 self.bev_neck, self.bbox_head, len(self.encoder.stride) + 1
             ).build_deployment_graph(),
+        )
+
+    def build_deployed_eval_output(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> EvalOutput:
+        """Decode the deployed head outputs as :meth:`build_eval_output` decodes ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from.
+            outputs: The detection head outputs :meth:`deployment_forward` returned, by name.
+
+        Returns:
+            The detections of the sample, paired with its ground truth.
+        """
+        return self.build_eval_output(
+            multi_task_batch_inputs,
+            ModelOutputs(
+                detection3d_head_outputs=PTv3Det3DHeadExportModule.typed_head_outputs(outputs)
+            ),
         )
