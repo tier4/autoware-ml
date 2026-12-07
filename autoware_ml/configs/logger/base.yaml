@@ -1,5 +1,6 @@
-# Arguments every experiment logger takes. Each logger config extends it with its _target_, its own
-# arguments and the arguments of its Lightning logger under trainer_logger.
+# Arguments every experiment logger takes. Each logger config extends it with its _target_ and the
+# arguments of its Lightning logger under trainer_logger. Not selectable on its own: it has no
+# _target_.
 _target_: ???
 _convert_: all
 # Added to every run the logger creates.

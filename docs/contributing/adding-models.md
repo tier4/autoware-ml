@@ -355,8 +355,9 @@ datamodule:
 ```
 
 !!! note
-    The trainer, callbacks, logger, deploy and path settings come from the modules under
-    `autoware_ml/configs/defaults/modules/`, composed by
+    The trainer, callbacks, deploy and path settings come from the modules under
+    `autoware_ml/configs/defaults/modules/` and the experiment logger from the `logger` config
+    group in `autoware_ml/configs/logger/`, composed by
     `autoware_ml/configs/tasks/default_task.yaml`.
 
 Runtime preprocessing lives at the top level of the composed config and is
