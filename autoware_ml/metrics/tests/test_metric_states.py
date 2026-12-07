@@ -20,9 +20,24 @@ import numpy as np
 import torch
 from pydantic import ValidationError
 
+from autoware_ml.metrics.base import MetricRange
+from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.structures import Detection3DSample, MatchCurve
+from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
+from autoware_ml.metrics.filters import CorridorFilter
 from autoware_ml.metrics.segmentation3d.confusion import ConfusionState
-from autoware_ml.metrics.segmentation3d.point_cloud import FramePoints
+from autoware_ml.metrics.segmentation3d.error_clusters import ErrorClusters
+from autoware_ml.metrics.segmentation3d.point_cloud import (
+    FramePoints,
+    Segmentation3DPointCloudMetricSuite,
+)
+from autoware_ml.metrics.tests.eval_output_fixtures import (
+    detection_eval_output,
+    detection_frame,
+    prediction,
+    segmentation_eval_output,
+    segmentation_frame,
+)
 
 
 class TestDetection3DSample(unittest.TestCase):
@@ -194,20 +209,29 @@ class TestMatchCurve(unittest.TestCase):
 
     def test_array_of_another_length_is_rejected(self) -> None:
         """
-        Input: the valid curve with one array holding three entries instead of two.
+        Input: the valid curve with one array holding three entries instead of two, for each
+        of the ten arrays next to the scores.
         Expected: every array describes the same predictions, so the odd one fails.
         Check: pydantic raises and the message names the offending field.
         """
-        wrong_fields = {
-            "true_positive": np.array([True, False, False]),
-            "translation_error": np.zeros(3, dtype=np.float64),
-            "nearest_surface_error": np.zeros(3, dtype=np.float64),
-        }
+        flags = ("true_positive", "false_positive")
+        channels = (
+            "heading_score",
+            "translation_error",
+            "orientation_error",
+            "scale_error",
+            "velocity_error",
+            "attribute_error",
+            "corner_error",
+            "nearest_surface_error",
+        )
+        wrong_fields = {name: np.zeros(3, dtype=bool) for name in flags}
+        wrong_fields.update({name: np.zeros(3, dtype=np.float64) for name in channels})
         for name, value in wrong_fields.items():
             with self.subTest(field=name):
                 fields = dict(self.fields)
                 fields[name] = value
-                with self.assertRaisesRegex(ValidationError, name):
+                with self.assertRaisesRegex(ValidationError, f"{name} describes 3 predictions"):
                     MatchCurve.model_validate(fields)
 
     def test_wrong_dtype_is_rejected(self) -> None:
@@ -332,6 +356,25 @@ class TestFramePoints(unittest.TestCase):
         with self.assertRaises(ValueError):
             frame.coord[0, 0] = 1.0
 
+    def test_frame_without_points_or_boxes_is_valid(self) -> None:
+        """
+        Input: a frame with no point and no ground truth box, as an empty sweep or a range
+        window nothing falls into.
+        Expected: empty arrays of the right rank describe the frame.
+        Check: the frame builds and counts zero points and zero boxes.
+        """
+        frame = FramePoints(
+            coord=np.zeros((0, 3), dtype=np.float32),
+            pred=np.zeros(0, dtype=np.int16),
+            target=np.zeros(0, dtype=np.int16),
+            confidence=np.zeros(0, dtype=np.float32),
+            entropy=np.zeros(0, dtype=np.float32),
+            gt_boxes=np.zeros((0, 7), dtype=np.float32),
+            gt_box_labels=np.zeros(0, dtype=np.int64),
+        )
+        self.assertEqual(frame.coord.shape[0], 0)
+        self.assertEqual(frame.gt_boxes.shape[0], 0)
+
     def test_per_point_array_of_another_length_is_rejected(self) -> None:
         """
         Input: the valid frame with one per-point array holding two entries for three points.
@@ -385,3 +428,117 @@ class TestFramePoints(unittest.TestCase):
                 fields[name] = value
                 with self.assertRaises(ValidationError):
                     FramePoints.model_validate(fields)
+
+
+class TestUncheckedStatesStayValid(unittest.TestCase):
+    """Unit tests for the samples and frames the suites build without validation.
+
+    Each frame is validated once at update. The range clip, the region filter and the point
+    slicing then build their objects unchecked, so these tests validate what they hand out.
+    """
+
+    def setUp(self) -> None:
+        """Set up a 3 m corridor ahead of ego and a 0 to 50 m range window."""
+        self.corridor = CorridorFilter(width_m=3.0)
+        self.near = MetricRange("0-50m", 0.0, 50.0)
+        self.buckets = {
+            "whole": (None, None),
+            "range": (self.near, None),
+            "filter": (None, self.corridor),
+            "range_and_filter": (self.near, self.corridor),
+        }
+
+    def test_detection_samples_of_every_bucket_validate(self) -> None:
+        """
+        Input: one frame of 9-parameter predictions and 7-parameter ground truth, a box in
+        the corridor at 10 m, one in the corridor at 60 m and one 20 m aside, read through
+        the whole scene, the range clip, the region filter and both.
+        Expected: every bucket hands out a sample that passes the validation it skipped, and
+        keeps only its own boxes.
+        Check: the sample validates, and each bucket holds 3, 2, 2 and 1 boxes per side.
+        """
+        suite = Detection3DMetricSuite(
+            components=[MeanAP(stages=["test"]), MeanAP(stages=["test"], filter=self.corridor)],
+            class_names=("car",),
+            ranges=(self.near,),
+        )
+        centers = ((10.0, 0.0), (60.0, 0.0), (10.0, 20.0))
+        gt_boxes = torch.tensor([[x, y, 0.0, 4.0, 2.0, 1.5, 0.0] for x, y in centers])
+        pred_boxes = torch.tensor([[x, y, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0] for x, y in centers])
+        suite.update(
+            detection_eval_output(
+                [
+                    detection_frame(
+                        predictions=prediction(
+                            pred_boxes, torch.tensor([0.9, 0.8, 0.7]), torch.tensor([0, 0, 0])
+                        ),
+                        gt_boxes=gt_boxes,
+                        gt_labels=torch.tensor([0, 0, 0]),
+                    )
+                ]
+            )
+        )
+        expected_boxes = {"whole": 3, "range": 2, "filter": 2, "range_and_filter": 1}
+        for name, (metric_range, metric_filter) in self.buckets.items():
+            with self.subTest(bucket=name):
+                state = (
+                    suite.state_for(metric_range)
+                    if metric_filter is None
+                    else suite.state_for(metric_range, metric_filter)
+                )
+                sample = Detection3DSample.model_validate(dict(state.samples[0]))
+                self.assertEqual(sample.pred_boxes.shape, (expected_boxes[name], 9))
+                self.assertEqual(sample.gt_boxes.shape, (expected_boxes[name], 7))
+                self.assertEqual(sample.pred_scores.shape[0], expected_boxes[name])
+
+    def test_point_frames_of_every_bucket_and_view_validate(self) -> None:
+        """
+        Input: one frame of three points, in the corridor at 10 m, in the corridor at 60 m
+        and 20 m aside, with one ground truth box on each, read per class and grouped through
+        the whole scene, the range clip, the region filter and both.
+        Expected: every bucket of both views hands out a frame that passes the validation it
+        skipped, and keeps only its own points and boxes.
+        Check: the frame validates, and each bucket holds 3, 2, 2 and 1 points and boxes.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[
+                ErrorClusters(stages=["test"]),
+                ErrorClusters(stages=["test"], filter=self.corridor),
+            ],
+            grouped_components=[ErrorClusters(stages=["test"])],
+            num_classes=4,
+            class_names=("car", "truck", "road", "sidewalk"),
+            ranges=(self.near,),
+            class_groups={"vehicle": ["car", "truck"], "flat": ["road", "sidewalk"]},
+        )
+        centers = ((10.0, 0.0), (60.0, 0.0), (10.0, 20.0))
+        suite.update(
+            segmentation_eval_output(
+                [
+                    segmentation_frame(
+                        coord=torch.tensor([[x, y, 0.0] for x, y in centers]),
+                        pred=torch.tensor([0, 1, 2]),
+                        target=torch.tensor([0, 2, 3]),
+                        scores=torch.full((3, 4), 0.25),
+                        gt_boxes=torch.tensor(
+                            [[x, y, 0.0, 4.0, 2.0, 1.5, 0.0] for x, y in centers]
+                        ),
+                        gt_box_labels=torch.tensor([0, 0, 0]),
+                    )
+                ]
+            )
+        )
+        expected_points = {"whole": 3, "range": 2, "filter": 2, "range_and_filter": 1}
+        views = {"per_class": suite.state_for, "grouped": suite._grouped_state_for}
+        for view, state_for in views.items():
+            for name, (metric_range, metric_filter) in self.buckets.items():
+                with self.subTest(view=view, bucket=name):
+                    state = (
+                        state_for(metric_range)
+                        if metric_filter is None
+                        else state_for(metric_range, metric_filter)
+                    )
+                    frame = FramePoints.model_validate(dict(state.frames[0]))
+                    self.assertEqual(frame.coord.shape[0], expected_points[name])
+                    self.assertEqual(frame.confidence.shape[0], expected_points[name])
+                    self.assertEqual(frame.gt_boxes.shape[0], expected_points[name])

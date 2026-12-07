@@ -27,7 +27,7 @@ import unittest
 import pytest
 import torch
 
-from autoware_ml.metrics.base import EvalStage
+from autoware_ml.metrics.base import IDENTITY, EvalStage
 from autoware_ml.metrics.detection3d.calibration import CalibrationError
 from autoware_ml.metrics.detection3d.confident_error import ConfidentErrorRate
 from autoware_ml.metrics.detection3d.heading_ap import HeadingAP
@@ -310,7 +310,8 @@ class TestDetectionSuiteState(unittest.TestCase):
         Input: a frame whose predicted boxes carry six parameters.
         Expected: update validates the frame once and raises before anything is cached, the
         samples of state_for and of the range clip are built unchecked from that cache.
-        Check: ValueError naming pred_boxes, and no cached tensor and no sample afterwards.
+        Check: ValueError naming pred_boxes, and no cached tensor, no counted frame and no
+        sample afterwards.
         """
         six_parameter_boxes = torch.zeros((1, 6))
         bad_frame = detection_frame(
@@ -324,4 +325,5 @@ class TestDetectionSuiteState(unittest.TestCase):
 
         self.assertEqual(len(self.suite.pred_boxes), 0)
         self.assertEqual(len(self.suite.gt_boxes), 0)
+        self.assertEqual(self.suite.frame_count(IDENTITY), 0)
         self.assertEqual(len(self.suite.state_for(None).samples), 0)

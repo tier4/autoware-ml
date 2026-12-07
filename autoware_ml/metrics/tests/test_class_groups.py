@@ -17,12 +17,13 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 import pytest
 import torch
 
-from autoware_ml.metrics.base import EvalStage
+from autoware_ml.metrics.base import IDENTITY, EvalStage
 from autoware_ml.metrics.class_groups import fold_labels, resolve_class_groups
 from autoware_ml.metrics.eval_output import (
     EvalOutput,
@@ -31,6 +32,7 @@ from autoware_ml.metrics.eval_output import (
 )
 from autoware_ml.metrics.segmentation3d.error_clusters import ErrorClusters
 from autoware_ml.metrics.segmentation3d.iou import IoU
+from autoware_ml.metrics.segmentation3d import point_cloud
 from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCloudMetricSuite
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.metrics.report import MetricKey
@@ -226,7 +228,8 @@ class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
         eval output already rejects it.
         Expected: update validates the frame once and raises before anything is cached, every
         bucket then slices that cache unchecked.
-        Check: ValueError naming coord, and no cached array and no frame afterwards.
+        Check: ValueError naming coord, and no cached array, no counted frame and no frame
+        afterwards.
         """
         suite = Segmentation3DPointCloudMetricSuite(
             components=[ErrorClusters(stages=["test"])],
@@ -253,4 +256,47 @@ class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
 
         self.assertEqual(len(suite.coord), 0)
         self.assertEqual(len(suite.gt_boxes), 0)
+        self.assertEqual(suite.frame_count(IDENTITY), 0)
         self.assertEqual(len(suite.state_for(None).frames), 0)
+
+    def test_grouped_view_is_validated_at_update_before_caching(self) -> None:
+        """
+        Input: a grouped suite and one valid frame of two points, with the score reduction
+        patched to return the grouped confidence and entropy of one point only.
+        Expected: update validates the grouped view next to the per-class one, so the frame
+        raises before either view is cached.
+        Check: ValueError naming confidence, and no cached array of either view and no counted
+        frame afterwards.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"])],
+            grouped_components=[ErrorClusters(stages=["test"])],
+            num_classes=4,
+            class_names=NAMES,
+            ranges=(),
+            class_groups=GROUPS,
+        )
+        reduce_scores = point_cloud._reduce_scores
+
+        def reduce_then_drop_a_grouped_point(scores, pred):
+            confidence, entropy = reduce_scores(scores, pred)
+            if scores.shape[1] == len(GROUPS):
+                return confidence[:1], entropy[:1]
+            return confidence, entropy
+
+        frame = segmentation_frame(
+            coord=torch.zeros((2, 3)),
+            pred=torch.tensor([0, 2]),
+            target=torch.tensor([0, 2]),
+            scores=torch.full((2, 4), 0.25),
+        )
+        with mock.patch.object(
+            point_cloud, "_reduce_scores", side_effect=reduce_then_drop_a_grouped_point
+        ):
+            with self.assertRaisesRegex(ValueError, "confidence carries 1 rows for 2 points"):
+                suite.update(segmentation_eval_output([frame]))
+
+        self.assertEqual(len(suite.coord), 0)
+        self.assertEqual(len(suite.confidence), 0)
+        self.assertEqual(len(suite.grouped_confidence), 0)
+        self.assertEqual(suite.frame_count(IDENTITY), 0)
