@@ -25,6 +25,7 @@ from autoware_ml.builders.tests.conftest import HydraRuntime
 from autoware_ml.loggers.run import (
     REPO_ROOT,
     RUN_METADATA_FILENAME,
+    RUN_TAG_KEYS,
     RunContext,
     build_run_tags,
     generate_experiment_name,
@@ -140,6 +141,7 @@ class TestRunTags:
         assert tags["checkpoint_path"] == "/tmp/model.ckpt"
         assert "hostname" in tags
         assert "git_sha" in tags
+        assert tags.keys() == RUN_TAG_KEYS | {"checkpoint_path"}
 
 
 class TestRunRecords:

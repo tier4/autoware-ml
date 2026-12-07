@@ -40,6 +40,20 @@ CONFIG_ARTIFACTS_DIRNAME = "config"
 AUTOWARE_ML_RUN_ID_ENV = "AUTOWARE_ML_RUN_ID"
 AUTOWARE_ML_RUN_REOPENED_ENV = "AUTOWARE_ML_RUN_REOPENED"
 AUTOWARE_ML_HYDRA_RUN_DIR_ENV = "AUTOWARE_ML_HYDRA_RUN_DIR"
+# Tags build_run_tags sets on every run, which the tags of the config must not replace.
+RUN_TAG_KEYS = frozenset(
+    {
+        "config_name",
+        "task",
+        "model",
+        "config_variant",
+        "stage",
+        "hydra_dir",
+        "artifact_dir",
+        "hostname",
+        "git_sha",
+    }
+)
 
 _logger = logging.getLogger(__name__)
 
