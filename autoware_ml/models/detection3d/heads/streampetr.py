@@ -89,7 +89,10 @@ class DenoisingQueries(NamedTuple):
 
 
 class MemoryBank(NamedTuple):
-    """The temporal memory of the head: one entry per remembered proposal of every lane.
+    """The temporal memory of the head: a fixed number of entries per lane, zero until filled.
+
+    A lane that starts a stream holds no remembered proposal yet: its entries are zero but for
+    the pseudo reference points and identity poses :meth:`StreamPETRHead.reset_state` seeds.
 
     The entries are in the lidar frame of the frame being decoded; the bank the head keeps
     between the frames of ``forward()`` is in the global frame.
