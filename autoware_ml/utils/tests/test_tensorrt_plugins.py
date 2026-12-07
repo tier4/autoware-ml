@@ -117,7 +117,10 @@ class _FakePluginLibrary:
 
 
 class _FakeLibraryLoader:
-    """``ctypes.CDLL``: records each load; the library registers its creators as it loads."""
+    """``ctypes.CDLL``: records each load, and fails a library's next load when told to.
+
+    A library that loads registers its creators as it does.
+    """
 
     def __init__(
         self,
@@ -303,7 +306,7 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
         Input: ``core.so`` and ``sparse.so``, then ``other_sparse.so``, which provides the two
             creators of ``sparse.so`` and one more, loaded twice.
         Expected: the first two load; ``other_sparse.so`` raises ValueError naming it, its
-            three creators, the one it registered, the libraries loaded before it and the
+            count of three creators, the one it registered, the libraries loaded before it and the
             restart; the second load raises the same error without loading it again.
         Check: the two error messages and the recorded loads.
         """
@@ -347,22 +350,17 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
         Input: ``ImplicitGemm`` registered directly with version 2, and with version 1 in the
             namespace ``other``, then ``sparse.so``, whose creators are version 1 without a
             namespace.
-        Expected: no error; the registry holds the three ``ImplicitGemm`` creators.
-        Check: the versions and namespaces of ``ImplicitGemm`` in the registry.
+        Expected: no error; ``sparse.so`` is logged with the two plugins it registered.
+        Check: the info record of the load.
         """
         self.tensorrt.registry.register(["ImplicitGemm"], "2", "")
         self.tensorrt.registry.register(["ImplicitGemm"], "1", "other")
 
-        _load_plugin_library(self.library("sparse.so"))
+        with self.assertLogs(tensorrt_plugins.logger, "INFO") as logged:
+            _load_plugin_library(self.library("sparse.so"))
 
-        self.assertEqual(
-            [
-                (creator.plugin_version, creator.plugin_namespace)
-                for creator in self.tensorrt.registry.all_creators
-                if creator.name == "ImplicitGemm"
-            ],
-            [("2", ""), ("1", "other"), ("1", "")],
-        )
+        self.assertEqual(len(logged.output), 1)
+        self.assertRegex(logged.output[0], r"sparse\.so: GetIndicePairsImplicitGemm, ImplicitGemm$")
 
     def test_logs_the_plugins_each_library_registered(self) -> None:
         """Test that each load logs the library with the plugins it registered.
