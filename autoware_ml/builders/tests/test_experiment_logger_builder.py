@@ -13,20 +13,24 @@
 # limitations under the License.
 
 """Unit tests for the experiment logger builders: the logger a config instantiates and the run a
-stage creates, or loads when the CLI created it, on an MLflow store under ``tmp_path``."""
+stage creates, or loads when the CLI created it, on an MLflow store in a temporary directory."""
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
+import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from omegaconf import DictConfig, OmegaConf
-import pytest
 
 from autoware_ml.builders.experiment_logger_builder import (
     build_experiment_logger,
     build_run_context,
 )
-from autoware_ml.builders.tests.conftest import HydraRuntime
+from autoware_ml.builders.tests.conftest import clear_hydra_runtime, seed_hydra_runtime
 from autoware_ml.loggers.mlflow_logger import MlflowExperimentLogger
 from autoware_ml.loggers.run import (
     AUTOWARE_ML_RUN_ID_ENV,
@@ -41,151 +45,211 @@ EXPERIMENT_UID = "2026.10.15.12.00.00"
 FULL_EXPERIMENT_NAME = f"{EXPERIMENT_GROUP_NAME}/{EXPERIMENT_NAME}"
 
 
-def _run_cfg(tmp_path: Path) -> DictConfig:
-    """The experiment bookkeeping and logger nodes of ``default_task.yaml``."""
-    return OmegaConf.create(
-        {
-            "experiment_group_name": EXPERIMENT_GROUP_NAME,
-            "experiment_name": EXPERIMENT_NAME,
-            "experiment_uid": EXPERIMENT_UID,
-            "logger": {
-                "_target_": "autoware_ml.loggers.mlflow_logger.MlflowExperimentLogger",
-                "trainer_logger": {
-                    "tracking_uri": f"sqlite:///{tmp_path / 'mlruns' / 'mlflow.db'}"
+class ExperimentLoggerBuilderTestCase(unittest.TestCase):
+    """Shared fixtures: a temporary MLflow store and the run nodes of ``default_task.yaml``."""
+
+    def setUp(self) -> None:
+        """Create the temporary directory and clear the run handoff variables of the CLI."""
+        self.tmp_path = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp_path)
+        environ = patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        os.environ.pop(AUTOWARE_ML_RUN_ID_ENV, None)
+        os.environ.pop(AUTOWARE_ML_RUN_REOPENED_ENV, None)
+
+    def seed_hydra_runtime(self) -> Path:
+        """Seed the Hydra runtime the builders read, cleared after the test.
+
+        Returns:
+            The Hydra work directory of the run.
+        """
+        runtime = seed_hydra_runtime(self.tmp_path)
+        self.addCleanup(clear_hydra_runtime)
+        return runtime.work_dir
+
+    def run_cfg(self) -> DictConfig:
+        """The experiment bookkeeping and logger nodes of ``default_task.yaml``."""
+        return OmegaConf.create(
+            {
+                "experiment_group_name": EXPERIMENT_GROUP_NAME,
+                "experiment_name": EXPERIMENT_NAME,
+                "experiment_uid": EXPERIMENT_UID,
+                "logger": {
+                    "_target_": "autoware_ml.loggers.mlflow_logger.MlflowExperimentLogger",
+                    "trainer_logger": {
+                        "tracking_uri": f"sqlite:///{self.tmp_path / 'mlruns' / 'mlflow.db'}"
+                    },
+                    "tags": {"owner": "alice"},
                 },
-                "tags": {"owner": "alice"},
-            },
-        }
-    )
-
-
-def _experiment_logger(cfg: DictConfig) -> MlflowExperimentLogger:
-    experiment_logger = build_experiment_logger(cfg)
-    assert isinstance(experiment_logger, MlflowExperimentLogger)
-    return experiment_logger
-
-
-def test_logger_node_instantiates_the_experiment_logger(tmp_path: Path) -> None:
-    experiment_logger = _experiment_logger(_run_cfg(tmp_path))
-
-    assert experiment_logger.tags == {"owner": "alice"}
-
-
-def test_config_without_logger_node_has_no_experiment_logger(tmp_path: Path) -> None:
-    cfg = _run_cfg(tmp_path)
-    del cfg["logger"]
-
-    assert build_experiment_logger(cfg) is None
-
-
-def test_run_is_named_from_the_config_keys_on_the_hydra_work_dir(
-    tmp_path: Path, hydra_runtime: HydraRuntime
-) -> None:
-    """
-    Input: a config with ``experiment_group_name``, ``experiment_name`` and ``experiment_uid``
-        and a test stage without a pre-created run.
-    Expected: the experiment is ``<experiment_group_name>/<experiment_name>``, the run is
-        ``<stage>_<experiment_name>_<uid>`` and its Hydra directory is the running Hydra job's.
-    Check: the fields of the created run.
-    """
-    cfg = _run_cfg(tmp_path)
-
-    run = build_run_context(cfg, _experiment_logger(cfg), stage="test", config_name=CONFIG_NAME)
-
-    assert run.experiment_name == FULL_EXPERIMENT_NAME
-    assert run.run_name == f"test_base_{EXPERIMENT_UID}"
-    assert run.hydra_dir == hydra_runtime.work_dir
-    assert run.tags["stage"] == "test"
-    assert not run.reopened
-
-
-def test_builder_requires_the_experiment_keys(tmp_path: Path, hydra_runtime: HydraRuntime) -> None:
-    """
-    Input: a config without ``experiment_group_name``.
-    Expected: the experiment cannot be named, so the builder fails before touching the store.
-    Check: a ValueError naming the key is raised and no store is created.
-    """
-    cfg = _run_cfg(tmp_path)
-    del cfg["experiment_group_name"]
-
-    with pytest.raises(ValueError, match="experiment_group_name"):
-        build_run_context(cfg, _experiment_logger(cfg), stage="train", config_name=CONFIG_NAME)
-    assert not (tmp_path / "mlruns" / "mlflow.db").exists()
-
-
-def test_builder_requires_the_hydra_runtime(tmp_path: Path) -> None:
-    cfg = _run_cfg(tmp_path)
-
-    with pytest.raises(ValueError):
-        build_run_context(cfg, _experiment_logger(cfg), stage="train", config_name=CONFIG_NAME)
-    assert not (tmp_path / "mlruns" / "mlflow.db").exists()
-
-
-@pytest.mark.parametrize("reopened", [False, True])
-def test_pre_created_run_is_loaded_instead_of_creating_a_new_one(
-    tmp_path: Path,
-    hydra_runtime: HydraRuntime,
-    monkeypatch: pytest.MonkeyPatch,
-    reopened: bool,
-) -> None:
-    """
-    Input: ``AUTOWARE_ML_RUN_ID`` naming a run prepared on the seeded Hydra directory and
-        ``AUTOWARE_ML_RUN_REOPENED``, as the CLI hands them over.
-    Expected: that run is loaded with the reopened flag of the handoff.
-    Check: the run id, the run name and the reopened flag.
-    """
-    cfg = _run_cfg(tmp_path)
-    experiment_logger = _experiment_logger(cfg)
-    prepared = experiment_logger.create_run(
-        RunSpec(
-            experiment_name=FULL_EXPERIMENT_NAME,
-            run_name="train_base_prepared",
-            config_name=CONFIG_NAME,
-            stage="train",
-            hydra_dir=hydra_runtime.work_dir,
+            }
         )
-    )
-    monkeypatch.setenv(AUTOWARE_ML_RUN_ID_ENV, prepared.run_id)
-    monkeypatch.setenv(AUTOWARE_ML_RUN_REOPENED_ENV, str(reopened).lower())
 
-    run = build_run_context(cfg, experiment_logger, stage="train", config_name=CONFIG_NAME)
+    def experiment_logger(self, cfg: DictConfig) -> MlflowExperimentLogger:
+        """Build the experiment logger of the config, which must be the MLflow one."""
+        experiment_logger = build_experiment_logger(cfg)
+        self.assertIsInstance(experiment_logger, MlflowExperimentLogger)
+        return experiment_logger
 
-    assert run.run_id == prepared.run_id
-    assert run.run_name == "train_base_prepared"
-    assert run.reopened is reopened
+    def prepare_run(
+        self, experiment_logger: MlflowExperimentLogger, run_name: str, hydra_dir: Path | None
+    ) -> str:
+        """Create a train run as the CLI does before it starts the entrypoint.
+
+        Returns:
+            The id of the run.
+        """
+        return experiment_logger.create_run(
+            RunSpec(
+                experiment_name=FULL_EXPERIMENT_NAME,
+                run_name=run_name,
+                config_name=CONFIG_NAME,
+                stage="train",
+                hydra_dir=hydra_dir,
+            )
+        ).run_id
+
+    def store_exists(self) -> bool:
+        """Whether the MLflow store was created."""
+        return (self.tmp_path / "mlruns" / "mlflow.db").exists()
 
 
-def test_pre_created_run_requires_the_reopened_flag(
-    tmp_path: Path, hydra_runtime: HydraRuntime, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = _run_cfg(tmp_path)
-    monkeypatch.setenv(AUTOWARE_ML_RUN_ID_ENV, "run-1")
-    monkeypatch.delenv(AUTOWARE_ML_RUN_REOPENED_ENV, raising=False)
+class TestBuildExperimentLogger(ExperimentLoggerBuilderTestCase):
+    """The ``logger`` node of the config decides the experiment logger."""
 
-    with pytest.raises(ValueError, match=AUTOWARE_ML_RUN_REOPENED_ENV):
-        build_run_context(cfg, _experiment_logger(cfg), stage="train", config_name=CONFIG_NAME)
+    def test_logger_node_instantiates_the_experiment_logger(self) -> None:
+        """
+        Input: a config whose ``logger`` node targets the MLflow logger with one tag.
+        Expected: the MLflow experiment logger is built with the tags of the node.
+        Check: the type and the tags of the built logger.
+        """
+        experiment_logger = self.experiment_logger(self.run_cfg())
+
+        self.assertEqual(experiment_logger.tags, {"owner": "alice"})
+
+    def test_config_without_logger_node_has_no_experiment_logger(self) -> None:
+        """
+        Input: a config without a ``logger`` node, as ``~logger`` leaves it.
+        Expected: no experiment logger, so the stage runs without a run.
+        Check: the builder returns None.
+        """
+        cfg = self.run_cfg()
+        del cfg["logger"]
+
+        self.assertIsNone(build_experiment_logger(cfg))
 
 
-def test_pre_created_run_on_another_hydra_dir_is_rejected(
-    tmp_path: Path, hydra_runtime: HydraRuntime, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Input: ``AUTOWARE_ML_RUN_ID`` naming a run prepared on a different Hydra directory.
-    Expected: the builder refuses to write the run from a directory it was not prepared for.
-    Check: a RuntimeError mentioning the mismatch is raised.
-    """
-    cfg = _run_cfg(tmp_path)
-    experiment_logger = _experiment_logger(cfg)
-    prepared = experiment_logger.create_run(
-        RunSpec(
-            experiment_name=FULL_EXPERIMENT_NAME,
-            run_name="train_base_other",
-            config_name=CONFIG_NAME,
-            stage="train",
+class TestBuildRunContext(ExperimentLoggerBuilderTestCase):
+    """A stage creates its run, or loads the run the CLI created for it."""
+
+    def test_run_is_named_from_the_config_keys_on_the_hydra_work_dir(self) -> None:
+        """
+        Input: a config with ``experiment_group_name``, ``experiment_name`` and
+            ``experiment_uid`` and a test stage without a pre-created run.
+        Expected: the experiment is ``<experiment_group_name>/<experiment_name>``, the run is
+            ``<stage>_<experiment_name>_<uid>`` and its Hydra directory is the running Hydra
+            job's.
+        Check: the fields of the created run.
+        """
+        work_dir = self.seed_hydra_runtime()
+        cfg = self.run_cfg()
+
+        run = build_run_context(
+            cfg, self.experiment_logger(cfg), stage="test", config_name=CONFIG_NAME
         )
-    )
-    monkeypatch.setenv(AUTOWARE_ML_RUN_ID_ENV, prepared.run_id)
-    monkeypatch.setenv(AUTOWARE_ML_RUN_REOPENED_ENV, "false")
 
-    with pytest.raises(RuntimeError, match="does not match"):
-        build_run_context(cfg, experiment_logger, stage="train", config_name=CONFIG_NAME)
+        self.assertEqual(run.experiment_name, FULL_EXPERIMENT_NAME)
+        self.assertEqual(run.run_name, f"test_base_{EXPERIMENT_UID}")
+        self.assertEqual(run.hydra_dir, work_dir)
+        self.assertEqual(run.tags["stage"], "test")
+        self.assertFalse(run.reopened)
+
+    def test_builder_requires_the_experiment_keys(self) -> None:
+        """
+        Input: a config without ``experiment_group_name``.
+        Expected: the experiment cannot be named, so the builder fails before touching the
+            store.
+        Check: a ValueError naming the key is raised and no store is created.
+        """
+        self.seed_hydra_runtime()
+        cfg = self.run_cfg()
+        del cfg["experiment_group_name"]
+
+        with self.assertRaisesRegex(ValueError, "experiment_group_name"):
+            build_run_context(
+                cfg, self.experiment_logger(cfg), stage="train", config_name=CONFIG_NAME
+            )
+        self.assertFalse(self.store_exists())
+
+    def test_builder_requires_the_hydra_runtime(self) -> None:
+        """
+        Input: a train stage built outside a running Hydra job.
+        Expected: the run has no Hydra directory, so the builder fails before touching the
+            store.
+        Check: a ValueError is raised and no store is created.
+        """
+        cfg = self.run_cfg()
+
+        with self.assertRaises(ValueError):
+            build_run_context(
+                cfg, self.experiment_logger(cfg), stage="train", config_name=CONFIG_NAME
+            )
+        self.assertFalse(self.store_exists())
+
+    def test_pre_created_run_is_loaded_instead_of_creating_a_new_one(self) -> None:
+        """
+        Input: ``AUTOWARE_ML_RUN_ID`` naming a run prepared on the seeded Hydra directory and
+            ``AUTOWARE_ML_RUN_REOPENED`` set to false and to true, as the CLI hands them over.
+        Expected: that run is loaded with the reopened flag of the handoff.
+        Check: the run id, the run name and the reopened flag.
+        """
+        work_dir = self.seed_hydra_runtime()
+        cfg = self.run_cfg()
+        experiment_logger = self.experiment_logger(cfg)
+        run_id = self.prepare_run(experiment_logger, "train_base_prepared", work_dir)
+        os.environ[AUTOWARE_ML_RUN_ID_ENV] = run_id
+
+        for reopened in (False, True):
+            with self.subTest(reopened=reopened):
+                os.environ[AUTOWARE_ML_RUN_REOPENED_ENV] = str(reopened).lower()
+
+                run = build_run_context(
+                    cfg, experiment_logger, stage="train", config_name=CONFIG_NAME
+                )
+
+                self.assertEqual(run.run_id, run_id)
+                self.assertEqual(run.run_name, "train_base_prepared")
+                self.assertIs(run.reopened, reopened)
+
+    def test_pre_created_run_requires_the_reopened_flag(self) -> None:
+        """
+        Input: ``AUTOWARE_ML_RUN_ID`` without ``AUTOWARE_ML_RUN_REOPENED``.
+        Expected: the handoff is incomplete, so the builder refuses it.
+        Check: a ValueError naming ``AUTOWARE_ML_RUN_REOPENED`` is raised.
+        """
+        self.seed_hydra_runtime()
+        cfg = self.run_cfg()
+        os.environ[AUTOWARE_ML_RUN_ID_ENV] = "run-1"
+
+        with self.assertRaisesRegex(ValueError, AUTOWARE_ML_RUN_REOPENED_ENV):
+            build_run_context(
+                cfg, self.experiment_logger(cfg), stage="train", config_name=CONFIG_NAME
+            )
+
+    def test_pre_created_run_on_another_hydra_dir_is_rejected(self) -> None:
+        """
+        Input: ``AUTOWARE_ML_RUN_ID`` naming a run prepared on a different Hydra directory.
+        Expected: the builder refuses to write the run from a directory it was not prepared
+            for.
+        Check: a RuntimeError mentioning the mismatch is raised.
+        """
+        self.seed_hydra_runtime()
+        cfg = self.run_cfg()
+        experiment_logger = self.experiment_logger(cfg)
+        os.environ[AUTOWARE_ML_RUN_ID_ENV] = self.prepare_run(
+            experiment_logger, "train_base_other", hydra_dir=None
+        )
+        os.environ[AUTOWARE_ML_RUN_REOPENED_ENV] = "false"
+
+        with self.assertRaisesRegex(RuntimeError, "does not match"):
+            build_run_context(cfg, experiment_logger, stage="train", config_name=CONFIG_NAME)

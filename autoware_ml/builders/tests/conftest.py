@@ -49,17 +49,34 @@ class HydraRuntime:
     overrides: tuple[str, ...]
 
 
-@pytest.fixture
-def hydra_runtime(tmp_path: Path) -> Iterator[HydraRuntime]:
-    """Seed the global Hydra runtime with a run directory under ``tmp_path``."""
-    work_dir = tmp_path / "hydra_run"
+def seed_hydra_runtime(root: Path) -> HydraRuntime:
+    """Seed the global Hydra runtime with a run directory under ``root``.
+
+    Args:
+        root: Directory the run directory is created in.
+
+    Returns:
+        What the seeded runtime exposes. Clear it with :func:`clear_hydra_runtime`.
+    """
+    work_dir = root / "hydra_run"
     work_dir.mkdir()
     hydra_cfg = OmegaConf.structured(HydraConf)
     hydra_cfg.runtime.output_dir = str(work_dir)
     hydra_cfg.overrides.task = list(HYDRA_TASK_OVERRIDES)
     hydra_cfg.job.config_name = HYDRA_CONFIG_NAME
     HydraConfig.instance().set_config(OmegaConf.create({"hydra": hydra_cfg}))
-    yield HydraRuntime(
+    return HydraRuntime(
         work_dir=work_dir, config_name=HYDRA_CONFIG_NAME, overrides=HYDRA_TASK_OVERRIDES
     )
+
+
+def clear_hydra_runtime() -> None:
+    """Clear the global Hydra runtime :func:`seed_hydra_runtime` set."""
     HydraConfig.instance().cfg = None
+
+
+@pytest.fixture
+def hydra_runtime(tmp_path: Path) -> Iterator[HydraRuntime]:
+    """Seed the global Hydra runtime with a run directory under ``tmp_path``."""
+    yield seed_hydra_runtime(tmp_path)
+    clear_hydra_runtime()
