@@ -522,9 +522,13 @@ class StreamPETRHead(nn.Module):
         self,
         bank: MemoryBank,
         ego_pose: Float[torch.Tensor, "batch_size 4 4"],
-        all_cls_scores: Float[torch.Tensor, "num_layers batch_size num_slots num_classes"],
-        all_bbox_preds: Float[torch.Tensor, "num_layers batch_size num_slots 10"],
-        decoder_outputs: Float[torch.Tensor, "num_layers batch_size num_slots hidden_dim"],
+        all_cls_scores: Float[
+            torch.Tensor, "num_layers batch_size num_slots+num_propagated num_classes"
+        ],
+        all_bbox_preds: Float[torch.Tensor, "num_layers batch_size num_slots+num_propagated 10"],
+        decoder_outputs: Float[
+            torch.Tensor, "num_layers batch_size num_slots+num_propagated hidden_dim"
+        ],
         pad_size: int = 0,
     ) -> MemoryBank:
         """Lead a bank with the strongest current-frame proposals and move it by ``ego_pose``.
@@ -582,9 +586,13 @@ class StreamPETRHead(nn.Module):
         bank: MemoryBank,
         timestamp: Float64[torch.Tensor, " batch_size"],
         ego_pose: Float[torch.Tensor, "batch_size 4 4"],
-        all_cls_scores: Float[torch.Tensor, "num_layers batch_size num_slots num_classes"],
-        all_bbox_preds: Float[torch.Tensor, "num_layers batch_size num_slots 10"],
-        decoder_outputs: Float[torch.Tensor, "num_layers batch_size num_slots hidden_dim"],
+        all_cls_scores: Float[
+            torch.Tensor, "num_layers batch_size num_slots+num_propagated num_classes"
+        ],
+        all_bbox_preds: Float[torch.Tensor, "num_layers batch_size num_slots+num_propagated 10"],
+        decoder_outputs: Float[
+            torch.Tensor, "num_layers batch_size num_slots+num_propagated hidden_dim"
+        ],
         pad_size: int = 0,
     ) -> None:
         """Keep the bank of the frame, led by its strongest proposals, for the next frame.
