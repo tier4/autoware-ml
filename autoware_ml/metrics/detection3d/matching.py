@@ -472,7 +472,11 @@ def _precision_recall(
         out=np.zeros_like(cumulative_tp, dtype=np.float64),
         where=denominator != 0.0,
     )
-    recall = cumulative_tp / float(total_gt) if total_gt > 0 else np.zeros_like(cumulative_tp)
+    recall = (
+        cumulative_tp / float(total_gt)
+        if total_gt > 0
+        else np.zeros_like(cumulative_tp, dtype=np.float64)
+    )
     return precision, recall
 
 
