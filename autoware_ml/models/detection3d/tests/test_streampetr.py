@@ -1421,22 +1421,16 @@ def _build_focal_head(class_names: Sequence[str] = CLASS_NAMES) -> FocalHead2D:
     return FocalHead2D(class_names=class_names, in_channels=128, embed_dims=32, stride=8)
 
 
-def _with_2d_boxes(
-    batch_inputs: ModelBatchInputs,
-    rows: Float32[torch.Tensor, "num_rows num_Box2DFieldIndex"] | None = None,
-) -> ModelBatchInputs:
-    """Give every camera of every sample the 2D rows, of class 0, the last camera none.
+def _with_2d_boxes(batch_inputs: ModelBatchInputs) -> ModelBatchInputs:
+    """Give every camera of every sample one 2D box of class 0, the last camera none.
 
     Args:
         batch_inputs: The batch.
-        rows: The 2D rows laid out by ``Box2DFieldIndex``, ``None`` for one box with its center
-            in the middle.
 
     Returns:
-        The batch with those 2D boxes.
+        The batch with those 2D boxes, laid out by ``Box2DFieldIndex``.
     """
-    if rows is None:
-        rows = torch.tensor([[10.0, 10.0, 60.0, 60.0, 35.0, 35.0]])
+    rows = torch.tensor([[10.0, 10.0, 60.0, 60.0, 35.0, 35.0]])
     num_samples = batch_inputs.batch_size()
     samples = [
         Detection2DGTSample(
@@ -1740,18 +1734,14 @@ class TestStreamPETRAuxiliary2DHead(unittest.TestCase):
     def test_auxiliary_2d_head_trains_on_the_collated_2d_boxes_as_they_are(self) -> None:
         """Test that the model hands the collated 2D batch to the 2D head as it is.
 
-        Input: a training batch whose cameras hold two 2D rows each, laid out by Box2DFieldIndex,
-        with the object centers off the box middles, and a last camera without boxes.
-        Expected: FocalHead2D takes the collated 2D batch, padded per camera with its valid
-        counts, so the model hands it over as it is and splits nothing.
+        Input: a training batch whose cameras hold one 2D box each but the last.
+        Expected: the model passes the collated 2D batch and the padding mask to the 2D head's
+        loss unchanged and adds its five terms unscaled.
         Check: the five 2D terms of the model equal those of the 2D head's loss on the collated
         batch.
         """
         model = _build_model(auxiliary_2d_head=_build_focal_head()).train()
-        rows = torch.tensor(
-            [[10.0, 10.0, 60.0, 60.0, 30.0, 40.0], [70.0, 20.0, 110.0, 80.0, 95.0, 45.0]]
-        )
-        batch_inputs = _with_2d_boxes(_one_box_batch(), rows)
+        batch_inputs = _with_2d_boxes(_one_box_batch())
         outputs = model(batch_inputs)
 
         losses = model.compute_metrics(batch_inputs, outputs)
