@@ -1085,6 +1085,25 @@ def test_memory_alignment_preserves_meter_motion_under_bf16_autocast() -> None:
     assert torch.allclose(local_point, torch.tensor([-2.5, 0.0, 0.0]), atol=0.05)
 
 
+def test_pre_update_memory_gives_the_bank_of_the_frame_without_keeping_it() -> None:
+    """Test that aligning the bank to a frame leaves the bank the head keeps alone.
+
+    Input: a fresh head, then the same head keeping a bank, each aligned to a frame.
+    Expected: only post_update_memory stores a bank, so the alignment stores nothing.
+    Check: the head keeps no bank after the first call and the same bank after the second.
+    """
+    head = _build_head().eval()
+    zero_time = torch.zeros(1, dtype=torch.float64)
+    pose = torch.eye(4).unsqueeze(0)
+
+    head.reset_memory()
+    stored = head.pre_update_memory(zero_time, torch.zeros(1), pose)
+    assert head.memory_bank is None
+    head.memory_bank = stored
+    head.pre_update_memory(zero_time, torch.ones(1), pose)
+    assert head.memory_bank is stored
+
+
 @pytest.fixture
 def cli_matmul_precision() -> Iterator[None]:
     """Run a test under the float32 matmul precision the CLI runtime sets, then restore it."""
