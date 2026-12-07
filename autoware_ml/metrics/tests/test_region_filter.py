@@ -734,13 +734,16 @@ class TestCollisionFilterPoints(unittest.TestCase):
         """Test that a point is kept exactly when the collision area contains it.
 
         Input: a road covering map x 0 to 50 m and y -10 to 10 m, the ego at map (40, 0)
-        heading along map +y, and a 0.25 m grid of 57,600 base_link points from -30 to 30 m
-        forward and left, which covers the collision area and its surroundings on every side.
+        heading along map +y, a 0.25 m grid of 57,600 base_link points from -30 to 30 m
+        forward and left, which covers the collision area and its surroundings on every side,
+        and every vertex of the area's boundary moved to base_link.
         Expected: a point is kept exactly when the area contains its map position, which is
-        (40 - left, forward) under this pose. A mask taken in base_link, or with the two map
-        axes swapped, keeps other points.
-        Check: the mask is boolean, equals shapely.contains on the hand-transformed points,
-        and keeps some points but not all.
+        (40 - left, forward) under this pose, so a point on the boundary is dropped. A mask
+        taken in base_link, with the two map axes swapped, or one that keeps boundary points,
+        keeps other points.
+        Check: the boundary vertices come back exactly; the mask is boolean, equals
+        shapely.contains on the hand-transformed points, keeps some grid points but not all,
+        and drops every boundary vertex.
         """
         ego2global = torch.tensor(
             [
@@ -752,16 +755,25 @@ class TestCollisionFilterPoints(unittest.TestCase):
         )
         meta = frame_meta(STUB_MAP_PATH, ego2global=ego2global)
         collision_filter = _collision_filter(_road_map(), vehicle=EGO, region=["road"])
+        area = collision_filter._ego_region(meta)
         axis = np.arange(-30.0, 30.0, 0.25)
         forward, left = np.meshgrid(axis, axis, indexing="ij")
-        xyz = np.column_stack([forward.ravel(), left.ravel(), np.zeros(forward.size)])
+        grid = np.column_stack([forward.ravel(), left.ravel(), np.zeros(forward.size)])
+        # Map (x, y) is base_link (y, 40 - x) under this pose.
+        vertices = np.unique(shapely.get_coordinates(area.boundary), axis=0)
+        on_boundary = np.column_stack(
+            [vertices[:, 1], 40.0 - vertices[:, 0], np.zeros(len(vertices))]
+        )
+        np.testing.assert_array_equal(40.0 - on_boundary[:, 1], vertices[:, 0])
+        xyz = np.vstack([grid, on_boundary])
 
         keep = collision_filter.keep_points(xyz, meta)
 
         # base_link (forward, left) is map (40 - left, forward) under this pose.
-        area = collision_filter._ego_region(meta)
         expected = shapely.contains(area, shapely.points(40.0 - xyz[:, 1], xyz[:, 0]))
         self.assertEqual(keep.dtype, np.bool_)
         np.testing.assert_array_equal(keep, expected)
-        self.assertTrue(expected.any())
-        self.assertFalse(expected.all())
+        self.assertTrue(expected[: len(grid)].any())
+        self.assertFalse(expected[: len(grid)].all())
+        self.assertGreater(len(on_boundary), 0)
+        self.assertFalse(keep[len(grid) :].any())
