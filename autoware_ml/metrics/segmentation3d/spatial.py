@@ -24,6 +24,7 @@ radius-wide cells.
 from __future__ import annotations
 
 import numpy as np
+from jaxtyping import Bool, Float, Int, Int64
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
@@ -42,8 +43,11 @@ _PREFILTER_CELL_MARGIN = 1e-6
 
 
 def tolerant_error_mask(
-    coord: np.ndarray, pred: np.ndarray, target: np.ndarray, radius: float
-) -> np.ndarray:
+    coord: Float[np.ndarray, "num_points num_coord"],
+    pred: Int[np.ndarray, " num_points"],
+    target: Int[np.ndarray, " num_points"],
+    radius: float,
+) -> Bool[np.ndarray, " num_points"]:
     """Misclassified points that have no correct-class neighbour within ``radius``.
 
     A point ``p`` counts as an error only when it is wrong (``pred != target``)
@@ -104,7 +108,9 @@ def tolerant_error_mask(
     return mask
 
 
-def _prefilter_cells(xy: np.ndarray, radius: float) -> tuple[np.ndarray | None, tuple[int, int]]:
+def _prefilter_cells(
+    xy: Float[np.ndarray, "num_points 2"], radius: float
+) -> tuple[Int64[np.ndarray, " num_points"] | None, tuple[int, int]]:
     """Flat index of every point's cell in a ground grid, padded by one cell all round.
 
     The cell side is a hair above ``radius``, so two points within ``radius`` of each
@@ -129,8 +135,10 @@ def _prefilter_cells(xy: np.ndarray, radius: float) -> tuple[np.ndarray | None, 
 
 
 def _neighbourhood_mask(
-    cells: np.ndarray, grid_shape: tuple[int, int], queries: np.ndarray
-) -> np.ndarray:
+    cells: Int64[np.ndarray, " num_points"],
+    grid_shape: tuple[int, int],
+    queries: Int64[np.ndarray, " num_queries"],
+) -> Bool[np.ndarray, " num_cells"]:
     """Mask of the grid cells within one cell of a query point.
 
     Args:
@@ -149,7 +157,9 @@ def _neighbourhood_mask(
     return near
 
 
-def cluster_sizes(coord: np.ndarray, radius: float) -> np.ndarray:
+def cluster_sizes(
+    coord: Float[np.ndarray, "num_points num_coord"], radius: float
+) -> Int64[np.ndarray, " num_clusters"]:
     """Sizes of the connected components of the radius-neighbour graph.
 
     Two points are linked when they lie within ``radius`` and a cluster is a
