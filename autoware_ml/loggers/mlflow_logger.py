@@ -267,10 +267,15 @@ class MlflowExperimentLogger(ExperimentLogger[MLFlowLogger]):
     def end_run(self, run: RunContext, succeeded: bool) -> None:
         """Set the status of the run to FINISHED or FAILED.
 
+        Only rank zero sets it, as for the other writes to the store, so the ranks of a
+        distributed run do not race on one status.
+
         Args:
             run: The run.
             succeeded: Whether the stage or the command of the run finished without raising.
         """
+        if rank_zero_only.rank != 0:
+            return
         MlflowClient(tracking_uri=self.tracking_uri).set_terminated(
             run.run_id, status="FINISHED" if succeeded else "FAILED"
         )

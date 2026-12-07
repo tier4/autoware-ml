@@ -410,6 +410,24 @@ class TestHold(MlflowLoggerTestCase):
         self.assertEqual(self.status(experiment_logger, run.run_id), RUNNING)
 
 
+class TestEndRun(MlflowLoggerTestCase):
+    """Rank zero alone closes a run."""
+
+    def test_non_zero_rank_leaves_the_status_to_rank_zero(self) -> None:
+        """
+        Input: a running run ended as failed on rank 1 of a distributed run.
+        Expected: only rank zero writes the status, so the run stays RUNNING.
+        Check: the run status read back from the store.
+        """
+        experiment_logger = self.logger()
+        run = experiment_logger.create_run(_spec())
+        self.set_rank(1)
+
+        experiment_logger.end_run(run, succeeded=False)
+
+        self.assertEqual(self.status(experiment_logger, run.run_id), RUNNING)
+
+
 class TestRecord(MlflowLoggerTestCase):
     """A record context records a stage without a trainer."""
 
