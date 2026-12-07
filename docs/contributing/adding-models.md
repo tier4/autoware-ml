@@ -49,7 +49,7 @@ class MyModel(ModuleBaseModel):
         num_classes: int,
         ignore_index: int,
         log_dict_configs: LogDictConfigs,
-        **kwargs: Any,  # data_preprocessor, optimizer, scheduler, metrics
+        **kwargs: Any,  # data_preprocessor, optimizer, scheduler, metric_suites
     ):
         super().__init__(log_dict_configs=log_dict_configs, **kwargs)
         self.encoder = encoder
@@ -229,7 +229,7 @@ data_preprocessor:
 The dataset base declares the classes the model trains under `taxonomy` and the metric suites
 from the `metrics` group of the evaluated database. Every model family writes its own optimizer
 in its base, as above. The experiment
-root declares `metrics`, `metric_ranges`, `database` and the experiment name as mandatory, so a
+root declares `metric_suites`, `metric_ranges`, `database` and the experiment name as mandatory, so a
 leaf cannot run until it names them.
 
 Create a range base per database that composes its metric suites and datamodule, declares the

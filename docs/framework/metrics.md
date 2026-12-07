@@ -1345,7 +1345,7 @@ confident error is what hides an obstacle.
 ## Attaching metrics
 
 `model.metric_suites` is a list of metric suites, so a joint segmentation and detection model lists several.
-The key used to be `model.metrics`, which still works but logs a deprecation warning until it is removed.
+`model.metrics` is a deprecated alias of `model.metric_suites` and logs a warning.
 Each suite is given its `components`, and each component its stages and optional filter. The
 suites live in the `metrics` config groups of each database and read the tunable pieces (class
 names, ranges, filters, groups) from interpolation variables, because Hydra replaces a list wholesale rather than merging

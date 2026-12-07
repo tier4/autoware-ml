@@ -48,10 +48,8 @@ def resolve_metric_suites(
 ) -> Sequence[MetricSuite] | None:
     """The metric suites a model was given, under their name or the deprecated one.
 
-    Models took their suites as ``metrics``, which reads as if it held metric
-    components. The argument and the config key are now ``metric_suites``;
-    ``metrics`` keeps working until it is removed, and logs a warning so a config
-    that still uses it shows up in the run's output.
+    ``metrics`` is a deprecated alias of ``metric_suites``; it logs a warning so a
+    config that still uses it shows up in the run's output.
 
     Args:
         metric_suites: Suites under their current name.

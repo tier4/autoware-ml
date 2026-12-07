@@ -76,7 +76,7 @@ class TestMetricSuitesArgument(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"`metric_suites` and `metrics`"):
             _Host(metric_suites=_suites(), metrics=_suites())
 
-    def test_no_suites_logs_only_losses(self) -> None:
+    def test_no_suites_attach_nothing(self) -> None:
         """Test that a model without suites attaches none and logs nothing.
 
         Input: neither name given.
