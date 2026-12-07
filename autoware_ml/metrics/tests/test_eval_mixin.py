@@ -37,7 +37,8 @@ class TestMetricSuitesArgument(unittest.TestCase):
     """The metric_suites argument, and metrics as its deprecated name."""
 
     def test_suites_attach_without_a_warning(self) -> None:
-        """
+        """Test that suites passed as metric_suites attach without a warning.
+
         Input: one detection suite passed as ``metric_suites``.
         Expected: the suite is attached for validation and test, and nothing is logged.
         Check: one suite with the det3d prefix at each stage, no log record.
@@ -49,7 +50,8 @@ class TestMetricSuitesArgument(unittest.TestCase):
             self.assertEqual([suite.prefix for suite in host._stage_suites(stage)], ["det3d"])
 
     def test_metrics_still_attach_with_a_logged_warning(self) -> None:
-        """
+        """Test that suites under the deprecated name metrics attach with a warning.
+
         Input: the same suite passed under the deprecated name ``metrics``.
         Expected: it is attached exactly as under ``metric_suites``, and a logged warning names
         the new key, so a config that still uses the old one shows up in the run's output.
@@ -65,7 +67,8 @@ class TestMetricSuitesArgument(unittest.TestCase):
             self.assertEqual([suite.prefix for suite in host._stage_suites(stage)], ["det3d"])
 
     def test_both_names_at_once_are_refused(self) -> None:
-        """
+        """Test that passing both metric_suites and metrics is refused.
+
         Input: suites passed as both ``metric_suites`` and ``metrics``.
         Expected: the model refuses to pick one, so a config cannot silently drop a list.
         Check: ValueError naming both arguments.
@@ -74,7 +77,8 @@ class TestMetricSuitesArgument(unittest.TestCase):
             _Host(metric_suites=_suites(), metrics=_suites())
 
     def test_no_suites_logs_only_losses(self) -> None:
-        """
+        """Test that a model without suites attaches none and logs nothing.
+
         Input: neither name given.
         Expected: no suite is attached at any stage, and nothing is logged.
         Check: empty suite lists at validation and test, no log record.
