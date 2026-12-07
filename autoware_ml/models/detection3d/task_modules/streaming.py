@@ -84,14 +84,19 @@ class StreamContinuity:
 
         Args:
             previous_tokens: Scene of the previous frame of every lane, ``None`` for none.
-            previous_timestamp: Sample time of the previous frame of every lane, float64.
+            previous_timestamp: Sample time of the previous frame of every lane, float64,
+                ``None`` for none.
             scene_tokens: Scene of the frame of every lane.
             timestamp: Sample time of the frame of every lane in seconds, float64.
 
         Returns:
             ``prev_exists`` of every lane, as :meth:`__call__`.
         """
-        if previous_tokens is None or len(previous_tokens) != len(scene_tokens):
+        if (
+            previous_tokens is None
+            or previous_timestamp is None
+            or len(previous_tokens) != len(scene_tokens)
+        ):
             return torch.zeros(len(scene_tokens), device=timestamp.device)
         same_scene = torch.tensor(
             [current == previous for current, previous in zip(scene_tokens, previous_tokens)],
