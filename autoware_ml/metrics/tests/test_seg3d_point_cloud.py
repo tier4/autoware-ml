@@ -439,6 +439,41 @@ def test_partial_detection3d_requires_the_shared_taxonomy_prefix() -> None:
         )
 
 
+class TestPointCloudSuiteClassNames(unittest.TestCase):
+    """Unit tests for the class names the point cloud suite accepts."""
+
+    def test_class_names_of_the_wrong_length_are_rejected(self) -> None:
+        """
+        Input: a suite of four classes built with one name, and with five names.
+        Expected: too few names would emit error_rate_car next to error_rate_class_1, so both
+        fail when the suite is built.
+        Check: ValueError naming class_names for both lengths.
+        """
+        wrong_names = {
+            "too_few": ("car",),
+            "too_many": ("car", "truck", "road", "sidewalk", "pole"),
+        }
+        for name, class_names in wrong_names.items():
+            with self.subTest(names=name):
+                with self.assertRaisesRegex(ValueError, "class_names names"):
+                    Segmentation3DPointCloudMetricSuite(
+                        components=[ErrorClusters(stages=["test"])],
+                        num_classes=4,
+                        class_names=class_names,
+                    )
+
+    def test_suite_without_class_names_is_built(self) -> None:
+        """
+        Input: a suite of four classes built without names.
+        Expected: None stays valid and leaves the keys to the index fallback.
+        Check: the suite holds no names.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"])], num_classes=4
+        )
+        self.assertIsNone(suite.class_names)
+
+
 class TestPartialDetection3DScoreOnManyBoxes(unittest.TestCase):
     """Tests the partial detection score on frames with many boxes of several classes."""
 

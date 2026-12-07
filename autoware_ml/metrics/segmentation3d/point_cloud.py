@@ -188,7 +188,8 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             components: Injected point-level metrics, as in :class:`MetricSuite`.
             num_classes: Number of trained classes the score columns carry.
             ignore_index: Target label excluded from every metric.
-            class_names: Ordered class names for metric keys, or ``None``.
+            class_names: Ordered class names of length ``num_classes`` for metric keys, or
+                ``None``.
             ranges: Radial windows every key is also emitted for.
             class_groups: Group name to member class names defining the folded view. Comes
                 together with ``grouped_components``.
@@ -202,6 +203,12 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             raise ValueError("num_classes must be >= 2 (entropy is normalized by log C).")
         self.ignore_index = int(ignore_index)
         self.class_names = tuple(class_names) if class_names is not None else None
+        if self.class_names is not None and len(self.class_names) != self.num_classes:
+            # Too few names would mix named and class_{index} keys in one report.
+            raise ValueError(
+                f"class_names names {len(self.class_names)} classes, num_classes is "
+                f"{self.num_classes}."
+            )
         # The behaviour-group view is served from the same accumulation: labels
         # are folded at state build, and only the grouped uncertainty scalars
         # (which need the full softmax) are reduced at update alongside the
