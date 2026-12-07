@@ -42,7 +42,7 @@ from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.common.multiview_image_encoder import MultiviewImageEncoder
 from autoware_ml.models.detection2d.heads.focal2d import FocalHead2D
-from autoware_ml.models.detection3d.heads.streampetr import StreamPETRHead
+from autoware_ml.models.detection3d.heads.streampetr import MemoryBank, StreamPETRHead
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.task_modules.streaming import (
     compose_poses,
@@ -140,6 +140,9 @@ class _StreamPETRHeadMemoryExportWrapper(nn.Module):
     and the motion since the previous frame, ``inv(pose) @ previous_pose`` in float64 (the
     identity on a stream's first frame): the bank then stays in the previous vehicle frame, every
     number within the perception range, and the result is the same.
+
+    The wrapper decodes with the bank of its inputs and writes nothing to the head, so it can run
+    on a head whose ``forward()`` stream continues afterwards.
     """
 
     def __init__(self, head: StreamPETRHead) -> None:
@@ -170,10 +173,7 @@ class _StreamPETRHeadMemoryExportWrapper(nn.Module):
         # bank is cleared again, so the entries sit at the lidar origin rather than at the
         # map origin, and then seeded as the head seeds a fresh bank.
         prev_exists = (pre_memory_egopose.flatten(1).abs().amax(dim=1) > 0).float()
-        head.memory_embedding = memory_refresh(pre_memory_embedding, prev_exists)
-        head.memory_timestamp = memory_refresh(pre_memory_timestamp, prev_exists)
-        head.memory_velo = memory_refresh(pre_memory_velo, prev_exists)
-        head.memory_reference_point, head.memory_egopose = head.reset_state(
+        reference_point, egopose = head.reset_state(
             prev_exists,
             memory_refresh(
                 transform_reference_points(pre_memory_reference_point, data_ego_pose_inv),
@@ -183,14 +183,21 @@ class _StreamPETRHeadMemoryExportWrapper(nn.Module):
                 compose_poses(data_ego_pose_inv.unsqueeze(1), pre_memory_egopose), prev_exists
             ),
         )
+        bank = MemoryBank(
+            memory_refresh(pre_memory_embedding, prev_exists),
+            reference_point,
+            memory_refresh(pre_memory_timestamp, prev_exists),
+            egopose,
+            memory_refresh(pre_memory_velo, prev_exists),
+        )
 
         memory, pos_embed = head.embed_tokens(x, pos_embed, cone)
         reference_points, _, _ = head.prepare_for_dn(x.shape[0], None, None)
         all_cls_scores, all_bbox_preds, decoder_outputs = head.decode(
-            memory, pos_embed, reference_points, None, sanitize=False
+            memory, pos_embed, reference_points, None, bank, sanitize=False
         )
         post_memory = head.push_memory(
-            data_ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs
+            bank, data_ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs
         )
         # Only the last decoder layer leaves the graph (see the class docstring).
         return (
@@ -217,6 +224,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         img_neck: nn.Module,
         bbox_head: StreamPETRHead,
         log_dict_configs: LogDictConfigs,
+        image_size: Sequence[int],
         auxiliary_2d_head: FocalHead2D | None = None,
         optimizer: Callable[..., Optimizer] | None = None,
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
@@ -233,6 +241,9 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             img_neck: Image neck producing the tokens the head attends to.
             bbox_head: StreamPETR query head.
             log_dict_configs: Logging configuration for training and validation.
+            image_size: Height and width of the camera images the exported graphs take. The
+                position embedding graph holds the token grid of their feature map as
+                constants.
             auxiliary_2d_head: Optional auxiliary 2D head that supervises the image features
                 in training; inference and the exported graphs never
                 run it. Its classes are those of ``bbox_head``, in the same order.
@@ -283,6 +294,8 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             )
         self.auxiliary_2d_head = auxiliary_2d_head
         self.partial_annotations = partial_annotations
+        self.image_size = (int(image_size[0]), int(image_size[1]))
+        self.feature_size = self.image_feature_extractor.feature_size(self.image_size)
 
     def _start_streams(self) -> None:
         """Reset the temporal memory: the lanes of a new phase or epoch start new streams.
@@ -497,14 +510,19 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             Ordered mapping of module name to export specification.
 
         Raises:
-            ValueError: If the model inputs carry no images.
+            ValueError: If the model inputs carry no images, images of another size than
+                ``image_size``, or the image encoder makes another feature map of them than
+                ``feature_size``.
         """
         image_data = batch_inputs.image_data
         if image_data is None:
             raise ValueError("The StreamPETR export needs the images of the batch.")
-        # The exported modules contain no CUDA-specific ops. Tracing on CPU
-        # keeps every graph constant device-neutral, which ONNX constant
-        # folding requires. The first sample of the batch traces the graphs.
+        if tuple(image_data.images.shape[-2:]) != self.image_size:
+            raise ValueError(
+                f"The batch holds {tuple(image_data.images.shape[-2:])} images; the graphs are "
+                f"exported for {self.image_size} images."
+            )
+        # The first sample of the batch traces the graphs, on a CPU copy of the model.
         img = image_data.images[:1].cpu()
         # The runtime binds the 4x4 intrinsics of the resized images and the inverse of the
         # augmented projection, so both come from the augmented calibration.
@@ -517,7 +535,12 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         export_head = export_model.bbox_head
         with torch.no_grad():
             img_feats = export_model.image_feature_extractor(img)
-            feature_hw = (int(img_feats.shape[-2]), int(img_feats.shape[-1]))
+            # Two layouts of one token count would otherwise export without an error.
+            if tuple(img_feats.shape[-2:]) != self.feature_size:
+                raise ValueError(
+                    f"The image encoder makes {tuple(img_feats.shape[-2:])} feature maps; the "
+                    f"position embedding graph is exported for {self.feature_size} feature maps."
+                )
             img_metas_pad = img.new_tensor([image_height, image_width, 3])
             pos_embed, cone = export_head.position_embedding(
                 img_feats,
@@ -541,7 +564,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         # head after tracing, which would leave the decoder dropout active in the wrappers
         # that are run after the export (the export verification). Build them in eval mode.
         position_embedding_wrapper = _StreamPETRPositionEmbeddingExportWrapper(
-            export_head, num_cams, feature_hw
+            export_head, num_cams, self.feature_size
         ).eval()
         head_memory_wrapper = _StreamPETRHeadMemoryExportWrapper(export_head).eval()
         return {
