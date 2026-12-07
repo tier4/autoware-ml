@@ -606,7 +606,7 @@ def _exported_head_outputs(
     pose: Float32[torch.Tensor, "1 4 4"],
     pre_memory: tuple[Float32[torch.Tensor, "1 memory_len *entry"], ...],
 ) -> dict[str, Float32[torch.Tensor, "*shape"]]:
-    """Run the export wrapper of the memory graph on one frame with the given bank.
+    """Run the export module of the memory graph on one frame with the given bank.
 
     Args:
         model: The eval model.
