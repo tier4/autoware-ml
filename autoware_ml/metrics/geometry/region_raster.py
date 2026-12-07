@@ -17,8 +17,8 @@
 A segmentation frame asks, for a few hundred thousand points, whether each lies in a
 lanelet region. Testing every point against the shapely polygon costs a quarter of a
 second per frame and filter. The region is fixed per map, so this module turns it into
-a raster once and answers each point with array lookups, on the device the points live
-on, with the same result as ``shapely.contains``:
+a raster once and answers each point with array lookups, with the same result as
+``shapely.contains``:
 
 * A cell that no polygon edge touches lies wholly inside or wholly outside the region,
   so shapely's verdict on its centre, taken at build time, holds for all of it.
@@ -36,33 +36,24 @@ region borders.
 
 from __future__ import annotations
 
-from collections import OrderedDict
-
 import numpy as np
 import shapely
-import torch
+from jaxtyping import Bool, Float, Int
 
 # Cell codes. A non-negative code is the index of an edge-touched ("border") cell.
 OUTSIDE = -1
 INSIDE = -2
 
-# Rasters whose tables currently sit on a device, most recently used last. A test run
-# visits scenes one after another, so only the last few maps' tables stay resident and
-# device memory does not grow with the number of maps.
-MAX_DEVICE_RESIDENT_RASTERS = 16
-_device_resident: OrderedDict[int, "RegionRaster"] = OrderedDict()
-
-# Relative error bound of the float orientation determinant, ten times the classic
-# (3 + 16 eps) eps bound of the robust orientation predicate, below which the sign is
-# not trusted.
+# Relative error bound of the float orientation determinant, below which its sign is not
+# trusted: 15 times the classic (3 + 16 eps) eps bound of the robust orientation
+# predicate, 6.7e-16 with eps = 2**-52.
 _ORIENTATION_TOLERANCE = 1e-14
 
 # Distance, as a fraction of the cell side, below which a cell centre counts as lying on
 # an edge and cannot serve as the cell's reference point.
 _REFERENCE_CLEARANCE = 1e-6
 
-# The tables a lookup reads. NumPy lookups use them as built, tensor lookups use copies
-# on the device the points arrive on.
+# The tables a lookup reads.
 _TABLES = (
     "tile_codes",
     "blocks",
@@ -89,7 +80,6 @@ class RegionRaster:
         self.cell_size = float(cell_size)
         self.tile_cells = int(tile_cells)
         self.empty = bool(geometry.is_empty)
-        self._device_tensors: dict[str, dict[str, torch.Tensor]] = {}
         if self.empty:
             return
         self._geometry = geometry
@@ -214,7 +204,7 @@ class RegionRaster:
         self.exact = nearest <= _REFERENCE_CLEARANCE * self.cell_size
 
     # ----------------------------------------------------------------- lookup
-    def contains(self, xy: np.ndarray) -> np.ndarray:
+    def contains(self, xy: Float[np.ndarray, "num_points 2"]) -> Bool[np.ndarray, " num_points"]:
         """Whether each map-frame point lies in the region's interior.
 
         Args:
@@ -242,80 +232,30 @@ class RegionRaster:
                 mask[exact_points] = self._shapely_contains(xy[exact_points])
         return mask
 
-    def contains_tensor(self, xy: torch.Tensor) -> torch.Tensor:
-        """:meth:`contains` on the points' own device.
-
-        Args:
-            xy: Points ``(N, 2)``.
-
-        Returns:
-            Boolean mask ``(N,)`` on the device of ``xy``, equal to ``shapely.contains``.
-        """
-        if self.empty or xy.shape[0] == 0:
-            return torch.zeros(xy.shape[0], dtype=torch.bool, device=xy.device)
-        xy = xy.to(torch.float64)
-        tables = self._tensors(xy.device)
-        code = self._codes(xy, tables)
-        mask = code == INSIDE
-        points = torch.nonzero(code >= 0).squeeze(1)
-        if points.numel():
-            border = code[points].long()
-            owner, edges = _cell_edges(border, tables)
-            crossings, unsure = _crosses(
-                xy[points[owner]], tables["reference"][border[owner]], edges
-            )
-            odd = torch.zeros_like(border).index_add_(0, owner, crossings.long())
-            mask[points] = tables["reference_inside"][border] ^ (odd % 2 == 1)
-            unsure_count = torch.zeros_like(border).index_add_(0, owner, unsure.long())
-            exact_points = points[(unsure_count > 0) | tables["exact"][border]]
-            if exact_points.numel():
-                exact = self._shapely_contains(xy[exact_points].cpu().numpy())
-                mask[exact_points] = torch.from_numpy(exact).to(xy.device)
-        return mask
-
-    def _shapely_contains(self, xy: np.ndarray) -> np.ndarray:
+    def _shapely_contains(
+        self, xy: Float[np.ndarray, "num_points 2"]
+    ) -> Bool[np.ndarray, " num_points"]:
         """The exact test, for the rare points the float edge test cannot decide."""
         return np.asarray(shapely.contains_xy(self._geometry, xy[:, 0], xy[:, 1]), dtype=bool)
 
-    def release_device_copies(self) -> None:
-        """Drop the tables copied to devices, they are rebuilt on the next tensor lookup."""
-        self._device_tensors.clear()
-        _device_resident.pop(id(self), None)
-
-    def _codes(self, xy, tables):
-        """Cell code of each point: ``INSIDE``, ``OUTSIDE`` or a border cell index.
-
-        Works on NumPy arrays with NumPy tables and on tensors with tensor tables.
-        """
-        xp = np if isinstance(xy, np.ndarray) else torch
+    def _codes(
+        self, xy: Float[np.ndarray, "num_points 2"], tables: dict[str, np.ndarray]
+    ) -> Int[np.ndarray, " num_points"]:
+        """Cell code of each point: ``INSIDE``, ``OUTSIDE`` or a border cell index."""
         tile = self.tile_cells
         column = _floor_index((xy[:, 0] - self.origin[0]) / self.cell_size)
         row = _floor_index((xy[:, 1] - self.origin[1]) / self.cell_size)
         valid = (column >= 0) & (column < self.cells_x) & (row >= 0) & (row < self.cells_y)
-        column = xp.where(valid, column, 0)
-        row = xp.where(valid, row, 0)
+        column = np.where(valid, column, 0)
+        row = np.where(valid, row, 0)
         tile_code = tables["tile_codes"][(column // tile) * self.tiles_y + row // tile]
-        block = xp.where(tile_code >= 0, tile_code, 0)
+        block = np.where(tile_code >= 0, tile_code, 0)
         cell_code = tables["blocks"][block * (tile * tile) + (column % tile) * tile + row % tile]
-        code = xp.where(tile_code >= 0, cell_code, tile_code)
-        return xp.where(valid, code, OUTSIDE)
-
-    def _tensors(self, device: torch.device) -> dict[str, torch.Tensor]:
-        """The lookup tables on ``device``, copied on first use (shared with NumPy on the CPU)."""
-        _device_resident[id(self)] = self
-        _device_resident.move_to_end(id(self))
-        while len(_device_resident) > MAX_DEVICE_RESIDENT_RASTERS:
-            _device_resident.popitem(last=False)[1].release_device_copies()
-        key = str(device)
-        if key not in self._device_tensors:
-            self._device_tensors[key] = {
-                name: torch.from_numpy(np.ascontiguousarray(getattr(self, name))).to(device)
-                for name in _TABLES
-            }
-        return self._device_tensors[key]
+        code = np.where(tile_code >= 0, cell_code, tile_code)
+        return np.where(valid, code, OUTSIDE)
 
 
-def _ring_edges(geometry) -> np.ndarray:
+def _ring_edges(geometry) -> Float[np.ndarray, "num_edges 4"]:
     """Every ring segment of a (multi)polygon, rows ``x1 y1 x2 y2``, float64."""
     rings = shapely.get_rings(shapely.get_parts(geometry))
     coords, ring = shapely.get_coordinates(rings, return_index=True)
@@ -323,32 +263,30 @@ def _ring_edges(geometry) -> np.ndarray:
     return np.concatenate([coords[:-1][same_ring], coords[1:][same_ring]], axis=1)
 
 
-def _floor_index(values):
-    """``floor`` of an array or tensor of coordinates, as int64 indices."""
-    if isinstance(values, np.ndarray):
-        return np.floor(values).astype(np.int64)
-    return torch.floor(values).long()
+def _floor_index(values: Float[np.ndarray, " num_values"]) -> Int[np.ndarray, " num_values"]:
+    """``floor`` of an array of coordinates, as int64 indices.
 
-
-def _cell_edges(border, tables):
-    """Pairs (index into ``border``, edge row) of every edge of the given border cells.
-
-    Works on a NumPy ``border`` with NumPy tables and on a tensor with tensor tables.
+    A NaN or infinite coordinate casts to an index outside the grid, so its point is
+    ``OUTSIDE``, as shapely answers it; the cast's invalid-value warning is silenced.
     """
+    with np.errstate(invalid="ignore"):
+        return np.floor(values).astype(np.int64)
+
+
+def _cell_edges(
+    border: Int[np.ndarray, " num_border"], tables: dict[str, np.ndarray]
+) -> tuple[Int[np.ndarray, " num_pairs"], Float[np.ndarray, "num_pairs 4"]]:
+    """Pairs (index into ``border``, edge row) of every edge of the given border cells."""
     start = tables["edge_offsets"][border]
     count = tables["edge_offsets"][border + 1] - start
-    if isinstance(border, np.ndarray):
-        owner = np.repeat(np.arange(border.size), count)
-        rank = np.arange(owner.size) - np.repeat(np.cumsum(count) - count, count)
-    else:
-        owner = torch.repeat_interleave(torch.arange(border.numel(), device=border.device), count)
-        rank = torch.arange(owner.numel(), device=border.device) - torch.repeat_interleave(
-            torch.cumsum(count, 0) - count, count
-        )
+    owner = np.repeat(np.arange(border.size), count)
+    rank = np.arange(owner.size) - np.repeat(np.cumsum(count) - count, count)
     return owner, tables["edges"][tables["edge_list"][start[owner] + rank]]
 
 
-def _segment_distance(points: np.ndarray, edges: np.ndarray) -> np.ndarray:
+def _segment_distance(
+    points: Float[np.ndarray, "num_pairs 2"], edges: Float[np.ndarray, "num_pairs 4"]
+) -> Float[np.ndarray, " num_pairs"]:
     """Pairwise distance from ``points`` (N, 2) to segments ``edges`` (N, 4)."""
     start, delta = edges[:, :2], edges[:, 2:] - edges[:, :2]
     length2 = np.einsum("ij,ij->i", delta, delta)
@@ -358,7 +296,11 @@ def _segment_distance(points: np.ndarray, edges: np.ndarray) -> np.ndarray:
     return np.hypot(*(points - (start + t[:, None] * delta)).T)
 
 
-def _crosses(points, references, edges):
+def _crosses(
+    points: Float[np.ndarray, "num_pairs 2"],
+    references: Float[np.ndarray, "num_pairs 2"],
+    edges: Float[np.ndarray, "num_pairs 4"],
+) -> tuple[Bool[np.ndarray, " num_pairs"], Bool[np.ndarray, " num_pairs"]]:
     """Whether the segment point -> reference crosses each edge, pairwise, and whether
     that answer is unsure.
 

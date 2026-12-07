@@ -47,7 +47,7 @@ from typing import Protocol
 import lanelet2
 import numpy as np
 import shapely  # TODO: remove the shapely operations of this module to speed up the evaluation.
-import torch
+from jaxtyping import Bool, Float
 from shapely import STRtree
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
@@ -377,9 +377,9 @@ class LaneletMap:
             # RegionFilter construction instead.
             return Polygon()
         union = unary_union(polygons)
-        # Prepared geometry turns the per-point containment test from the slow
-        # generic path into an indexed one, the difference between minutes and
-        # milliseconds per frame at full point-cloud resolution.
+        # Prepared geometry turns the box footprint intersects test and the shapely
+        # queries that build the region raster from the slow generic path into an
+        # indexed one.
         shapely.prepare(union)
         return union
 
@@ -448,9 +448,9 @@ class LaneletMap:
     def contains(
         self,
         tokens: tuple[str, ...],
-        xy: np.ndarray | torch.Tensor,
+        xy: Float[np.ndarray, "num_points 2"],
         margin: float = 0.0,
-    ) -> np.ndarray | torch.Tensor:
+    ) -> Bool[np.ndarray, " num_points"]:
         """Boolean mask of map-frame ``xy`` points inside the union of ``tokens``.
 
         ``margin`` moves the region border by that many meters, its sign picking
@@ -466,25 +466,21 @@ class LaneletMap:
 
         Each geometry is answered by a raster lookup built once per map
         (:class:`RegionRaster`), equal to ``shapely.contains`` point for point.
-        A tensor is answered on its own device, so points that live on the GPU
-        need no round trip.
 
         Args:
             tokens: Region tokens to unite.
-            xy: Map-frame points ``(N, 2)``, an array or a tensor.
+            xy: Map-frame points ``(N, 2)``.
             margin: Border shift in meters, negative erodes and positive dilates.
 
         Returns:
-            Boolean mask ``(N,)``, a tensor on the device of ``xy`` when ``xy`` is one.
+            Boolean mask ``(N,)``.
         """
         tokens = tuple(tokens)
         margin = float(margin)
-        is_tensor = isinstance(xy, torch.Tensor)
-        xy = xy.to(torch.float64) if is_tensor else np.asarray(xy, dtype=np.float64)
+        xy = np.asarray(xy, dtype=np.float64)
 
-        def inside(geometry: str, *key) -> np.ndarray | torch.Tensor:
-            raster = self._region_raster(geometry, *key)
-            return raster.contains_tensor(xy) if is_tensor else raster.contains(xy)
+        def inside(geometry: str, *key) -> np.ndarray:
+            return self._region_raster(geometry, *key).contains(xy)
 
         mask = inside("region", tokens)
         if margin > 0.0:
