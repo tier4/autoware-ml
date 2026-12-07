@@ -22,7 +22,7 @@ around the reusable PointPillars and CenterPoint detection components.
 from __future__ import annotations
 
 from types import MappingProxyType
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from jaxtyping import Float32
 import torch
@@ -34,6 +34,7 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
+from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule, GraphExecutor
 from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
@@ -42,14 +43,13 @@ from autoware_ml.models.detection3d.encoders.pillars.pillar_feature_net import P
 from autoware_ml.models.detection3d.encoders.pillars.point_pillar_scatter import PointPillarsScatter
 from autoware_ml.models.detection3d.heads.centerhead import CenterHead
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
-from autoware_ml.utils.deploy import ExportSpec
 
 
-class _CenterPointVoxelEncoderExportWrapper(nn.Module):
-    """Export the PointPillars PFN stack from decorated input features."""
+class CenterPointVoxelEncoderExportModule(ExportModule):
+    """The ``pts_voxel_encoder_centerpoint`` graph: decorated pillar features in, PFN features out."""
 
     def __init__(self, voxel_encoder: PillarFeatureNet) -> None:
-        """Initialize the voxel encoder export wrapper.
+        """Initialize the voxel encoder export module.
 
         Args:
             voxel_encoder: Pillar feature network whose PFN layers are exported.
@@ -64,17 +64,34 @@ class _CenterPointVoxelEncoderExportWrapper(nn.Module):
         """Encode already-decorated pillar features."""
         return self.voxel_encoder.encode_decorated(input_features)
 
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``pts_voxel_encoder_centerpoint`` graph.
 
-class _CenterPointBackboneNeckHeadExportWrapper(nn.Module):
-    """Export CenterPoint backbone, neck, and dense head from BEV features."""
+        Returns:
+            The graph from the decorated pillar features to the pillar features.
+        """
+        return DeploymentGraph(
+            "pts_voxel_encoder_centerpoint",
+            module=self,
+            input_names=("input_features",),
+            output_names=("pillar_features",),
+            onnx_dynamic_axes={
+                "input_features": {0: "num_voxels", 1: "num_max_points"},
+                "pillar_features": {0: "num_voxels"},
+            },
+        )
+
+
+class CenterPointBackboneNeckHeadExportModule(ExportModule):
+    """The ``pts_backbone_neck_head_centerpoint`` graph: BEV features in, head maps out."""
 
     def __init__(self, backbone: nn.Module, neck: nn.Module, bbox_head: CenterHead) -> None:
-        """Initialize the backbone-neck-head export wrapper.
+        """Initialize the backbone-neck-head export module.
 
         Args:
             backbone: BEV backbone.
             neck: BEV neck.
-            bbox_head: CenterPoint dense head. An export-ready copy is taken.
+            bbox_head: The model's CenterPoint dense head; the graph traces its export copy.
         """
         super().__init__()
         self.backbone = backbone
@@ -93,6 +110,25 @@ class _CenterPointBackboneNeckHeadExportWrapper(nn.Module):
         bev_features = self.backbone(spatial_features)
         bev_features = self.neck(bev_features)
         return self.bbox_head(bev_features).export_tensors(self.output_names)
+
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``pts_backbone_neck_head_centerpoint`` graph.
+
+        Returns:
+            The graph from the scattered BEV features to the head maps, in runtime order.
+        """
+        dynamic_axes = {"spatial_features": {0: "batch_size", 2: "H", 3: "W"}}
+        # The head maps are the canvas down-sampled by out_size_factor, so not H x W.
+        dynamic_axes.update(
+            {name: {0: "batch_size", 2: "out_height", 3: "out_width"} for name in self.output_names}
+        )
+        return DeploymentGraph(
+            "pts_backbone_neck_head_centerpoint",
+            module=self,
+            input_names=("spatial_features",),
+            output_names=tuple(self.output_names),
+            onnx_dynamic_axes=dynamic_axes,
+        )
 
 
 class CenterPointDetection3DModel(ModuleBaseModel):
@@ -232,77 +268,54 @@ class CenterPointDetection3DModel(ModuleBaseModel):
         )
         return multi_task_predictions
 
-    def build_export_spec(self, multi_task_batch_inputs: ModelBatchInputs) -> ExportSpec:
-        """Reject single-module CenterPoint deployment export."""
-        del multi_task_batch_inputs
-        raise RuntimeError("CenterPoint deployment uses split modules; call build_export_specs().")
-
-    def build_export_specs(
-        self, multi_task_batch_inputs: ModelBatchInputs
-    ) -> dict[str, ExportSpec]:
-        """Build split CenterPoint deployment export specifications.
-
-        The exported ABI follows the original CenterPoint deployment split:
-        decorated pillar features feed the PFN ONNX module, and dense BEV
-        spatial features feed the backbone/neck/head ONNX module. Scatter is a
-        runtime preprocessing step between the two exported modules.
-
-        Args:
-            multi_task_batch_inputs: Example preprocessed batch used to trace both modules.
+    def deployment_graphs(self) -> Sequence[DeploymentGraph]:
+        """Declare the two graphs the Autoware runtime loads, named like its artifacts.
 
         Returns:
-            Ordered mapping of module name to export specification.
+            The voxel encoder graph and the backbone-neck-head graph, in run order.
+        """
+        return (
+            CenterPointVoxelEncoderExportModule(self.pts_voxel_encoder).build_deployment_graph(),
+            CenterPointBackboneNeckHeadExportModule(
+                self.pts_backbone, self.pts_neck, self.bbox_head
+            ).build_deployment_graph(),
+        )
+
+    def deployment_forward(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        executors: Mapping[str, GraphExecutor],
+        device: torch.device,
+    ) -> Mapping[str, Float32[torch.Tensor, "batch_size channels height width"]]:
+        """Decorate, run the voxel encoder graph, scatter, run the backbone-neck-head graph.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch, holding the voxels.
+            executors: The executors of this run, one per declared graph, by graph name.
+            device: Device the graphs run on; the scatter canvas is built there.
+
+        Returns:
+            The head maps by name, as :class:`CenterHeadOutputs` names them.
 
         Raises:
-            RuntimeError: If the model is in training mode. Tracing the pillar encoder would
-                update its BatchNorm running statistics, so the caller puts the model in eval
-                mode first, as the deploy script does.
-            ValueError: If the batch carries no voxel data.
+            ValueError: If the batch holds no voxels.
         """
-        if self.training:
-            raise RuntimeError("CenterPoint export needs the model in eval mode.")
-        voxels_data = multi_task_batch_inputs.voxels_data
-        if voxels_data is None:
+        voxels = multi_task_batch_inputs.voxels_data
+        if voxels is None:
             raise ValueError(
-                "ModelBatchInputs must contain voxels_data to build CenterPoint export specs."
+                "ModelBatchInputs must contain voxels_data to run the deployed CenterPoint."
             )
-
-        with torch.no_grad():
-            input_features = self.pts_voxel_encoder.encode(voxels_data)
-            pillar_features = self.pts_voxel_encoder.encode_decorated(input_features).squeeze(1)
-            # Sized by the batch, as in forward(): the voxel batch indices miss a sample
-            # without voxels.
-            spatial_features = self.pts_middle_encoder(
-                pillar_features=pillar_features,
-                coords=voxels_data.coords,
-                batch_indices=voxels_data.batch_indices,
-                batch_size=multi_task_batch_inputs.batch_size(),
-            )
-
-        head_wrapper = _CenterPointBackboneNeckHeadExportWrapper(
-            self.pts_backbone,
-            self.pts_neck,
-            self.bbox_head,
+        input_features = self.pts_voxel_encoder.encode(voxels)
+        pillar_features = executors["pts_voxel_encoder_centerpoint"].run(
+            input_features=input_features
+        )["pillar_features"]
+        # Sized by the batch: the voxel batch indices miss a sample without voxels.
+        spatial_features = self.pts_middle_encoder(
+            pillar_features=pillar_features.to(device).squeeze(1),
+            coords=voxels.coords.to(device),
+            batch_indices=voxels.batch_indices.to(device),
+            batch_size=multi_task_batch_inputs.batch_size(),
         )
-        return {
-            "pts_voxel_encoder_centerpoint": ExportSpec(
-                module=_CenterPointVoxelEncoderExportWrapper(self.pts_voxel_encoder),
-                args=(input_features,),
-                input_names=["input_features"],
-                output_names=["pillar_features"],
-                dynamic_axes={
-                    "input_features": {0: "num_voxels", 1: "num_max_points"},
-                    "pillar_features": {0: "num_voxels"},
-                },
-            ),
-            "pts_backbone_neck_head_centerpoint": ExportSpec(
-                module=head_wrapper,
-                args=(spatial_features,),
-                input_names=["spatial_features"],
-                output_names=head_wrapper.output_names,
-                dynamic_axes={
-                    name: {0: "batch_size", 2: "H", 3: "W"}
-                    for name in ["spatial_features", *head_wrapper.output_names]
-                },
-            ),
-        }
+        return executors["pts_backbone_neck_head_centerpoint"].run(
+            spatial_features=spatial_features
+        )

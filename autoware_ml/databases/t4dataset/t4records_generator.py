@@ -229,12 +229,68 @@ class T4RecordsGenerator:
             f"sample steps: {self.sample_steps} and max sweeps: {MAX_SWEEPS}"
         )
 
-        for sample_index in range(0, len(self.t4_devkit_dataset.sample), self.sample_steps):
+        for sample_index in self._sample_indices():
             sample = self.t4_devkit_dataset.sample[sample_index]
             t4_sample_record = self.extract_t4_sample_record(sample, sample_index)
             records.append(t4_sample_record.to_dataset_record())
 
+        if not records:
+            raise ValueError(self._no_records_message())
         return records
+
+    def _no_records_message(self) -> str:
+        """
+        Error message for a scenario that contributes no records, naming why.
+
+        The stride keeps the first of the selected samples, so a scenario is empty only when no
+        sample is selected: the scene has no samples, or with ``require_semantic_mask`` none of
+        its lidar frames has a semantic mask.
+
+        Returns:
+          str: Message naming the dataset, the scenario and the cause.
+        """
+
+        dataset_params = self.scenario_data.dataset_params
+        scenario = (
+            f"Scenario {self.scenario_data.scenario_id} of dataset {dataset_params.dataset_name}"
+        )
+        if not self.t4_devkit_dataset.sample:
+            cause = "its scene has no samples"
+        else:
+            cause = (
+                f"none of its {len(self.t4_devkit_dataset.sample)} samples has a semantic mask "
+                f"on {self.lidar_channel.value}, and require_semantic_mask is set"
+            )
+        return (
+            f"{scenario} contributes no records: {cause}. A scenario listed in a split must "
+            "contribute to it; remove it from the scenario list."
+        )
+
+    def _sample_indices(self) -> Sequence[int]:
+        """
+        Indices of the samples of the scene a record is built from.
+
+        Every ``sample_steps``-th sample is kept. A dataset with ``require_semantic_mask``,
+        labelled at a lower rate than it was recorded, first keeps its labelled samples and then
+        strides over those, so a stride never misses the labelled frames: of a scene labelled
+        every 10th frame from frame 3, sample steps 2 keep the frames 3, 23, 43 and so on.
+
+        Returns:
+          Sequence[int]: Indices into the samples of the scene, in order.
+
+        Raises:
+          ValueError: If ``require_semantic_mask`` is set and a sample has no frame of the
+            lidar channel of the database.
+        """
+
+        sample_indices = range(len(self.t4_devkit_dataset.sample))
+        if self.scenario_data.dataset_params.require_semantic_mask:
+            sample_indices = [
+                sample_index
+                for sample_index in sample_indices
+                if self._has_semantic_mask(self.t4_devkit_dataset.sample[sample_index])
+            ]
+        return sample_indices[:: self.sample_steps]
 
     def _index_lidarseg(self) -> Mapping[str, LidarSeg]:
         """
@@ -253,6 +309,26 @@ class T4RecordsGenerator:
                 )
             records[record.sample_data_token] = record
         return records
+
+    def _has_semantic_mask(self, sample: Sample) -> bool:
+        """
+        Whether the lidar frame of a sample has a semantic mask.
+
+        The frame is looked up like the mask path of the record, by its sample data token. A
+        sample without a frame of the lidar channel is malformed input, not an unlabelled frame.
+
+        Args:
+          sample: Sample to check.
+
+        Returns:
+          bool: True when the lidar frame of the sample has a semantic mask.
+
+        Raises:
+          ValueError: If the sample has no frame of the lidar channel.
+        """
+
+        self._check_lidar_channel(sample)
+        return sample.data[self.lidar_channel] in self.lidarseg_by_sample_data
 
     def _extract_sample_basic_metadata(
         self, sample: Sample, sample_index: int
@@ -934,16 +1010,33 @@ class T4RecordsGenerator:
                 category_indices=[],
             )
 
+        # The aliases of the dataset resolve a name that means something else in this corpus
+        # under the name the vocabulary reserves for that meaning
+        aliases = self.scenario_data.dataset_params.category_aliases
         category_names = []
         category_indices = []
         for category_record in category_records:
-            category_names.append(category_record.name)
+            category_names.append(aliases.get(category_record.name, category_record.name))
             category_indices.append(category_record.index)
 
         return CategoryMappingDataModel(
             category_names=category_names,
             category_indices=category_indices,
         )
+
+    def mask_category_names(self) -> frozenset[str]:
+        """
+        Raw names of the categories the semantic masks of the scene index, before any alias.
+
+        The database checks the category aliases of a dataset against these names of all its
+        scenes, so an alias key that names no category fails instead of renaming nothing.
+
+        Returns:
+          frozenset[str]: Raw category names of the category table of the scene.
+        """
+
+        category_records = self.t4_devkit_dataset.get_table(SchemaName.CATEGORY)
+        return frozenset(category_record.name for category_record in category_records)
 
     def _compute_boxes3d_lidar_points_num(
         self,
