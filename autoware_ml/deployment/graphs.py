@@ -340,7 +340,8 @@ def build_export_specs_from_deployment(
     graph ran, so what the function does with those tensors afterwards does not reach the
     trace. The deployment is reset before the run and after it, also when the run fails: the
     graphs are traced on the first run of a sequence, and the example batch is not kept for a
-    later one.
+    later one. The graphs keep the shapes of that run outside their ``onnx_dynamic_axes``, so a
+    model with a state passes each graph those shapes on every run of a sequence.
 
     The graph modules are switched to eval first. An export wrapper starts in training
     mode, and ``torch.onnx.export`` restores the module's mode recursively when it is done:
