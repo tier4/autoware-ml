@@ -43,7 +43,8 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.metrics.base import IDENTITY, Metric, MetricFilter, MetricRange, MetricSuite
-from autoware_ml.metrics.class_groups import fold_labels, fold_labels_tensor, resolve_class_groups
+from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
+from autoware_ml.metrics.class_groups import fold_labels, fold_labels_tensor
 from autoware_ml.metrics.eval_output import MIN_BOX_PARAMS, EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
 
@@ -178,7 +179,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             MetricRange("90-121m", 90.0, 121.0),
             MetricRange("0-121m", 0.0, 121.0),
         ),
-        class_groups: dict[str, list[str]] | None = None,
+        class_table: Segmentation3DClassTable | None = None,
         grouped_components: list[Metric[PointCloudSeg3DState]] | None = None,
         **kwargs: Any,
     ) -> None:
@@ -191,8 +192,8 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             class_names: Ordered class names of length ``num_classes`` for metric keys, or
                 ``None``.
             ranges: Radial windows every key is also emitted for.
-            class_groups: Group name to member class names defining the folded view. Comes
-                together with ``grouped_components``.
+            class_table: Behaviour groups of the classes of ``class_names``, defining the
+                folded view. Comes together with ``grouped_components``.
             grouped_components: Metrics reading the behaviour-group view under the
                 ``grouped/`` key prefix.
             **kwargs: Forwarded to :class:`MetricSuite`.
@@ -214,17 +215,22 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         # (which need the full softmax) are reduced at update alongside the
         # per-class ones. grouped_components read that view under grouped/.
         self._grouped_components = list(grouped_components) if grouped_components else []
-        if (class_groups is None) != (not self._grouped_components):
+        if (class_table is None) != (not self._grouped_components):
             raise ValueError(
-                "class_groups and grouped_components come together: the groups define "
+                "class_table and grouped_components come together: the groups define "
                 "the folded view, the components read it."
             )
+        if class_table is not None and class_table.class_names != self.class_names:
+            raise ValueError(
+                f"class_table describes the classes {class_table.class_names}, class_names is "
+                f"{self.class_names}."
+            )
         self._group_lut, self._grouped_names = (
-            resolve_class_groups(self.class_names, class_groups) if class_groups else (None, None)
+            (class_table.group_index, class_table.group_names) if class_table else (None, None)
         )
         if self._group_lut is not None:
             if len(self._grouped_names) < 2:
-                raise ValueError("class_groups must keep >= 2 groups (entropy normalization).")
+                raise ValueError("class_table must keep >= 2 groups (entropy normalization).")
             # Column-folding matrix marginalizing scores over grouped members.
             fold = np.zeros((self.num_classes, len(self._grouped_names)), dtype=np.float32)
             fold[np.arange(self.num_classes), self._group_lut] = 1.0

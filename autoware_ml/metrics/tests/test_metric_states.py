@@ -21,6 +21,7 @@ import torch
 from pydantic import ValidationError
 
 from autoware_ml.metrics.base import MetricRange
+from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
 from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.structures import Detection3DSample, MatchCurve
 from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
@@ -486,7 +487,15 @@ class TestUncheckedStatesStayValid(unittest.TestCase):
             num_classes=4,
             class_names=("car", "truck", "road", "sidewalk"),
             ranges=(self.near,),
-            class_groups={"vehicle": ["car", "truck"], "flat": ["road", "sidewalk"]},
+            class_table=Segmentation3DClassTable.from_catalog(
+                {
+                    "car": {"group": "vehicle"},
+                    "truck": {"group": "vehicle"},
+                    "road": {"group": "flat"},
+                    "sidewalk": {"group": "flat"},
+                },
+                ("car", "truck", "road", "sidewalk"),
+            ),
         )
         centers = ((10.0, 0.0), (60.0, 0.0), (10.0, 20.0))
         suite.update(

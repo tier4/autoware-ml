@@ -266,33 +266,6 @@ def test_center_distance_map_reports_class_and_range_breakdowns() -> None:
     )
 
 
-def test_eval_class_range_filters_ground_truth_only_for_total_metric() -> None:
-    metric = _suite(
-        thresholds=(0.5,),
-        class_names=("car",),
-        ranges=(MetricRange("0-200m", 0.0, 200.0),),
-        max_distances={"car": 50.0},
-    )
-    _update(
-        metric,
-        predictions=[_prediction([(100.0, 0.0)], [0.9], [0])],
-        gt_boxes=[_boxes([(100.0, 0.0)])],
-        gt_labels=[torch.tensor([0], dtype=torch.long)],
-    )
-
-    # The GT at 100 m is filtered by max_distances (car capped at 50 m) and the
-    # phantom prediction remains. Without ground truth the AP is undefined, and
-    # the monitored key is always present, never dropped.
-    report = metric.result(EvalStage.VAL)
-    assert math.isnan(report.metric_value(MetricKey(name="mAP")))
-    assert math.isnan(report.metric_value(MetricKey(name="mAP_car")))
-
-
-def test_eval_class_range_requires_class_names() -> None:
-    with pytest.raises(ValueError, match="class_names"):
-        _suite(max_distances={"car": 50.0})
-
-
 def test_min_num_points_filters_gt_num_points() -> None:
     metric = _suite(thresholds=(0.5,), min_num_points=2)
     _update(

@@ -40,7 +40,8 @@ from autoware_ml.metrics.base import (
     MetricSuite,
     rank_zero,
 )
-from autoware_ml.metrics.class_groups import fold_labels, resolve_class_groups
+from autoware_ml.metrics.class_catalog import Detection3DClassTable
+from autoware_ml.metrics.class_groups import fold_labels
 from autoware_ml.metrics.detection3d.matching import (
     Detection3DState,
     clip_to_range,
@@ -86,10 +87,10 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             MetricRange("90-121m", 90.0, 121.0),
             MetricRange("0-121m", 0.0, 121.0),
         ),
-        max_distances: dict[str, float] | None = None,
+        class_table: Detection3DClassTable | None = None,
         min_num_points: int = 0,
         match_cost: MatchCost | str = MatchCost.CENTER,
-        class_groups: dict[str, list[str]] | None = None,
+        grouped: bool = False,
         collision: Any = None,
         **kwargs: Any,
     ) -> None:
@@ -100,14 +101,14 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             class_names: Ordered class names for metric keys, or ``None`` to report only
                 classes present in the ground truth.
             ranges: Radial windows every key is also emitted for.
-            max_distances: Class name to maximum GT distance in meters, applied as a GT
-                filter at accumulation.
+            class_table: Metric settings of the classes of ``class_names``. Its maximum
+                distances are applied as a GT filter at accumulation.
             min_num_points: Minimum LiDAR points a GT box needs to count, 0 disables the
                 filter.
             match_cost: Cost the matching pairs boxes by, or its name (``center`` or
                 ``corner``) as a config spells it.
-            class_groups: Group name to member class names. When set, labels are folded onto
-                the group taxonomy at state build, so matching happens between grouped classes.
+            grouped: Whether the labels are folded onto the behaviour groups of
+                ``class_table`` at state build, so matching happens between grouped classes.
             collision: Optional collision TTC provider. When set, the per-box
                 time-to-collision to ego is computed once per frame at update and carried on
                 each sample for the criticality metrics.
@@ -116,24 +117,29 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         super().__init__(components=components, ranges=ranges, **kwargs)
         self.class_names = tuple(class_names) if class_names is not None else None
         _validate_name_tokens(self.class_names)
-        self.max_distances = max_distances
+        if class_table is not None and class_table.class_names != self.class_names:
+            raise ValueError(
+                f"class_table describes the classes {class_table.class_names}, class_names is "
+                f"{self.class_names}."
+            )
+        if grouped and class_table is None:
+            raise ValueError("grouped needs a class_table, it carries the behaviour groups.")
+        self.class_table = class_table
         self.min_num_points = int(min_num_points)
         # A config typo must fail at build, not after the epoch.
         self.match_cost = MatchCost(match_cost)
         self.collision = collision
-        # When class_groups is set, GT/pred labels are folded onto the behaviour
-        # taxonomy at state build (after the per-class GT filters), so matching
-        # happens between grouped classes: a bus predicted as a truck is a true
-        # positive for grouped_vehicle. The synced boxes stay the trained classes.
+        # A grouped suite folds the GT/pred labels onto the behaviour taxonomy at
+        # state build (after the per-class GT filters), so matching happens between
+        # grouped classes: a bus predicted as a truck is a true positive for
+        # grouped_vehicle. The synced boxes stay the trained classes.
         self._group_lut, self._grouped_names = (
-            resolve_class_groups(self.class_names, class_groups) if class_groups else (None, None)
+            (class_table.group_index, class_table.group_names) if grouped else (None, None)
         )
         # The grouped names are what label_metric_name tokenizes in a grouped
         # suite, so they need the same duplicate-token guard.
         _validate_name_tokens(self._grouped_names)
 
-        if max_distances and not self.class_names:
-            raise ValueError("class_names must be provided when max_distances is configured.")
         self._warn_on_range_class_caps()
 
         self.add_state("pred_boxes", default=[], dist_reduce_fx=None)
@@ -206,13 +212,15 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             logger.info("Collision TTC covered %d/%d frames (full map coverage).", covered, seen)
 
     def _warn_on_range_class_caps(self) -> None:
-        if self.max_distances is None:
+        if self.class_table is None:
             return
-        for class_name, max_dist in self.max_distances.items():
+        for class_name, max_dist in zip(
+            self.class_table.class_names, self.class_table.max_distances.tolist(), strict=True
+        ):
             for metric_range in self.ranges:
                 if metric_range.max_distance is not None and max_dist < metric_range.max_distance:
                     logger.warning(
-                        "max_distances['%s'] = %.1fm is smaller than bucket '%s' upper "
+                        "The max distance of '%s', %.1fm, is smaller than bucket '%s' upper "
                         "bound %.1fm, so the '%s' bucket metrics are misleading for this class.",
                         class_name,
                         max_dist,
@@ -275,8 +283,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
                 frame_boxes,
                 frame_labels,
                 num_points,
-                self.class_names or (),
-                self.max_distances,
+                None if self.class_table is None else self.class_table.max_distances,
                 self.min_num_points,
             )
 

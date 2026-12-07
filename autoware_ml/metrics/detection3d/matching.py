@@ -29,7 +29,7 @@ from math import pi
 
 import numpy as np
 import torch
-from jaxtyping import Bool, Float, Float64, Int, Int64
+from jaxtyping import Bool, Float, Float32, Float64, Int, Int64
 
 from autoware_ml.metrics.base import MetricRange
 from autoware_ml.metrics.detection3d.geometry import (
@@ -124,8 +124,7 @@ def gt_keep_mask(
     gt_boxes: Float[torch.Tensor, "num_gt_boxes num_gt_box_params"],
     gt_labels: Int64[torch.Tensor, " num_gt_boxes"],
     gt_num_points: Int[torch.Tensor, " num_gt_boxes"] | None,
-    class_names: tuple[str, ...],
-    max_distances: dict[str, float] | None,
+    max_distances: Float32[torch.Tensor, " num_classes"] | None,
     min_num_points: int,
 ) -> Bool[torch.Tensor, " num_gt_boxes"]:
     """Build the per-frame GT keep mask applied at accumulation time.
@@ -135,28 +134,20 @@ def gt_keep_mask(
 
     Args:
         gt_boxes: Ground-truth box tensor ``(G, 7+)``.
-        gt_labels: Integer class labels ``(G,)``.
+        gt_labels: Integer class labels ``(G,)``, every one a class of ``max_distances``.
         gt_num_points: Lidar points per box, or ``None`` to skip the point-count filter.
-        class_names: Class names in label order.
-        max_distances: Class name to maximum evaluation distance in meters.
+        max_distances: Maximum evaluation distance of every class in meters, by label, or
+            ``None`` to skip the distance filter.
         min_num_points: Minimum lidar points for a box to count.
 
     Returns:
         Boolean keep mask ``(G,)``.
     """
-    n = gt_boxes.shape[0]
-    keep = torch.ones(n, dtype=torch.bool, device=gt_boxes.device)
-    if n == 0:
-        return keep
+    keep = torch.ones(gt_boxes.shape[0], dtype=torch.bool, device=gt_boxes.device)
 
-    if max_distances:
+    if max_distances is not None:
         distances = torch.linalg.vector_norm(gt_boxes[:, :2].to(dtype=torch.float32), dim=1)
-        for box_idx in range(n):
-            label = int(gt_labels[box_idx].item())
-            if 0 <= label < len(class_names):
-                max_dist = max_distances.get(class_names[label])
-                if max_dist is not None and float(distances[box_idx].item()) > max_dist:
-                    keep[box_idx] = False
+        keep &= distances <= max_distances.to(gt_boxes.device)[gt_labels]
 
     if min_num_points > 0 and gt_num_points is not None:
         keep &= gt_num_points >= min_num_points

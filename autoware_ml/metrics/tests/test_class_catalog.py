@@ -12,13 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the tables the metrics read from a class catalog."""
+"""Unit tests for the class tables the metrics read from a class catalog."""
 
 from __future__ import annotations
 
 import unittest
 
+import numpy as np
+import torch
+from pydantic import ValidationError
+
 from autoware_ml.metrics import class_catalog
+from autoware_ml.metrics.class_catalog import Detection3DClassTable, Segmentation3DClassTable
 from autoware_ml.types.metrics import MotionModel
 
 DETECTION3D_CATALOG = {
@@ -40,44 +45,62 @@ SEGMENTATION3D_CATALOG = {
 }
 
 
-class TestDetection3DTables(unittest.TestCase):
-    def test_tables_cover_the_trained_classes_only(self) -> None:
-        class_names = ["truck", "car", "bicycle"]
+class TestDetection3DClassTable(unittest.TestCase):
+    """Unit tests for the detection class table."""
 
+    def test_settings_follow_the_label_order(self) -> None:
+        """
+        Input: a catalog of four classes and a model training three of them in another order.
+        Expected: every setting holds one entry per trained class, at the label of the class.
+        """
+        table = Detection3DClassTable.from_catalog(DETECTION3D_CATALOG, ["truck", "car", "bicycle"])
+
+        self.assertEqual(table.class_names, ("truck", "car", "bicycle"))
+        self.assertEqual(table.max_distances.dtype, torch.float32)
+        self.assertEqual(table.max_distances.tolist(), [90.0, 121.0, 121.0])
         self.assertEqual(
-            class_catalog.max_distances(DETECTION3D_CATALOG, class_names),
-            {"truck": 90.0, "car": 121.0, "bicycle": 121.0},
+            table.motion_models,
+            (MotionModel.WHEELED, MotionModel.WHEELED, MotionModel.OMNIDIRECTIONAL),
         )
-        self.assertEqual(
-            class_catalog.motion_models(DETECTION3D_CATALOG, class_names),
-            {
-                "truck": MotionModel.WHEELED,
-                "car": MotionModel.WHEELED,
-                "bicycle": MotionModel.OMNIDIRECTIONAL,
-            },
-        )
-        self.assertEqual(
-            class_catalog.max_speeds(DETECTION3D_CATALOG, class_names), {"bicycle": 6.0}
-        )
-        self.assertEqual(
-            class_catalog.partial_detection_classes(DETECTION3D_CATALOG, class_names), ["bicycle"]
-        )
+        self.assertEqual(table.max_speeds, (None, None, 6.0))
 
     def test_groups_follow_the_catalog_order(self) -> None:
-        groups = class_catalog.detection3d_class_groups(
-            DETECTION3D_CATALOG, ["bicycle", "truck", "car"]
-        )
+        """
+        Input: a model whose first class is of the group the catalog names second.
+        Expected: the groups keep the order the catalog first names them in, the untrained
+        group is left out and every class points at its group.
+        """
+        table = Detection3DClassTable.from_catalog(DETECTION3D_CATALOG, ["bicycle", "truck", "car"])
 
-        self.assertEqual(
-            groups, {"grouped_vehicle": ["car", "truck"], "grouped_two_wheeler": ["bicycle"]}
-        )
-        self.assertEqual(list(groups), ["grouped_vehicle", "grouped_two_wheeler"])
+        self.assertEqual(table.group_names, ("grouped_vehicle", "grouped_two_wheeler"))
+        self.assertEqual(table.group_index.dtype, np.int64)
+        self.assertEqual(table.group_index.tolist(), [1, 0, 0])
+
+    def test_no_trained_class_gives_an_empty_table(self) -> None:
+        """
+        Input: no trained class.
+        Expected: a table of no class and no group.
+        """
+        table = Detection3DClassTable.from_catalog(DETECTION3D_CATALOG, [])
+
+        self.assertEqual(table.class_names, ())
+        self.assertEqual(table.group_names, ())
+        self.assertEqual(table.max_distances.shape, (0,))
 
     def test_a_trained_class_the_catalog_does_not_list_raises(self) -> None:
+        """
+        Input: a trained class with no catalog row.
+        Expected: ValueError naming the class.
+        """
         with self.assertRaisesRegex(ValueError, "no row for the trained classes \\['bus'\\]"):
-            class_catalog.max_distances(DETECTION3D_CATALOG, ["car", "bus"])
+            Detection3DClassTable.from_catalog(DETECTION3D_CATALOG, ["car", "bus"])
 
     def test_rejects_inconsistent_rows(self) -> None:
+        """
+        Input: rows with a zero distance, an omnidirectional class without a max speed, a
+        static class with one, an unknown motion model and an unknown setting.
+        Expected: ValueError naming the setting at fault.
+        """
         cases = (
             ({"group": "g", "max_distance": 0.0, "motion_model": "static"}, "max_distance"),
             ({"group": "g", "max_distance": 1.0, "motion_model": "omnidirectional"}, "max_speed"),
@@ -86,30 +109,81 @@ class TestDetection3DTables(unittest.TestCase):
                 "max_speed",
             ),
             ({"group": "g", "max_distance": 1.0, "motion_model": "flying"}, "flying"),
+            (
+                {"group": "g", "max_distance": 1.0, "motion_model": "static", "colour": "red"},
+                "colour",
+            ),
         )
         for row, message in cases:
             with self.subTest(row=row):
                 with self.assertRaisesRegex(ValueError, message):
-                    class_catalog.max_distances({"car": row}, ["car"])
+                    Detection3DClassTable.from_catalog({"car": row}, ["car"])
 
-    def test_rejects_an_unknown_setting(self) -> None:
-        row = {"group": "g", "max_distance": 1.0, "motion_model": "static", "colour": "red"}
+    def test_rejects_a_group_named_like_a_trained_class(self) -> None:
+        """
+        Input: a class whose group carries the name of another trained class.
+        Expected: ValueError naming the group, its metric keys would overwrite the class keys.
+        """
+        catalog = {"car": {"group": "truck"}, "truck": {"group": "grouped_vehicle"}}
 
-        with self.assertRaises(TypeError):
-            class_catalog.max_distances({"car": row}, ["car"])
+        with self.assertRaisesRegex(ValueError, "\\['truck'\\] collide"):
+            Segmentation3DClassTable.from_catalog(catalog, ["car", "truck"])
+
+    def test_rejects_settings_of_another_class_count(self) -> None:
+        """
+        Input: a table of two classes built with the max distance of one.
+        Expected: ValidationError naming max_distances.
+        """
+        with self.assertRaisesRegex(ValidationError, "max_distances describes 1 classes"):
+            Detection3DClassTable(
+                class_names=("car", "truck"),
+                group_names=("grouped_vehicle",),
+                group_index=np.array([0, 0], dtype=np.int64),
+                max_distances=torch.tensor([121.0]),
+                motion_models=(MotionModel.WHEELED, MotionModel.WHEELED),
+                max_speeds=(None, None),
+            )
+
+    def test_rejects_a_group_without_a_class(self) -> None:
+        """
+        Input: a table naming two groups whose classes all point at the first.
+        Expected: ValidationError, the second group would report metrics of no class.
+        """
+        with self.assertRaisesRegex(ValidationError, "leave no group empty"):
+            Segmentation3DClassTable(
+                class_names=("car", "truck"),
+                group_names=("grouped_vehicle", "grouped_flat"),
+                group_index=np.array([0, 0], dtype=np.int64),
+            )
+
+    def test_partial_detection_classes_follow_the_class_order(self) -> None:
+        """
+        Input: a model training the one class the catalog marks for the partial detection score.
+        Expected: only that class is listed.
+        """
+        self.assertEqual(
+            class_catalog.partial_detection_classes(
+                DETECTION3D_CATALOG, ["truck", "car", "bicycle"]
+            ),
+            ["bicycle"],
+        )
 
 
-class TestSegmentation3DTables(unittest.TestCase):
+class TestSegmentation3DClassTable(unittest.TestCase):
+    """Unit tests for the segmentation class table."""
+
     def test_groups_follow_the_catalog_order(self) -> None:
-        groups = class_catalog.segmentation3d_class_groups(
+        """
+        Input: a model whose first class is of the group the catalog names second.
+        Expected: the groups keep the catalog order and every class points at its group.
+        """
+        table = Segmentation3DClassTable.from_catalog(
             SEGMENTATION3D_CATALOG, ["vegetation", "truck", "car"]
         )
 
-        self.assertEqual(
-            groups,
-            {"grouped_vehicle": ["car", "truck"], "grouped_static_structure": ["vegetation"]},
-        )
-        self.assertEqual(list(groups), ["grouped_vehicle", "grouped_static_structure"])
+        self.assertEqual(table.class_names, ("vegetation", "truck", "car"))
+        self.assertEqual(table.group_names, ("grouped_vehicle", "grouped_static_structure"))
+        self.assertEqual(table.group_index.tolist(), [1, 0, 0])
 
 
 if __name__ == "__main__":
