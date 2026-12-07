@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import unittest
+import warnings
 
 import numpy as np
 import shapely
@@ -48,18 +49,31 @@ def _region():
 
 
 def _probe_points(region, rng: np.random.Generator) -> np.ndarray:
-    """Uniform points, points hugging every edge and vertex, and points on cell corners."""
+    """Uniform points, points on and hugging every edge, and points hugging every vertex."""
     min_x, min_y, max_x, max_y = region.bounds
     uniform = rng.uniform((min_x - 5, min_y - 5), (max_x + 5, max_y + 5), size=(20000, 2))
-    coords = shapely.get_coordinates(shapely.get_rings(shapely.get_parts(region)))
+    rings = shapely.get_rings(shapely.get_parts(region))
+    coords, ring = shapely.get_coordinates(rings, return_index=True)
     near_vertices = np.repeat(coords, 20, axis=0) + rng.normal(0, 1e-3, size=(len(coords) * 20, 2))
-    t = rng.uniform(0, 1, size=(len(coords) - 1, 1))
-    on_edges = coords[:-1] + t * (coords[1:] - coords[:-1])
+    same_ring = ring[1:] == ring[:-1]
+    starts, ends = coords[:-1][same_ring], coords[1:][same_ring]
+    t = rng.uniform(0, 1, size=(len(starts), 1))
+    # On an edge up to the rounding of the interpolation, which the orientation
+    # tolerance has to absorb.
+    on_edges = starts + t * (ends - starts)
     near_edges = np.repeat(on_edges, 10, axis=0) + rng.normal(0, 1e-4, size=(len(on_edges) * 10, 2))
-    grid = np.stack(np.meshgrid(np.arange(-2, 62, 0.5), np.arange(-2, 32, 0.5)), axis=-1).reshape(
-        -1, 2
-    )
-    return np.concatenate([uniform, near_vertices, near_edges, grid])
+    return np.concatenate([uniform, near_vertices, on_edges, near_edges])
+
+
+def _cell_corners(raster: RegionRaster, low: float, high: float) -> np.ndarray:
+    """The raster's cell corners between ``low`` and ``high`` metres on both axes."""
+    axes = [
+        origin
+        + raster.cell_size
+        * np.arange(np.ceil((low - origin) / raster.cell_size), (high - origin) / raster.cell_size)
+        for origin in raster.origin
+    ]
+    return np.stack(np.meshgrid(*axes), axis=-1).reshape(-1, 2)
 
 
 class RegionRasterTest(unittest.TestCase):
@@ -75,15 +89,21 @@ class RegionRasterTest(unittest.TestCase):
         """Test that the NumPy lookup equals shapely at every cell size.
 
         Input: the multipolygon from ``_region`` (a hole, concave stars, a 3 cm sliver and a
-        far-away part) and the points from ``_probe_points`` (uniform, scattered about 1 mm
-        around every vertex and 0.1 mm around every edge, and a 0.5 m lattice).
+        far-away part), the points from ``_probe_points`` (uniform, on every edge up to
+        rounding, scattered about 1 mm around every vertex and 0.1 mm around every edge),
+        and the raster's own cell corners over the road and its surroundings.
         Expected: ``contains`` equals shapely.contains point for point.
         Check: cell sizes 0.25, 0.5, 1 and 3 m with 8-cell tiles.
         """
         for cell_size in (0.25, 0.5, 1.0, 3.0):
             with self.subTest(cell_size=cell_size):
                 raster = RegionRaster(self.region, cell_size=cell_size, tile_cells=8)
-                np.testing.assert_array_equal(raster.contains(self.points), self.expected)
+                corners = _cell_corners(raster, -2.0, 62.0)
+                points = np.concatenate([self.points, corners])
+                expected = np.concatenate(
+                    [self.expected, shapely.contains_xy(self.region, corners[:, 0], corners[:, 1])]
+                )
+                np.testing.assert_array_equal(raster.contains(points), expected)
 
     def test_empty_region_and_empty_input(self) -> None:
         """Test that an empty region contains nothing and no points give an empty mask.
@@ -99,17 +119,33 @@ class RegionRasterTest(unittest.TestCase):
         self.assertEqual(raster.contains(np.zeros((0, 2))).shape, (0,))
 
     def test_points_far_outside_the_raster_are_outside(self) -> None:
-        """Test that points far outside the raster, and one just outside the region, are outside.
+        """Test that points far away, not finite, or just outside the region are outside.
 
-        Input: points 1000 km and 100 km away from the region, and a point at the next float
-        below x = 0, just left of the region's edge there.
-        Expected: the answers equal shapely.contains, which puts all four outside.
-        Check: the mask.
+        Input: points 1000 km and 100 km away from the region, points with a NaN or an
+        infinite coordinate, and a point at the next float below x = 0, just left of the
+        region's edge there.
+        Expected: the answers equal shapely.contains, which puts all of them outside, and
+        no warning is raised for the coordinates that are not finite.
+        Check: the mask, with warnings turned into errors.
         """
         raster = RegionRaster(self.region, cell_size=0.5)
-        far = np.array([[-1e6, 0.0], [1e6, 1e6], [30.0, -1e5], [np.nextafter(0.0, -1.0), 4.0]])
+        far = np.array(
+            [
+                [-1e6, 0.0],
+                [1e6, 1e6],
+                [30.0, -1e5],
+                [np.nan, 4.0],
+                [np.inf, 4.0],
+                [30.0, -np.inf],
+                [np.nextafter(0.0, -1.0), 4.0],
+            ]
+        )
         expected = shapely.contains_xy(self.region, far[:, 0], far[:, 1])
-        np.testing.assert_array_equal(raster.contains(far), expected)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            mask = raster.contains(far)
+        np.testing.assert_array_equal(mask, expected)
+        self.assertFalse(expected.any())
 
     def test_cells_whose_centre_lies_on_an_edge_are_exact(self) -> None:
         """Test that cells whose centre lies on an edge give shapely's answer in both orientations.
@@ -142,6 +178,76 @@ class RegionRasterTest(unittest.TestCase):
 
                 self.assertGreater(int(raster.exact.sum()), 0)
                 np.testing.assert_array_equal(raster.contains(points), expected)
+
+
+class RegionRasterRoundingTest(unittest.TestCase):
+    """Vertices on the parity segment and points within rounding of an edge."""
+
+    def test_segment_through_a_vertex_counts_one_crossing(self) -> None:
+        """Test that a parity segment through a ring vertex counts the ring once.
+
+        Input: two polygons with a vertex inside a 0.5 m cell, at (1.1, 1.1) and at
+        (2.3, 2.2), and points on the line from that cell's centre through the vertex, on
+        both sides of the vertex, so the segment from some of them to the centre runs
+        exactly through it.
+        Expected: the two edges at the vertex agree on its side, so the segment counts one
+        crossing where the ring passes through and none where it only touches, and every
+        answer equals shapely.contains. Two edges that disagree on the vertex's side
+        count zero or two crossings and put inside points outside.
+        Check: the masks, which include both inside and outside points.
+        """
+        cases = (
+            (Polygon([(0, 0), (2, 0), (1.1, 1.1), (0, 2)]), (1.1, 1.1), (1.25, 1.25)),
+            (Polygon([(0, 0), (4, 0), (4, 4), (2.3, 2.2), (0, 4)]), (2.3, 2.2), (2.25, 2.25)),
+        )
+        steps = np.array([0.3, 0.9, 1.1, 1.5, 2.0, 2.5, 3.0])
+        for region, vertex, centre in cases:
+            with self.subTest(vertex=vertex):
+                raster = RegionRaster(region, cell_size=0.5)
+                points = np.array(centre) + steps[:, None] * (np.array(vertex) - centre)
+                expected = shapely.contains_xy(region, points[:, 0], points[:, 1])
+
+                np.testing.assert_array_equal(raster.contains(points), expected)
+                self.assertTrue(expected.any())
+
+    def test_point_within_rounding_of_an_inclined_edge(self) -> None:
+        """Test that a point on an inclined edge up to rounding is decided exactly.
+
+        Input: the quadrilateral (14, 4), (9.5, 17), (10.5, 20), (20, 17.5) with 1 m cells
+        and the point (14.774359357439533, 5.7423085542389485), which lies on the edge from
+        (14, 4) to (20, 17.5) up to rounding.
+        Expected: the orientation determinant is within its error bound, so the point goes
+        to shapely, which puts it outside. Trusting the determinant's sign puts it inside.
+        Check: the mask equals shapely.contains, which is False.
+        """
+        region = Polygon([(14, 4), (9.5, 17), (10.5, 20), (20, 17.5)])
+        point = np.array([[14.774359357439533, 5.7423085542389485]])
+
+        mask = RegionRaster(region, cell_size=1.0).contains(point)
+
+        np.testing.assert_array_equal(mask, shapely.contains_xy(region, point[:, 0], point[:, 1]))
+        self.assertFalse(mask[0])
+
+    def test_cell_centres_within_rounding_of_an_edge_are_exact(self) -> None:
+        """Test that cells whose centre lies on an inclined edge up to rounding are exact.
+
+        Input: the clockwise triangle (0.1, 10.3), (10.3, 10.3), (0.1, 0.1) with 0.5 m
+        cells, whose edge y = x runs through 20 cell centres, most of them only up to the
+        rounding of the distance computation, and a 0.1 m grid over the triangle.
+        Expected: all 20 cells give their points to shapely, so every answer equals
+        shapely.contains. A cell whose centre counts as clear of the edge uses it as the
+        parity reference and gets points on one side of the edge wrong.
+        Check: at least 20 exact cells and the mask.
+        """
+        region = Polygon([(0.1, 10.3), (10.3, 10.3), (0.1, 0.1)])
+        raster = RegionRaster(region, cell_size=0.5)
+        steps = np.arange(-0.5, 11.0, 0.1)
+        points = np.stack(np.meshgrid(steps, steps), axis=-1).reshape(-1, 2)
+
+        self.assertGreaterEqual(int(raster.exact.sum()), 20)
+        np.testing.assert_array_equal(
+            raster.contains(points), shapely.contains_xy(region, points[:, 0], points[:, 1])
+        )
 
 
 class RegionRasterGridEdgeTest(unittest.TestCase):

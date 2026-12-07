@@ -38,14 +38,15 @@ from __future__ import annotations
 
 import numpy as np
 import shapely
+from jaxtyping import Bool, Float, Int
 
 # Cell codes. A non-negative code is the index of an edge-touched ("border") cell.
 OUTSIDE = -1
 INSIDE = -2
 
-# Relative error bound of the float orientation determinant, ten times the classic
-# (3 + 16 eps) eps bound of the robust orientation predicate, below which the sign is
-# not trusted.
+# Relative error bound of the float orientation determinant, below which its sign is not
+# trusted: 15 times the classic (3 + 16 eps) eps bound of the robust orientation
+# predicate, 6.7e-16 with eps = 2**-52.
 _ORIENTATION_TOLERANCE = 1e-14
 
 # Distance, as a fraction of the cell side, below which a cell centre counts as lying on
@@ -203,7 +204,7 @@ class RegionRaster:
         self.exact = nearest <= _REFERENCE_CLEARANCE * self.cell_size
 
     # ----------------------------------------------------------------- lookup
-    def contains(self, xy: np.ndarray) -> np.ndarray:
+    def contains(self, xy: Float[np.ndarray, "num_points 2"]) -> Bool[np.ndarray, " num_points"]:
         """Whether each map-frame point lies in the region's interior.
 
         Args:
@@ -231,11 +232,15 @@ class RegionRaster:
                 mask[exact_points] = self._shapely_contains(xy[exact_points])
         return mask
 
-    def _shapely_contains(self, xy: np.ndarray) -> np.ndarray:
+    def _shapely_contains(
+        self, xy: Float[np.ndarray, "num_points 2"]
+    ) -> Bool[np.ndarray, " num_points"]:
         """The exact test, for the rare points the float edge test cannot decide."""
         return np.asarray(shapely.contains_xy(self._geometry, xy[:, 0], xy[:, 1]), dtype=bool)
 
-    def _codes(self, xy, tables):
+    def _codes(
+        self, xy: Float[np.ndarray, "num_points 2"], tables: dict[str, np.ndarray]
+    ) -> Int[np.ndarray, " num_points"]:
         """Cell code of each point: ``INSIDE``, ``OUTSIDE`` or a border cell index."""
         tile = self.tile_cells
         column = _floor_index((xy[:, 0] - self.origin[0]) / self.cell_size)
@@ -250,7 +255,7 @@ class RegionRaster:
         return np.where(valid, code, OUTSIDE)
 
 
-def _ring_edges(geometry) -> np.ndarray:
+def _ring_edges(geometry) -> Float[np.ndarray, "num_edges 4"]:
     """Every ring segment of a (multi)polygon, rows ``x1 y1 x2 y2``, float64."""
     rings = shapely.get_rings(shapely.get_parts(geometry))
     coords, ring = shapely.get_coordinates(rings, return_index=True)
@@ -258,12 +263,19 @@ def _ring_edges(geometry) -> np.ndarray:
     return np.concatenate([coords[:-1][same_ring], coords[1:][same_ring]], axis=1)
 
 
-def _floor_index(values):
-    """``floor`` of an array of coordinates, as int64 indices."""
-    return np.floor(values).astype(np.int64)
+def _floor_index(values: Float[np.ndarray, " num_values"]) -> Int[np.ndarray, " num_values"]:
+    """``floor`` of an array of coordinates, as int64 indices.
+
+    A NaN or infinite coordinate casts to an index outside the grid, so its point is
+    ``OUTSIDE``, as shapely answers it; the cast's invalid-value warning is silenced.
+    """
+    with np.errstate(invalid="ignore"):
+        return np.floor(values).astype(np.int64)
 
 
-def _cell_edges(border, tables):
+def _cell_edges(
+    border: Int[np.ndarray, " num_border"], tables: dict[str, np.ndarray]
+) -> tuple[Int[np.ndarray, " num_pairs"], Float[np.ndarray, "num_pairs 4"]]:
     """Pairs (index into ``border``, edge row) of every edge of the given border cells."""
     start = tables["edge_offsets"][border]
     count = tables["edge_offsets"][border + 1] - start
@@ -272,7 +284,9 @@ def _cell_edges(border, tables):
     return owner, tables["edges"][tables["edge_list"][start[owner] + rank]]
 
 
-def _segment_distance(points: np.ndarray, edges: np.ndarray) -> np.ndarray:
+def _segment_distance(
+    points: Float[np.ndarray, "num_pairs 2"], edges: Float[np.ndarray, "num_pairs 4"]
+) -> Float[np.ndarray, " num_pairs"]:
     """Pairwise distance from ``points`` (N, 2) to segments ``edges`` (N, 4)."""
     start, delta = edges[:, :2], edges[:, 2:] - edges[:, :2]
     length2 = np.einsum("ij,ij->i", delta, delta)
@@ -282,7 +296,11 @@ def _segment_distance(points: np.ndarray, edges: np.ndarray) -> np.ndarray:
     return np.hypot(*(points - (start + t[:, None] * delta)).T)
 
 
-def _crosses(points, references, edges):
+def _crosses(
+    points: Float[np.ndarray, "num_pairs 2"],
+    references: Float[np.ndarray, "num_pairs 2"],
+    edges: Float[np.ndarray, "num_pairs 4"],
+) -> tuple[Bool[np.ndarray, " num_pairs"], Bool[np.ndarray, " num_pairs"]]:
     """Whether the segment point -> reference crosses each edge, pairwise, and whether
     that answer is unsure.
 

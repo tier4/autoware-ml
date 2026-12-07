@@ -47,6 +47,7 @@ from typing import Protocol
 import lanelet2
 import numpy as np
 import shapely  # TODO: remove the shapely operations of this module to speed up the evaluation.
+from jaxtyping import Bool, Float
 from shapely import STRtree
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
@@ -376,9 +377,9 @@ class LaneletMap:
             # RegionFilter construction instead.
             return Polygon()
         union = unary_union(polygons)
-        # Prepared geometry turns the per-point containment test from the slow
-        # generic path into an indexed one, the difference between minutes and
-        # milliseconds per frame at full point-cloud resolution.
+        # Prepared geometry turns the box footprint intersects test and the shapely
+        # queries that build the region raster from the slow generic path into an
+        # indexed one.
         shapely.prepare(union)
         return union
 
@@ -447,9 +448,9 @@ class LaneletMap:
     def contains(
         self,
         tokens: tuple[str, ...],
-        xy: np.ndarray,
+        xy: Float[np.ndarray, "num_points 2"],
         margin: float = 0.0,
-    ) -> np.ndarray:
+    ) -> Bool[np.ndarray, " num_points"]:
         """Boolean mask of map-frame ``xy`` points inside the union of ``tokens``.
 
         ``margin`` moves the region border by that many meters, its sign picking
