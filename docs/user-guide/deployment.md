@@ -58,7 +58,9 @@ leaves the run marked `FAILED`.
 
 Without MLflow logging (`~logger`), outputs land in the config's `experiment_run_dir`,
 `<working_dir>/tasks/<experiment_group_name>/<experiment_name>/<experiment_uid>/`.
-The output location is not configurable on its own.
+The output location is not configurable on its own. The Hydra directory of such a run, with the
+checkpoints, `logs/` and the `code/hydra` config dump, is
+`<working_dir>/tasks/<experiment_group_name>/<experiment_name>/_hydra/<date>/<time>/`.
 
 ## Export Modules
 
