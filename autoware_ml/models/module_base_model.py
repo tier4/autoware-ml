@@ -492,9 +492,10 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         """Build per-module deployment export specifications.
 
         A model that declares :meth:`deployment_graphs` gets one spec per ``DeploymentGraph``, keyed
-        by graph name. Otherwise the default implementation wraps :meth:`build_export_spec`
-        as a single ``end_to_end`` module. Models with separate exportable sub-graphs
-        override this to return one spec per architectural component.
+        by graph name, traced on one run of its deployment between two calls of
+        :meth:`reset_deployment_state`. Otherwise the default implementation wraps
+        :meth:`build_export_spec` as a single ``end_to_end`` module. Models with separate
+        exportable sub-graphs override this to return one spec per architectural component.
 
         Args:
             multi_task_batch_inputs: Example preprocessed batch used for export.
