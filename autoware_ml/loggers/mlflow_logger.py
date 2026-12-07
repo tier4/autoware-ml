@@ -81,7 +81,8 @@ class MlflowExperimentLogger(ExperimentLogger[MLFlowLogger]):
 
         Raises:
             ValueError: If ``trainer_logger`` has no ``tracking_uri`` or sets an argument the
-                logger sets for every run.
+                logger sets for every run, or ``tags`` sets a tag Autoware-ML or MLflow sets on
+                the runs.
         """
         super().__init__(tags, trainer_logger)
         if "tracking_uri" not in self.trainer_logger_arguments:
@@ -260,8 +261,8 @@ class MlflowExperimentLogger(ExperimentLogger[MLFlowLogger]):
     def end_run(self, run: RunContext, succeeded: bool) -> None:
         """Set the status of the run to FINISHED or FAILED.
 
-        Only rank zero sets it, as for the other writes to the store, so the ranks of a
-        distributed run do not race on one status.
+        Only rank zero sets it, as only rank zero logs the hyperparameters and the system
+        metrics, so the ranks of a distributed run do not race on one status.
 
         Args:
             run: The run.
