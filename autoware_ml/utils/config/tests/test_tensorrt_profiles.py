@@ -25,11 +25,11 @@ from omegaconf import DictConfig, OmegaConf
 
 from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.models.segmentation3d.ptv3_base import export_patch_sizes
-from autoware_ml.utils.config.settings import CONFIGS_ROOT
 from autoware_ml.utils.config.tests.config_roots import compose_task
 
-# TODO(vividf): Give the LitePT T4 configs an encoder profile of the inputs their export keeps
-# (21 of these 29), and add their experiments here.
+# TODO(vividf): Add the LitePT T4 experiments once their encoder graph declares the inputs its
+# export keeps (21 of these 29) and has a profile of them. The segmentation head profile then
+# needs entries of its own for the level 1 serialization inputs it reads from the encoder profile.
 T4_PTV3_CONFIGS = (
     "tasks/segmentation3d/ptv3/t4dataset/voxel012_b16_50e_t4dataset_122m",
     "tasks/detection3d/ptv3/t4dataset/voxel012_b8_30e_t4dataset_122m",
@@ -41,7 +41,11 @@ NODE_VOXELS_NUM = (16000, 178000, 354000)
 NODE_POOLED_VOXELS_NUM_MAX = (214000, 100000, 40000, 17000)
 # The axis kinds of a pooling that count the voxels of its output level.
 _POOLED_AXIS_KINDS = ("out_voxels", "out_voxels_plus_one", "padded_voxels")
-BEVFUSION_T4_CONFIGS = CONFIGS_ROOT / "tasks/detection3d/bevfusion/t4dataset"
+
+BEVFUSION_T4_LIDAR_CONFIG = (
+    "tasks/detection3d/bevfusion/t4dataset/bevfusion_lidar/"
+    "lidar_voxel0170_second_secfpn_b16_30e_t4dataset_120m"
+)
 
 
 class TestPTv3TensorRTProfiles(unittest.TestCase):
@@ -212,46 +216,63 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
 class TestBEVFusionLidarTensorRTProfile(unittest.TestCase):
     """The ``bevfusion_lidar`` profile of the T4 lidar base on the 0.17 m grid."""
 
-    def setUp(self) -> None:
-        """Merge the lidar base over the range base it is composed with and read the profile."""
-        self.cfg = OmegaConf.merge(
-            OmegaConf.load(BEVFUSION_T4_CONFIGS / "base_120m.yaml"),
-            OmegaConf.load(BEVFUSION_T4_CONFIGS / "bevfusion_lidar/base_lidar_voxel0170_120m.yaml"),
-        )
-        self.modules = OmegaConf.to_container(self.cfg.deploy.tensorrt.modules, resolve=True)
+    cfg: DictConfig
+    graphs: tuple[DeploymentGraph, ...]
 
-    def test_the_profile_names_the_three_inputs_of_the_graph(self) -> None:
-        """Test that the base declares one profile, of the inputs ``bevfusion_lidar`` declares.
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Compose the T4 lidar experiment and declare its graphs once for all tests."""
+        cls.cfg = compose_task(BEVFUSION_T4_LIDAR_CONFIG)
+        data_preprocessor = hydra.utils.instantiate(cls.cfg.data_preprocessor)
+        model = hydra.utils.instantiate(cls.cfg.model, data_preprocessor=data_preprocessor)
+        cls.graphs = tuple(model.deployment_graphs())
 
-        Input: the T4 lidar base merged over the T4 range base.
-        Expected: a profile for ``bevfusion_lidar`` only, naming ``voxels``, ``coors`` and
-            ``num_points_per_voxel``.
-        Check: the module names and the input names of the profile.
+    def test_every_graph_has_a_profile_of_exactly_its_dynamic_inputs(self) -> None:
+        """Test that the profile of each graph names the graph's dynamic inputs, no others.
+
+        Input: the composed config and the declared graphs of the T4 lidar experiment.
+        Expected: ``deploy.tensorrt.modules`` holds one profile per graph, listing every
+            input of the graph with a dynamic axis and nothing else.
+        Check: the module names against the graph names, and each profile's input names
+            against the inputs in ``onnx_dynamic_axes``.
         """
-        self.assertEqual(list(self.modules), ["bevfusion_lidar"])
-        self.assertEqual(
-            set(self.modules["bevfusion_lidar"]["input_shapes"]),
-            {"voxels", "coors", "num_points_per_voxel"},
-        )
+        modules = self.cfg.deploy.tensorrt.modules
 
-    def test_the_voxel_axis_spans_one_voxel_to_the_evaluation_budget(self) -> None:
-        """Test that every input takes one voxel to ``eval_max_voxels`` on its voxel axis.
+        self.assertEqual(set(modules), {graph.name for graph in self.graphs})
+        for graph in self.graphs:
+            with self.subTest(graph=graph.name):
+                self.assertEqual(
+                    set(modules[graph.name].input_shapes),
+                    {name for name in graph.input_names if graph.onnx_dynamic_axes.get(name)},
+                )
 
-        Input: the resolved profile and the ``eval_max_voxels`` and ``max_num_points`` of the
-            range base.
-        Expected: axis 0 of every input has min 1, an opt in between and ``eval_max_voxels``
-            as max; ``voxels`` holds ``max_num_points`` points of five channels in all three.
-        Check: the three shapes of every input.
+    def test_every_dynamic_axis_spans_one_voxel_to_the_evaluation_budget(self) -> None:
+        """Test that the inputs share one range on their dynamic axes, up to the voxel budget.
+
+        Input: the resolved profile, the declared graphs and the ``eval_max_voxels`` of the
+            T4 lidar experiment.
+        Expected: every dynamic axis of every input has min 1, half the budget as opt and the
+            budget as max; the three shapes of an input are the same on its other axes.
+        Check: the three values of each dynamic axis, and the three shapes with their
+            dynamic axes masked.
         """
-        budget, max_num_points = self.cfg.eval_max_voxels, self.cfg.max_num_points
-        tails = {"voxels": [max_num_points, 5], "coors": [3], "num_points_per_voxel": []}
-        for name, shapes in self.modules["bevfusion_lidar"]["input_shapes"].items():
-            with self.subTest(input=name):
-                optimum = shapes["opt_shape"][0]
-                self.assertEqual(shapes["min_shape"], [1, *tails[name]])
-                self.assertEqual(shapes["opt_shape"], [optimum, *tails[name]])
-                self.assertEqual(shapes["max_shape"], [budget, *tails[name]])
-                self.assertTrue(1 <= optimum <= budget)
+        budget = self.cfg.eval_max_voxels
+        for graph in self.graphs:
+            profile = self.cfg.deploy.tensorrt.modules[graph.name].input_shapes
+            for name, shapes in OmegaConf.to_container(profile, resolve=True).items():
+                dynamic = graph.onnx_dynamic_axes[name]
+                triple = (shapes["min_shape"], shapes["opt_shape"], shapes["max_shape"])
+                with self.subTest(graph=graph.name, input=name):
+                    for dim in dynamic:
+                        self.assertEqual(
+                            tuple(shape[dim] for shape in triple), (1, budget // 2, budget)
+                        )
+                    static = [
+                        [None if dim in dynamic else size for dim, size in enumerate(shape)]
+                        for shape in triple
+                    ]
+                    self.assertEqual(static[0], static[1])
+                    self.assertEqual(static[0], static[2])
 
 
 if __name__ == "__main__":
