@@ -542,7 +542,7 @@ def _exported_head_outputs(
 def test_exported_head_matches_eval_forward_on_a_propagated_frame() -> None:
     """
     Input: a warm-up frame and a second frame of the same scene 0.5 s later, kilometers from the
-    map origin with a yaw; the warm-up bank feeds both the export wrapper and the head.
+    map origin with a yaw; the warm-up bank feeds both the export module and the head.
     Expected: the graph emits exactly what ``predict`` evaluates, through the seven outputs the
     runtime binds and with the last decoder layer only.
     Check: the output names and shapes, the last-layer predictions, the first ``memory_len``

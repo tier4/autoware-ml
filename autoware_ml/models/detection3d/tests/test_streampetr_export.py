@@ -337,7 +337,7 @@ class TestStreamPETRDeployment(unittest.TestCase):
     def test_replayed_sequence_starts_a_new_stream(self) -> None:
         """Test that a frame that is not later than the previous one starts a stream.
 
-        Input: the five frames run twice in a row, and the first frame once more.
+        Input: the five frames run twice in a row, then the first frame twice more.
         Expected: the first frame of the second pass and the repeated frame start new streams,
             so the second pass repeats the first.
         Check: the outputs of both passes and of the repeated frame are equal.
