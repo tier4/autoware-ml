@@ -28,7 +28,7 @@ from omegaconf import OmegaConf
 
 from autoware_ml.utils import tensorrt_plugins
 from autoware_ml.utils.tensorrt_plugins import (
-    load_tensorrt_plugin_library,
+    _load_plugin_library,
     register_tensorrt_plugins,
     resolve_tensorrt_plugin_libraries,
 )
@@ -136,15 +136,14 @@ class TestResolveTensorrtPluginLibraries(_PluginLibrariesTestCase):
                 self.assertEqual(resolve_tensorrt_plugin_libraries(OmegaConf.create(section)), ())
 
     def test_refuses_a_value_that_is_not_a_list_of_paths(self) -> None:
-        """Test that a value other than a list of non-empty strings is refused, naming the key.
+        """Test that a value other than a list of strings is refused, naming the key.
 
-        Input: a bare path, true, false, 0, a mapping, and lists holding an empty string, a
-            number and a boolean.
+        Input: a bare path, true, false, 0, a mapping, and lists holding a number and a boolean.
         Expected: ValueError naming ``deploy.tensorrt.plugin_libraries`` for each.
         Check: the error message of each value.
         """
         core = self.library("core.so")
-        for value in (core, True, False, 0, {"core": core}, [""], [1], [True]):
+        for value in (core, True, False, 0, {"core": core}, [1], [True]):
             with (
                 self.subTest(value=value),
                 self.assertRaisesRegex(
@@ -154,25 +153,22 @@ class TestResolveTensorrtPluginLibraries(_PluginLibrariesTestCase):
                 resolve_tensorrt_plugin_libraries(OmegaConf.create({"plugin_libraries": value}))
 
     def test_refuses_a_path_that_is_not_a_file(self) -> None:
-        """Test that a missing library and a directory are refused, naming the path and the key.
+        """Test that a missing library, a directory and an empty path are refused, naming the path.
 
-        Input: a section listing a file that was never built, then one listing a directory.
-        Expected: FileNotFoundError naming the listed path and the key.
+        Input: sections listing a file that was never built, a directory and an empty string.
+        Expected: FileNotFoundError naming the listed path.
         Check: the error messages.
         """
-        for path in (self.library("missing.so"), str(self.directory)):
+        for path in (self.library("missing.so"), str(self.directory), ""):
             with (
                 self.subTest(path=path),
-                self.assertRaisesRegex(
-                    FileNotFoundError,
-                    rf"not found: {re.escape(path)} .*deploy\.tensorrt\.plugin_libraries",
-                ),
+                self.assertRaisesRegex(FileNotFoundError, rf"not found: {re.escape(path)} "),
             ):
                 resolve_tensorrt_plugin_libraries(OmegaConf.create({"plugin_libraries": [path]}))
 
 
 class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
-    """Unit tests for load_tensorrt_plugin_library."""
+    """Unit tests for _load_plugin_library."""
 
     def test_loads_a_file_once_in_its_own_symbol_scope_whatever_its_spelling(self) -> None:
         """Test that a library is loaded once, by its resolved path, with ``RTLD_LOCAL``.
@@ -185,27 +181,23 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
         link.symlink_to(self.directory / "core.so")
 
         for spelling in (self.library("core.so"), self.library("nested/../core.so"), str(link)):
-            load_tensorrt_plugin_library(spelling)
+            _load_plugin_library(spelling)
 
         self.assertEqual(self.loader.paths, [self.library("core.so")])
         self.assertEqual(self.loader.modes, [ctypes.RTLD_LOCAL])
 
-    def test_refuses_a_missing_file_without_naming_the_config_key(self) -> None:
-        """Test that a missing library given to the loader is refused as a path, not a config entry.
+    def test_refuses_a_missing_file_before_the_dynamic_loader_runs(self) -> None:
+        """Test that a missing library given to the loader is refused and nothing is loaded.
 
         Input: the path of a library that was never built, given directly, as a runner gets it.
-        Expected: FileNotFoundError naming the path and not ``deploy.tensorrt.plugin_libraries``;
-            nothing loaded.
+        Expected: FileNotFoundError naming the path; nothing loaded.
         Check: the error message and the recorded loads.
         """
         missing = self.library("missing.so")
 
-        with self.assertRaisesRegex(
-            FileNotFoundError, rf"not found: {re.escape(missing)} "
-        ) as raised:
-            load_tensorrt_plugin_library(missing)
+        with self.assertRaisesRegex(FileNotFoundError, rf"not found: {re.escape(missing)} "):
+            _load_plugin_library(missing)
 
-        self.assertNotIn("deploy.tensorrt", str(raised.exception))
         self.assertEqual(self.loader.paths, [])
 
     def test_does_not_remember_a_library_that_failed_to_load(self) -> None:
@@ -221,9 +213,9 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
         with self.assertRaisesRegex(
             OSError, r"Cannot load the TensorRT plugin library .*/core\.so: dependency\.so"
         ) as raised:
-            load_tensorrt_plugin_library(self.library("core.so"))
+            _load_plugin_library(self.library("core.so"))
         self.assertIsInstance(raised.exception.__cause__, OSError)
-        load_tensorrt_plugin_library(self.library("core.so"))
+        _load_plugin_library(self.library("core.so"))
 
         self.assertEqual(self.events, ["load core.so", "load core.so"])
 

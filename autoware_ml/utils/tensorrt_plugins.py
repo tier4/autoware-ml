@@ -21,10 +21,10 @@ import functools
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING
 
 from omegaconf import DictConfig
-from pydantic import StringConstraints, TypeAdapter, ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 if TYPE_CHECKING:
     import tensorrt as trt
@@ -32,9 +32,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: The config key that lists the plugin libraries.
-PLUGIN_LIBRARIES_KEY = "deploy.tensorrt.plugin_libraries"
+_PLUGIN_LIBRARIES_KEY = "deploy.tensorrt.plugin_libraries"
 
-_PLUGIN_LIBRARIES = TypeAdapter(tuple[Annotated[str, StringConstraints(min_length=1)], ...] | None)
+_PLUGIN_LIBRARIES_ADAPTER = TypeAdapter(tuple[str, ...] | None)
 
 #: The plugin libraries loaded into this process, by resolved path.
 _LOADED_PLUGIN_LIBRARIES: set[Path] = set()
@@ -50,21 +50,18 @@ def resolve_tensorrt_plugin_libraries(tensorrt_cfg: DictConfig) -> tuple[str, ..
         The paths as listed, in order; empty when ``plugin_libraries`` is missing, null or empty.
 
     Raises:
-        ValueError: If ``plugin_libraries`` is not a list of non-empty strings.
+        ValueError: If ``plugin_libraries`` is not a list of strings.
         FileNotFoundError: If a listed path is not a file.
     """
     value = tensorrt_cfg.get("plugin_libraries")
     try:
-        libraries = _PLUGIN_LIBRARIES.validate_python(value) or ()
+        libraries = _PLUGIN_LIBRARIES_ADAPTER.validate_python(value) or ()
     except ValidationError as error:
         raise ValueError(
-            f"{PLUGIN_LIBRARIES_KEY} must be a list of library paths, got {value!r}."
+            f"{_PLUGIN_LIBRARIES_KEY} must be a list of library paths, got {value!r}."
         ) from error
     for library in libraries:
-        try:
-            _library_file(library)
-        except FileNotFoundError as error:
-            raise FileNotFoundError(f"{error} It is listed in {PLUGIN_LIBRARIES_KEY}.") from None
+        _library_file(library)
     return libraries
 
 
@@ -82,12 +79,12 @@ def register_tensorrt_plugins(libraries: Sequence[str]) -> trt.Logger:
         OSError: If a library cannot be loaded.
     """
     for library in libraries:
-        load_tensorrt_plugin_library(library)
+        _load_plugin_library(library)
     _register_builtin_plugins()
     return _tensorrt_logger()
 
 
-def load_tensorrt_plugin_library(library: str) -> None:
+def _load_plugin_library(library: str) -> None:
     """Load one plugin library into the process, once per file, in its own symbol scope.
 
     Args:
