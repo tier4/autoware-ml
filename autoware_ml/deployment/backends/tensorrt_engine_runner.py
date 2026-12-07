@@ -83,8 +83,8 @@ class TensorRTEngineRunner:
         plugin_libraries: Custom plugin libraries the engine was built with.
 
     Raises:
-        ValueError: If ``device`` is not a CUDA device, or a plugin library's creators were
-            already registered.
+        ValueError: If ``device`` is not a CUDA device, or a plugin library registered fewer
+            plugin creators than it provides.
         FileNotFoundError: If the engine file or a plugin library does not exist.
         OSError: If a plugin library cannot be loaded.
         RuntimeError: If deserialization or context creation fails.
@@ -101,8 +101,9 @@ class TensorRTEngineRunner:
         engine_path = Path(engine_path)
         if not engine_path.exists():
             raise FileNotFoundError(f"TensorRT engine not found: {engine_path}")
+        trt_logger = register_tensorrt_plugins(plugin_libraries)
         # The runtime has to outlive the engine, so it is kept alongside it.
-        self._runtime = trt.Runtime(register_tensorrt_plugins(plugin_libraries))
+        self._runtime = trt.Runtime(trt_logger)
         # An engine is bound to the device current when it is deserialized.
         with torch.cuda.device(self.device):
             self._engine = self._runtime.deserialize_cuda_engine(engine_path.read_bytes())
