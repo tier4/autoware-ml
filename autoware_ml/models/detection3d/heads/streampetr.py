@@ -641,8 +641,14 @@ class StreamPETRHead(nn.Module):
         # One focal length per token, camera-major like the tokens. The reference tiles
         # camera-minor (``repeat`` over the token axis), so (N - 1) / N of its tokens carry
         # another camera's focal length; checkpoints trained with it see a different cone
-        # here, which matters where the cameras differ in field of view.
-        intrinsics = intrinsics.repeat_interleave(feature_height * feature_width, dim=1)
+        # here, which matters where the cameras differ in field of view. Not
+        # ``repeat_interleave``: the tracer builds its index on the CPU, which fails the trace
+        # of a head on CUDA.
+        intrinsics = (
+            intrinsics.unsqueeze(2)
+            .expand(-1, -1, feature_height * feature_width, -1)
+            .reshape(batch_size, token_count, 2)
+        )
 
         memory_centers[..., 0] *= image_width
         memory_centers[..., 1] *= image_height
@@ -697,7 +703,9 @@ class StreamPETRHead(nn.Module):
             identity_ego_pose = identity_poses(query_pos.size(0), query_pos.size(1), query.device)
             rec_ego_motion = torch.cat(
                 [
-                    torch.zeros_like(reference_points[..., :3]),
+                    # Zero velocity and age. ``zeros_like`` of a tensor derived from parameters
+                    # only, like the reference points, exports from CUDA as a CPU constant.
+                    reference_points[..., :3] * 0.0,
                     identity_ego_pose[..., :3, :].flatten(-2),
                 ],
                 dim=-1,
@@ -718,8 +726,9 @@ class StreamPETRHead(nn.Module):
             temp_pos = self.ego_pose_pe(temp_pos, memory_ego_motion)
             temp_memory = self.ego_pose_memory(temp_memory, memory_ego_motion)
 
+        # The current queries have age zero (``* 0.0`` for the reason above).
         query_pos = query_pos + self.time_embedding(
-            pos2posemb1d(torch.zeros_like(reference_points[..., :1]), self.hidden_dim)
+            pos2posemb1d(reference_points[..., :1] * 0.0, self.hidden_dim)
         )
         temp_pos = temp_pos + self.time_embedding(
             pos2posemb1d(self.memory_timestamp, self.hidden_dim).float()
@@ -1062,7 +1071,9 @@ class StreamPETRHead(nn.Module):
             each ``(num_layers, batch, Q + num_propagated, ...)``.
         """
         query_pos = self.query_embedding(pos2posemb3d(reference_points, self.hidden_dim // 2))
-        query = torch.zeros_like(query_pos)
+        # Zero queries (``* 0.0`` for the reason in ``temporal_alignment``); a non-finite
+        # reference point gives a NaN row, as it already does in ``query_pos``.
+        query = query_pos * 0.0
         query, query_pos, reference_points, temp_memory, temp_pos = self.temporal_alignment(
             query, query_pos, reference_points
         )

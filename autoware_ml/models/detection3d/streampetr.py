@@ -502,9 +502,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         image_data = batch_inputs.image_data
         if image_data is None:
             raise ValueError("The StreamPETR export needs the images of the batch.")
-        # The exported modules contain no CUDA-specific ops. Tracing on CPU
-        # keeps every graph constant device-neutral, which ONNX constant
-        # folding requires. The first sample of the batch traces the graphs.
+        # The first sample of the batch traces the graphs, on a CPU copy of the model.
         img = image_data.images[:1].cpu()
         # The runtime binds the 4x4 intrinsics of the resized images and the inverse of the
         # augmented projection, so both come from the augmented calibration.
