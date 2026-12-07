@@ -17,9 +17,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
+import unittest
 from unittest.mock import MagicMock, patch
 
 from mlflow.entities import Run, RunStatus
@@ -27,7 +31,12 @@ from mlflow.tracking import MlflowClient
 from omegaconf import DictConfig, OmegaConf
 import pytest
 
-from autoware_ml.builders.tests.conftest import HYDRA_CONFIG_NAME, HydraRuntime
+from autoware_ml.builders.tests.conftest import (
+    HYDRA_CONFIG_NAME,
+    HydraRuntime,
+    clear_hydra_runtime,
+    seed_hydra_runtime,
+)
 from autoware_ml.loggers.run import (
     CONFIG_ARTIFACTS_DIRNAME,
     RUN_METADATA_FILENAME,
@@ -280,6 +289,46 @@ def test_run_deploy_marks_the_run_failed_when_the_export_raises(
     mlflow_run = _only_run(cfg)
     assert mlflow_run.info.status == RunStatus.to_string(RunStatus.FAILED)
     assert (Path(mlflow_run.data.tags["artifact_dir"]) / RUN_METADATA_FILENAME).is_file()
+
+
+class TestRunDeployHoldsItsRun(unittest.TestCase):
+    """A deploy run started without the CLI is closed as failed from its creation on."""
+
+    def setUp(self) -> None:
+        """Create the temporary directory and seed the Hydra runtime of the deploy."""
+        self.tmp_path = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp_path)
+        seed_hydra_runtime(self.tmp_path)
+        self.addCleanup(clear_hydra_runtime)
+
+    def test_config_that_does_not_resolve_fails_the_run(self) -> None:
+        """
+        Input: a deploy run directly from the entrypoint, with a config node that interpolates
+            an unset environment variable and that the model build does not read.
+        Expected: the run is created, the config fails to resolve and the run ends FAILED
+            instead of staying RUNNING.
+        Check: the raised error and the status of the only run.
+        """
+        cfg = _deploy_cfg(self.tmp_path)
+        cfg.unused = "${oc.env:AUTOWARE_ML_TEST_UNSET_VARIABLE}"
+        checkpoint_path = _checkpoint(self.tmp_path)
+
+        with (
+            patch.dict(os.environ),
+            patch.object(
+                deploy_script,
+                "build_weight_checkpoint_paths",
+                return_value=([checkpoint_path], checkpoint_path),
+            ),
+            patch.object(deploy_script, "_build", return_value=_built()),
+            patch.object(deploy_script, "_export") as export_mock,
+        ):
+            os.environ.pop("AUTOWARE_ML_TEST_UNSET_VARIABLE", None)
+            with self.assertRaisesRegex(Exception, "AUTOWARE_ML_TEST_UNSET_VARIABLE"):
+                deploy_script.run_deploy(cfg)
+
+        export_mock.assert_not_called()
+        self.assertEqual(_only_run(cfg).info.status, RunStatus.to_string(RunStatus.FAILED))
 
 
 def test_run_deploy_marks_the_run_finished_and_exports_into_the_run(

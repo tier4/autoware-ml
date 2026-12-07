@@ -182,21 +182,23 @@ def run_deploy(cfg: DictConfig) -> None:
             }
         ),
     )
-    with experiment_logger.record(run, OmegaConf.to_container(cfg, resolve=True)):
-        write_run_records(
-            cfg,
-            run,
-            config_name,
-            stage="deploy",
-            extra_metadata=MappingProxyType(
-                {
-                    "source_run_id": parent_run_id,
-                    "checkpoint_path": str(checkpoint_path),
-                    "source_checkpoints": source_checkpoints,
-                }
-            ),
-        )
-        _export(cfg, config_name, model, export_specs, release, run=run)
+    # Held from its creation, so a config that does not resolve also fails the run.
+    with experiment_logger.hold(run):
+        with experiment_logger.record(run, OmegaConf.to_container(cfg, resolve=True)):
+            write_run_records(
+                cfg,
+                run,
+                config_name,
+                stage="deploy",
+                extra_metadata=MappingProxyType(
+                    {
+                        "source_run_id": parent_run_id,
+                        "checkpoint_path": str(checkpoint_path),
+                        "source_checkpoints": source_checkpoints,
+                    }
+                ),
+            )
+            _export(cfg, config_name, model, export_specs, release, run=run)
 
 
 def _build(

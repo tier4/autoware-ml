@@ -186,22 +186,24 @@ def main(cfg: DictConfig):
             }
         ),
     )
-    with experiment_logger.session(
-        run, OmegaConf.to_container(cfg, resolve=True)
-    ) as trainer_logger:
-        write_run_records(
-            cfg,
-            run,
-            config_name,
-            stage="test",
-            extra_metadata=MappingProxyType(
-                {
-                    "source_run_id": parent_run_id,
-                    "checkpoint_path": str(checkpoint_path),
-                }
-            ),
-        )
-        return run_evaluation(cfg, weight_paths, run, trainer_logger)
+    # Held from its creation, so a config that does not resolve also fails the run.
+    with experiment_logger.hold(run):
+        with experiment_logger.session(
+            run, OmegaConf.to_container(cfg, resolve=True)
+        ) as trainer_logger:
+            write_run_records(
+                cfg,
+                run,
+                config_name,
+                stage="test",
+                extra_metadata=MappingProxyType(
+                    {
+                        "source_run_id": parent_run_id,
+                        "checkpoint_path": str(checkpoint_path),
+                    }
+                ),
+            )
+            return run_evaluation(cfg, weight_paths, run, trainer_logger)
 
 
 if __name__ == "__main__":

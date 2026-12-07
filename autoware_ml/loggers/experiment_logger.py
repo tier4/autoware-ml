@@ -174,8 +174,9 @@ class ExperimentLogger(ABC, Generic[TrainerLoggerT]):
     def hold(self, run: RunContext) -> Iterator[None]:
         """Hold a run while a command runs its stage, closing it as failed when the command raises.
 
-        A command that creates or reopens a run before its stage starts, as the CLI does, holds
-        the run, so a stage that fails before its session starts does not leave the run open.
+        A command that creates or reopens a run before its stage starts, as the CLI and the
+        entrypoints do, holds the run, so a stage that fails before its session starts does not
+        leave the run open.
 
         Args:
             run: The run.

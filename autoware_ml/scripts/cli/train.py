@@ -181,17 +181,19 @@ def main(cfg: DictConfig):
         return run_training(cfg, run=None, trainer_logger=None)
 
     run = build_run_context(cfg, experiment_logger, stage="train", config_name=config_name)
-    run_pointer = RunPointer.from_env()
-    if run_pointer is not None:
-        # A relaunch of a preempted job finds its own run through this pointer, see
-        # `autoware-ml train --resume-latest`.
-        run_pointer.write(run.checkpoints_dir)
-    set_checkpoint_dir(cfg, run.checkpoints_dir)
-    with experiment_logger.session(
-        run, OmegaConf.to_container(cfg, resolve=True)
-    ) as trainer_logger:
-        write_run_records(cfg, run, config_name, stage="train")
-        return run_training(cfg, run, trainer_logger)
+    # Held from its creation, so a config that does not resolve also fails the run.
+    with experiment_logger.hold(run):
+        run_pointer = RunPointer.from_env()
+        if run_pointer is not None:
+            # A relaunch of a preempted job finds its own run through this pointer, see
+            # `autoware-ml train --resume-latest`.
+            run_pointer.write(run.checkpoints_dir)
+        set_checkpoint_dir(cfg, run.checkpoints_dir)
+        with experiment_logger.session(
+            run, OmegaConf.to_container(cfg, resolve=True)
+        ) as trainer_logger:
+            write_run_records(cfg, run, config_name, stage="train")
+            return run_training(cfg, run, trainer_logger)
 
 
 if __name__ == "__main__":
