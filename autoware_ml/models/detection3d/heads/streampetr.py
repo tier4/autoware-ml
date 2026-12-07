@@ -641,7 +641,9 @@ class StreamPETRHead(nn.Module):
         # One focal length per token, camera-major like the tokens. The reference tiles
         # camera-minor (``repeat`` over the token axis), so (N - 1) / N of its tokens carry
         # another camera's focal length; checkpoints trained with it see a different cone
-        # here, which matters where the cameras differ in field of view.
+        # here, which matters where the cameras differ in field of view. Not
+        # ``repeat_interleave``: the tracer builds its index on the CPU, which fails the trace
+        # of a head on CUDA.
         intrinsics = (
             intrinsics.unsqueeze(2)
             .expand(-1, -1, feature_height * feature_width, -1)
