@@ -592,16 +592,19 @@ class TestTolerantErrorMask(unittest.TestCase):
     def test_rescues_pairs_on_either_side_of_a_cell_border(self) -> None:
         """Test that the ground grid keeps every candidate within the radius.
 
-        Input: one correct point at the origin, which fixes the grid's origin, and six
-        pairs of wrong points, each point the other's only candidate, placed one 0.25 m
-        radius apart along x with the first point at 0.7 to 0.999985 of a radius, just
-        below the first cell border, for a 0.25 m radius; the pairs lie 1 m apart in y.
+        Input: one correct point at the origin, which fixes the grid's origin, and 17
+        pairs of wrong points, each point the other's only candidate within the radius,
+        placed one 0.25 m radius apart along x, for a 0.25 m radius. The first point of a
+        pair sits below the first cell border by 0.3 of a radius halved 0 to 16 times;
+        the pairs lie 1 m apart in y.
         Expected: the two points of a pair sit in adjacent cells, so each rescues the
-        other; a cell narrower than the radius would put them two cells apart.
+        other. A cell narrower than the radius by m puts a pair whose first point is
+        between m and 2m of a radius below the border two cells apart, so halving
+        steps catch every narrowing from 0.3 down to 2.3e-6 of a radius.
         Check: no point is an error.
         """
         radius = 0.25
-        fractions = [0.7, 1 - 1.5e-1, 1 - 1.5e-2, 1 - 1.5e-3, 1 - 1.5e-4, 1 - 1.5e-5]
+        fractions = [1 - 0.3 * 2.0**-halvings for halvings in range(17)]
         coord = [[0.0, 0.0, 0.0]]
         for row, fraction in enumerate(fractions, start=1):
             y = 4 * radius * row
