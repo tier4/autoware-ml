@@ -893,6 +893,14 @@ class TestCliRuntime:
     def test_runtime_environment_without_logger_keys_hydra_dir_on_the_experiment(
         self,
     ) -> None:
+        """
+        Test that a run without an experiment logger gets a scratch Hydra directory.
+
+        Input: A config without an experiment logger.
+        Expected: No run, and a Hydra directory under the experiment in ``tasks`` of the
+            working directory.
+        Check: The run variables and the Hydra directory without its date and time parts.
+        """
         config_name = "multi/ptv3/voxel012"
         with self._patched_logger_config(config_name, logger_enabled=False):
             with cli_runtime.runtime_environment(config_name, "tasks", "train") as env_updates:

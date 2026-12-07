@@ -231,6 +231,13 @@ class TestRunRecords:
         }
 
     def test_scratch_hydra_dir_is_dated_under_the_experiment(self, tmp_path: Path) -> None:
+        """
+        Test that a command without a run keeps its Hydra output under the working directory.
+
+        Input: A working directory, an experiment and a start time.
+        Expected: A directory dated by the start time under the experiment in ``tasks``.
+        Check: The full path of the directory.
+        """
         hydra_dir = generate_scratch_hydra_dir(
             tmp_path, SAMPLE_EXPERIMENT_NAME, datetime(2026, 3, 17, 9)
         )
