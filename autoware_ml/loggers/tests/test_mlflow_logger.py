@@ -115,7 +115,7 @@ class TestInit(MlflowLoggerTestCase):
         Expected: the logger refuses the config before any run is created.
         Check: a ValueError naming the argument, for each reserved argument.
         """
-        for argument in ("experiment_name", "run_name", "run_id", "tags"):
+        for argument in ("experiment_name", "run_name", "run_id", "tags", "artifact_location"):
             with self.subTest(argument=argument):
                 with self.assertRaisesRegex(ValueError, argument):
                     MlflowExperimentLogger(
