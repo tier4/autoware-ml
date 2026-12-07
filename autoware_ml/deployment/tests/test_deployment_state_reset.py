@@ -29,6 +29,9 @@ from autoware_ml.deployment.graphs import (
     GraphExecutor,
     run_deployment_in_torch,
 )
+from autoware_ml.deployment.tests.deployment_assertions import (
+    assert_deployment_reproduces_forward,
+)
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 
@@ -251,6 +254,22 @@ class TestDeploymentStateReset(unittest.TestCase):
             model.build_export_specs(self.batches[0])
 
         self.assertIsNone(model._carried)
+
+    def test_the_forward_check_starts_the_deployed_sequence_again(self) -> None:
+        """Test that the check of ``forward()`` resets the deployment before it runs it.
+
+        Input: a run of the first batch, then the check on the second batch.
+        Expected: the deployed run carries nothing from the first batch, so it gives the total
+            of the second batch alone, as ``forward()`` does.
+        Check: ``assert_deployment_reproduces_forward`` passes and returns that total.
+        """
+        self._total(self.batches[0])
+
+        check = assert_deployment_reproduces_forward(
+            self.model, self.batches[1], _CPU, lambda outputs: outputs, rtol=0.0, atol=0.0
+        )
+
+        self.assertEqual(check.deployment_outputs["total"].item(), 10.0)
 
     def test_a_declaration_without_a_reset_has_nothing_to_reset(self) -> None:
         """Test that a declaration that gives no reset still takes the call.
