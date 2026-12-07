@@ -570,7 +570,8 @@ class TestTolerantErrorMask(unittest.TestCase):
     """Tests the neighbourhood rescue at and around its radius and with a stray point."""
 
     def test_rescues_at_exactly_the_radius(self) -> None:
-        """
+        """Test that a candidate at the radius rescues and one a float step beyond does not.
+
         Input: two wrong points, each the other's only candidate of its true class, once
         exactly 0.25 m apart and once one float step further, with a 0.25 m radius.
         Expected: a candidate at exactly the radius rescues, as the counting query did, and
@@ -588,7 +589,8 @@ class TestTolerantErrorMask(unittest.TestCase):
         np.testing.assert_array_equal(tolerant_error_mask(beyond, pred, target, 0.25), [True, True])
 
     def test_matches_the_counting_query_within_rounding_of_the_radius(self) -> None:
-        """
+        """Test that the rescue matches the counting query within rounding of the radius.
+
         Input: 20,000 pairs of wrong points, each point the other's candidate, spread over
         200 m, with the two points of a pair a radius apart give or take up to four float
         steps in a random direction, for a 1 m radius.
@@ -621,7 +623,8 @@ class TestTolerantErrorMask(unittest.TestCase):
         np.testing.assert_array_equal(tolerant_error_mask(coord, pred, target, radius), expected)
 
     def test_ignores_a_point_far_from_the_scene(self) -> None:
-        """
+        """Test that a point far from the scene changes no mask and rescues no one.
+
         Input: 600 random points with some errors, then the same points plus one correct
         point 1e9 m away, of a class no other point has.
         Expected: the stray point makes the candidate grid too large, so the search falls
