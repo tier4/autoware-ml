@@ -691,6 +691,21 @@ class TestGtKeepMask(unittest.TestCase):
 
         self.assertEqual(keep.tolist(), [True, False])
 
+    def test_negative_label_raises_with_distances(self) -> None:
+        """Test that a negative label is rejected instead of read as an index from the end.
+
+        Input: three boxes at 20, 20 and 60 m with the labels 0, -1 and 0, and caps of 50 m
+        and 10 m for two classes. Read from the end, label -1 would take the 10 m cap.
+        Expected: ValueError naming the label.
+        Check: the error message carries [-1].
+        """
+        gt_boxes = torch.zeros((3, 7), dtype=torch.float32)
+        gt_boxes[:, 0] = torch.tensor([20.0, 20.0, 60.0])
+        gt_labels = torch.tensor([0, -1, 0])
+
+        with self.assertRaisesRegex(ValueError, "must not be negative.*\\[-1\\]"):
+            gt_keep_mask(gt_boxes, gt_labels, None, self._caps([50.0, 10.0]), min_num_points=0)
+
     def test_no_distances_keep_every_box(self) -> None:
         """Test that the distance filter is skipped without max distances.
 

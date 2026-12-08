@@ -142,10 +142,20 @@ def gt_keep_mask(
 
     Returns:
         Boolean keep mask ``(G,)``.
+
+    Raises:
+        ValueError: If a label is negative while ``max_distances`` is set.
     """
     keep = torch.ones(gt_boxes.shape[0], dtype=torch.bool, device=gt_boxes.device)
 
     if max_distances is not None:
+        # A negative label would index the caps from the end and take the cap of another
+        # class without an error. A label beyond the last class raises on its own.
+        if bool((gt_labels < 0).any()):
+            raise ValueError(
+                f"gt_labels must not be negative to read the max distances, got "
+                f"{gt_labels[gt_labels < 0].unique().tolist()}."
+            )
         distances = torch.linalg.vector_norm(gt_boxes[:, :2].to(dtype=torch.float32), dim=1)
         # Compared in float64, so a cap that float32 rounds up (50.2 to 50.2000008) does not
         # keep a box just beyond it. A box drops only when it is beyond its cap, so a NaN
