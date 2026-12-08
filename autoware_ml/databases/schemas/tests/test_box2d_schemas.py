@@ -27,14 +27,27 @@ from pydantic import ValidationError
 
 from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel, Box2DDatasetSchema
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord, DatasetTableSchema
+from autoware_ml.types.dataset import Box2DSource
 
 
 class TestBox2DSchema(unittest.TestCase):
-    """Unit tests for Box2DDataModel and the boxes_2d column of the records."""
+    """Unit tests for Box2DDataModel and the boxes_2d columns of the records."""
 
-    @staticmethod
+    # More attributes than a set keeps sorted by chance, so the stored order shows the sorting
+    _ATTRIBUTES = (
+        "vehicle_state.driving",
+        "occlusion_state.none",
+        "truncation_state.non-truncated",
+        "extremities_state.none",
+        "pedestrian_state.standing",
+        "cycle_state.with_rider",
+        "emergency_state.none",
+        "vehicle_state.parked",
+    )
+
+    @classmethod
     def _box(
-        params: Sequence[float], annotation_id: str = "annotation", channel: str = "CAM_FRONT"
+        cls, params: Sequence[float], annotation_id: str = "annotation", channel: str = "CAM_FRONT"
     ) -> Box2DDataModel:
         """Build a car box of the given extent.
 
@@ -54,20 +67,21 @@ class TestBox2DSchema(unittest.TestCase):
             box2d_instance_id="instance",
             box2d_dataset_label_name="vehicle.car",
             box2d_label_name="car",
-            box2d_attributes={
-                "vehicle_state.driving",
-                "occlusion_state.none",
-                "truncation_state.non-truncated",
-            },
+            box2d_attributes=set(cls._ATTRIBUTES),
         )
 
     @staticmethod
-    def _record(sample_id: str, boxes_2d: Sequence[Box2DDataModel] | None) -> DatasetRecord:
+    def _record(
+        sample_id: str,
+        boxes_2d: Sequence[Box2DDataModel] | None,
+        boxes_2d_source: Box2DSource | None,
+    ) -> DatasetRecord:
         """Build a record without sensor frames that carries the given 2D boxes.
 
         Args:
             sample_id: ID of the sample.
-            boxes_2d: 2D boxes of the record, None for a scene without 2D annotations.
+            boxes_2d: 2D boxes of the record, None for a scene without 2D boxes.
+            boxes_2d_source: Source of the boxes, None with them.
 
         Returns:
             The record.
@@ -86,26 +100,30 @@ class TestBox2DSchema(unittest.TestCase):
             category_mapping=None,
             boxes_3d=None,
             boxes_2d=boxes_2d,
+            boxes_2d_source=boxes_2d_source,
         )
 
     def test_round_trips_through_a_parquet_table(self) -> None:
-        """Test that the 2D boxes survive a parquet file of the records table, None and [] apart.
+        """Test that the 2D boxes and their source survive a parquet file of the records table.
 
-        Input: three records, one with two boxes on two cameras, one annotated with none and
-        one of a scene without 2D annotations, written to parquet with the table schema and
-        read back.
-        Expected: the boxes of the first with every field, the attributes stored sorted so a
-        cache is the same from run to run, an empty list for the second and None for the third.
-        Check: every field of every box, the stored attributes and the boxes of each record.
+        Input: four records written to parquet with the table schema and read back: annotated
+        boxes on two cameras, an annotated sample without boxes, a sample of refined projected
+        boxes without boxes, and a scene without 2D boxes.
+        Expected: the boxes of the first with every field and the attributes stored sorted so a
+        cache is the same from run to run, an empty list with the source of each of the next
+        two, and None for both columns of the last.
+        Check: every field of every box, the stored attributes, and the boxes and source of each
+        record.
         """
         boxes = [
             self._box([10.0, 20.0, 110.5, 220.25], "front", "CAM_FRONT"),
             self._box([0.0, 0.0, 1440.0, 1080.0], "back", "CAM_BACK"),
         ]
         records = [
-            self._record("boxes", boxes),
-            self._record("annotated_without_boxes", []),
-            self._record("not_annotated", None),
+            self._record("annotated", boxes, Box2DSource.OBJECT_ANN),
+            self._record("annotated_without_boxes", [], Box2DSource.OBJECT_ANN),
+            self._record("refined_without_boxes", [], Box2DSource.PROJECTED_3D_REFINED),
+            self._record("without_2d_boxes", None, None),
         ]
         frame = pl.DataFrame(
             [record.to_dictionary() for record in records],
@@ -127,13 +145,12 @@ class TestBox2DSchema(unittest.TestCase):
                     box.model_dump(exclude={"box2d_params"}),
                     expected.model_dump(exclude={"box2d_params"}),
                 )
-        self.assertEqual(loaded[1].boxes_2d, [])
-        self.assertIsNone(loaded[2].boxes_2d)
+        self.assertEqual([record.boxes_2d for record in loaded[1:]], [[], [], None])
+        for record, expected in zip(loaded, records, strict=True):
+            with self.subTest(record=expected.sample_id):
+                self.assertIs(record.boxes_2d_source, expected.boxes_2d_source)
         stored = restored.get_column(DatasetTableSchema.BOXES_2D.name)[0][0]["box2d_attributes"]
-        self.assertEqual(
-            stored,
-            ["occlusion_state.none", "truncation_state.non-truncated", "vehicle_state.driving"],
-        )
+        self.assertEqual(stored, sorted(self._ATTRIBUTES))
 
     def test_struct_fields_match_the_data_model(self) -> None:
         """Test that the struct names the fields of the data model, in the same order.
@@ -148,32 +165,6 @@ class TestBox2DSchema(unittest.TestCase):
         self.assertEqual(field_names, list(Box2DDataModel.model_fields))
         self.assertEqual(set(self._box([0.0, 0.0, 1.0, 1.0]).to_dictionary()), set(field_names))
 
-    def test_records_of_other_databases_hold_no_2d_boxes(self) -> None:
-        """Test that a record built without 2D boxes holds None, as the other databases build it.
-
-        Input: a record built without the ``boxes_2d`` argument, as the nuScenes, Argoverse 2 and
-        motion generators build theirs.
-        Expected: ``boxes_2d`` is None, and its column is null in the table.
-        Check: the attribute and the column value.
-        """
-        record = DatasetRecord(
-            scenario_id="scene",
-            sample_id="sample",
-            sample_index=0,
-            timestamp_seconds=1.0,
-            location=None,
-            vehicle_type=None,
-            scenario_name="scene",
-            lidar_frames=[],
-            lidar_sources=None,
-            image_frames=None,
-            category_mapping=None,
-            boxes_3d=None,
-        )
-
-        self.assertIsNone(record.boxes_2d)
-        self.assertIsNone(record.to_dictionary()[DatasetTableSchema.BOXES_2D.name])
-
     def test_keeps_a_box_of_zero_width_or_height(self) -> None:
         """Test that a box of zero width or height is kept as annotated.
 
@@ -184,6 +175,39 @@ class TestBox2DSchema(unittest.TestCase):
         for params in ([10.0, 20.0, 10.0, 30.0], [10.0, 20.0, 30.0, 20.0]):
             with self.subTest(params=params):
                 np.testing.assert_array_equal(self._box(params).box2d_params, params)
+
+    def test_refuses_boxes_and_source_apart(self) -> None:
+        """Test that a record refuses 2D boxes without their source and a source without boxes.
+
+        Input: a record with boxes and no source, and one with a source and no boxes.
+        Expected: both refused naming the sample, as a task could not tell what an empty list
+        of the first means, nor read the boxes of the second.
+        Check: the ValidationError and its message.
+        """
+        cases = (
+            ("boxes without source", [], None),
+            ("source without boxes", None, Box2DSource.OBJECT_ANN),
+        )
+        for name, boxes_2d, boxes_2d_source in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(ValidationError, "bad_sample"):
+                self._record("bad_sample", boxes_2d, boxes_2d_source)
+
+    def test_refuses_a_source_it_does_not_know(self) -> None:
+        """Test that a source outside Box2DSource is refused, given or read back.
+
+        Input: a record given the source as a plain string, and a stored record whose source
+        names no member.
+        Expected: the plain string refused by the strict model and the unknown name refused
+        when the record is read, instead of boxes no task can place.
+        Check: the ValidationError and the ValueError naming the source.
+        """
+        with self.assertRaises(ValidationError):
+            self._record("sample", [], "object_ann")  # type: ignore[arg-type]
+
+        stored = dict(self._record("sample", [], Box2DSource.OBJECT_ANN).to_dictionary())
+        stored[DatasetTableSchema.BOXES_2D_SOURCE.name] = "projected_3d"
+        with self.assertRaisesRegex(ValueError, "projected_3d"):
+            DatasetRecord.load_from_dictionary(stored)
 
     def test_refuses_an_extent_it_cannot_hold(self) -> None:
         """Test that a non-finite, inverted or misshaped extent is refused, naming the box.

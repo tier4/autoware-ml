@@ -32,8 +32,8 @@ from autoware_ml.databases.schemas.base_schemas import (
 )
 from autoware_ml.types.geometry import Box2DFieldIndex
 
-# An annotated box has its extent only, the leading fields of Box2DFieldIndex. The object
-# center the 2D ground truth also holds is not annotated.
+# A box of the records has its extent only, the leading fields of Box2DFieldIndex: neither
+# source gives the object center the 2D ground truth also holds.
 NUM_BOX2D_EXTENT_FIELDS = Box2DFieldIndex.Y_MAX + 1
 
 
@@ -57,21 +57,21 @@ class Box2DDatasetSchema(BaseFieldSchema):
 
 class Box2DDataModel(BaseModel, DataModelInterface):
     """
-    Data model to represent the annotation of a 2D bounding box on one camera image.
+    Data model to represent a 2D bounding box on one camera image.
 
     Attributes:
-      box2d_params: Box extent ``(x_min, y_min, x_max, y_max)`` in pixels of the raw image, as
-        annotated, the leading fields of Box2DFieldIndex. The record stores no object center:
-        an annotated box has none.
+      box2d_params: Box extent ``(x_min, y_min, x_max, y_max)`` in pixels of the image the frame
+        names, as the dataset stores it, the leading fields of Box2DFieldIndex. The record
+        stores no object center, which neither source gives.
       box2d_image_frame_id: ID of the image frame the box is drawn on, the ``image_frame_id``
         of that frame in the record.
       box2d_sensor_channel_name: Name of the camera of that frame, for example ``CAM_FRONT``.
-      box2d_annotation_id: ID of the annotation in the dataset, to trace a box back to it.
+      box2d_annotation_id: ID of the annotation in the dataset the box comes from, the 2D one or
+        the 3D one a refined box was projected from, to trace a box back to it.
       box2d_instance_id: ID of the object instance as the dataset gives it. It is never looked
         up, as a dataset may name instances it does not list.
       box2d_dataset_label_name: Label name of the box in the dataset.
-      box2d_label_name: Fine label name of the box. The tasks resolve it to a class index when a
-        sample loads.
+      box2d_label_name: Fine label name of the box, for a task to resolve to its class index.
       box2d_attributes: Attributes of the box.
     """
 
@@ -89,9 +89,10 @@ class Box2DDataModel(BaseModel, DataModelInterface):
     @model_validator(mode="after")
     def _check_extent(self) -> Box2DDataModel:
         """
-        Refuse an extent that is not finite, also once stored in float32, or is inverted.
+        Refuse an extent that is not four values, is not finite, also once stored in float32,
+        or is inverted.
 
-        A box of zero width or height is kept, as annotated: whether to train or evaluate on
+        A box of zero width or height is kept as given: whether to train or evaluate on
         it is the decision of the task. The image bounds are the generator's to check, as it
         knows the size of the image.
 
@@ -104,10 +105,8 @@ class Box2DDataModel(BaseModel, DataModelInterface):
                 f"Box {self.box2d_annotation_id} needs (x_min, y_min, x_max, y_max), got shape "
                 f"{params.shape}."
             )
-        # The records store float32, where a float64 extent past its range overflows to inf
-        with np.errstate(over="ignore"):
-            stored = self.box2d_params_fp32
-        if not (np.isfinite(params).all() and np.isfinite(stored).all()):
+        # The records store float32, which holds no value past its range
+        if not np.isfinite(params).all() or np.abs(params).max() > np.finfo(np.float32).max:
             raise ValueError(
                 f"Box {self.box2d_annotation_id} has a non-finite extent {params.tolist()}."
             )

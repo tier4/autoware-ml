@@ -164,7 +164,7 @@ class Scenarios(BaseModel):
 
 `process_scenario_records()` — Process scenarios/samples from a database to a parquet file and save it. `BaseDatabase.get_polars_schema()` delegates to `DatasetTableSchema` so records can be serialized to Parquet via `DatasetRecord.to_dictionary()`.
 
-The schema is defined in the `autoware_ml/databases/schemas/` package and covers basic frame metadata, nested LiDAR structs, and annotation fields such as category mapping, 3D boxes and 2D boxes. The 3D box payload is modeled by `Box3DDataModel` with its struct layout defined in `Box3DDatasetSchema`, and is stored in the top-level `boxes_3d` list column. The 2D boxes on the camera images are modeled by `Box2DDataModel` and `Box2DDatasetSchema`, in the top-level `boxes_2d` list column. See [Dataset Schema](schemas.md) for the full column layout, nested data models, and extension guide.
+The schema is defined in the `autoware_ml/databases/schemas/` package and covers basic frame metadata, nested LiDAR structs, and annotation fields such as category mapping, 3D boxes and 2D boxes. The 3D box payload is modeled by `Box3DDataModel` with its struct layout defined in `Box3DDatasetSchema`, and is stored in the top-level `boxes_3d` list column. The 2D boxes on the camera images are modeled by `Box2DDataModel` and `Box2DDatasetSchema`, in the top-level `boxes_2d` list column, with their source in `boxes_2d_source`. See [Dataset Schema](schemas.md) for the full column layout, nested data models, and extension guide.
 
 ### Label sets, category aliases and dataset options
 

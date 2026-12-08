@@ -21,7 +21,7 @@ from typing import Any
 from collections.abc import Sequence, Mapping
 
 import polars as pl
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from autoware_ml.databases.schemas.base_schemas import DatasetTableColumn, DataModelInterface
 from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel, Box2DDatasetSchema
@@ -40,6 +40,7 @@ from autoware_ml.databases.schemas.motion import (
     MotionDataModel,
     MotionDatasetSchema,
 )
+from autoware_ml.types.dataset import Box2DSource
 
 
 @dataclass(frozen=True)
@@ -68,8 +69,9 @@ class DatasetTableSchema:
         category names and category indices.
 
       # Boxes2D annotation Schema
-      BOXES_2D: 2D box annotations column, a list of the 2D boxes drawn on the camera images of
-        the sample, each naming its image frame.
+      BOXES_2D: 2D boxes column, a list of the 2D boxes on the camera images of the sample, each
+        naming its image frame.
+      BOXES_2D_SOURCE: Source of the 2D boxes column, a Box2DSource value.
 
       # Motion Schema
       MOTION: Motion column, which is a dictionary naming the source of the agent tracks
@@ -119,6 +121,7 @@ class DatasetTableSchema:
     BOXES_2D = DatasetTableColumn(
         "boxes_2d", pl.List(pl.Struct(Box2DDatasetSchema.to_polars_field_schema()))
     )
+    BOXES_2D_SOURCE = DatasetTableColumn("boxes_2d_source", pl.String)
 
     # Motion Schema
     MOTION = DatasetTableColumn("motion", pl.Struct(MotionDatasetSchema.to_polars_field_schema()))
@@ -169,8 +172,12 @@ class DatasetRecord(BaseModel, DataModelInterface):
       category_mapping: Category mapping data model.
 
       # 2D box data
-      boxes_2d: 2D boxes drawn on the camera images of the sample. None when the dataset has no
-        2D annotation for the sample's scene, empty when it has but none for this sample.
+      boxes_2d: 2D boxes on the camera images of the sample, all of one source. None when the
+        dataset has no 2D boxes for the sample's scene, empty when it has but none for this
+        sample.
+      boxes_2d_source: Where the 2D boxes come from, so a task tells an empty list of a source
+        it takes, an image without objects, from one of a source it does not take. None exactly
+        when boxes_2d is.
 
       # Motion data
       motion: Motion data model of a motion forecasting scenario, None for a record of
@@ -196,7 +203,24 @@ class DatasetRecord(BaseModel, DataModelInterface):
     category_mapping: CategoryMappingDataModel | None
     boxes_3d: Sequence[Box3DDataModel] | None
     boxes_2d: Sequence[Box2DDataModel] | None = None
+    boxes_2d_source: Box2DSource | None = None
     motion: MotionDataModel | None = None
+
+    @model_validator(mode="after")
+    def _check_boxes_2d_source(self) -> DatasetRecord:
+        """
+        Refuse 2D boxes without their source, or a source without boxes.
+
+        Returns:
+          DatasetRecord: The validated record.
+        """
+        if (self.boxes_2d is None) != (self.boxes_2d_source is None):
+            raise ValueError(
+                f"Sample {self.sample_id} needs boxes_2d and boxes_2d_source both set or both "
+                f"None, got boxes_2d {'None' if self.boxes_2d is None else 'set'} and "
+                f"boxes_2d_source {self.boxes_2d_source}."
+            )
+        return self
 
     def to_dictionary(self) -> Mapping[str, Any]:
         """
@@ -246,6 +270,9 @@ class DatasetRecord(BaseModel, DataModelInterface):
             [box2d.to_dictionary() for box2d in self.boxes_2d]
             if self.boxes_2d is not None
             else None
+        )
+        data_model[DatasetTableSchema.BOXES_2D_SOURCE.name] = (
+            self.boxes_2d_source.value if self.boxes_2d_source is not None else None
         )
         data_model[DatasetTableSchema.MOTION.name] = (
             self.motion.to_dictionary() if self.motion is not None else None
@@ -310,6 +337,9 @@ class DatasetRecord(BaseModel, DataModelInterface):
         boxes_2d = data_model[DatasetTableSchema.BOXES_2D.name]
         if boxes_2d is not None:
             boxes_2d = [Box2DDataModel.load_from_dictionary(box) for box in boxes_2d]
+        boxes_2d_source = data_model[DatasetTableSchema.BOXES_2D_SOURCE.name]
+        if boxes_2d_source is not None:
+            boxes_2d_source = Box2DSource(boxes_2d_source)
 
         # The same null struct guard as for the category mapping
         motion = data_model[DatasetTableSchema.MOTION.name]
@@ -335,5 +365,6 @@ class DatasetRecord(BaseModel, DataModelInterface):
             category_mapping=category_mapping,
             boxes_3d=boxes_3d,
             boxes_2d=boxes_2d,
+            boxes_2d_source=boxes_2d_source,
             motion=motion,
         )

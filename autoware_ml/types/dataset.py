@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Enumerations of dataset splits, sweep directions and point cloud file formats."""
+"""Enumerations of dataset splits, 2D box sources, sweep directions and point cloud file formats."""
 
 from enum import Enum, StrEnum, auto
 
@@ -54,6 +54,21 @@ class DatasetFormat(StrEnum):
     AV2 = "av2"
     T4 = "t4"
     NUSCENES = "nuscenes"
+
+
+class Box2DSource(StrEnum):
+    """
+    Where the 2D boxes of a record come from. A record holds the boxes of one source, so a task
+    can tell an image without objects from an image of a source it does not take.
+
+    Attributes:
+      OBJECT_ANN: Drawn on the images by the annotators, the ``object_ann`` table of T4Dataset.
+      PROJECTED_3D_REFINED: The 3D box annotations projected into the images and then fitted to
+        the objects the images show, for a scene without annotated 2D boxes.
+    """
+
+    OBJECT_ANN = "object_ann"
+    PROJECTED_3D_REFINED = "projected_3d_refined"
 
 
 class SweepDirection(StrEnum):

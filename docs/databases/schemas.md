@@ -35,6 +35,7 @@ class DatasetTableSchema:
     CATEGORY_MAPPING = DatasetTableColumn("category_mapping", pl.Struct(...))
     BOXES_3D = DatasetTableColumn("boxes_3d", pl.List(pl.Struct(...)))
     BOXES_2D = DatasetTableColumn("boxes_2d", pl.List(pl.Struct(...)))
+    BOXES_2D_SOURCE = DatasetTableColumn("boxes_2d_source", pl.String)
     # Motion forecasting
     MOTION = DatasetTableColumn("motion", pl.Struct(...))
 
@@ -54,6 +55,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
     category_mapping: CategoryMappingDataModel | None
     boxes_3d: Sequence[Box3DDataModel] | None
     boxes_2d: Sequence[Box2DDataModel] | None = None
+    boxes_2d_source: Box2DSource | None = None
     motion: MotionDataModel | None = None
 
     def to_dictionary(self) -> Mapping[str, Any]: ...
@@ -63,21 +65,22 @@ class DatasetRecord(BaseModel, DataModelInterface):
 
 ## Top-level columns
 
-| Column              | Python type                              | Polars type    | Description                                           |
-| ------------------- | ---------------------------------------- | -------------- | ----------------------------------------------------- |
-| `scenario_id`       | `str`                                    | `String`       | Unique identifier of the driving scenario             |
-| `sample_id`         | `str`                                    | `String`       | Unique identifier of the individual sample/frame      |
-| `sample_index`      | `int`                                    | `Int32`        | Zero-based index of the sample within the scenario    |
-| `timestamp_seconds` | `float`                                  | `Float64`      | Sample timestamp in seconds                           |
-| `location`          | `str \| None`                            | `String`       | Geographic location where the data was captured       |
-| `vehicle_type`      | `str \| None`                            | `String`       | Type of vehicle used for data collection              |
-| `scenario_name`     | `str`                                    | `String`       | Human-readable name of the scenario scene             |
-| `lidar_frames`      | `Sequence[LidarFrameDataModel]`          | `List(Struct)` | Keyframe and sweep LiDAR frame metadata per sample    |
-| `lidar_sources`     | `Sequence[LidarSourceDataModel] \| None` | `List(Struct)` | Per-sensor calibration metadata for LiDAR sources     |
-| `category_mapping`  | `CategoryMappingDataModel \| None`       | `Struct`       | Mapping between category names and indices            |
-| `boxes_3d`          | `Sequence[Box3DDataModel] \| None`       | `List(Struct)` | 3D box annotations for the sample/frame               |
-| `boxes_2d`          | `Sequence[Box2DDataModel] \| None`       | `List(Struct)` | 2D box annotations on the camera images of the sample |
-| `motion`            | `MotionDataModel \| None`                | `Struct`       | Source and window of a motion forecasting scenario    |
+| Column              | Python type                              | Polars type    | Description                                                    |
+| ------------------- | ---------------------------------------- | -------------- | -------------------------------------------------------------- |
+| `scenario_id`       | `str`                                    | `String`       | Unique identifier of the driving scenario                      |
+| `sample_id`         | `str`                                    | `String`       | Unique identifier of the individual sample/frame               |
+| `sample_index`      | `int`                                    | `Int32`        | Zero-based index of the sample within the scenario             |
+| `timestamp_seconds` | `float`                                  | `Float64`      | Sample timestamp in seconds                                    |
+| `location`          | `str \| None`                            | `String`       | Geographic location where the data was captured                |
+| `vehicle_type`      | `str \| None`                            | `String`       | Type of vehicle used for data collection                       |
+| `scenario_name`     | `str`                                    | `String`       | Human-readable name of the scenario scene                      |
+| `lidar_frames`      | `Sequence[LidarFrameDataModel]`          | `List(Struct)` | Keyframe and sweep LiDAR frame metadata per sample             |
+| `lidar_sources`     | `Sequence[LidarSourceDataModel] \| None` | `List(Struct)` | Per-sensor calibration metadata for LiDAR sources              |
+| `category_mapping`  | `CategoryMappingDataModel \| None`       | `Struct`       | Mapping between category names and indices                     |
+| `boxes_3d`          | `Sequence[Box3DDataModel] \| None`       | `List(Struct)` | 3D box annotations for the sample/frame                        |
+| `boxes_2d`          | `Sequence[Box2DDataModel] \| None`       | `List(Struct)` | 2D boxes on the camera images of the sample, all of one source |
+| `boxes_2d_source`   | `Box2DSource \| None`                    | `String`       | Source of the 2D boxes, None exactly when `boxes_2d` is        |
+| `motion`            | `MotionDataModel \| None`                | `Struct`       | Source and window of a motion forecasting scenario             |
 
 ### `lidar_frames` struct fields
 
@@ -159,18 +162,18 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 
 ### `boxes_2d` struct fields
 
-Each list entry is a `Box2DDataModel` with the following struct fields. The column is null when the dataset has no 2D annotation for the scene of the sample, and an empty list when it has but none for this sample. A box is refused when its extent is not finite or is inverted; a box of zero width or height is kept as annotated.
+Each list entry is a `Box2DDataModel` with the following struct fields. A record holds the boxes of one source, named by `boxes_2d_source`, a `Box2DSource`: `object_ann` for the boxes the annotators drew, `projected_3d_refined` for the 3D box annotations projected into the images and fitted to the objects, for a scene without annotated 2D boxes. Both columns are null when the dataset has no 2D boxes for the scene of the sample; `boxes_2d` is an empty list when it has but none for this sample, so a task that takes the source reads an image without objects. A box is refused when its extent is not four values, is not finite or past the float32 range, or is inverted; a box of zero width or height is kept as given.
 
-| Field                       | Polars type         | Description                                                                                                   |
-| --------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `box2d_params`              | `Array(Float32, 4)` | Box extent `(x_min, y_min, x_max, y_max)` in pixels of the raw image, the leading fields of `Box2DFieldIndex` |
-| `box2d_image_frame_id`      | `String`            | `image_frame_id` of the image frame the box is drawn on                                                       |
-| `box2d_sensor_channel_name` | `String`            | Camera of that frame, for example `CAM_FRONT`                                                                 |
-| `box2d_annotation_id`       | `String`            | Identifier of the annotation in the dataset                                                                   |
-| `box2d_instance_id`         | `String`            | Instance identifier as the dataset gives it, never looked up                                                  |
-| `box2d_dataset_label_name`  | `String`            | Original dataset label name                                                                                   |
-| `box2d_label_name`          | `String`            | Fine label name, resolved to the class of the model when a sample loads                                       |
-| `box2d_attributes`          | `List(String)`      | Attribute tags associated with this box, sorted                                                               |
+| Field                       | Polars type         | Description                                                                                                                                         |
+| --------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `box2d_params`              | `Array(Float32, 4)` | Box extent `(x_min, y_min, x_max, y_max)` in pixels of the image the frame names, as the dataset stores it, the leading fields of `Box2DFieldIndex` |
+| `box2d_image_frame_id`      | `String`            | `image_frame_id` of the image frame the box is drawn on                                                                                             |
+| `box2d_sensor_channel_name` | `String`            | Camera of that frame, for example `CAM_FRONT`                                                                                                       |
+| `box2d_annotation_id`       | `String`            | Identifier of the annotation the box comes from, the 2D one or the 3D one a refined box was projected from                                          |
+| `box2d_instance_id`         | `String`            | Instance identifier as the dataset gives it, never looked up                                                                                        |
+| `box2d_dataset_label_name`  | `String`            | Original dataset label name                                                                                                                         |
+| `box2d_label_name`          | `String`            | Fine label name, for a task to resolve to its class index                                                                                           |
+| `box2d_attributes`          | `List(String)`      | Attribute tags associated with this box, sorted                                                                                                     |
 
 ### `motion` struct fields
 
