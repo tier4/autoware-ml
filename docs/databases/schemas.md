@@ -162,18 +162,17 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 
 ### `boxes_2d` struct fields
 
-Each list entry is a `Box2DDataModel` with the following struct fields. A record holds the boxes of one source, named by `boxes_2d_source`, a `Box2DSource`: `object_ann` for the boxes the annotators drew, `projected_3d_refined` for the 3D box annotations projected into the images and fitted to the objects, for a scene without annotated 2D boxes. Both columns are null when the dataset has no 2D boxes for the scene of the sample; `boxes_2d` is an empty list when it has but none for this sample, so a task that takes the source reads an image without objects. A box is refused when its extent is not four values, is not finite or past the float32 range, or is inverted; a box of zero width or height is kept as given.
+Each list entry is a `Box2DDataModel` with the following struct fields. A record holds the boxes of one source, named by `boxes_2d_source`, a `Box2DSource`: `object_ann` for the boxes the annotators drew, `projected_3d_refined` for the 3D box annotations projected into the images and fitted to the objects, for a scene without annotated 2D boxes. Both columns are null when the dataset has no 2D boxes for the scene of the sample; `boxes_2d` is an empty list when it has but none for this sample, so a task that takes the source reads an image without objects. A record is refused when a box names an image frame that is not one of its frames of the sample time `image_frames[0]`. A box is refused when its extent is not four values, is not finite or past the float32 range, or is inverted; a box of zero width or height is kept as given.
 
-| Field                       | Polars type         | Description                                                                                                                                         |
-| --------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `box2d_params`              | `Array(Float32, 4)` | Box extent `(x_min, y_min, x_max, y_max)` in pixels of the image the frame names, as the dataset stores it, the leading fields of `Box2DFieldIndex` |
-| `box2d_image_frame_id`      | `String`            | `image_frame_id` of the image frame the box is drawn on                                                                                             |
-| `box2d_sensor_channel_name` | `String`            | Camera of that frame, for example `CAM_FRONT`                                                                                                       |
-| `box2d_annotation_id`       | `String`            | Identifier of the annotation the box comes from, the 2D one or the 3D one a refined box was projected from                                          |
-| `box2d_instance_id`         | `String`            | Instance identifier as the dataset gives it, never looked up                                                                                        |
-| `box2d_dataset_label_name`  | `String`            | Original dataset label name                                                                                                                         |
-| `box2d_label_name`          | `String`            | Fine label name, for a task to resolve to its class index                                                                                           |
-| `box2d_attributes`          | `List(String)`      | Attribute tags associated with this box, sorted                                                                                                     |
+| Field                      | Polars type         | Description                                                                                                                                         |
+| -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `box2d_params`             | `Array(Float32, 4)` | Box extent `(x_min, y_min, x_max, y_max)` in pixels of the image the frame names, as the dataset stores it, the leading fields of `Box2DFieldIndex` |
+| `box2d_image_frame_id`     | `String`            | `image_frame_id` of the frame of the sample time the box is drawn on, in `image_frames[0]`, which names its camera                                  |
+| `box2d_annotation_id`      | `String`            | Identifier of the annotation the box comes from, the 2D one or the 3D one a refined box was projected from                                          |
+| `box2d_instance_id`        | `String`            | Instance identifier as the dataset gives it, never looked up                                                                                        |
+| `box2d_dataset_label_name` | `String`            | Original dataset label name                                                                                                                         |
+| `box2d_label_name`         | `String`            | Fine label name, for a task to resolve to its class index                                                                                           |
+| `box2d_attributes`         | `List(String)`      | Attribute tags associated with this box, sorted                                                                                                     |
 
 ### `motion` struct fields
 

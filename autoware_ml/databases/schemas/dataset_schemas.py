@@ -172,9 +172,9 @@ class DatasetRecord(BaseModel, DataModelInterface):
       category_mapping: Category mapping data model.
 
       # 2D box data
-      boxes_2d: 2D boxes on the camera images of the sample, all of one source. None when the
-        dataset has no 2D boxes for the sample's scene, empty when it has but none for this
-        sample.
+      boxes_2d: 2D boxes on the camera images of the sample, all of one source, each on one of
+        the frames of the sample time, ``image_frames[0]``. None when the dataset has no 2D
+        boxes for the sample's scene, empty when it has but none for this sample.
       boxes_2d_source: Where the 2D boxes come from, so a task tells an empty list of a source
         it takes, an image without objects, from one of a source it does not take. None exactly
         when boxes_2d is.
@@ -207,9 +207,13 @@ class DatasetRecord(BaseModel, DataModelInterface):
     motion: MotionDataModel | None = None
 
     @model_validator(mode="after")
-    def _check_boxes_2d_source(self) -> DatasetRecord:
+    def _check_boxes_2d(self) -> DatasetRecord:
         """
-        Refuse 2D boxes without their source, or a source without boxes.
+        Refuse 2D boxes without their source or a source without boxes, and boxes on an image
+        frame the sample does not hold at its time.
+
+        A box names its image frame, and through it its camera, so a box on a sweep frame or on
+        a frame of another sample would be served over the wrong image.
 
         Returns:
           DatasetRecord: The validated record.
@@ -219,6 +223,17 @@ class DatasetRecord(BaseModel, DataModelInterface):
                 f"Sample {self.sample_id} needs boxes_2d and boxes_2d_source both set or both "
                 f"None, got boxes_2d {'None' if self.boxes_2d is None else 'set'} and "
                 f"boxes_2d_source {self.boxes_2d_source}."
+            )
+        if self.boxes_2d is None:
+            return self
+        if not self.image_frames:
+            raise ValueError(f"Sample {self.sample_id} has boxes_2d but no image frames.")
+        frame_ids = {frame.image_frame_id for frame in self.image_frames[0]}
+        unknown = sorted({box.box2d_image_frame_id for box in self.boxes_2d} - frame_ids)
+        if unknown:
+            raise ValueError(
+                f"Sample {self.sample_id} has 2D boxes on image frames {unknown}, which are not "
+                f"among its frames of the sample time {sorted(frame_ids)}."
             )
         return self
 

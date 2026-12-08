@@ -47,7 +47,6 @@ class Box2DDatasetSchema(BaseFieldSchema):
         "box2d_params", pl.Array(pl.Float32, shape=(NUM_BOX2D_EXTENT_FIELDS,))
     )
     BOX2D_IMAGE_FRAME_ID = DatasetTableColumn("box2d_image_frame_id", pl.String)
-    BOX2D_SENSOR_CHANNEL_NAME = DatasetTableColumn("box2d_sensor_channel_name", pl.String)
     BOX2D_ANNOTATION_ID = DatasetTableColumn("box2d_annotation_id", pl.String)
     BOX2D_INSTANCE_ID = DatasetTableColumn("box2d_instance_id", pl.String)
     BOX2D_DATASET_LABEL_NAME = DatasetTableColumn("box2d_dataset_label_name", pl.String)
@@ -63,9 +62,8 @@ class Box2DDataModel(BaseModel, DataModelInterface):
       box2d_params: Box extent ``(x_min, y_min, x_max, y_max)`` in pixels of the image the frame
         names, as the dataset stores it, the leading fields of Box2DFieldIndex. The record
         stores no object center, which neither source gives.
-      box2d_image_frame_id: ID of the image frame the box is drawn on, the ``image_frame_id``
-        of that frame in the record.
-      box2d_sensor_channel_name: Name of the camera of that frame, for example ``CAM_FRONT``.
+      box2d_image_frame_id: ID of the image frame the box is drawn on, the ``image_frame_id`` of
+        one of the frames of the sample time in the record, which also names its camera.
       box2d_annotation_id: ID of the annotation in the dataset the box comes from, the 2D one or
         the 3D one a refined box was projected from, to trace a box back to it.
       box2d_instance_id: ID of the object instance as the dataset gives it. It is never looked
@@ -79,7 +77,6 @@ class Box2DDataModel(BaseModel, DataModelInterface):
 
     box2d_params: Float64[np.ndarray, " num_box2d_extent_fields"]
     box2d_image_frame_id: str
-    box2d_sensor_channel_name: str
     box2d_annotation_id: str
     box2d_instance_id: str
     box2d_dataset_label_name: str
@@ -130,7 +127,6 @@ class Box2DDataModel(BaseModel, DataModelInterface):
         return {
             Box2DDatasetSchema.BOX2D_PARAMS.name: self.box2d_params_fp32,
             Box2DDatasetSchema.BOX2D_IMAGE_FRAME_ID.name: self.box2d_image_frame_id,
-            Box2DDatasetSchema.BOX2D_SENSOR_CHANNEL_NAME.name: self.box2d_sensor_channel_name,
             Box2DDatasetSchema.BOX2D_ANNOTATION_ID.name: self.box2d_annotation_id,
             Box2DDatasetSchema.BOX2D_INSTANCE_ID.name: self.box2d_instance_id,
             Box2DDatasetSchema.BOX2D_DATASET_LABEL_NAME.name: self.box2d_dataset_label_name,
@@ -166,7 +162,6 @@ class Box2DDataModel(BaseModel, DataModelInterface):
                 data_model[Box2DDatasetSchema.BOX2D_PARAMS.name], dtype=np.float64
             ),
             box2d_image_frame_id=data_model[Box2DDatasetSchema.BOX2D_IMAGE_FRAME_ID.name],
-            box2d_sensor_channel_name=data_model[Box2DDatasetSchema.BOX2D_SENSOR_CHANNEL_NAME.name],
             box2d_annotation_id=data_model[Box2DDatasetSchema.BOX2D_ANNOTATION_ID.name],
             box2d_instance_id=data_model[Box2DDatasetSchema.BOX2D_INSTANCE_ID.name],
             box2d_dataset_label_name=data_model[Box2DDatasetSchema.BOX2D_DATASET_LABEL_NAME.name],

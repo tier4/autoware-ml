@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel, Box2DDatasetSchema
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord, DatasetTableSchema
+from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.types.dataset import Box2DSource
 
 
@@ -62,7 +63,6 @@ class TestBox2DSchema(unittest.TestCase):
         return Box2DDataModel(
             box2d_params=np.asarray(params, dtype=np.float64),
             box2d_image_frame_id=f"frame_{channel}",
-            box2d_sensor_channel_name=channel,
             box2d_annotation_id=annotation_id,
             box2d_instance_id="instance",
             box2d_dataset_label_name="vehicle.car",
@@ -71,21 +71,55 @@ class TestBox2DSchema(unittest.TestCase):
         )
 
     @staticmethod
+    def _frame(channel: str) -> ImageFrameDataModel:
+        """Build the frame of the sample time of one camera, the frame ``_box`` names.
+
+        Args:
+            channel: Camera of the frame.
+
+        Returns:
+            The image frame.
+        """
+        return ImageFrameDataModel(
+            image_frame_id=f"frame_{channel}",
+            image_keyframe=True,
+            image_sensor_id=f"sensor_{channel}",
+            image_sensor_channel_name=channel,
+            image_timestamp_seconds=1.0,
+            image_relative_path=f"samples/{channel}/a.jpg",
+            image_height=1080,
+            image_width=1440,
+            cam2img=np.eye(3, dtype=np.float64),
+            image_distortion_coefficients=[],
+            image_distortion_model="",
+            image_sensor_to_ego_pose_matrix=np.eye(4, dtype=np.float64),
+            image_frame_ego_pose_to_global_matrix=np.eye(4, dtype=np.float64),
+            lidar2cam=None,
+            lidar2img=None,
+        )
+
+    @classmethod
     def _record(
+        cls,
         sample_id: str,
         boxes_2d: Sequence[Box2DDataModel] | None,
         boxes_2d_source: Box2DSource | None,
+        image_frames: Sequence[Sequence[ImageFrameDataModel]] | None = None,
     ) -> DatasetRecord:
-        """Build a record without sensor frames that carries the given 2D boxes.
+        """Build a record without lidar frames that carries the given 2D boxes.
 
         Args:
             sample_id: ID of the sample.
             boxes_2d: 2D boxes of the record, None for a scene without 2D boxes.
             boxes_2d_source: Source of the boxes, None with them.
+            image_frames: Image frames of the record, by default the frames of CAM_FRONT and
+                CAM_BACK at the sample time.
 
         Returns:
             The record.
         """
+        if image_frames is None:
+            image_frames = [[cls._frame("CAM_FRONT"), cls._frame("CAM_BACK")]]
         return DatasetRecord(
             scenario_id="scene",
             sample_id=sample_id,
@@ -96,7 +130,7 @@ class TestBox2DSchema(unittest.TestCase):
             scenario_name="scene",
             lidar_frames=[],
             lidar_sources=None,
-            image_frames=None,
+            image_frames=image_frames,
             category_mapping=None,
             boxes_3d=None,
             boxes_2d=boxes_2d,
@@ -191,6 +225,30 @@ class TestBox2DSchema(unittest.TestCase):
         for name, boxes_2d, boxes_2d_source in cases:
             with self.subTest(case=name), self.assertRaisesRegex(ValidationError, "bad_sample"):
                 self._record("bad_sample", boxes_2d, boxes_2d_source)
+
+    def test_refuses_boxes_on_a_frame_the_record_does_not_hold(self) -> None:
+        """Test that a record refuses 2D boxes on an image frame it does not hold at its time.
+
+        Input: a box on a frame no image frame of the record has, a box on a sweep frame (in
+        ``image_frames[1]``, not ``image_frames[0]``), and an empty list of boxes in a record
+        without image frames.
+        Expected: each refused naming the sample, instead of boxes a task would serve over the
+        wrong image or over none.
+        Check: the ValidationError and its message.
+        """
+        sweep = self._frame("CAM_LEFT")
+        cases = (
+            ("unknown frame", [self._box([0.0, 0.0, 1.0, 1.0], channel="CAM_RIGHT")], None),
+            (
+                "sweep frame",
+                [self._box([0.0, 0.0, 1.0, 1.0], channel="CAM_LEFT")],
+                [[self._frame("CAM_FRONT")], [sweep]],
+            ),
+            ("no image frames", [], []),
+        )
+        for name, boxes_2d, image_frames in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(ValidationError, "bad_sample"):
+                self._record("bad_sample", boxes_2d, Box2DSource.OBJECT_ANN, image_frames)
 
     def test_refuses_a_source_it_does_not_know(self) -> None:
         """Test that a source outside Box2DSource is refused, given or read back.
