@@ -64,8 +64,8 @@ class Box2DDataModel(BaseModel, DataModelInterface):
         stores no object center.
       box2d_image_frame_id: ID of the image frame the box is drawn on, the ``image_frame_id`` of
         one of the frames of the sample time in the record, which also names its camera.
-      box2d_annotation_id: ID of the annotation in the dataset the box comes from, the 2D one or
-        the 3D one a refined box was projected from, to trace a box back to it.
+      box2d_annotation_id: ID of the annotation in the dataset the box comes from, to trace a
+        box back to it.
       box2d_instance_id: ID of the object instance as the dataset gives it. It is never looked
         up, as a dataset may name instances it does not list.
       box2d_dataset_label_name: Label name of the box in the dataset.

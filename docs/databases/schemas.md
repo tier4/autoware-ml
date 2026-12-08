@@ -168,7 +168,7 @@ Each list entry is a `Box2DDataModel` with the following struct fields. A record
 | -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `box2d_params`             | `Array(Float32, 4)` | Box extent `(x_min, y_min, x_max, y_max)` in pixels of the image the frame names, as the dataset stores it, the leading fields of `Box2DFieldIndex` |
 | `box2d_image_frame_id`     | `String`            | `image_frame_id` of the frame of the sample time the box is drawn on, in `image_frames[0]`, which names its camera                                  |
-| `box2d_annotation_id`      | `String`            | Identifier of the annotation the box comes from, the 2D one or the 3D one a refined box was projected from                                          |
+| `box2d_annotation_id`      | `String`            | Identifier of the annotation in the dataset the box comes from                                                                                      |
 | `box2d_instance_id`        | `String`            | Instance identifier as the dataset gives it, never looked up                                                                                        |
 | `box2d_dataset_label_name` | `String`            | Original dataset label name                                                                                                                         |
 | `box2d_label_name`         | `String`            | Fine label name, for a task to resolve to its class index                                                                                           |
