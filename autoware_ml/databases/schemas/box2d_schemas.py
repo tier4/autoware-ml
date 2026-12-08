@@ -32,8 +32,9 @@ from autoware_ml.databases.schemas.base_schemas import (
 )
 from autoware_ml.types.geometry import Box2DFieldIndex
 
-# A box of the records has its extent only, the leading fields of Box2DFieldIndex: neither
-# source gives the object center the 2D ground truth also holds.
+# A box of the records has its extent only, the leading fields of Box2DFieldIndex. The object
+# center the 2D ground truth also holds is not stored: a task that needs the projected gravity
+# center projects the 3D boxes, as LoadAnnotations2DFromBoxes3D does.
 NUM_BOX2D_EXTENT_FIELDS = Box2DFieldIndex.Y_MAX + 1
 
 
@@ -61,7 +62,7 @@ class Box2DDataModel(BaseModel, DataModelInterface):
     Attributes:
       box2d_params: Box extent ``(x_min, y_min, x_max, y_max)`` in pixels of the image the frame
         names, as the dataset stores it, the leading fields of Box2DFieldIndex. The record
-        stores no object center, which neither source gives.
+        stores no object center.
       box2d_image_frame_id: ID of the image frame the box is drawn on, the ``image_frame_id`` of
         one of the frames of the sample time in the record, which also names its camera.
       box2d_annotation_id: ID of the annotation in the dataset the box comes from, the 2D one or

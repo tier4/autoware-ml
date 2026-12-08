@@ -68,6 +68,9 @@ class DatasetTableSchema:
       CATEGORY_MAPPING: Category mapping column, which is a dictionary to save the mapping between
         category names and category indices.
 
+      # Boxes3D annotation Schema
+      BOXES_3D: 3D box annotations column, a list of the 3D boxes of the sample.
+
       # Boxes2D annotation Schema
       BOXES_2D: 2D boxes column, a list of the 2D boxes on the camera images of the sample, each
         naming its image frame.

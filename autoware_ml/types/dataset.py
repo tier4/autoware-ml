@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Enumerations of dataset splits, 2D box sources, sweep directions and point cloud file formats."""
+"""Enumerations of dataset splits and formats, 2D box sources, sweep directions and point cloud
+file formats.
+"""
 
 from enum import Enum, StrEnum, auto
 
