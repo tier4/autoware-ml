@@ -706,6 +706,25 @@ class TestGtKeepMask(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must not be negative.*\\[-1\\]"):
             gt_keep_mask(gt_boxes, gt_labels, None, self._caps([50.0, 10.0]), min_num_points=0)
 
+    def test_empty_frame_with_both_filters(self) -> None:
+        """Test that a frame without ground truth passes the distance and the point filter.
+
+        Input: no boxes, no labels and no point counts, with a 50 m cap and a minimum of 2
+        points.
+        Expected: an empty boolean mask.
+        Check: the shape and the dtype of the mask.
+        """
+        keep = gt_keep_mask(
+            torch.zeros((0, 7), dtype=torch.float32),
+            torch.zeros((0,), dtype=torch.long),
+            torch.zeros((0,), dtype=torch.long),
+            self._caps([50.0]),
+            min_num_points=2,
+        )
+
+        self.assertEqual(keep.shape, (0,))
+        self.assertEqual(keep.dtype, torch.bool)
+
     def test_no_distances_keep_every_box(self) -> None:
         """Test that the distance filter is skipped without max distances.
 
