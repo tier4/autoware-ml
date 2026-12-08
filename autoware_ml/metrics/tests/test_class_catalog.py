@@ -45,6 +45,32 @@ SEGMENTATION3D_CATALOG = {
 }
 
 
+class TestClassTable(unittest.TestCase):
+    """Unit tests for the checks every class table shares."""
+
+    def test_rejects_a_group_named_like_a_trained_class(self) -> None:
+        """
+        Input: a class whose group carries the name of another trained class.
+        Expected: ValueError naming the group, its metric keys would overwrite the class keys.
+        """
+        catalog = {"car": {"group": "truck"}, "truck": {"group": "grouped_vehicle"}}
+
+        with self.assertRaisesRegex(ValueError, "\\['truck'\\] collide"):
+            Segmentation3DClassTable.from_catalog(catalog, ["car", "truck"])
+
+    def test_rejects_a_group_without_a_class(self) -> None:
+        """
+        Input: a table naming two groups whose classes all point at the first.
+        Expected: ValidationError, the second group would report metrics of no class.
+        """
+        with self.assertRaisesRegex(ValidationError, "leave no group empty"):
+            Segmentation3DClassTable(
+                class_names=("car", "truck"),
+                group_names=("grouped_vehicle", "grouped_flat"),
+                group_index=np.array([0, 0], dtype=np.int64),
+            )
+
+
 class TestDetection3DClassTable(unittest.TestCase):
     """Unit tests for the detection class table."""
 
@@ -132,16 +158,6 @@ class TestDetection3DClassTable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "max_distance"):
             Detection3DClassTable.from_catalog(catalog, ["car"])
 
-    def test_rejects_a_group_named_like_a_trained_class(self) -> None:
-        """
-        Input: a class whose group carries the name of another trained class.
-        Expected: ValueError naming the group, its metric keys would overwrite the class keys.
-        """
-        catalog = {"car": {"group": "truck"}, "truck": {"group": "grouped_vehicle"}}
-
-        with self.assertRaisesRegex(ValueError, "\\['truck'\\] collide"):
-            Segmentation3DClassTable.from_catalog(catalog, ["car", "truck"])
-
     def test_rejects_settings_of_another_class_count(self) -> None:
         """
         Input: a table of two classes built with the max distance of one.
@@ -155,18 +171,6 @@ class TestDetection3DClassTable(unittest.TestCase):
                 max_distances=torch.tensor([121.0], dtype=torch.float64),
                 motion_models=(MotionModel.WHEELED, MotionModel.WHEELED),
                 max_speeds=(None, None),
-            )
-
-    def test_rejects_a_group_without_a_class(self) -> None:
-        """
-        Input: a table naming two groups whose classes all point at the first.
-        Expected: ValidationError, the second group would report metrics of no class.
-        """
-        with self.assertRaisesRegex(ValidationError, "leave no group empty"):
-            Segmentation3DClassTable(
-                class_names=("car", "truck"),
-                group_names=("grouped_vehicle", "grouped_flat"),
-                group_index=np.array([0, 0], dtype=np.int64),
             )
 
     def test_partial_detection_classes_follow_the_class_order(self) -> None:
