@@ -25,6 +25,7 @@ import unittest
 
 import numpy as np
 import pytest
+from scipy.spatial import cKDTree
 from scipy.stats import rankdata
 import torch
 
@@ -45,6 +46,7 @@ from autoware_ml.metrics.segmentation3d.point_cloud import (
     normalized_entropy,
 )
 from autoware_ml.metrics.segmentation3d.spatial import (
+    _prefilter_cells,
     cluster_counts,
     cluster_sizes,
     tolerant_error_mask,
@@ -598,6 +600,116 @@ def test_tolerant_error_mask_equals_brute_force_reference() -> None:
         np.testing.assert_array_equal(
             tolerant_error_mask(coord, pred, target, radius), _reference(radius)
         )
+
+
+class TestTolerantErrorMask(unittest.TestCase):
+    """Tests the neighbourhood rescue at and around its radius and with a stray point."""
+
+    def test_rescues_at_exactly_the_radius(self) -> None:
+        """Test that a candidate at the radius rescues and one a float step beyond does not.
+
+        Input: two wrong points, each the other's only candidate of its true class, once
+        exactly 0.25 m apart and once one float step further, with a 0.25 m radius.
+        Expected: a candidate at exactly the radius rescues, as the counting query did, and
+        one a step beyond does not.
+        Check: no error at the radius, both points errors one step beyond it.
+        """
+        target = np.array([0, 1])
+        pred = np.array([1, 0])
+        at_radius = np.array([[0.0, 0.0, 0.0], [0.25, 0.0, 0.0]])
+        beyond = np.array([[0.0, 0.0, 0.0], [np.nextafter(0.25, 1.0), 0.0, 0.0]])
+
+        np.testing.assert_array_equal(
+            tolerant_error_mask(at_radius, pred, target, 0.25), [False, False]
+        )
+        np.testing.assert_array_equal(tolerant_error_mask(beyond, pred, target, 0.25), [True, True])
+
+    def test_rescues_pairs_on_either_side_of_a_cell_border(self) -> None:
+        """Test that the ground grid keeps every candidate within the radius.
+
+        Input: one correct point at the origin, which fixes the grid's origin, and 17
+        pairs of wrong points, each point the other's only candidate within the radius,
+        placed one 0.25 m radius apart along x, for a 0.25 m radius. The first point of a
+        pair sits below the first cell border by 0.3 of a radius halved 0 to 16 times;
+        the pairs lie 1 m apart in y.
+        Expected: the two points of a pair sit in adjacent cells, so each rescues the
+        other. A cell narrower than the radius by m puts a pair whose first point is
+        between m and 2m of a radius below the border two cells apart, so halving
+        steps catch every narrowing from 0.3 down to 2.3e-6 of a radius.
+        Check: no point is an error.
+        """
+        radius = 0.25
+        fractions = [1 - 0.3 * 2.0**-halvings for halvings in range(17)]
+        coord = [[0.0, 0.0, 0.0]]
+        for row, fraction in enumerate(fractions, start=1):
+            y = 4 * radius * row
+            coord += [[fraction * radius, y, 0.0], [fraction * radius + radius, y, 0.0]]
+        target = np.array([2] + [0, 1] * len(fractions))
+        pred = np.array([2] + [1, 0] * len(fractions))
+
+        mask = tolerant_error_mask(np.array(coord), pred, target, radius)
+
+        np.testing.assert_array_equal(mask, np.zeros(len(coord), dtype=bool))
+
+    def test_matches_the_counting_query_within_rounding_of_the_radius(self) -> None:
+        """Test that the rescue matches the counting query within rounding of the radius.
+
+        Input: 20,000 pairs of wrong points, each point the other's candidate, spread over
+        200 m, with the two points of a pair a radius apart give or take up to four float
+        steps in a random direction, for a 1 m radius.
+        Expected: every pair whose distance rounds to within the radius is rescued exactly
+        as the previous counting query (``query_ball_point``) rescued it, so the distance
+        check must use the query's own arithmetic.
+        Check: the mask equals the counting query's mask, and the pairs include both
+        points that are rescued and points that are not.
+        """
+        rng = np.random.default_rng(7)
+        radius, pairs = 1.0, 20_000
+        first = rng.uniform(-100.0, 100.0, (pairs, 3))
+        direction = rng.normal(size=(pairs, 3))
+        direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+        steps = rng.integers(-4, 5, pairs) * np.finfo(np.float64).eps
+        second = first + direction * (radius * (1.0 + steps))[:, None]
+        coord = np.concatenate([first, second])
+        target = np.repeat([0, 1], pairs)
+        pred = np.repeat([1, 0], pairs)
+
+        expected = np.ones(2 * pairs, dtype=bool)
+        for true_class in (0, 1):
+            queries = np.flatnonzero(target == true_class)
+            counts = cKDTree(coord[pred == true_class]).query_ball_point(
+                coord[queries], r=radius, return_length=True
+            )
+            expected[queries[counts > 0]] = False
+        self.assertTrue(expected.any() and not expected.all())
+
+        np.testing.assert_array_equal(tolerant_error_mask(coord, pred, target, radius), expected)
+
+    def test_ignores_a_point_far_from_the_scene(self) -> None:
+        """Test that a point far from the scene changes no mask and rescues no one.
+
+        Input: 600 random points with some errors, then the same points plus one correct
+        point 1e9 m away, of a class no other point has.
+        Expected: the stray point makes the candidate grid too large, so the search falls
+        back to every candidate and still gives the same mask; the stray point rescues no
+        one.
+        Check: the 600 points alone get a grid and the stray point makes the search fall
+        back; the mask of the 600 points is unchanged and the stray point is no error.
+        """
+        rng = np.random.default_rng(11)
+        coord = rng.uniform(-5, 5, (600, 3))
+        target = rng.integers(0, 4, 600)
+        pred = np.where(rng.random(600) < 0.3, rng.integers(0, 4, 600), target)
+        expected = tolerant_error_mask(coord, pred, target, 0.6)
+        self.assertTrue(expected.any() and not expected.all())
+
+        far = np.vstack([coord, [[1.0e9, 0.0, 0.0]]])
+        mask = tolerant_error_mask(far, np.append(pred, 9), np.append(target, 9), 0.6)
+
+        np.testing.assert_array_equal(mask[:600], expected)
+        self.assertFalse(mask[600])
+        self.assertIsNotNone(_prefilter_cells(coord[:, :2], 0.6)[0])
+        self.assertIsNone(_prefilter_cells(far[:, :2], 0.6)[0])
 
 
 class TestClusterCounts(unittest.TestCase):

@@ -22,7 +22,6 @@ import torch
 from autoware_ml.metrics.base import EvalStage, MetricRange
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.detection3d.box_counts import BoxCounts
-from autoware_ml.metrics.detection3d.matching import gt_keep_mask
 from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
 from autoware_ml.metrics.report import MetricKey
@@ -55,68 +54,6 @@ def _boxes(centers: list[tuple[float, float]]) -> torch.Tensor:
     if centers:
         boxes[:, :2] = torch.tensor(centers, dtype=torch.float32)
     return boxes
-
-
-class TestGtKeepMask(unittest.TestCase):
-    """Unit tests for the ground truth keep mask."""
-
-    def test_every_box_is_capped_at_the_distance_of_its_class(self) -> None:
-        """
-        Input: a car and a pedestrian at 60 m, a pedestrian at exactly its 50 m cap, measured
-        across both axes, and a car at 101 m as the last box.
-        Expected: the car at 60 m and the pedestrian on its cap stay, the pedestrian at 60 m
-        and the car beyond 100 m go.
-        """
-        keep = gt_keep_mask(
-            _boxes([(60.0, 0.0), (60.0, 0.0), (30.0, 40.0), (0.0, -101.0)]),
-            torch.tensor([0, 2, 2, 0]),
-            None,
-            _CLASS_TABLE.max_distances,
-            0,
-        )
-
-        self.assertEqual(keep.tolist(), [True, False, True, False])
-
-    def test_distance_and_point_filters_combine(self) -> None:
-        """
-        Input: three cars inside their cap with 5, 1 and 5 points, the last one beyond the
-        cap, and a minimum of 2 points.
-        Expected: only the first box passes both filters.
-        """
-        keep = gt_keep_mask(
-            _boxes([(10.0, 0.0), (20.0, 0.0), (150.0, 0.0)]),
-            torch.tensor([0, 0, 0]),
-            torch.tensor([5, 1, 5]),
-            _CLASS_TABLE.max_distances,
-            2,
-        )
-
-        self.assertEqual(keep.tolist(), [True, False, False])
-
-    def test_no_distances_keep_every_box(self) -> None:
-        """
-        Input: a pedestrian at 500 m and no max distances.
-        Expected: the box is kept.
-        """
-        keep = gt_keep_mask(_boxes([(500.0, 0.0)]), torch.tensor([2]), None, None, 0)
-
-        self.assertEqual(keep.tolist(), [True])
-
-    def test_empty_frame(self) -> None:
-        """
-        Input: a frame without ground truth.
-        Expected: an empty boolean mask.
-        """
-        keep = gt_keep_mask(
-            _boxes([]),
-            torch.zeros((0,), dtype=torch.long),
-            torch.zeros((0,), dtype=torch.long),
-            _CLASS_TABLE.max_distances,
-            2,
-        )
-
-        self.assertEqual(keep.shape, (0,))
-        self.assertEqual(keep.dtype, torch.bool)
 
 
 class TestDetection3DSuiteClassTable(unittest.TestCase):

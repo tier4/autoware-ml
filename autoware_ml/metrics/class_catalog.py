@@ -29,7 +29,7 @@ from typing import Self
 
 import numpy as np
 import torch
-from jaxtyping import Float32, Int64
+from jaxtyping import Float64, Int64
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from autoware_ml.types.metrics import MotionModel
@@ -238,7 +238,7 @@ class Detection3DClassTable(ClassTable):
         are not omnidirectional.
     """
 
-    max_distances: Float32[torch.Tensor, " num_classes"]
+    max_distances: Float64[torch.Tensor, " num_classes"]
     motion_models: tuple[MotionModel, ...]
     max_speeds: tuple[float | None, ...]
 
@@ -276,7 +276,7 @@ class Detection3DClassTable(ClassTable):
             group_names=group_names,
             group_index=group_index,
             max_distances=torch.tensor(
-                [profile.max_distance for profile in profiles], dtype=torch.float32
+                [profile.max_distance for profile in profiles], dtype=torch.float64
             ),
             motion_models=tuple(profile.motion_model for profile in profiles),
             max_speeds=tuple(profile.max_speed for profile in profiles),

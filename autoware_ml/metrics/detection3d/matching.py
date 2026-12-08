@@ -29,7 +29,7 @@ from math import pi
 
 import numpy as np
 import torch
-from jaxtyping import Bool, Float, Float32, Float64, Int, Int64
+from jaxtyping import Bool, Float, Float64, Int, Int64
 
 from autoware_ml.metrics.base import MetricRange
 from autoware_ml.metrics.detection3d.geometry import (
@@ -124,7 +124,7 @@ def gt_keep_mask(
     gt_boxes: Float[torch.Tensor, "num_gt_boxes num_gt_box_params"],
     gt_labels: Int64[torch.Tensor, " num_gt_boxes"],
     gt_num_points: Int[torch.Tensor, " num_gt_boxes"] | None,
-    max_distances: Float32[torch.Tensor, " num_classes"] | None,
+    max_distances: Float64[torch.Tensor, " num_classes"] | None,
     min_num_points: int,
 ) -> Bool[torch.Tensor, " num_gt_boxes"]:
     """Build the per-frame GT keep mask applied at accumulation time.
@@ -147,7 +147,11 @@ def gt_keep_mask(
 
     if max_distances is not None:
         distances = torch.linalg.vector_norm(gt_boxes[:, :2].to(dtype=torch.float32), dim=1)
-        keep &= distances <= max_distances.to(gt_boxes.device)[gt_labels]
+        # Compared in float64, so a cap that float32 rounds up (50.2 to 50.2000008) does not
+        # keep a box just beyond it. A box drops only when it is beyond its cap, so a NaN
+        # distance stays in the ground truth instead of vanishing from the counts.
+        caps = max_distances.to(gt_boxes.device)[gt_labels]
+        keep &= ~(distances.to(dtype=torch.float64) > caps)
 
     if min_num_points > 0 and gt_num_points is not None:
         keep &= gt_num_points >= min_num_points

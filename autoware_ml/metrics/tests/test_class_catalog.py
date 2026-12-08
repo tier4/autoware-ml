@@ -56,7 +56,7 @@ class TestDetection3DClassTable(unittest.TestCase):
         table = Detection3DClassTable.from_catalog(DETECTION3D_CATALOG, ["truck", "car", "bicycle"])
 
         self.assertEqual(table.class_names, ("truck", "car", "bicycle"))
-        self.assertEqual(table.max_distances.dtype, torch.float32)
+        self.assertEqual(table.max_distances.dtype, torch.float64)
         self.assertEqual(table.max_distances.tolist(), [90.0, 121.0, 121.0])
         self.assertEqual(
             table.motion_models,
@@ -152,7 +152,7 @@ class TestDetection3DClassTable(unittest.TestCase):
                 class_names=("car", "truck"),
                 group_names=("grouped_vehicle",),
                 group_index=np.array([0, 0], dtype=np.int64),
-                max_distances=torch.tensor([121.0]),
+                max_distances=torch.tensor([121.0], dtype=torch.float64),
                 motion_models=(MotionModel.WHEELED, MotionModel.WHEELED),
                 max_speeds=(None, None),
             )
