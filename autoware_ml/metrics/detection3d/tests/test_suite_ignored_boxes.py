@@ -22,8 +22,7 @@ import torch
 from autoware_ml.metrics.base import EvalStage, MetricRange
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.detection3d.box_counts import BoxCounts
-from autoware_ml.metrics.detection3d.criticality import greedy_match_costs
-from autoware_ml.metrics.detection3d.matching import Detection3DState
+from autoware_ml.metrics.detection3d.matching import Detection3DState, GreedyMatcher
 from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.structures import Detection3DSample
 from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
@@ -259,7 +258,7 @@ class TestGroupedIgnoredBoxes(unittest.TestCase):
         self.assertTrue(np.isnan(_ap(report, "grouped_vehicle")))
 
 
-class TestGreedyMatchCosts(unittest.TestCase):
+class TestGreedyMatcher(unittest.TestCase):
     """The claim pass every matching metric shares."""
 
     def test_a_prediction_without_a_counted_box_claims_an_ignored_one(self) -> None:
@@ -268,16 +267,57 @@ class TestGreedyMatchCosts(unittest.TestCase):
           the counted box and the others on the ignored box.
         Expected: the first matches, the second claims the ignored box, the third stays unmatched.
         """
-        match = greedy_match_costs(
-            np.array([[0.1], [5.0], [5.0]]),
-            np.array([[5.0], [0.2], [0.3]]),
+        match = GreedyMatcher(
+            [np.array([[0.1], [5.0], [5.0]])],
+            [np.array([[5.0], [0.2], [0.3]])],
             np.array([0.9, 0.8, 0.7]),
-            (1.0,),
-        )[1.0]
+        ).match(1.0)
 
         self.assertEqual(match.is_tp.tolist(), [True, False, False])
         self.assertEqual(match.ignored.tolist(), [False, True, False])
         self.assertEqual(match.matched_gt.tolist(), [0, -1, -1])
+
+    def test_every_threshold_starts_with_all_boxes_unclaimed(self) -> None:
+        """
+        Input: one counted box and two predictions, the more confident one 2.0 away and the other
+          0.5 away, matched at the threshold 3.0 and then at 1.0 by the same matcher.
+        Expected: the confident prediction takes the box at 3.0, the near one takes it at 1.0.
+        """
+        matcher = GreedyMatcher(
+            [np.array([[2.0], [0.5]])], [np.zeros((2, 0))], np.array([0.9, 0.8])
+        )
+
+        self.assertEqual(matcher.match(3.0).is_tp.tolist(), [True, False])
+        self.assertEqual(matcher.match(1.0).is_tp.tolist(), [False, True])
+
+    def test_a_prediction_claims_only_a_box_of_its_frame(self) -> None:
+        """
+        Input: two frames. The first has one prediction on its one counted box. The second has
+          two counted boxes and one ignored box, a prediction next to the ignored box and a
+          prediction next to the second counted box.
+        Expected: the first prediction matches box 0, the second claims the ignored box of its
+          frame, the third matches box 2, counted through the frames.
+        """
+        match = GreedyMatcher(
+            [np.array([[0.1]]), np.array([[5.0, 5.0], [5.0, 0.2]])],
+            [np.zeros((1, 0)), np.array([[0.3], [5.0]])],
+            np.array([0.9, 0.8, 0.7]),
+        ).match(1.0)
+
+        self.assertEqual(match.is_tp.tolist(), [True, False, True])
+        self.assertEqual(match.ignored.tolist(), [False, True, False])
+        self.assertEqual(match.matched_gt.tolist(), [0, -1, 2])
+
+    def test_no_prediction_gives_an_empty_match(self) -> None:
+        """
+        Input: a matcher without any frame.
+        Expected: empty match arrays.
+        """
+        match = GreedyMatcher([], [], np.zeros(0)).match(1.0)
+
+        self.assertEqual(match.is_tp.tolist(), [])
+        self.assertEqual(match.matched_gt.tolist(), [])
+        self.assertEqual(match.ignored.tolist(), [])
 
 
 class TestIgnoredState(unittest.TestCase):

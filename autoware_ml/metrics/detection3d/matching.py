@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from math import pi
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -245,6 +246,165 @@ def labels_to_evaluate(
     return [int(label) for label in labels.tolist() if int(label) >= 0]
 
 
+class GreedyMatch(NamedTuple):
+    """Result of one claim pass, aligned to the predictions in the order the matcher got them.
+
+    Attributes:
+        is_tp: Whether the prediction claimed a ground truth box the metrics count.
+        matched_gt: Index of the claimed counted box, -1 for a prediction without one. Over
+            several frames the index runs through the counted boxes of the frames in order.
+        ignored: Whether the prediction claimed an ignored ground truth box instead, which
+            leaves it out of the evaluation as neither a true nor a false positive.
+    """
+
+    is_tp: Bool[np.ndarray, " num_predictions"]
+    matched_gt: Int64[np.ndarray, " num_predictions"]
+    ignored: Bool[np.ndarray, " num_predictions"]
+
+
+class _ClaimPool:
+    """Ground truth boxes of one kind that the predictions claim, one prediction per box.
+
+    A prediction claims only a box of its own frame. The pool keeps for every prediction its
+    costs to the boxes of its frame, these boxes in ascending cost order and the flat index of
+    the first of them, so a claim walks one short row and returns a flat box index.
+    """
+
+    __slots__ = ("_cost_rows", "_candidate_rows", "_offsets", "_claimed")
+
+    def __init__(
+        self, frame_costs: Sequence[Float[np.ndarray, "frame_predictions frame_boxes"]]
+    ) -> None:
+        """Order the boxes of every frame by cost, once for every threshold.
+
+        Args:
+            frame_costs: Per frame, the match cost of every prediction and box pair.
+        """
+        self._cost_rows: list[Float[np.ndarray, " frame_boxes"]] = []
+        self._candidate_rows: list[list[int]] = []
+        self._offsets: list[int] = []
+        num_boxes = 0
+        for costs in frame_costs:
+            self._cost_rows.extend(costs)
+            # The stable sort keeps the lowest index first among equal costs, the argmin tie rule
+            self._candidate_rows.extend(np.argsort(costs, axis=1, kind="stable").tolist())
+            self._offsets.extend([num_boxes] * costs.shape[0])
+            num_boxes += costs.shape[1]
+        self._claimed = np.zeros(num_boxes, dtype=bool)
+
+    def release(self) -> None:
+        """Free every box for the next claim pass."""
+        self._claimed[:] = False
+
+    def claim(self, pred_index: int, threshold: float) -> int:
+        """Claim the nearest unclaimed box of the frame of a prediction within the threshold.
+
+        Args:
+            pred_index: Index of the prediction.
+            threshold: Largest match cost.
+
+        Returns:
+            Flat index of the claimed box, -1 when no unclaimed box lies within the threshold.
+        """
+        costs = self._cost_rows[pred_index]
+        offset = self._offsets[pred_index]
+        claimed = self._claimed
+        # Past the threshold nothing later in the ascending order can match either
+        for candidate in self._candidate_rows[pred_index]:
+            if costs[candidate] > threshold:
+                return -1
+            flat = offset + candidate
+            if not claimed[flat]:
+                claimed[flat] = True
+                return flat
+        return -1
+
+
+class GreedyMatcher:
+    """Score-ordered greedy matching of predictions to counted and ignored ground truth boxes.
+
+    In score order every prediction claims its nearest unclaimed counted box of its frame
+    within the threshold. A prediction left without one claims its nearest unclaimed ignored
+    box within the threshold instead, one prediction per box, so a duplicate stays a false
+    positive. The costs, the candidate order and the score order are threshold independent, so
+    they are built once here and :meth:`match` runs only the claim pass of its threshold.
+
+    Attributes:
+        score_order: Indices of the predictions by descending score, the order they claim in.
+    """
+
+    __slots__ = ("score_order", "_counted", "_ignored")
+
+    def __init__(
+        self,
+        frame_costs: Sequence[Float[np.ndarray, "frame_predictions frame_gt_boxes"]],
+        frame_ignored_costs: Sequence[Float[np.ndarray, "frame_predictions frame_ignored_boxes"]],
+        pred_scores: Float[np.ndarray, " num_predictions"],
+    ) -> None:
+        """Prepare the claim order of the predictions and of the boxes they can claim.
+
+        Args:
+            frame_costs: Per frame, the match cost of every prediction and counted box pair.
+            frame_ignored_costs: Per frame, the match cost of every prediction and ignored box
+                pair.
+            pred_scores: Confidences of the predictions of all frames, in frame order.
+        """
+        self.score_order: Int64[np.ndarray, " num_predictions"] = np.argsort(
+            -pred_scores, kind="stable"
+        )
+        self._counted = _ClaimPool(frame_costs)
+        self._ignored = _ClaimPool(frame_ignored_costs)
+
+    @classmethod
+    def from_centers(
+        cls,
+        gt_centers: Float[np.ndarray, "num_gt_boxes center_params"],
+        ignored_centers: Float[np.ndarray, "num_ignored_boxes center_params"],
+        pred_centers: Float[np.ndarray, "num_predictions center_params"],
+        pred_scores: Float[np.ndarray, " num_predictions"],
+    ) -> GreedyMatcher:
+        """Build the matcher of one frame by BEV center distance.
+
+        Args:
+            gt_centers: Counted ground truth BEV centers ``(G, 2+)``.
+            ignored_centers: Ignored ground truth BEV centers ``(I, 2+)``.
+            pred_centers: Prediction BEV centers ``(P, 2+)``.
+            pred_scores: Prediction confidences ``(P,)``.
+
+        Returns:
+            The matcher, its thresholds are center distances in meters.
+        """
+        return cls(
+            [cost_center(pred_centers, gt_centers)],
+            [cost_center(pred_centers, ignored_centers)],
+            pred_scores,
+        )
+
+    def match(self, threshold: float) -> GreedyMatch:
+        """Run the claim pass at one threshold.
+
+        Args:
+            threshold: Largest match cost of a claim.
+
+        Returns:
+            The match of every prediction.
+        """
+        num_predictions = self.score_order.shape[0]
+        is_tp = np.zeros(num_predictions, dtype=bool)
+        matched_gt = np.full(num_predictions, -1, dtype=np.int64)
+        ignored = np.zeros(num_predictions, dtype=bool)
+        self._counted.release()
+        self._ignored.release()
+        for pred_index in self.score_order.tolist():
+            box = self._counted.claim(pred_index, threshold)
+            if box >= 0:
+                is_tp[pred_index] = True
+                matched_gt[pred_index] = box
+                continue
+            ignored[pred_index] = self._ignored.claim(pred_index, threshold) >= 0
+        return GreedyMatch(is_tp, matched_gt, ignored)
+
+
 class PreparedLabel:
     """One class's boxes across all frames, flattened in global score order.
 
@@ -254,22 +414,10 @@ class PreparedLabel:
     threshold against it. Per-frame boxes are concatenated in frame order and
     stably sorted by descending score. Greedy claims never cross frames, so
     the flat order matches per-frame greedy matching exactly. The ignored ground truth
-    boxes of every frame are costed alongside, see :meth:`match`.
+    boxes of every frame are costed alongside, see :class:`GreedyMatcher`.
     """
 
-    __slots__ = (
-        "total_gt",
-        "pred_boxes",
-        "scores",
-        "cost_rows",
-        "candidate_rows",
-        "gt_flat",
-        "gt_flat_index",
-        "ignored_cost_rows",
-        "ignored_candidate_rows",
-        "ignored_flat_index",
-        "num_ignored",
-    )
+    __slots__ = ("total_gt", "pred_boxes", "scores", "gt_flat", "_matcher")
 
     def __init__(self, samples: list[Detection3DSample], label: int, cost_fn: CostFunction) -> None:
         """Mask, convert and cost the label's boxes across all frames, in score order.
@@ -281,16 +429,10 @@ class PreparedLabel:
         """
         pred_chunks: list[np.ndarray] = []
         score_chunks: list[np.ndarray] = []
-        cost_rows: list[np.ndarray] = []
-        candidate_rows: list[list[int]] = []
-        ignored_cost_rows: list[np.ndarray] = []
-        ignored_candidate_rows: list[list[int]] = []
-        gt_index_chunks: list[np.ndarray] = []
-        ignored_index_chunks: list[np.ndarray] = []
+        cost_frames: list[Float64[np.ndarray, "frame_predictions frame_gt_boxes"]] = []
+        ignored_cost_frames: list[Float64[np.ndarray, "frame_predictions frame_ignored_boxes"]] = []
         gt_frames: list[np.ndarray] = []
         self.total_gt = 0
-        gt_offset = 0
-        ignored_offset = 0
         for sample in samples:
             gt_boxes = sample.gt_boxes[sample.gt_labels == label].numpy().astype(np.float64)
             ignored_boxes = (
@@ -303,61 +445,33 @@ class PreparedLabel:
             if not bool(pred_mask.any()):
                 continue
             pred_boxes = sample.pred_boxes[pred_mask].numpy().astype(np.float64)
-            cost = cost_fn(pred_boxes, gt_boxes)  # (P, G)
-            ignored_cost = cost_fn(pred_boxes, ignored_boxes)  # (P, I)
             pred_chunks.append(pred_boxes)
             score_chunks.append(sample.pred_scores[pred_mask].numpy().astype(np.float64))
-            cost_rows.extend(cost)
-            ignored_cost_rows.extend(ignored_cost)
-            # Candidates in ascending cost order, once per row: matching at any
-            # threshold then only walks each row past its claimed entries. The
-            # stable sort keeps the lowest index first among equal costs, the
-            # argmin tie rule.
-            candidate_rows.extend(np.argsort(cost, axis=1, kind="stable").tolist())
-            ignored_candidate_rows.extend(np.argsort(ignored_cost, axis=1, kind="stable").tolist())
+            cost_frames.append(cost_fn(pred_boxes, gt_boxes))  # (P, G)
+            ignored_cost_frames.append(cost_fn(pred_boxes, ignored_boxes))  # (P, I)
             gt_frames.append(gt_boxes)
-            gt_index_chunks.append(np.full(pred_boxes.shape[0], gt_offset, dtype=np.int64))
-            ignored_index_chunks.append(
-                np.full(pred_boxes.shape[0], ignored_offset, dtype=np.int64)
-            )
-            gt_offset += gt_boxes.shape[0]
-            ignored_offset += ignored_boxes.shape[0]
 
-        self.num_ignored = ignored_offset
         if not pred_chunks:
             self.pred_boxes = np.zeros((0, 7), dtype=np.float64)
             self.scores = np.zeros(0, dtype=np.float64)
-            self.cost_rows: list[np.ndarray] = []
-            self.candidate_rows: list[list[int]] = []
-            self.ignored_cost_rows: list[np.ndarray] = []
-            self.ignored_candidate_rows: list[list[int]] = []
             self.gt_flat = np.zeros((0, 7), dtype=np.float64)
-            self.gt_flat_index = np.zeros(0, dtype=np.int64)
-            self.ignored_flat_index = np.zeros(0, dtype=np.int64)
+            self._matcher = GreedyMatcher([], [], self.scores)
             return
 
         scores = np.concatenate(score_chunks)
-        order = np.argsort(-scores, kind="stable")
+        self._matcher = GreedyMatcher(cost_frames, ignored_cost_frames, scores)
+        order = self._matcher.score_order
         self.pred_boxes = np.concatenate(pred_chunks)[order]
         self.scores = scores[order]
-        # Per prediction: its frame's cost rows and the flat offsets of the frame's first GT and
-        # ignored GT slot, so a claim index maps straight into the flat arrays.
-        self.cost_rows = [cost_rows[index] for index in order]
-        self.candidate_rows = [candidate_rows[index] for index in order]
-        self.ignored_cost_rows = [ignored_cost_rows[index] for index in order]
-        self.ignored_candidate_rows = [ignored_candidate_rows[index] for index in order]
+        # The matcher counts a claimed box through the frames in order, straight into gt_flat
         self.gt_flat = np.concatenate(gt_frames)
-        self.gt_flat_index = np.concatenate(gt_index_chunks)[order]
-        self.ignored_flat_index = np.concatenate(ignored_index_chunks)[order]
 
     def match(self, threshold: float) -> MatchCurve:
         """Greedy matching at one threshold over the prepared, score-ordered boxes.
 
-        In score order every prediction claims its nearest unclaimed counted box within the
-        threshold, a prediction left without one claims its nearest unclaimed ignored box
-        within the threshold instead and leaves the curve. The Python loop does only the
-        inherently sequential part, claiming, against precomputed cost rows. Every error
-        channel is then computed vectorized over all matched pairs at once.
+        The claim pass of :class:`GreedyMatcher` does the inherently sequential part against
+        precomputed cost rows, a prediction that claims an ignored box leaves the curve. Every
+        error channel is then computed vectorized over all matched pairs at once.
 
         Args:
             threshold: Maximum match cost in meters.
@@ -367,33 +481,11 @@ class PreparedLabel:
             boxes.
         """
         num_pred = self.scores.shape[0]
-        true_positive = np.zeros(num_pred, dtype=bool)
-        ignored = np.zeros(num_pred, dtype=bool)
-        matched_flat_gt = np.full(num_pred, -1, dtype=np.int64)
-        claimed = np.zeros(self.gt_flat.shape[0], dtype=bool)
-        claimed_ignored = np.zeros(self.num_ignored, dtype=bool)
-        for index in range(num_pred):
-            flat = _claim(
-                self.cost_rows[index],
-                self.candidate_rows[index],
-                int(self.gt_flat_index[index]),
-                claimed,
-                threshold,
-            )
-            if flat >= 0:
-                true_positive[index] = True
-                matched_flat_gt[index] = flat
-                continue
-            ignored[index] = (
-                _claim(
-                    self.ignored_cost_rows[index],
-                    self.ignored_candidate_rows[index],
-                    int(self.ignored_flat_index[index]),
-                    claimed_ignored,
-                    threshold,
-                )
-                >= 0
-            )
+        match = self._matcher.match(threshold)
+        order = self._matcher.score_order
+        true_positive = match.is_tp[order]
+        ignored = match.ignored[order]
+        matched_flat_gt = match.matched_gt[order]
 
         heading_score = np.zeros(num_pred, dtype=np.float64)
         translation_error = np.full(num_pred, np.nan, dtype=np.float64)
@@ -434,36 +526,6 @@ class PreparedLabel:
             corner_error=corner_error[counted],
             nearest_surface_error=nearest_surface[counted],
         )
-
-
-def _claim(
-    costs: Float[np.ndarray, " num_gts"],
-    candidates: list[int],
-    offset: int,
-    claimed: Bool[np.ndarray, " num_flat"],
-    threshold: float,
-) -> int:
-    """Claim the nearest unclaimed box of a frame within the threshold.
-
-    Args:
-        costs: Match cost of the prediction to every box of its frame.
-        candidates: Box indices of the frame in ascending cost order.
-        offset: Flat index of the first box of the frame.
-        claimed: Claimed flags of every flat box, updated in place.
-        threshold: Largest match cost.
-
-    Returns:
-        Flat index of the claimed box, -1 when no unclaimed box lies within the threshold.
-    """
-    # Past the threshold nothing later in the ascending order can match either
-    for candidate in candidates:
-        if costs[candidate] > threshold:
-            return -1
-        flat = offset + candidate
-        if not claimed[flat]:
-            claimed[flat] = True
-            return flat
-    return -1
 
 
 def match_by_cost(

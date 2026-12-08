@@ -37,8 +37,7 @@ from collections import Counter
 import numpy as np
 
 from autoware_ml.metrics.base import EvalStage, Metric, number_token
-from autoware_ml.metrics.detection3d.criticality import greedy_match
-from autoware_ml.metrics.detection3d.matching import Detection3DState
+from autoware_ml.metrics.detection3d.matching import Detection3DState, GreedyMatcher
 from autoware_ml.metrics.detection3d.naming import label_metric_name
 from autoware_ml.metrics.detection3d.structures import DEFAULT_TP_THRESHOLD
 from autoware_ml.metrics.report import MetricReport
@@ -118,13 +117,12 @@ class CriticalFPFN(Metric[Detection3DState]):
                         "below its score floor, which must be the lowest confidence read here."
                     )
                 kept_critical = np.isfinite(kept_ttc)
-                is_tp, matched_gt, ignored = greedy_match(
+                is_tp, matched_gt, ignored = GreedyMatcher.from_centers(
                     gt_boxes[:, :2],
                     ignored_centers,
                     kept_boxes[:, :2],
                     kept_scores,
-                    self.match_threshold,
-                )
+                ).match(self.match_threshold)
                 # Critical false positives: unmatched in-path predictions on no ignored box.
                 false_positive = (~is_tp) & (~ignored) & kept_critical
                 matched = np.zeros(gt_boxes.shape[0], dtype=bool)
