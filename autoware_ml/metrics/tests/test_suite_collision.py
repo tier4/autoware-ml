@@ -35,6 +35,7 @@ from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
 from autoware_ml.metrics.geometry.reachability import ReachabilityParams
 from autoware_ml.metrics.tests.conftest import (
     CLASS_NAMES,
+    CLASS_TABLE,
     EGO,
     STUB_MAP_PATH,
     collision_box,
@@ -50,23 +51,6 @@ from autoware_ml.metrics.tests.eval_output_fixtures import (
     prediction,
 )
 
-MOTION_MODELS = {
-    "car": "wheeled",
-    "truck": "wheeled",
-    "bus": "wheeled",
-    "train": "wheeled",
-    "motorcycle": "wheeled",
-    "bicycle": "omnidirectional",
-    "pedestrian": "omnidirectional",
-    "animal": "omnidirectional",
-    "barrier": "static",
-    "traffic_cone": "static",
-    "debris": "static",
-    "bicycle_rack": "static",
-    "vehicle_extension": "static",
-}
-MAX_SPEEDS = {"pedestrian": 3.0, "animal": 4.0, "bicycle": 6.0}
-
 
 @pytest.fixture(autouse=True)
 def _serve_the_road() -> None:
@@ -76,10 +60,8 @@ def _serve_the_road() -> None:
 
 def test_suite_computes_ttc_and_criticality_metrics() -> None:
     collision = CollisionTTC(
-        CLASS_NAMES,
+        CLASS_TABLE,
         vehicle=EGO,
-        motion_models=MOTION_MODELS,
-        max_speeds=MAX_SPEEDS,
         params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         max_speed_mps=10.0,
     )
@@ -149,10 +131,8 @@ def test_a_padding_frame_takes_no_part_in_the_metrics() -> None:
         components=[CriticalFPFN(confidences=(0.5,), match_threshold=2.0)],
         class_names=CLASS_NAMES,
         collision=CollisionTTC(
-            CLASS_NAMES,
+            CLASS_TABLE,
             vehicle=EGO,
-            motion_models=MOTION_MODELS,
-            max_speeds=MAX_SPEEDS,
             params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         ),
     )
@@ -190,10 +170,8 @@ def test_collision_provider_requires_the_frame_meta() -> None:
         components=[CriticalFPFN(confidences=(0.5,))],
         class_names=CLASS_NAMES,
         collision=CollisionTTC(
-            CLASS_NAMES,
+            CLASS_TABLE,
             vehicle=EGO,
-            motion_models=MOTION_MODELS,
-            max_speeds=MAX_SPEEDS,
             params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         ),
     )
@@ -206,10 +184,8 @@ def test_the_score_floor_skips_only_what_no_metric_reads() -> None:
     # propagating those predictions. The counts must not change, and a skipped box
     # must read nan so a metric that does look at it fails loud.
     collision = CollisionTTC(
-        CLASS_NAMES,
+        CLASS_TABLE,
         vehicle=EGO,
-        motion_models=MOTION_MODELS,
-        max_speeds=MAX_SPEEDS,
         params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         max_speed_mps=10.0,
     )
@@ -305,10 +281,8 @@ class TestTimeToCollisionOfASample(unittest.TestCase):
         self.enterContext(stubbed_lanelet_map_loader())
         serve_fake_map(box(-80.0, -60.0, 500.0, 60.0))
         collision = CollisionTTC(
-            CLASS_NAMES,
+            CLASS_TABLE,
             vehicle=EGO,
-            motion_models=MOTION_MODELS,
-            max_speeds=MAX_SPEEDS,
             params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
             max_speed_mps=10.0,
         )

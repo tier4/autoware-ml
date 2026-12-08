@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from math import inf, pi
+from math import pi
 
 import numpy as np
 import torch
@@ -124,8 +124,7 @@ def gt_keep_mask(
     gt_boxes: Float[torch.Tensor, "num_gt_boxes num_gt_box_params"],
     gt_labels: Int64[torch.Tensor, " num_gt_boxes"],
     gt_num_points: Int[torch.Tensor, " num_gt_boxes"] | None,
-    class_names: tuple[str, ...],
-    max_distances: dict[str, float] | None,
+    max_distances: Float64[torch.Tensor, " num_classes"] | None,
     min_num_points: int,
 ) -> Bool[torch.Tensor, " num_gt_boxes"]:
     """Build the per-frame GT keep mask applied at accumulation time.
@@ -135,38 +134,34 @@ def gt_keep_mask(
 
     Args:
         gt_boxes: Ground-truth box tensor ``(G, 7+)``.
-        gt_labels: Integer class labels ``(G,)``.
+        gt_labels: Integer class labels ``(G,)``, every one a class of ``max_distances``.
         gt_num_points: Lidar points per box, or ``None`` to skip the point-count filter.
-        class_names: Class names in label order.
-        max_distances: Class name to maximum evaluation distance in meters.
+        max_distances: Maximum evaluation distance of every class in meters, by label, or
+            ``None`` to skip the distance filter.
         min_num_points: Minimum lidar points for a box to count.
 
     Returns:
         Boolean keep mask ``(G,)``.
-    """
-    n = gt_boxes.shape[0]
-    keep = torch.ones(n, dtype=torch.bool, device=gt_boxes.device)
-    if n == 0:
-        return keep
 
-    if max_distances:
+    Raises:
+        ValueError: If a label is negative while ``max_distances`` is set.
+    """
+    keep = torch.ones(gt_boxes.shape[0], dtype=torch.bool, device=gt_boxes.device)
+
+    if max_distances is not None:
+        # A negative label would index the caps from the end and take the cap of another
+        # class without an error. A label beyond the last class raises on its own.
+        if bool((gt_labels < 0).any()):
+            raise ValueError(
+                f"gt_labels must not be negative to read the max distances, got "
+                f"{gt_labels[gt_labels < 0].unique().tolist()}."
+            )
         distances = torch.linalg.vector_norm(gt_boxes[:, :2].to(dtype=torch.float32), dim=1)
-        # One cap per class, read for all boxes at once. A class without a cap gets an
-        # infinite one. Detection3DMetricSuite rejects caps without class names and labels
-        # outside the class list; a direct call with such a label gets the trailing
-        # infinite cap, as the old loop skipped it, instead of an out-of-range index.
-        # The comparison runs in float64, so a cap that float32 rounds up (50.2 to
-        # 50.2000008) does not keep a box just beyond it.
-        caps = [max_distances.get(name) for name in class_names]
-        class_caps = torch.tensor(
-            [inf if cap is None else float(cap) for cap in caps] + [inf],
-            dtype=torch.float64,
-            device=gt_boxes.device,
-        )
-        labels = gt_labels.reshape(-1).to(dtype=torch.long)
-        uncapped = len(class_names)  # index of the trailing infinite cap
-        labels = torch.where((labels >= 0) & (labels < uncapped), labels, uncapped)
-        keep &= ~(distances.to(dtype=torch.float64) > class_caps[labels])
+        # Compared in float64, so a cap that float32 rounds up (50.2 to 50.2000008) does not
+        # keep a box just beyond it. A box drops only when it is beyond its cap, so a NaN
+        # distance stays in the ground truth instead of vanishing from the counts.
+        caps = max_distances.to(gt_boxes.device)[gt_labels]
+        keep &= ~(distances.to(dtype=torch.float64) > caps)
 
     if min_num_points > 0 and gt_num_points is not None:
         keep &= gt_num_points >= min_num_points

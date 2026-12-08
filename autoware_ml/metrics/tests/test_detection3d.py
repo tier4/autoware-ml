@@ -267,33 +267,6 @@ def test_center_distance_map_reports_class_and_range_breakdowns() -> None:
     )
 
 
-def test_eval_class_range_filters_ground_truth_only_for_total_metric() -> None:
-    metric = _suite(
-        thresholds=(0.5,),
-        class_names=("car",),
-        ranges=(MetricRange("0-200m", 0.0, 200.0),),
-        max_distances={"car": 50.0},
-    )
-    _update(
-        metric,
-        predictions=[_prediction([(100.0, 0.0)], [0.9], [0])],
-        gt_boxes=[_boxes([(100.0, 0.0)])],
-        gt_labels=[torch.tensor([0], dtype=torch.long)],
-    )
-
-    # The GT at 100 m is filtered by max_distances (car capped at 50 m) and the
-    # phantom prediction remains. Without ground truth the AP is undefined, and
-    # the monitored key is always present, never dropped.
-    report = metric.result(EvalStage.VAL)
-    assert math.isnan(report.metric_value(MetricKey(name="mAP")))
-    assert math.isnan(report.metric_value(MetricKey(name="mAP_car")))
-
-
-def test_eval_class_range_requires_class_names() -> None:
-    with pytest.raises(ValueError, match="class_names"):
-        _suite(max_distances={"car": 50.0})
-
-
 def test_min_num_points_filters_gt_num_points() -> None:
     metric = _suite(thresholds=(0.5,), min_num_points=2)
     _update(
@@ -623,49 +596,42 @@ def test_match_by_cost_equals_reference_global_greedy() -> None:
 class TestGtKeepMask(unittest.TestCase):
     """Tests for the ground truth keep mask of one frame."""
 
-    CLASS_NAMES = ("car", "truck", "bus", "pedestrian")
+    @staticmethod
+    def _caps(max_distances: list[float]) -> torch.Tensor:
+        """Max distance of every class by label, as the class table holds it."""
+        return torch.tensor(max_distances, dtype=torch.float64)
 
     @staticmethod
     def _box_by_box(
-        gt_boxes: torch.Tensor,
-        gt_labels: torch.Tensor,
-        class_names: tuple[str, ...],
-        max_distances: dict[str, float | None],
+        gt_boxes: torch.Tensor, gt_labels: torch.Tensor, max_distances: list[float]
     ) -> torch.Tensor:
         """Apply the distance caps one box at a time, as the rule is stated."""
         keep = torch.ones(gt_boxes.shape[0], dtype=torch.bool)
         distances = torch.linalg.vector_norm(gt_boxes[:, :2].to(dtype=torch.float32), dim=1)
         for index, label in enumerate(gt_labels.tolist()):
-            if not 0 <= label < len(class_names):
-                continue
-            cap = max_distances.get(class_names[label])
-            if cap is not None and float(distances[index]) > cap:
+            if float(distances[index]) > max_distances[label]:
                 keep[index] = False
         return keep
 
     def test_distance_caps_match_the_box_by_box_rule(self) -> None:
         """Test that the caps drop exactly the boxes a box-by-box check drops.
 
-        Input: 0, 1, 7 and 400 boxes with x and y drawn from -120 to 120 m, labels from -1
-        to 5 over four classes, caps for car and truck, a ``None`` cap for pedestrian, and a
-        cap for bicycle, which is not in the class list.
-        Expected: the mask equals ``_box_by_box``, which skips labels outside the class list
-        and classes without a cap.
+        Input: 0, 1, 7 and 400 boxes with x and y drawn from -120 to 120 m, labels over four
+        classes with caps of 50.2, 90, 121 and 40 m.
+        Expected: the mask equals ``_box_by_box``.
         Check: the mask's dtype and values for every box count, and that the boxes drawn
         include both kept and dropped ones.
         """
         generator = torch.Generator().manual_seed(0)
-        # A cap per class but one, one class with an explicit ``None``, and labels on
-        # both sides of the class list, which no cap applies to.
-        max_distances = {"car": 50.2, "truck": 90.0, "pedestrian": None, "bicycle": 10.0}
+        max_distances = [50.2, 90.0, 121.0, 40.0]
         for num_boxes in (0, 1, 7, 400):
             gt_boxes = torch.zeros((num_boxes, 7), dtype=torch.float32)
             gt_boxes[:, :2] = (torch.rand((num_boxes, 2), generator=generator) - 0.5) * 240.0
-            gt_labels = torch.randint(-1, 6, (num_boxes,), generator=generator)
+            gt_labels = torch.randint(0, 4, (num_boxes,), generator=generator)
             keep = gt_keep_mask(
-                gt_boxes, gt_labels, None, self.CLASS_NAMES, max_distances, min_num_points=0
+                gt_boxes, gt_labels, None, self._caps(max_distances), min_num_points=0
             )
-            expected = self._box_by_box(gt_boxes, gt_labels, self.CLASS_NAMES, max_distances)
+            expected = self._box_by_box(gt_boxes, gt_labels, max_distances)
             self.assertEqual(keep.dtype, torch.bool)
             self.assertEqual(keep.tolist(), expected.tolist())
         self.assertFalse(bool(expected.all()))
@@ -689,35 +655,89 @@ class TestGtKeepMask(unittest.TestCase):
         gt_boxes[1, 1] = -within
         gt_labels = torch.zeros(2, dtype=torch.long)
 
-        keep = gt_keep_mask(
-            gt_boxes, gt_labels, None, self.CLASS_NAMES, {"car": 50.2}, min_num_points=0
-        )
+        keep = gt_keep_mask(gt_boxes, gt_labels, None, self._caps([50.2]), min_num_points=0)
 
         self.assertEqual(keep.tolist(), [False, True])
 
-    def test_box_at_its_cap_and_labels_below_the_class_list_are_kept(self) -> None:
-        """Test that a box exactly at its cap is kept and a negative label gets no cap.
+    def test_box_at_its_cap_is_kept(self) -> None:
+        """Test that a box exactly at its cap is kept.
 
-        Input: two car boxes exactly 50 m away, at (50, 0) and (30, 40) m, with a 50 m car
-        cap, and four boxes 100 m away with labels -2 to -5, with a cap below 100 m for
-        every class.
-        Expected: a box at its cap is kept, as the box-by-box rule drops only boxes beyond
-        it; labels outside the class list get no cap, so the boxes at 100 m are kept. Read
-        as indices from the end, labels -2 to -5 would take the caps of the four classes.
-        Check: the mask keeps all six boxes.
+        Input: two car boxes exactly 50 m away, at (50, 0) and (30, 40) m, with a 50 m cap.
+        Expected: both are kept, as only a box beyond its cap is dropped.
+        Check: the mask is [True, True].
         """
-        gt_boxes = torch.zeros((6, 7), dtype=torch.float32)
-        gt_boxes[:, :2] = torch.tensor(
-            [[50.0, 0.0], [30.0, 40.0], [100.0, 0.0], [100.0, 0.0], [0.0, 100.0], [0.0, 100.0]]
-        )
-        gt_labels = torch.tensor([0, 0, -2, -3, -4, -5])
-        max_distances = {"car": 50.0, "truck": 90.0, "bus": 90.0, "pedestrian": 40.0}
+        gt_boxes = torch.zeros((2, 7), dtype=torch.float32)
+        gt_boxes[:, :2] = torch.tensor([[50.0, 0.0], [30.0, 40.0]])
+        gt_labels = torch.zeros(2, dtype=torch.long)
 
+        keep = gt_keep_mask(gt_boxes, gt_labels, None, self._caps([50.0]), min_num_points=0)
+
+        self.assertEqual(keep.tolist(), [True, True])
+
+    def test_box_with_a_nan_center_is_kept(self) -> None:
+        """Test that a box whose distance is NaN is not dropped by its cap.
+
+        Input: a car box with a NaN x and a car box at 60 m as the last box, with a 50 m cap.
+        Expected: the NaN box is kept, as it is not beyond its cap, and the box at 60 m is
+        dropped.
+        Check: the mask is [True, False].
+        """
+        gt_boxes = torch.zeros((2, 7), dtype=torch.float32)
+        gt_boxes[0, 0] = float("nan")
+        gt_boxes[1, 0] = 60.0
+        gt_labels = torch.zeros(2, dtype=torch.long)
+
+        keep = gt_keep_mask(gt_boxes, gt_labels, None, self._caps([50.0]), min_num_points=0)
+
+        self.assertEqual(keep.tolist(), [True, False])
+
+    def test_negative_label_raises_with_distances(self) -> None:
+        """Test that a negative label is rejected instead of read as an index from the end.
+
+        Input: three boxes at 20, 20 and 60 m with the labels 0, -1 and 0, and caps of 50 m
+        and 10 m for two classes. Read from the end, label -1 would take the 10 m cap.
+        Expected: ValueError naming the label.
+        Check: the error message carries [-1].
+        """
+        gt_boxes = torch.zeros((3, 7), dtype=torch.float32)
+        gt_boxes[:, 0] = torch.tensor([20.0, 20.0, 60.0])
+        gt_labels = torch.tensor([0, -1, 0])
+
+        with self.assertRaisesRegex(ValueError, "must not be negative.*\\[-1\\]"):
+            gt_keep_mask(gt_boxes, gt_labels, None, self._caps([50.0, 10.0]), min_num_points=0)
+
+    def test_empty_frame_with_both_filters(self) -> None:
+        """Test that a frame without ground truth passes the distance and the point filter.
+
+        Input: no boxes, no labels and no point counts, with a 50 m cap and a minimum of 2
+        points.
+        Expected: an empty boolean mask.
+        Check: the shape and the dtype of the mask.
+        """
         keep = gt_keep_mask(
-            gt_boxes, gt_labels, None, self.CLASS_NAMES, max_distances, min_num_points=0
+            torch.zeros((0, 7), dtype=torch.float32),
+            torch.zeros((0,), dtype=torch.long),
+            torch.zeros((0,), dtype=torch.long),
+            self._caps([50.0]),
+            min_num_points=2,
         )
 
-        self.assertEqual(keep.tolist(), [True] * 6)
+        self.assertEqual(keep.shape, (0,))
+        self.assertEqual(keep.dtype, torch.bool)
+
+    def test_no_distances_keep_every_box(self) -> None:
+        """Test that the distance filter is skipped without max distances.
+
+        Input: a box at 500 m and ``None`` as the max distances.
+        Expected: the box is kept.
+        Check: the mask is [True].
+        """
+        gt_boxes = torch.zeros((1, 7), dtype=torch.float32)
+        gt_boxes[0, 0] = 500.0
+
+        keep = gt_keep_mask(gt_boxes, torch.tensor([2]), None, None, min_num_points=0)
+
+        self.assertEqual(keep.tolist(), [True])
 
     def test_distance_caps_combine_with_the_point_count(self) -> None:
         """Test that a box has to pass both its class's cap and the point count.
@@ -733,7 +753,7 @@ class TestGtKeepMask(unittest.TestCase):
         gt_num_points = torch.tensor([5, 1, 5, 1])
 
         keep = gt_keep_mask(
-            gt_boxes, gt_labels, gt_num_points, self.CLASS_NAMES, {"car": 50.0}, min_num_points=2
+            gt_boxes, gt_labels, gt_num_points, self._caps([50.0]), min_num_points=2
         )
 
         self.assertEqual(keep.tolist(), [True, False, False, False])
