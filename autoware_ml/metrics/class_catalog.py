@@ -30,7 +30,7 @@ from typing import Self
 import numpy as np
 import torch
 from jaxtyping import Float64, Int64
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat, model_validator
 
 from autoware_ml.types.metrics import MotionModel
 
@@ -65,10 +65,12 @@ class Detection3DClassProfile(ClassProfile):
         against the semantic masks.
     """
 
-    max_distance: float
+    # The numbers and the flag are strict, so a quoted value such as "50" raises instead of
+    # being converted. The model as a whole is not: a row names its motion model as a string.
+    max_distance: StrictFloat
     motion_model: MotionModel
-    max_speed: float | None = None
-    partial_detection: bool = False
+    max_speed: StrictFloat | None = None
+    partial_detection: StrictBool = False
 
     @model_validator(mode="after")
     def _check_settings(self) -> Self:

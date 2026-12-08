@@ -145,6 +145,44 @@ class TestDetection3DClassTable(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     Detection3DClassTable.from_catalog({"car": row}, ["car"])
 
+    def test_rejects_a_setting_of_another_type(self) -> None:
+        """
+        Input: rows with a quoted max distance, a quoted max speed and a quoted flag, and a row
+        with a whole number as the max distance.
+        Expected: ValidationError naming the quoted setting, nothing is converted from a
+        string. The whole number is read as a distance.
+        """
+        cases = (
+            ({"group": "g", "max_distance": "50", "motion_model": "static"}, "max_distance"),
+            (
+                {
+                    "group": "g",
+                    "max_distance": 50.0,
+                    "motion_model": "omnidirectional",
+                    "max_speed": "3",
+                },
+                "max_speed",
+            ),
+            (
+                {
+                    "group": "g",
+                    "max_distance": 50.0,
+                    "motion_model": "static",
+                    "partial_detection": "true",
+                },
+                "partial_detection",
+            ),
+        )
+        for row, message in cases:
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(ValidationError, message):
+                    Detection3DClassTable.from_catalog({"car": row}, ["car"])
+
+        table = Detection3DClassTable.from_catalog(
+            {"car": {"group": "g", "max_distance": 50, "motion_model": "static"}}, ["car"]
+        )
+        self.assertEqual(table.max_distances.tolist(), [50.0])
+
     def test_rejects_an_inconsistent_row_of_an_untrained_class(self) -> None:
         """
         Input: a catalog whose row of a class the model does not train has a zero distance.
