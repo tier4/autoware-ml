@@ -270,8 +270,8 @@ class TestBox2DSchema(unittest.TestCase):
     def test_refuses_an_extent_it_cannot_hold(self) -> None:
         """Test that a non-finite, inverted or misshaped extent is refused, naming the box.
 
-        Input: extents with a NaN, an infinity, a value past float32 that the records would
-        store as inf, x_min above x_max, y_min above y_max, and five values.
+        Input: extents with a NaN, an infinity, a value past float32 either way that the
+        records would store as inf, x_min above x_max, y_min above y_max, and five values.
         Expected: each refused with the annotation id in the message, instead of a box the
         tasks would read wrong.
         Check: the ValidationError and its message.
@@ -280,6 +280,7 @@ class TestBox2DSchema(unittest.TestCase):
             ("NaN", [10.0, float("nan"), 20.0, 30.0]),
             ("infinity", [10.0, 20.0, float("inf"), 30.0]),
             ("past float32", [10.0, 20.0, 1e39, 30.0]),
+            ("past float32, negative", [-1e39, 20.0, 10.0, 30.0]),
             ("x_min above x_max", [20.0, 20.0, 10.0, 30.0]),
             ("y_min above y_max", [10.0, 30.0, 20.0, 20.0]),
             ("five values", [10.0, 20.0, 30.0, 40.0, 50.0]),

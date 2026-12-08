@@ -105,7 +105,8 @@ class Box2DDataModel(BaseModel, DataModelInterface):
         # The records store float32, which holds no value past its range
         if not np.isfinite(params).all() or np.abs(params).max() > np.finfo(np.float32).max:
             raise ValueError(
-                f"Box {self.box2d_annotation_id} has a non-finite extent {params.tolist()}."
+                f"Box {self.box2d_annotation_id} has an extent that is not finite in float32, "
+                f"{params.tolist()}."
             )
         if (
             params[Box2DFieldIndex.X_MIN] > params[Box2DFieldIndex.X_MAX]
