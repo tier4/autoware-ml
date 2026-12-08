@@ -65,8 +65,12 @@ class Box2DSource(StrEnum):
 
     Attributes:
       OBJECT_ANN: Drawn on the images by the annotators, the ``object_ann`` table of T4Dataset.
-      PROJECTED_3D_REFINED: The 3D box annotations projected into the images and then fitted to
-        the objects the images show, for a scene without annotated 2D boxes.
+      PROJECTED_3D_REFINED: Pseudo labels for a scene without annotated 2D boxes, made outside
+        this repository from its 3D box annotations: each box is projected into the images
+        through the camera calibration, a segmentation model (SAM) proposes masks of the
+        object, and a vision-language model review keeps the boxes the image shows and moves
+        each side to the mask where it finds the object edge. They come as a label file per
+        dataset, which no records generator reads yet.
     """
 
     OBJECT_ANN = "object_ann"
