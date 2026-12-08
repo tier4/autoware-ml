@@ -32,9 +32,8 @@ from autoware_ml.databases.schemas.base_schemas import (
 )
 from autoware_ml.types.geometry import Box2DFieldIndex
 
-# A box of the records has its extent only, the leading fields of Box2DFieldIndex. The object
-# center the 2D ground truth also holds is not stored: a task that needs the projected gravity
-# center projects the 3D boxes, as LoadAnnotations2DFromBoxes3D does.
+# A box of the records has its extent only, the leading fields of Box2DFieldIndex: the stored
+# boxes have no object center.
 NUM_BOX2D_EXTENT_FIELDS = Box2DFieldIndex.Y_MAX + 1
 
 
