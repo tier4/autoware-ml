@@ -14,7 +14,7 @@
 
 """Shared scaffolding for the map-backed metric tests.
 
-The collision provider needs a vehicle, a class list and a lanelet map, and every
+The collision provider needs a vehicle, a class table and a lanelet map, and every
 collision test needs the same ones. The map stub answers only what the provider
 asks of it: the drivable union and the local speed limit.
 
