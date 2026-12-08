@@ -69,6 +69,19 @@ class TestClassTable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "\\['car'\\] more than once"):
             Segmentation3DClassTable.from_catalog(catalog, ["car", "car"])
 
+    def test_rejects_a_group_listed_twice(self) -> None:
+        """
+        Input: a table of two classes, each pointing at its own group, both groups under one
+        name.
+        Expected: ValidationError naming the group, both would report under one metric key.
+        """
+        with self.assertRaisesRegex(ValidationError, "group_names lists \\['grouped_flat'\\]"):
+            Segmentation3DClassTable(
+                class_names=("road", "sidewalk"),
+                group_names=("grouped_flat", "grouped_flat"),
+                group_index=np.array([0, 1], dtype=np.int64),
+            )
+
     def test_rejects_a_group_index_of_another_class_count(self) -> None:
         """
         Input: a table of two classes whose group index holds one entry, pointing at the only

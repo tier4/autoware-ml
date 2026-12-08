@@ -212,10 +212,14 @@ class ClassTable(BaseModel):
 
     @model_validator(mode="after")
     def _check_groups(self) -> Self:
-        """Check that the groups partition the classes and share no name with them."""
-        duplicates = sorted({name for name in self.class_names if self.class_names.count(name) > 1})
-        if duplicates:
-            raise ValueError(f"class_names lists the classes {duplicates} more than once.")
+        """Check that no class or group is listed twice and that the groups partition the classes.
+
+        A group must not carry the name of a class either, their metric keys would collide.
+        """
+        for field, names in (("class_names", self.class_names), ("group_names", self.group_names)):
+            duplicates = sorted({name for name in names if names.count(name) > 1})
+            if duplicates:
+                raise ValueError(f"{field} lists {duplicates} more than once.")
         if self.group_index.shape[0] != len(self.class_names):
             raise ValueError(
                 f"group_index describes {self.group_index.shape[0]} classes, class_names "
