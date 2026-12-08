@@ -144,6 +144,7 @@ class TestRecordsGenerator(unittest.TestCase):
             lidar_pointcloud_num_features=5,
             box_annotation_dir="annotation",
             box3d_pipelines=[],
+            box2d_pipelines=[],
         )
 
     def test_scenario_flag_lands_in_the_frame_metadata(self) -> None:
@@ -178,6 +179,8 @@ class TestSampleRecord(unittest.TestCase):
                         category_names=["car"], category_indices=[0]
                     ),
                     boxes_3d_data_model=[],
+                    boxes_2d_data_model=None,
+                    boxes_2d_source=None,
                 )
 
                 record = sample_record.to_dataset_record()

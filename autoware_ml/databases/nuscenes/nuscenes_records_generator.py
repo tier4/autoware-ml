@@ -819,4 +819,7 @@ class NuScenesRecordsGenerator:
             image_frame_data_models=image_frame_data_models,
             category_mapping_data_model=category_mapping_data_model,
             boxes_3d_data_model=boxes_3d_data_model,
+            # nuScenes has no 2D box annotations
+            boxes_2d_data_model=None,
+            boxes_2d_source=None,
         )

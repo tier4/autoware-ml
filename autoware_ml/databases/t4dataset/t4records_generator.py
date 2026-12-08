@@ -32,6 +32,7 @@ from t4_devkit.schema import (
     EgoPose,
     Instance,
     LidarSeg,
+    ObjectAnn,
     Sample,
     SampleAnnotation,
     SampleData,
@@ -42,7 +43,9 @@ from t4_devkit.schema import (
 from t4_devkit.common.timestamp import microseconds2seconds
 import torch
 
+from autoware_ml.databases.box2d_pipelines.box2d_pipeline import Box2DPipeline
 from autoware_ml.databases.box3d_pipelines.box3d_pipeline import Box3DPipeline
+from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel
 from autoware_ml.databases.schemas.frame_basic_metadata import FrameBasicMetadata
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord
 from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
@@ -61,7 +64,8 @@ from autoware_ml.databases.t4dataset.t4sample_records import (
     T4SampleRecord,
 )
 from autoware_ml.geometry.bbox_3d.lidar_bbox3d import LidarBBoxes3D
-from autoware_ml.types.dataset import SweepDirection
+from autoware_ml.types.dataset import Box2DSource, SweepDirection
+from autoware_ml.types.geometry import Box2DFieldIndex
 from autoware_ml.types.geometry import Box3DCenterCoordinateType
 from autoware_ml.types.sensor import LidarChannel, Modality
 from autoware_ml.types.spatial import CoordinateSystem
@@ -95,6 +99,7 @@ class T4RecordsGenerator:
         lidar_pointcloud_num_features: int,
         box_annotation_dir: str,
         box3d_pipelines: Sequence[Box3DPipeline],
+        box2d_pipelines: Sequence[Box2DPipeline],
         recompute_boxes3d_lidar_points_num: bool = False,
     ) -> None:
         """
@@ -108,6 +113,8 @@ class T4RecordsGenerator:
           box_annotation_dir: Directory of each scene with the category and instance tables to
             read box names from.
           box3d_pipelines: List of box3d pipelines to process the box3d annotations.
+          box2d_pipelines: List of box2d pipelines to process the 2D box annotations of the
+            camera images.
           recompute_boxes3d_lidar_points_num: Whether to recompute the number of lidar points in
             each box3d annotation. Note that this slows down a lot, so it's not recommended
             to use it unless necessary.
@@ -124,6 +131,7 @@ class T4RecordsGenerator:
         self.box_annotation_dir = box_annotation_dir
         self.box_category_tokens, self.box_category_names = self._index_box_categories()
         self.box3d_pipelines = box3d_pipelines
+        self.box2d_pipelines = box2d_pipelines
         self.recompute_boxes3d_lidar_points_num = recompute_boxes3d_lidar_points_num
 
         # Frame index of every t4pack file of the scene, read once
@@ -439,6 +447,111 @@ class T4RecordsGenerator:
             boxes_3d_data_model = box3d_pipeline(boxes_3d_data_model)
 
         return boxes_3d_data_model
+
+    def _extract_boxes_2d_annotations(
+        self, sample: Sample, image_frame_data_models: Sequence[ImageFrameDataModel]
+    ) -> tuple[Sequence[Box2DDataModel] | None, Box2DSource | None]:
+        """
+        Extract the 2D boxes the annotators drew on the camera images of a T4 sample and process
+        them with the pipeline.
+
+        The category of a box is read from its own ``object_ann.category_token``, not through its
+        instance: a scene may name instances its instance table does not list, or give a 2D box
+        another category than the 3D box of its instance.
+
+        Args:
+          sample: T4 Sample.
+          image_frame_data_models: Camera frames of the sample time, the frames the boxes are
+            drawn on.
+
+        Returns:
+          tuple[Sequence[Box2DDataModel] | None, Box2DSource | None]: The boxes and their
+            source, both None for a scene without 2D annotations. The boxes are empty for an
+            annotated scene whose sample has none.
+
+        Raises:
+          ValueError: If a box is on an image frame that is not a camera frame of the sample
+            time, or lies outside its image.
+        """
+        if not self.t4_devkit_dataset.object_ann:
+            return None, None
+
+        frames = {frame.image_frame_id: frame for frame in image_frame_data_models}
+        boxes_2d_data_model = []
+        for object_ann_token in sample.ann_2ds:
+            object_ann_record: ObjectAnn = self.t4_devkit_dataset.get(
+                SchemaName.OBJECT_ANN, object_ann_token
+            )
+            frame = frames.get(object_ann_record.sample_data_token)
+            if frame is None:
+                raise ValueError(
+                    f"The 2D annotation {object_ann_token} of scenario "
+                    f"{self.scenario_data.scenario_id} is on image frame "
+                    f"{object_ann_record.sample_data_token}, which is not a camera frame of the "
+                    f"time of its sample {sample.token}."
+                )
+            box2d_params = np.asarray(object_ann_record.bbox, dtype=np.float64)
+            self._check_box2d_in_image(object_ann_token, box2d_params, frame)
+
+            category_record: Category = self.t4_devkit_dataset.get(
+                SchemaName.CATEGORY, object_ann_record.category_token
+            )
+            box2d_attributes = {
+                self.t4_devkit_dataset.get(SchemaName.ATTRIBUTE, attribute_token).name
+                for attribute_token in object_ann_record.attribute_tokens
+            }
+            boxes_2d_data_model.append(
+                Box2DDataModel(
+                    box2d_params=box2d_params,
+                    box2d_image_frame_id=frame.image_frame_id,
+                    box2d_annotation_id=object_ann_token,
+                    box2d_instance_id=object_ann_record.instance_token,
+                    box2d_dataset_label_name=category_record.name,
+                    box2d_label_name=category_record.name,
+                    box2d_attributes=box2d_attributes,
+                )
+            )
+
+        for box2d_pipeline in self.box2d_pipelines:
+            boxes_2d_data_model = box2d_pipeline(boxes_2d_data_model)
+        return boxes_2d_data_model, Box2DSource.OBJECT_ANN
+
+    def _check_box2d_in_image(
+        self,
+        object_ann_token: str,
+        box2d_params: npt.NDArray[np.float64],
+        frame: ImageFrameDataModel,
+    ) -> None:
+        """
+        Refuse a 2D box that leaves its image, instead of clipping it.
+
+        Args:
+          object_ann_token: Token of the 2D annotation, named in the error.
+          box2d_params: Box extent ``(x_min, y_min, x_max, y_max)`` in pixels.
+          frame: Image frame the box is drawn on.
+
+        Raises:
+          ValueError: If the frame has no image size or the box is not within it.
+        """
+        if frame.image_width is None or frame.image_height is None:
+            raise ValueError(
+                f"The image frame {frame.image_frame_id} of the 2D annotation {object_ann_token} "
+                f"in scenario {self.scenario_data.scenario_id} has no image size to check the "
+                "box against."
+            )
+        within = (
+            box2d_params[Box2DFieldIndex.X_MIN] >= 0.0
+            and box2d_params[Box2DFieldIndex.Y_MIN] >= 0.0
+            and box2d_params[Box2DFieldIndex.X_MAX] <= frame.image_width
+            and box2d_params[Box2DFieldIndex.Y_MAX] <= frame.image_height
+        )
+        if not within:
+            raise ValueError(
+                f"The 2D annotation {object_ann_token} of scenario "
+                f"{self.scenario_data.scenario_id} has the box {box2d_params.tolist()}, which "
+                f"leaves its {frame.image_width}x{frame.image_height} image "
+                f"{frame.image_frame_id}."
+            )
 
     def _extract_lidar_pointcloud_semantic_mask_path(
         self, calibrated_lidar_sample_data_token: str
@@ -1146,7 +1259,12 @@ class T4RecordsGenerator:
             image_channel_frame_data_models
         ] + image_channel_sweep_data_models
 
-        # 6) Extract category information from the T4Dataset
+        # 6) Extract the 2D boxes drawn on the camera images of the sample time
+        boxes_2d_data_model, boxes_2d_source = self._extract_boxes_2d_annotations(
+            sample=sample, image_frame_data_models=image_channel_frame_data_models
+        )
+
+        # 7) Extract category information from the T4Dataset
         category_mapping_data_model = self._extract_category_mapping()
 
         return T4SampleRecord(
@@ -1156,4 +1274,6 @@ class T4RecordsGenerator:
             image_frame_data_models=image_frame_data_models,
             category_mapping_data_model=category_mapping_data_model,
             boxes_3d_data_model=boxes_3d_data_model,
+            boxes_2d_data_model=boxes_2d_data_model,
+            boxes_2d_source=boxes_2d_source,
         )

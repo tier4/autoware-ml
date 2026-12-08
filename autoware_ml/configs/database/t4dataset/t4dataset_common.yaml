@@ -4,6 +4,7 @@ _convert_: all
 defaults:
   - taxonomy/vocabulary@vocabulary: ???
   - box3d_pipelines@box3d_pipelines: default_box3d_pipelines
+  - box2d_pipelines@box2d_pipelines: default_box2d_pipelines
 
 root_path: ${data_root_path}/t4dataset/
 # Prefix name of the cache file, it will be <cache_file_prefix_name>_<database_hash>.parquet

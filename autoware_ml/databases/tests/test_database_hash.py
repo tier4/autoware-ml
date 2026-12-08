@@ -30,6 +30,7 @@ from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.t4dataset import t4dataset
 from autoware_ml.databases.t4dataset.t4dataset import T4Dataset
 from autoware_ml.databases.t4dataset.t4scenarios import T4Scenarios
+from autoware_ml.databases.box2d_pipelines.box2d_label_resolver import Box2DLabelResolver
 from autoware_ml.databases.box3d_pipelines.box3d_label_resolver import Box3DLabelResolver
 from autoware_ml.databases.taxonomy import LabelVocabulary
 
@@ -173,6 +174,7 @@ class TestT4DatabaseHash(unittest.TestCase):
         lidar_channel: str = "LIDAR_CONCAT",
         lidar_pointcloud_num_features: int = 5,
         box_annotation_dir: str = "annotation",
+        resolve_box2d_labels: bool = True,
     ) -> T4Dataset:
         """Build a T4Dataset whose location and content settings can be varied independently."""
         scenarios = T4Scenarios(
@@ -192,6 +194,9 @@ class TestT4DatabaseHash(unittest.TestCase):
             lidar_pointcloud_num_features=lidar_pointcloud_num_features,
             vocabulary=_build_vocabulary(raw_names),
             box3d_pipelines=[Box3DLabelResolver(_build_vocabulary(raw_names))],
+            box2d_pipelines=(
+                [Box2DLabelResolver(_build_vocabulary(raw_names))] if resolve_box2d_labels else []
+            ),
             lidar_intensity_scale=255.0,
             box_annotation_dir=box_annotation_dir,
         )
@@ -238,6 +243,9 @@ class TestT4DatabaseHash(unittest.TestCase):
         )
         self.assertNotEqual(
             reference, self._build_database(box_annotation_dir="annotation_v2").database_hash
+        )
+        self.assertNotEqual(
+            reference, self._build_database(resolve_box2d_labels=False).database_hash
         )
 
     def test_hash_tracks_scenario_selection(self) -> None:
@@ -294,6 +302,7 @@ class TestT4DatabaseHash(unittest.TestCase):
                 "scenarios",
                 "lidar_channel",
                 "box_annotation_dir",
+                "box2d_pipelines",
                 "max_sweeps",
             ],
         )

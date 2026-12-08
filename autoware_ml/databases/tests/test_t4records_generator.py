@@ -105,6 +105,7 @@ def generator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> T4RecordsGener
         lidar_pointcloud_num_features=5,
         box_annotation_dir="annotation",
         box3d_pipelines=[],
+        box2d_pipelines=[],
     )
 
 

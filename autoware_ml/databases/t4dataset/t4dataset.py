@@ -32,6 +32,7 @@ from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord
 from autoware_ml.databases.t4dataset.t4records_generator import MAX_SWEEPS, T4RecordsGenerator
 from autoware_ml.databases.t4dataset.t4scenarios import T4Scenarios
+from autoware_ml.databases.box2d_pipelines.box2d_pipeline import Box2DPipeline
 from autoware_ml.databases.box3d_pipelines.box3d_pipeline import Box3DPipeline
 from autoware_ml.databases.taxonomy import LabelVocabulary
 from autoware_ml.types.sensor import LidarChannel
@@ -53,6 +54,8 @@ class T4RecordsGeneratorWorkerParams:
       box_annotation_dir: Directory of each scene with the category and instance tables to read
         box names from.
       box3d_pipelines: List of box 3D pipelines to process the box 3D annotations.
+      box2d_pipelines: List of box 2D pipelines to process the 2D box annotations of the
+        camera images.
     """
 
     database_root_path: str
@@ -61,6 +64,7 @@ class T4RecordsGeneratorWorkerParams:
     lidar_pointcloud_num_features: int
     box_annotation_dir: str
     box3d_pipelines: Sequence[Box3DPipeline]
+    box2d_pipelines: Sequence[Box2DPipeline]
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,7 @@ def _apply_t4_records_generator(
         ),
         box_annotation_dir=t4_records_generator_worker_params.box_annotation_dir,
         box3d_pipelines=t4_records_generator_worker_params.box3d_pipelines,
+        box2d_pipelines=t4_records_generator_worker_params.box2d_pipelines,
     )
     # Generate DatasetRecords
     return T4ScenarioRecords(
@@ -126,6 +131,7 @@ class T4Dataset(BaseDatabase):
         lidar_pointcloud_num_features: int,
         vocabulary: LabelVocabulary,
         box3d_pipelines: Sequence[Box3DPipeline],
+        box2d_pipelines: Sequence[Box2DPipeline],
         lidar_intensity_scale: float,
         box_annotation_dir: str,
     ) -> None:
@@ -143,6 +149,8 @@ class T4Dataset(BaseDatabase):
           lidar_pointcloud_num_features: Number of features in the lidar pointcloud.
           vocabulary: Vocabulary of the raw box labels of the recordings.
           box3d_pipelines: List of box 3D pipelines to process the box 3D annotations.
+          box2d_pipelines: List of box 2D pipelines to process the 2D box annotations of the
+            camera images.
           lidar_intensity_scale: Intensity value of the strongest return in the stored point
             clouds.
           box_annotation_dir: Directory of each scene with the category and instance tables to
@@ -164,6 +172,7 @@ class T4Dataset(BaseDatabase):
         self._scenarios = scenarios
         self._lidar_channel = LidarChannel(lidar_channel)
         self._box_annotation_dir = box_annotation_dir
+        self._box2d_pipelines = box2d_pipelines
 
     def __str__(self) -> str:
         """
@@ -182,6 +191,7 @@ class T4Dataset(BaseDatabase):
             f"lidar_pointcloud_num_features={self._lidar_pointcloud_num_features}, "
             f"box_annotation_dir={self._box_annotation_dir}, "
             f"box3d_pipelines=[{', '.join([str(pipeline) for pipeline in self._box3d_pipelines])}], "
+            f"box2d_pipelines={self._box2d_pipelines_repr()}, "
             f"{self.scenarios_string_repr}"
             f")"
         )
@@ -193,7 +203,8 @@ class T4Dataset(BaseDatabase):
         Get the explicit content fields that identify the cached records of the database.
 
         Extends the base fields with the lidar channel and annotation directory the records
-        are built from, and the sweep window the records generator stores per sample. The
+        are built from, the 2D box pipelines, and the sweep window the records generator stores
+        per sample. The
         root path stays out: the records store paths relative to it and are re-rooted when read.
 
         Returns:
@@ -204,8 +215,19 @@ class T4Dataset(BaseDatabase):
             **super().hash_fields,
             "lidar_channel": self._lidar_channel.value,
             "box_annotation_dir": self._box_annotation_dir,
+            "box2d_pipelines": self._box2d_pipelines_repr(),
             "max_sweeps": str(MAX_SWEEPS),
         }
+
+    def _box2d_pipelines_repr(self) -> str:
+        """
+        Render the box 2D pipelines for the string representation and the hash fields.
+
+        Returns:
+          str: The pipelines in brackets.
+        """
+
+        return "[" + ", ".join(map(str, self._box2d_pipelines)) + "]"
 
     def __eq__(self, other: DatabaseInterface) -> bool:
         """
@@ -293,6 +315,7 @@ class T4Dataset(BaseDatabase):
                 lidar_pointcloud_num_features=self._lidar_pointcloud_num_features,
                 box_annotation_dir=self._box_annotation_dir,
                 box3d_pipelines=self._box3d_pipelines,
+                box2d_pipelines=self._box2d_pipelines,
             )
             for scenario in scenario_data.values()
         ]
