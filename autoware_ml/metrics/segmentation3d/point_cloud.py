@@ -220,11 +220,8 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
                 "class_table and grouped_components come together: the groups define "
                 "the folded view, the components read it."
             )
-        if class_table is not None and class_table.class_names != self.class_names:
-            raise ValueError(
-                f"class_table describes the classes {class_table.class_names}, class_names is "
-                f"{self.class_names}."
-            )
+        if class_table is not None:
+            class_table.check_class_names(self.class_names)
         self._group_lut, self._grouped_names = (
             (class_table.group_index, class_table.group_names) if class_table else (None, None)
         )

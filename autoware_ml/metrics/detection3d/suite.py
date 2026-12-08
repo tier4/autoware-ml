@@ -117,11 +117,8 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         super().__init__(components=components, ranges=ranges, **kwargs)
         self.class_names = tuple(class_names) if class_names is not None else None
         _validate_name_tokens(self.class_names)
-        if class_table is not None and class_table.class_names != self.class_names:
-            raise ValueError(
-                f"class_table describes the classes {class_table.class_names}, class_names is "
-                f"{self.class_names}."
-            )
+        if class_table is not None:
+            class_table.check_class_names(self.class_names)
         if grouped and class_table is None:
             raise ValueError("grouped needs a class_table, it carries the behaviour groups.")
         self.class_table = class_table

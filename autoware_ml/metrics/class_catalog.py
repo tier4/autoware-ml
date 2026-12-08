@@ -235,6 +235,19 @@ class ClassTable(BaseModel):
             raise ValueError(f"The group names {collisions} collide with trained classes.")
         return self
 
+    def check_class_names(self, class_names: tuple[str, ...] | None) -> None:
+        """
+        Check that the table describes the classes of a suite, in the same label order.
+
+        Args:
+          class_names: Class names of the suite that reads the table.
+        """
+        if self.class_names != class_names:
+            raise ValueError(
+                f"class_table describes the classes {self.class_names}, class_names is "
+                f"{class_names}."
+            )
+
 
 class Detection3DClassTable(ClassTable):
     """

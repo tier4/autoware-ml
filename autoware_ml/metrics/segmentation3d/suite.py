@@ -78,11 +78,8 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
                 f"class_names names {len(self.class_names)} classes, num_classes is "
                 f"{self.num_classes}."
             )
-        if class_table is not None and class_table.class_names != self.class_names:
-            raise ValueError(
-                f"class_table describes the classes {class_table.class_names}, class_names is "
-                f"{self.class_names}."
-            )
+        if class_table is not None:
+            class_table.check_class_names(self.class_names)
         if grouped and class_table is None:
             raise ValueError("grouped needs a class_table, it carries the behaviour groups.")
         self._group_lut, self._grouped_names = (
