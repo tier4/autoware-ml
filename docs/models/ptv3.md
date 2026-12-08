@@ -119,8 +119,9 @@ autoware-ml test \
 PointTransformerV3 ONNX export is available. The PTv3 configs keep
 `deploy.tensorrt.enabled=false`: the engines need the sparse convolution and
 `SegmentCSR` plugins (`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`,
-`SegmentCSR`), which the TensorRT builder does not load yet, so enabling the
-stage fails in the TensorRT parser on `ptv3_encoder`.
+`SegmentCSR`), which a deploy loads from `deploy.tensorrt.plugin_libraries` (see
+[TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)), and the
+configs do not set the TensorRT shapes of the graphs' dynamic inputs yet.
 
 ```bash
 autoware-ml deploy \

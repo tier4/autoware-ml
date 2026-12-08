@@ -267,6 +267,40 @@ def test_run_deploy_refuses_a_module_without_an_entry_before_the_run_exists(
     assert not (tmp_path / "mlruns" / "mlflow.db").exists()
 
 
+def test_run_deploy_checks_the_plugin_libraries_of_an_enabled_build_before_the_run_exists(
+    tmp_path: Path, hydra_runtime: HydraRuntime
+) -> None:
+    """Test that the listed plugin libraries are checked before anything runs, if TensorRT builds.
+
+    Input: MLflow enabled and a ``deploy.tensorrt`` listing a library that was never built,
+        enabled, then disabled.
+    Expected: enabled, FileNotFoundError naming the library before the checkpoints are
+        resolved or the MLflow run is created; disabled, the deploy goes on to the checkpoints.
+    Check: the raised errors, the checkpoint lookup and the absence of the SQLite store.
+    """
+    cfg = _deploy_cfg(tmp_path)
+    cfg.deploy.tensorrt = {"enabled": True, "plugin_libraries": [str(tmp_path / "missing.so")]}
+
+    with (
+        patch.object(deploy_script, "build_weight_checkpoint_paths") as checkpoint_paths_mock,
+        pytest.raises(FileNotFoundError, match="plugin library not found: .*missing.so"),
+    ):
+        deploy_script.run_deploy(cfg)
+    checkpoint_paths_mock.assert_not_called()
+    assert not (tmp_path / "mlruns" / "mlflow.db").exists()
+
+    cfg.deploy.tensorrt.enabled = False
+    with (
+        patch.object(
+            deploy_script,
+            "build_weight_checkpoint_paths",
+            side_effect=RuntimeError("checkpoints resolved"),
+        ),
+        pytest.raises(RuntimeError, match="checkpoints resolved"),
+    ):
+        deploy_script.run_deploy(cfg)
+
+
 def test_run_deploy_marks_the_run_failed_when_the_export_raises(
     tmp_path: Path, hydra_runtime: HydraRuntime
 ) -> None:
