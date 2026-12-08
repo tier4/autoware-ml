@@ -25,6 +25,7 @@ from shapely.geometry import box
 
 from autoware_ml.metrics.detection3d.collision import CollisionTTC
 from autoware_ml.metrics.geometry.reachability import EgoReachability, ReachabilityParams
+from autoware_ml.types.metrics import MotionModel
 from autoware_ml.metrics.tests.conftest import (
     CLASS_TABLE,
     EGO,
@@ -127,6 +128,46 @@ class TestSharedEgoFrame(unittest.TestCase):
         self.assertLessEqual(fast.per_box_ttc(boxes, labels, IDENTITY, STUB_MAP_PATH)[0], 4.0)
         self.assertEqual(slow.per_box_ttc(boxes, labels, IDENTITY, STUB_MAP_PATH)[0], inf)
         self.assertEqual(self.propagate.call_count, 2)
+
+
+class TestAgentOfABox(unittest.TestCase):
+    """Unit tests for the motion model and max speed a box gets from its class."""
+
+    def test_every_box_reads_the_settings_of_its_label(self) -> None:
+        """
+        Input: an animal, a car, a pedestrian and a barrier 30 m ahead, in an order that is not
+        the label order, with the engine replaced by a recorder.
+        Expected: every box is handed to the engine as an agent with the motion model of its
+        class, the omnidirectional ones at the max speed of their class (4 and 3 m/s).
+        """
+        self.enterContext(stubbed_lanelet_map_loader())
+        time_to_collision = self.enterContext(
+            mock.patch.object(EgoReachability, "time_to_collision", autospec=True, return_value=1.0)
+        )
+        boxes = np.array(
+            [
+                collision_box(30.0, 0.0),
+                collision_box(30.0, 5.0),
+                collision_box(30.0, 10.0),
+                collision_box(30.0, 15.0),
+            ]
+        )
+        labels = np.array([7, 0, 6, 8])  # animal, car, pedestrian, barrier
+
+        _adapter().per_box_ttc(boxes, labels, IDENTITY, STUB_MAP_PATH)
+
+        agents = [call.args[1] for call in time_to_collision.call_args_list]
+        self.assertEqual(
+            [agent.motion_model for agent in agents],
+            [
+                MotionModel.OMNIDIRECTIONAL,
+                MotionModel.WHEELED,
+                MotionModel.OMNIDIRECTIONAL,
+                MotionModel.STATIC,
+            ],
+        )
+        self.assertEqual(agents[0].speed, 4.0)
+        self.assertEqual(agents[2].speed, 3.0)
 
 
 def test_adapter_empty_frame() -> None:

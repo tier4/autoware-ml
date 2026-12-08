@@ -297,3 +297,39 @@ class TestConfusionSuiteGroupedFlag(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValueError, "grouped needs a class_table"):
             _confusion_suite(None, grouped=True)
+
+
+class TestSegmentationSuitesClassTable(unittest.TestCase):
+    """Unit tests for the class table check of the segmentation suites."""
+
+    OTHER_ORDER = ("truck", "car", "road", "sidewalk")
+
+    def test_confusion_suite_rejects_a_table_of_other_classes(self) -> None:
+        """
+        Input: a confusion suite whose class names are the table classes in another order.
+        Expected: ValueError, the groups would be read at the wrong labels.
+        """
+        with self.assertRaisesRegex(ValueError, "class_table describes the classes"):
+            Segmentation3DConfusionMatrixMetricSuite(
+                components=[IoU(stages=["test"])],
+                num_classes=4,
+                class_names=self.OTHER_ORDER,
+                ranges=(),
+                class_table=TABLE,
+                grouped=True,
+            )
+
+    def test_point_suite_rejects_a_table_of_other_classes(self) -> None:
+        """
+        Input: a point cloud suite whose class names are the table classes in another order.
+        Expected: ValueError, the groups would be read at the wrong labels.
+        """
+        with self.assertRaisesRegex(ValueError, "class_table describes the classes"):
+            Segmentation3DPointCloudMetricSuite(
+                components=[ErrorClusters(stages=["test"])],
+                grouped_components=[ErrorClusters(stages=["test"])],
+                num_classes=4,
+                class_names=self.OTHER_ORDER,
+                ranges=(),
+                class_table=TABLE,
+            )

@@ -69,6 +69,19 @@ class TestClassTable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "\\['car'\\] more than once"):
             Segmentation3DClassTable.from_catalog(catalog, ["car", "car"])
 
+    def test_rejects_a_group_index_of_another_class_count(self) -> None:
+        """
+        Input: a table of two classes whose group index holds one entry, pointing at the only
+        group.
+        Expected: ValidationError naming group_index, the second class would have no group.
+        """
+        with self.assertRaisesRegex(ValidationError, "group_index describes 1 classes"):
+            Segmentation3DClassTable(
+                class_names=("car", "truck"),
+                group_names=("grouped_vehicle",),
+                group_index=np.array([0], dtype=np.int64),
+            )
+
     def test_rejects_a_group_without_a_class(self) -> None:
         """
         Input: a table naming two groups whose classes all point at the first.
@@ -209,29 +222,51 @@ class TestDetection3DClassTable(unittest.TestCase):
 
     def test_rejects_settings_of_another_class_count(self) -> None:
         """
-        Input: a table of two classes built with the max distance of one.
-        Expected: ValidationError naming max_distances.
+        Input: tables of two classes whose max distances, motion models or max speeds describe
+        one class, the other two settings describing both.
+        Expected: ValidationError naming the setting that is short.
         """
-        with self.assertRaisesRegex(ValidationError, "max_distances describes 1 classes"):
-            Detection3DClassTable(
-                class_names=("car", "truck"),
-                group_names=("grouped_vehicle",),
-                group_index=np.array([0, 0], dtype=np.int64),
-                max_distances=torch.tensor([121.0], dtype=torch.float64),
-                motion_models=(MotionModel.WHEELED, MotionModel.WHEELED),
-                max_speeds=(None, None),
-            )
+        distances = torch.tensor([121.0, 121.0], dtype=torch.float64)
+        models = (MotionModel.WHEELED, MotionModel.WHEELED)
+        speeds = (None, None)
+        cases = (
+            ("max_distances", distances[:1], models, speeds),
+            ("motion_models", distances, models[:1], speeds),
+            ("max_speeds", distances, models, speeds[:1]),
+        )
+        for name, max_distances, motion_models, max_speeds in cases:
+            with self.subTest(setting=name):
+                with self.assertRaisesRegex(ValidationError, f"{name} describes 1 classes"):
+                    Detection3DClassTable(
+                        class_names=("car", "truck"),
+                        group_names=("grouped_vehicle",),
+                        group_index=np.array([0, 0], dtype=np.int64),
+                        max_distances=max_distances,
+                        motion_models=motion_models,
+                        max_speeds=max_speeds,
+                    )
 
     def test_partial_detection_classes_follow_the_class_order(self) -> None:
         """
-        Input: a model training the one class the catalog marks for the partial detection score.
-        Expected: only that class is listed.
+        Input: a catalog marking three classes for the partial detection score, and a model
+        training them with an unmarked class in an order that is neither alphabetical nor its
+        reverse.
+        Expected: the marked classes, in the order the model trains them.
         """
+        static = {"group": "g", "max_distance": 121.0, "motion_model": "static"}
+        marked = {
+            "group": "g",
+            "max_distance": 121.0,
+            "motion_model": "static",
+            "partial_detection": True,
+        }
+        catalog = {"barrier": static, "bicycle": marked, "pedestrian": marked, "cone": marked}
+
         self.assertEqual(
             class_catalog.partial_detection_classes(
-                DETECTION3D_CATALOG, ["truck", "car", "bicycle"]
+                catalog, ["pedestrian", "barrier", "bicycle", "cone"]
             ),
-            ["bicycle"],
+            ["pedestrian", "bicycle", "cone"],
         )
 
 

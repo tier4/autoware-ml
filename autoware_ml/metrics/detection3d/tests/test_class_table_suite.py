@@ -153,6 +153,43 @@ class TestDetection3DSuiteClassTable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "grouped needs a class_table"):
             Detection3DMetricSuite(components=[BoxCounts()], class_names=_CLASS_NAMES, grouped=True)
 
+    def test_warns_about_a_class_capped_inside_a_range(self) -> None:
+        """
+        Input: a suite with a 0-100 m range and a table that caps the cars and trucks at 100 m
+        and the pedestrians at 50 m.
+        Expected: one warning, for the pedestrians: their ground truth ends inside the range. A
+        cap equal to the upper bound of the range does not warn.
+        """
+        with self.assertLogs("autoware_ml.metrics.detection3d.suite", level="WARNING") as logs:
+            Detection3DMetricSuite(
+                components=[BoxCounts()],
+                class_names=_CLASS_NAMES,
+                class_table=_CLASS_TABLE,
+                ranges=(MetricRange("0-100m", 0.0, 100.0),),
+            )
+
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("'pedestrian', 50.0m", logs.records[0].getMessage())
+
+    def test_a_cap_float32_rounds_does_not_warn_at_its_own_bound(self) -> None:
+        """
+        Input: a class capped at 50.1 m, which float32 rounds down, and a range that ends at
+        50.1 m.
+        Expected: no warning, the cap is compared as written.
+        """
+        table = Detection3DClassTable.from_catalog(
+            {"car": {"group": "grouped_vehicle", "max_distance": 50.1, "motion_model": "wheeled"}},
+            ("car",),
+        )
+
+        with self.assertNoLogs("autoware_ml.metrics.detection3d.suite", level="WARNING"):
+            Detection3DMetricSuite(
+                components=[BoxCounts()],
+                class_names=("car",),
+                class_table=table,
+                ranges=(MetricRange("0-50.1m", 0.0, 50.1),),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
