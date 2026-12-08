@@ -229,8 +229,10 @@ class DatasetRecord(BaseModel, DataModelInterface):
             )
         if self.boxes_2d is None:
             return self
-        if not self.image_frames:
-            raise ValueError(f"Sample {self.sample_id} has boxes_2d but no image frames.")
+        if not self.image_frames or not self.image_frames[0]:
+            raise ValueError(
+                f"Sample {self.sample_id} has boxes_2d but no image frames of the sample time."
+            )
         frame_ids = {frame.image_frame_id for frame in self.image_frames[0]}
         unknown = sorted({box.box2d_image_frame_id for box in self.boxes_2d} - frame_ids)
         if unknown:

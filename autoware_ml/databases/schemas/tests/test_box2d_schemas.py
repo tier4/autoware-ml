@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from types import EllipsisType
 import tempfile
 import unittest
 
@@ -104,7 +105,7 @@ class TestBox2DSchema(unittest.TestCase):
         sample_id: str,
         boxes_2d: Sequence[Box2DDataModel] | None,
         boxes_2d_source: Box2DSource | None,
-        image_frames: Sequence[Sequence[ImageFrameDataModel]] | None = None,
+        image_frames: Sequence[Sequence[ImageFrameDataModel]] | None | EllipsisType = ...,
     ) -> DatasetRecord:
         """Build a record without lidar frames that carries the given 2D boxes.
 
@@ -112,13 +113,13 @@ class TestBox2DSchema(unittest.TestCase):
             sample_id: ID of the sample.
             boxes_2d: 2D boxes of the record, None for a scene without 2D boxes.
             boxes_2d_source: Source of the boxes, None with them.
-            image_frames: Image frames of the record, by default the frames of CAM_FRONT and
-                CAM_BACK at the sample time.
+            image_frames: Image frames of the record, the frames of CAM_FRONT and CAM_BACK at
+                the sample time when not given.
 
         Returns:
             The record.
         """
-        if image_frames is None:
+        if image_frames is ...:
             image_frames = [[cls._frame("CAM_FRONT"), cls._frame("CAM_BACK")]]
         return DatasetRecord(
             scenario_id="scene",
@@ -231,20 +232,22 @@ class TestBox2DSchema(unittest.TestCase):
 
         Input: a box on a frame no image frame of the record has, a box on a sweep frame (in
         ``image_frames[1]``, not ``image_frames[0]``), and an empty list of boxes in a record
-        without image frames.
+        without image frames of the sample time, given as None, as no list or as an empty one.
         Expected: each refused naming the sample, instead of boxes a task would serve over the
         wrong image or over none.
         Check: the ValidationError and its message.
         """
         sweep = self._frame("CAM_LEFT")
         cases = (
-            ("unknown frame", [self._box([0.0, 0.0, 1.0, 1.0], channel="CAM_RIGHT")], None),
+            ("unknown frame", [self._box([0.0, 0.0, 1.0, 1.0], channel="CAM_RIGHT")], ...),
             (
                 "sweep frame",
                 [self._box([0.0, 0.0, 1.0, 1.0], channel="CAM_LEFT")],
                 [[self._frame("CAM_FRONT")], [sweep]],
             ),
-            ("no image frames", [], []),
+            ("image frames None", [], None),
+            ("no image frame lists", [], []),
+            ("empty frames of the sample time", [], [[]]),
         )
         for name, boxes_2d, image_frames in cases:
             with self.subTest(case=name), self.assertRaisesRegex(ValidationError, "bad_sample"):
