@@ -58,6 +58,17 @@ class TestClassTable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "\\['truck'\\] collide"):
             Segmentation3DClassTable.from_catalog(catalog, ["car", "truck"])
 
+    def test_rejects_a_class_listed_twice(self) -> None:
+        """
+        Input: a catalog of two classes in two groups and a model that lists the first class
+        twice.
+        Expected: ValueError naming the class, one label per class is what the fold relies on.
+        """
+        catalog = {"car": {"group": "grouped_vehicle"}, "road": {"group": "grouped_flat"}}
+
+        with self.assertRaisesRegex(ValueError, "\\['car'\\] more than once"):
+            Segmentation3DClassTable.from_catalog(catalog, ["car", "car"])
+
     def test_rejects_a_group_without_a_class(self) -> None:
         """
         Input: a table naming two groups whose classes all point at the first.
