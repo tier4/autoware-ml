@@ -52,6 +52,7 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
         class_names: tuple[str, ...] | None = None,
         ranges: tuple[MetricRange, ...] = (),
         class_table: Segmentation3DClassTable | None = None,
+        grouped: bool = False,
         **kwargs: Any,
     ) -> None:
         """Register the stacked confusion state for every (filter, range) bucket.
@@ -62,8 +63,9 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
             ignore_index: Target label excluded from the accumulation.
             class_names: Ordered class names of length ``C`` for metric keys, or ``None``.
             ranges: Radial windows every key is also emitted for.
-            class_table: Behaviour groups of the classes of ``class_names``. When set, the
-                accumulated matrix is folded onto the behaviour taxonomy at compute.
+            class_table: Behaviour groups of the classes of ``class_names``.
+            grouped: Whether the accumulated matrix is folded onto the behaviour groups of
+                ``class_table`` at compute.
             **kwargs: Forwarded to :class:`MetricSuite`.
         """
         super().__init__(components=components, ranges=ranges, **kwargs)
@@ -81,8 +83,10 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
                 f"class_table describes the classes {class_table.class_names}, class_names is "
                 f"{self.class_names}."
             )
+        if grouped and class_table is None:
+            raise ValueError("grouped needs a class_table, it carries the behaviour groups.")
         self._group_lut, self._grouped_names = (
-            (class_table.group_index, class_table.group_names) if class_table else (None, None)
+            (class_table.group_index, class_table.group_names) if grouped else (None, None)
         )
 
         # Distinct evaluation filters used by the components. Bucket 0 is the

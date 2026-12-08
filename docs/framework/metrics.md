@@ -421,8 +421,8 @@ out in label order, and a trained class the catalog does not list stops the run.
 the collision provider take that table as `class_table`.
 
 **Behaviour groups.** The class table folds the trained classes onto the behaviour-equivalent
-groups of the catalog: a detection suite with `grouped: true`, a segmentation confusion suite given
-a `class_table`, and the `grouped_components` of the point cloud suite.
+groups of the catalog: a detection suite and a segmentation confusion suite with `grouped: true`,
+and the `grouped_components` of the point cloud suite.
 Confusing a bus for a truck does not change how the vehicle drives, so inside a group it counts
 as a hit. Grouping always replaces the class axis, never extends it: the same suite is configured
 twice, once per class and once grouped under its own prefix, and both views share one

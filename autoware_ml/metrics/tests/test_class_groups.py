@@ -58,13 +58,16 @@ def test_fold_labels_leaves_ignore_untouched() -> None:
     assert fold_labels(np.array([0, 1, 2, 3, -1]), TABLE.group_index).tolist() == [0, 0, 1, 1, -1]
 
 
-def _confusion_suite(class_table) -> Segmentation3DConfusionMatrixMetricSuite:
+def _confusion_suite(
+    class_table, grouped: bool = False
+) -> Segmentation3DConfusionMatrixMetricSuite:
     return Segmentation3DConfusionMatrixMetricSuite(
         components=[IoU(stages=["test"])],
         num_classes=4,
         class_names=NAMES,
         ranges=(),
         class_table=class_table,
+        grouped=grouped,
     )
 
 
@@ -84,7 +87,7 @@ def _update_confusion(suite) -> None:
 
 
 def test_confusion_grouped_folds_intra_group_confusion_to_tp() -> None:
-    suite = _confusion_suite(TABLE)
+    suite = _confusion_suite(TABLE, grouped=True)
     _update_confusion(suite)
     report = suite.result(EvalStage.TEST)
     assert report.metric_value(MetricKey(name="iou_grouped_vehicle")) == pytest.approx(
@@ -269,3 +272,28 @@ class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
         self.assertEqual(len(suite.confidence), 0)
         self.assertEqual(len(suite.grouped_confidence), 0)
         self.assertEqual(suite.frame_count(IDENTITY), 0)
+
+
+class TestConfusionSuiteGroupedFlag(unittest.TestCase):
+    """Unit tests for the grouped flag of the confusion matrix suite."""
+
+    def test_a_class_table_without_the_flag_reports_per_class(self) -> None:
+        """
+        Input: a suite given a class table but not ``grouped``, and a frame whose cars are all
+        predicted as trucks.
+        Expected: the report keeps the trained classes, a car IoU of 0 and no group key.
+        """
+        suite = _confusion_suite(TABLE)
+        _update_confusion(suite)
+        report = suite.result(EvalStage.TEST)
+
+        self.assertEqual(report.metric_value(MetricKey(name="iou_car")), 0.0)
+        self.assertNotIn(MetricKey(name="iou_grouped_vehicle"), report.metric_names())
+
+    def test_the_flag_without_a_class_table_raises(self) -> None:
+        """
+        Input: a suite with ``grouped`` set and no class table.
+        Expected: ValueError, the table carries the groups.
+        """
+        with self.assertRaisesRegex(ValueError, "grouped needs a class_table"):
+            _confusion_suite(None, grouped=True)

@@ -110,6 +110,7 @@ def test_seg3d_confusion_grouped_folds_intra_group_pairs() -> None:
         class_names=names,
         ranges=(),
         class_table=table,
+        grouped=True,
     )
     suite.update(
         segmentation_eval_output(
