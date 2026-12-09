@@ -253,6 +253,7 @@ These draw for every frame on its own, with the flag on as well:
 | `ShuffleCameraOrder`            | order of the cameras                                          |
 | `CropAndScale`                  | crop box of every camera                                      |
 | `PhotometricDistortion`         | brightness, contrast, saturation and hue                      |
+| `ColorJitterWithChannelShuffle` | adjustments applied, their factors, channel order             |
 | `RandomJitter`                  | noise of every point                                          |
 | `RandomStrengthJitter`          | gamma, scale and shift of the intensity                       |
 | `RandomDropout`                 | points dropped                                                |
