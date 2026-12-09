@@ -514,17 +514,20 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             },
         )
 
-    def test_value_mask_zeroes_the_padding(self) -> None:
-        """Test that the value mask zeroes the padding.
+    def test_value_mask_zeroes_the_padding_after_the_value_projection(self) -> None:
+        """Test that the value mask zeroes the projected values of the padding.
 
-        Input: a fresh attention over two levels and random values, the right half of every
-        level marked as padding by ``value_mask``.
-        Expected: the output equals that of values whose padding is zero, since the fresh value
-        projection has a zero bias, and differs from the output without the mask.
+        Input: an attention over two levels with a non-zero value projection bias and random
+        values, the right half of every level marked as padding by ``value_mask``.
+        Expected: the output equals that of the attention whose projected values are zeroed
+        at the padding, as the official code masks after the projection; masking the values
+        before it differs, since the bias would reach the padding.
         Check: the masked output against both.
         """
         torch.manual_seed(0)
         attention = MSDeformableAttention(embed_dim=16, num_heads=2, num_levels=2, num_points=2)
+        with torch.no_grad():
+            attention.value_proj.bias.uniform_(0.5, 1.0)
         shapes = [(HEIGHT, WIDTH), (2, 4)]
         query = torch.randn(1, 5, 16)
         reference = torch.tensor([0.5, 0.5, 0.8, 0.8]).expand(1, 5, 1, 4)
@@ -535,9 +538,14 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
 
         masked = attention(query, reference, value, shapes, value_mask)
 
-        zeroed = value * value_mask[..., None]
-        torch.testing.assert_close(masked, attention(query, reference, zeroed, shapes))
-        self.assertFalse(torch.allclose(masked, attention(query, reference, value, shapes)))
+        handle = attention.value_proj.register_forward_hook(
+            lambda module, inputs, output: output * value_mask[..., None]
+        )
+        projected_then_zeroed = attention(query, reference, value, shapes)
+        handle.remove()
+        torch.testing.assert_close(masked, projected_then_zeroed)
+        zeroed_then_projected = attention(query, reference, value * value_mask[..., None], shapes)
+        self.assertFalse(torch.allclose(masked, zeroed_then_projected))
 
     def test_gradients_reach_every_parameter_the_queries_and_the_values(self) -> None:
         """Test that gradients reach every parameter, the queries and the values.
