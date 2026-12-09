@@ -46,6 +46,7 @@ from autoware_ml.metrics.detection3d.matching import (
     Detection3DState,
     clip_to_range,
     gt_keep_mask,
+    labels_outside_classes,
 )
 from autoware_ml.metrics.detection3d.naming import metric_token
 from autoware_ml.metrics.detection3d.observation import StreamObserver
@@ -287,9 +288,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             prediction = frame.predictions
             frame_boxes = frame.gt_boxes.detach().to(dtype=torch.float32)
             frame_labels = frame.gt_labels.detach().to(dtype=torch.long)
-            if self.class_names and bool(
-                ((frame_labels < 0) | (frame_labels >= len(self.class_names))).any()
-            ):
+            if self.class_names and labels_outside_classes(frame_labels, len(self.class_names)):
                 raise ValueError(
                     f"Frame {i} carries ground truth labels outside the {len(self.class_names)} "
                     "classes, the evaluation pipeline has to drop the boxes of ignored classes."

@@ -16,7 +16,9 @@
 
 A temporal model only knows the objects it has seen in its stream. The temporal metrics count a
 ground truth object from the first frame of the stream in which it holds enough lidar points,
-and leave it out before. A stream is the run of frames a batch position serves of one scene.
+and leave it out before. A stream is the run of frames a batch position serves of one scene, in
+time order. The streaming sampler can split a scene between two batch positions, the model then
+starts a new stream, with a fresh memory and new track ids, where the second position takes over.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import torch
+import torch.distributed as dist
 from jaxtyping import Bool
 
 from autoware_ml.metrics.eval_output import Detection3DEvalFrame
@@ -31,23 +34,26 @@ from autoware_ml.metrics.eval_output import Detection3DEvalFrame
 
 @dataclass
 class _LaneObservation:
-    """Instances one batch position has observed in its current scene.
+    """Instances one batch position has observed in its current stream.
 
     Attributes:
         scene_token: Scene the position streams.
+        stream_id: Identity of the stream, unique across the ranks of the evaluation.
         seen: Instance ids observed so far.
     """
 
     scene_token: str
+    stream_id: int
     seen: set[int] = field(default_factory=set)
 
 
 class StreamObserver:
     """Follow the objects every batch position of a streaming evaluation has observed.
 
-    The streaming datamodule serves every scene in time order to one batch position, so a batch
-    position streams one scene after the other. An object counts as observed from the first frame
-    of its scene in which its box holds at least ``min_observed_points`` lidar points.
+    A batch position streams the frames of one scene after the other, in time order, and a new
+    scene on a position starts a new stream. A scene the sampler splits between two positions is
+    two streams. An object counts as observed from the first frame of its stream in which its box
+    holds at least ``min_observed_points`` lidar points.
     """
 
     def __init__(self, min_observed_points: int) -> None:
@@ -70,6 +76,30 @@ class StreamObserver:
     def reset(self) -> None:
         """Forget every stream."""
         self._lanes: dict[int, _LaneObservation] = {}
+        self._num_streams = 0
+
+    def stream_id(self, lane: int) -> int:
+        """Identity of the stream a batch position serves, as of its last observed frame.
+
+        Args:
+            lane: Batch position.
+
+        Returns:
+            The stream identity, unique across the ranks of the evaluation.
+
+        Raises:
+            KeyError: If the position has observed no frame yet.
+        """
+        return self._lanes[lane].stream_id
+
+    def _new_stream_id(self) -> int:
+        """Hand out the identity of a new stream, interleaved over the ranks so none repeats."""
+        rank, world_size = (
+            (dist.get_rank(), dist.get_world_size()) if dist.is_initialized() else (0, 1)
+        )
+        stream_id = self._num_streams * world_size + rank
+        self._num_streams += 1
+        return stream_id
 
     def observe(self, lane: int, frame: Detection3DEvalFrame) -> Bool[torch.Tensor, " num_gts"]:
         """Add the objects a frame shows and tell which of its boxes are observed.
@@ -93,7 +123,7 @@ class StreamObserver:
         scene_token = frame.frame_meta.scene_token
         state = self._lanes.get(lane)
         if state is None or state.scene_token != scene_token:
-            state = _LaneObservation(scene_token)
+            state = _LaneObservation(scene_token, self._new_stream_id())
             self._lanes[lane] = state
         ids = frame.gt_instance_ids
         state.seen.update(ids[frame.gt_num_points >= self.min_observed_points].tolist())

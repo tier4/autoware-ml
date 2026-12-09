@@ -20,15 +20,13 @@ sample, one :class:`~autoware_ml.metrics.eval_output.Detection3DEvalFrame` per s
 
 from __future__ import annotations
 
-
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.metrics.eval_output import Detection3DEvalFrame, Detection3DEvalOutput
 
 
 def detection3d_eval_output(
-    predictions: ModelPredictions,
-    batch_inputs: ModelBatchInputs,
+    predictions: ModelPredictions, batch_inputs: ModelBatchInputs
 ) -> Detection3DEvalOutput:
     """Pair the predictions of a batch with its ground truth for the detection suite.
 
@@ -38,9 +36,6 @@ def detection3d_eval_output(
 
     Returns:
         One frame per sample of the batch, padding samples flagged.
-
-    Raises:
-        ValueError: If the predictions or the frame metadata do not hold one entry per sample.
     """
     if predictions.detection3d_predictions is None:
         raise ValueError("The detection eval output requires 3D detection predictions.")

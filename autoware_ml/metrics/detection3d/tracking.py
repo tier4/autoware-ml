@@ -34,8 +34,11 @@ from scipy.optimize import linear_sum_assignment
 
 from autoware_ml.metrics.base import EvalStage, Metric, MetricFilter, MetricRange, MetricSuite
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
-from autoware_ml.geometry.bbox_3d.instance_ids import hash_instance_ids
-from autoware_ml.metrics.detection3d.matching import gt_keep_mask, ignored_prediction_mask
+from autoware_ml.metrics.detection3d.matching import (
+    GreedyMatcher,
+    gt_keep_mask,
+    labels_outside_classes,
+)
 from autoware_ml.metrics.detection3d.observation import StreamObserver
 from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
@@ -53,6 +56,9 @@ class TrackingFrame:
         pred_labels: Classes of the tracked boxes ``(P,)``.
         pred_ids: Track ids of the tracked boxes ``(P,)``.
         pred_scores: Scores of the tracked boxes ``(P,)``.
+        ignored_xy: BEV centers of the ground truth boxes the stream has not observed yet or that
+            lie beyond the distance of their class ``(I, 2)``.
+        ignored_labels: Classes of the ignored boxes ``(I,)``.
     """
 
     gt_xy: Float[np.ndarray, "num_gts 2"]
@@ -62,6 +68,8 @@ class TrackingFrame:
     pred_labels: Int64[np.ndarray, " num_preds"]
     pred_ids: Int64[np.ndarray, " num_preds"]
     pred_scores: Float[np.ndarray, " num_preds"]
+    ignored_xy: Float[np.ndarray, "num_ignored 2"]
+    ignored_labels: Int64[np.ndarray, " num_ignored"]
 
     def above(self, score_threshold: float) -> TrackingFrame:
         """Return the frame without the tracked boxes scored below ``score_threshold``."""
@@ -74,6 +82,8 @@ class TrackingFrame:
             pred_labels=self.pred_labels[keep],
             pred_ids=self.pred_ids[keep],
             pred_scores=self.pred_scores[keep],
+            ignored_xy=self.ignored_xy,
+            ignored_labels=self.ignored_labels,
         )
 
 
@@ -83,10 +93,10 @@ class ClearMotCounts:
 
     Attributes:
         tp: Ground truth boxes matched to a tracked box.
-        fp: Tracked boxes matched to no ground truth box.
+        fp: Tracked boxes matched to no ground truth box and claiming no ignored box.
         fn: Ground truth boxes matched to no tracked box.
         id_switches: Matches whose track differs from the last track of their object.
-        fragmentations: Matches of an object that its previous frame left unmatched.
+        fragmentations: Matches of an object that was matched before but not in its previous frame.
         num_gt: Ground truth boxes.
         num_gt_tracks: Ground truth objects.
     """
@@ -177,7 +187,10 @@ class TrackingSummary(Metric[TrackingState]):
             sweep, key=lambda threshold: np.nan_to_num(sweep[threshold], nan=-np.inf)
         )
         report.record("mota_best", sweep[best_threshold])
-        report.record("mota_best_score_threshold", best_threshold)
+        report.record(
+            "mota_best_score_threshold",
+            math.nan if math.isnan(sweep[best_threshold]) else best_threshold,
+        )
         return report
 
 
@@ -234,6 +247,11 @@ def _match_class(
 ) -> dict[int, int]:
     """Match the boxes of one class in one frame and update the counts.
 
+    The pair of an object in the previous frame carries over, the other boxes are matched one to
+    one by the smallest total distance. A tracked box left unmatched that claims an ignored box of
+    its class, nearest first and in score order as the detection suites claim, counts as neither
+    a match nor a false positive.
+
     Args:
         frame: Boxes of the frame.
         label: Class to match.
@@ -252,6 +270,7 @@ def _match_class(
     pred_mask = frame.pred_labels == label
     gt_xy, gt_ids = frame.gt_xy[gt_mask], frame.gt_ids[gt_mask]
     pred_xy, pred_ids = frame.pred_xy[pred_mask], frame.pred_ids[pred_mask]
+    pred_scores = frame.pred_scores[pred_mask]
     distance = np.linalg.norm(gt_xy[:, None] - pred_xy[None], axis=-1)
     reachable = distance <= match_distance
 
@@ -284,10 +303,20 @@ def _match_class(
                 counts.fragmentations += 1
             last_match[gt_id] = track_id
         tracked[gt_id] = matched
+    unmatched = np.setdiff1d(
+        np.arange(pred_ids.shape[0]), np.fromiter(pairs.values(), dtype=np.int64)
+    )
+    ignored_xy = frame.ignored_xy[frame.ignored_labels == label]
+    num_claimed = 0
+    if unmatched.size and ignored_xy.shape[0]:
+        claim = GreedyMatcher.from_centers(
+            np.zeros((0, 2)), ignored_xy, pred_xy[unmatched], pred_scores[unmatched]
+        ).match(match_distance)
+        num_claimed = int(claim.ignored.sum())
     counts.num_gt += int(gt_ids.shape[0])
     counts.tp += len(pairs)
     counts.fn += int(gt_ids.shape[0]) - len(pairs)
-    counts.fp += int(pred_ids.shape[0]) - len(pairs)
+    counts.fp += int(unmatched.size) - num_claimed
     return {
         int(gt_ids[gt_index]): int(pred_ids[pred_index]) for gt_index, pred_index in pairs.items()
     }
@@ -324,8 +353,16 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
                 detection suites. A tracked box beyond the maximum distance of its class leaves,
                 and a ground truth box beyond it leaves with the tracked boxes that claim it.
             **kwargs: Forwarded to :class:`MetricSuite`.
+
+        Raises:
+            ValueError: If ``ranges`` are given, or a component sets a filter.
         """
         super().__init__(components=components, **kwargs)
+        if self.ranges:
+            raise ValueError(
+                f"{type(self).__name__} reports no range windows, a stream is matched whole, "
+                f"got {[metric_range.name for metric_range in self.ranges]}."
+            )
         self.observer = StreamObserver(min_observed_points)
         self.class_names = tuple(class_names)
         self.score_threshold = float(score_threshold)
@@ -337,7 +374,7 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
         self.max_distances = None if class_table is None else class_table.max_distances
         for name in (
             "unscored",
-            "scene_ids",
+            "stream_ids",
             "timestamps",
             "gt_xy",
             "gt_labels",
@@ -346,6 +383,8 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
             "pred_labels",
             "pred_ids",
             "pred_scores",
+            "ignored_xy",
+            "ignored_labels",
         ):
             self.add_state(name, default=[], dist_reduce_fx=None)
 
@@ -367,9 +406,10 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
     def update(self, eval_output: EvalOutput) -> None:
         """Accumulate the observed ground truth and the confident tracked boxes of a batch.
 
-        A query decodes into one box, so a track has at most one box per frame. A tracked box that
-        claims a ground truth box the stream has not observed yet, or one beyond the distance of
-        its class, leaves the evaluation with it.
+        A query decodes into one box, so a track has at most one box per frame. A tracked box
+        with a negative track id is a box the model does not track, it leaves the evaluation. The
+        ground truth boxes the stream has not observed yet, and those beyond the distance of their
+        class, are kept apart as ignored boxes, the tracked boxes beyond that distance leave.
 
         Args:
             eval_output: The typed eval output the model built for one batch.
@@ -395,25 +435,28 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
             boxes = frame.gt_boxes.detach().float()
             device = boxes.device
             self.unscored.append(torch.tensor([frame.is_padding], device=device))
-            # A scene streams in time order on one batch position, so it is one stream
-            scene_id = hash_instance_ids([frame.frame_meta.scene_token])
-            self.scene_ids.append(torch.from_numpy(scene_id).to(device))
             self.timestamps.append(
                 torch.tensor([frame.frame_meta.timestamp], dtype=torch.float64, device=device)
             )
             if frame.is_padding:
                 # An unscored frame keeps empty entries so every rank gathers as many
+                self.stream_ids.append(torch.tensor([-1], dtype=torch.long, device=device))
                 self._append_empty_frame(boxes, prediction.bboxes_3d)
                 continue
+            self._note_frame()
             labels = frame.gt_labels.long()
             num_classes = len(self.class_names)
             for name, frame_labels in (("ground truth", labels), ("tracked", prediction.labels_3d)):
-                if bool(((frame_labels < 0) | (frame_labels >= num_classes)).any()):
+                if labels_outside_classes(frame_labels, num_classes):
                     raise ValueError(
                         f"Frame {index} carries {name} labels outside the {num_classes} classes."
                     )
             in_range = gt_keep_mask(boxes, labels, None, self.max_distances, 0)
             observed = self.observer.observe(index, frame).to(device) & in_range
+            # The observer starts a new stream where the model starts a new memory
+            self.stream_ids.append(
+                torch.tensor([self.observer.stream_id(index)], dtype=torch.long, device=device)
+            )
             tracked = prediction.instance_ids >= 0
             track_ids = prediction.instance_ids[tracked]
             if torch.unique(track_ids).numel() != track_ids.numel():
@@ -429,24 +472,18 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
             pred_labels = pred_labels[near]
             pred_scores = prediction.scores_3d[keep][near].detach().float()
             pred_ids = prediction.instance_ids[keep][near].long()
-            # The claims run greedily in score order, one pass holds for every higher threshold
-            claimed = ignored_prediction_mask(
-                pred_boxes,
-                pred_scores,
-                pred_labels,
-                boxes[observed],
-                labels[observed],
-                boxes[~observed],
-                labels[~observed],
-                self.match_distance,
-            )
+            # A box beyond the distance of its class, or one the stream has not observed, is
+            # ignored, the matching lets an unmatched tracked box claim it
+            ignored = ~observed
             self.gt_xy.append(boxes[observed, :2])
             self.gt_labels.append(labels[observed])
             self.gt_ids.append(frame.gt_instance_ids[observed].long())
-            self.pred_xy.append(pred_boxes[~claimed, :2])
-            self.pred_labels.append(pred_labels[~claimed])
-            self.pred_ids.append(pred_ids[~claimed])
-            self.pred_scores.append(pred_scores[~claimed])
+            self.pred_xy.append(pred_boxes[:, :2])
+            self.pred_labels.append(pred_labels)
+            self.pred_ids.append(pred_ids)
+            self.pred_scores.append(pred_scores)
+            self.ignored_xy.append(boxes[ignored, :2])
+            self.ignored_labels.append(labels[ignored])
 
     def _append_empty_frame(
         self,
@@ -466,21 +503,26 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
         self.pred_labels.append(torch.zeros(0, dtype=torch.long, device=pred_boxes.device))
         self.pred_ids.append(torch.zeros(0, dtype=torch.long, device=pred_boxes.device))
         self.pred_scores.append(torch.zeros(0, device=pred_boxes.device))
+        self.ignored_xy.append(gt_boxes[:0, :2])
+        self.ignored_labels.append(torch.zeros(0, dtype=torch.long, device=gt_boxes.device))
 
     def state_for(
         self, metric_range: MetricRange | None, metric_filter: MetricFilter
     ) -> TrackingState:
-        """Group the frames by scene and order every scene in time, without unscored frames.
+        """Group the frames by stream and order every stream in time, without unscored frames.
 
         Args:
-            metric_range: Unused, the suite reports no range windows.
+            metric_range: Unused, the suite refuses range windows.
             metric_filter: Unused, the suite reports no filters.
 
         Returns:
             Frames of every stream.
+
+        Raises:
+            ValueError: If a stream holds two frames of one timestamp.
         """
         streams: dict[int, list[tuple[float, TrackingFrame]]] = defaultdict(list)
-        for index in range(len(self.scene_ids)):
+        for index in range(len(self.stream_ids)):
             if bool(self.unscored[index]):
                 continue
             frame = TrackingFrame(
@@ -491,8 +533,17 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
                 pred_labels=self.pred_labels[index].cpu().numpy(),
                 pred_ids=self.pred_ids[index].cpu().numpy(),
                 pred_scores=self.pred_scores[index].cpu().numpy(),
+                ignored_xy=self.ignored_xy[index].cpu().numpy(),
+                ignored_labels=self.ignored_labels[index].cpu().numpy(),
             )
-            streams[int(self.scene_ids[index])].append((float(self.timestamps[index]), frame))
+            streams[int(self.stream_ids[index])].append((float(self.timestamps[index]), frame))
+        for stream_id, frames in streams.items():
+            timestamps = [timestamp for timestamp, _ in frames]
+            if len(set(timestamps)) != len(timestamps):
+                raise ValueError(
+                    f"Stream {stream_id} holds two frames of one timestamp, the sampler serves "
+                    "every frame of a stream once."
+                )
         return TrackingState(
             streams=[
                 [frame for _, frame in sorted(frames, key=lambda item: item[0])]
