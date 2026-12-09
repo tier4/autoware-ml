@@ -29,7 +29,6 @@ from pydantic import ValidationError
 from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel, Box2DDatasetSchema
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord, DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
-from autoware_ml.types.dataset import Box2DSource
 
 
 class TestBox2DSchema(unittest.TestCase):
@@ -104,7 +103,6 @@ class TestBox2DSchema(unittest.TestCase):
         cls,
         sample_id: str,
         boxes_2d: Sequence[Box2DDataModel] | None,
-        boxes_2d_source: Box2DSource | None,
         image_frames: Sequence[Sequence[ImageFrameDataModel]] | None | EllipsisType = ...,
     ) -> DatasetRecord:
         """Build a record without lidar frames that carries the given 2D boxes.
@@ -112,7 +110,6 @@ class TestBox2DSchema(unittest.TestCase):
         Args:
             sample_id: ID of the sample.
             boxes_2d: 2D boxes of the record, None for a scene without 2D boxes.
-            boxes_2d_source: Source of the boxes, None with them.
             image_frames: Image frames of the record, the frames of CAM_FRONT and CAM_BACK at
                 the sample time when not given.
 
@@ -135,30 +132,25 @@ class TestBox2DSchema(unittest.TestCase):
             category_mapping=None,
             boxes_3d=None,
             boxes_2d=boxes_2d,
-            boxes_2d_source=boxes_2d_source,
         )
 
     def test_round_trips_through_a_parquet_table(self) -> None:
-        """Test that the 2D boxes and their source survive a parquet file of the records table.
+        """Test that the 2D boxes survive a parquet file of the records table, None and [] apart.
 
-        Input: four records written to parquet with the table schema and read back: annotated
-        boxes on two cameras, an annotated sample without boxes, a sample of refined projected
-        boxes without boxes, and a scene without 2D boxes.
+        Input: three records written to parquet with the table schema and read back: boxes on
+        two cameras, an annotated sample without boxes, and a scene without 2D boxes.
         Expected: the boxes of the first with every field and the attributes stored sorted so a
-        cache is the same from run to run, an empty list with the source of each of the next
-        two, and None for both columns of the last.
-        Check: every field of every box, the stored attributes, and the boxes and source of each
-        record.
+        cache is the same from run to run, an empty list for the second and None for the third.
+        Check: every field of every box, the stored attributes and the boxes of each record.
         """
         boxes = [
             self._box([10.0, 20.0, 110.5, 220.25], "front", "CAM_FRONT"),
             self._box([0.0, 0.0, 1440.0, 1080.0], "back", "CAM_BACK"),
         ]
         records = [
-            self._record("annotated", boxes, Box2DSource.OBJECT_ANN),
-            self._record("annotated_without_boxes", [], Box2DSource.OBJECT_ANN),
-            self._record("refined_without_boxes", [], Box2DSource.PROJECTED_3D_REFINED),
-            self._record("without_2d_boxes", None, None),
+            self._record("annotated", boxes),
+            self._record("annotated_without_boxes", []),
+            self._record("without_2d_boxes", None),
         ]
         frame = pl.DataFrame(
             [record.to_dictionary() for record in records],
@@ -180,10 +172,7 @@ class TestBox2DSchema(unittest.TestCase):
                     box.model_dump(exclude={"box2d_params"}),
                     expected.model_dump(exclude={"box2d_params"}),
                 )
-        self.assertEqual([record.boxes_2d for record in loaded[1:]], [[], [], None])
-        for record, expected in zip(loaded, records, strict=True):
-            with self.subTest(record=expected.sample_id):
-                self.assertIs(record.boxes_2d_source, expected.boxes_2d_source)
+        self.assertEqual([record.boxes_2d for record in loaded[1:]], [[], None])
         stored = restored.get_column(DatasetTableSchema.BOXES_2D.name)[0][0]["box2d_attributes"]
         self.assertEqual(stored, sorted(self._ATTRIBUTES))
 
@@ -211,22 +200,6 @@ class TestBox2DSchema(unittest.TestCase):
             with self.subTest(params=params):
                 np.testing.assert_array_equal(self._box(params).box2d_params, params)
 
-    def test_refuses_boxes_and_source_apart(self) -> None:
-        """Test that a record refuses 2D boxes without their source and a source without boxes.
-
-        Input: a record with boxes and no source, and one with a source and no boxes.
-        Expected: both refused naming the sample, as a task could not tell what an empty list
-        of the first means, nor read the boxes of the second.
-        Check: the ValidationError and its message.
-        """
-        cases = (
-            ("boxes without source", [], None),
-            ("source without boxes", None, Box2DSource.OBJECT_ANN),
-        )
-        for name, boxes_2d, boxes_2d_source in cases:
-            with self.subTest(case=name), self.assertRaisesRegex(ValidationError, "bad_sample"):
-                self._record("bad_sample", boxes_2d, boxes_2d_source)
-
     def test_refuses_boxes_on_a_frame_the_record_does_not_hold(self) -> None:
         """Test that a record refuses 2D boxes on an image frame it does not hold at its time.
 
@@ -251,24 +224,7 @@ class TestBox2DSchema(unittest.TestCase):
         )
         for name, boxes_2d, image_frames in cases:
             with self.subTest(case=name), self.assertRaisesRegex(ValidationError, "bad_sample"):
-                self._record("bad_sample", boxes_2d, Box2DSource.OBJECT_ANN, image_frames)
-
-    def test_refuses_a_source_it_does_not_know(self) -> None:
-        """Test that a source outside Box2DSource is refused, given or read back.
-
-        Input: a record given the source as a plain string, and a stored record whose source
-        names no member.
-        Expected: the plain string refused by the strict model and the unknown name refused
-        when the record is read, instead of boxes no task can place.
-        Check: the ValidationError and the ValueError naming the source.
-        """
-        with self.assertRaises(ValidationError):
-            self._record("sample", [], "object_ann")  # type: ignore[arg-type]
-
-        stored = dict(self._record("sample", [], Box2DSource.OBJECT_ANN).to_dictionary())
-        stored[DatasetTableSchema.BOXES_2D_SOURCE.name] = "projected_3d"
-        with self.assertRaisesRegex(ValueError, "projected_3d"):
-            DatasetRecord.load_from_dictionary(stored)
+                self._record("bad_sample", boxes_2d, image_frames)
 
     def test_refuses_an_extent_it_cannot_hold(self) -> None:
         """Test that a non-finite, inverted or misshaped extent is refused, naming the box.
