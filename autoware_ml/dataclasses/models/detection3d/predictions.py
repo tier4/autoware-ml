@@ -34,7 +34,8 @@ class Detection3DSamplePredictions(BaseModel):
         predicted as well.
       scores_3d: Confidence score for each predicted box.
       labels_3d: Class index for each predicted box.
-      instance_ids: Track id of each predicted box, equal across the frames of a stream. None
+      instance_ids: Track id of each predicted box, equal across the frames of a stream, and
+        negative for a box the model does not track, which the tracking metrics leave out. None
         for a model that does not track.
     """
 

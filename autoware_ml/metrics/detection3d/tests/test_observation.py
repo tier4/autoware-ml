@@ -91,6 +91,29 @@ class TestStreamObserver(unittest.TestCase):
         self.assertEqual(observer.observe(0, _frame("b", (10.0,), [7], [0])).tolist(), [False])
         self.assertEqual(observer.observe(1, _frame("a", (10.0,), [7], [0])).tolist(), [False])
 
+    def test_a_stream_is_one_scene_on_one_lane(self) -> None:
+        """
+        Input: lane 0 serving two frames of scene a then one of scene b, lane 1 serving scene a.
+        Expected: one stream id for the two frames of a on lane 0, new ids for b and for lane 1,
+          so a scene the sampler splits between two lanes is two streams.
+        """
+        observer = StreamObserver(min_observed_points=1)
+        stream_ids = []
+        for lane, scene in ((0, "a"), (0, "a"), (1, "a"), (0, "b")):
+            observer.observe(lane, _frame(scene, (10.0,), [7], [5]))
+            stream_ids.append(observer.stream_id(lane))
+
+        self.assertEqual(stream_ids[0], stream_ids[1])
+        self.assertEqual(len(set(stream_ids)), 3)
+
+    def test_the_stream_of_a_lane_without_frames_is_unknown(self) -> None:
+        """
+        Input: an observer that has seen no frame on lane 0.
+        Expected: KeyError for the stream id of lane 0.
+        """
+        with self.assertRaises(KeyError):
+            StreamObserver(min_observed_points=1).stream_id(0)
+
     def test_a_frame_without_identities_is_refused(self) -> None:
         frame = _frame("a", (10.0,), [7], [5]).model_copy(update={"gt_instance_ids": None})
 
@@ -124,6 +147,26 @@ class TestObservedDetectionSuite(unittest.TestCase):
         self.assertEqual(report.metric_value(MetricKey(name="num_gts_car")), 1.0)
         self.assertAlmostEqual(report.metric_value(MetricKey(name="mAP_car")), 1.0)
         self.assertTrue(suite.requirements().gt_instance_ids)
+
+    def test_a_fresh_epoch_forgets_what_the_streams_observed(self) -> None:
+        """
+        Input: a car observed with points, a reset, then the car without points in its scene.
+        Expected: after the reset the car is unobserved again, so it counts as no GT box.
+        """
+        suite = Detection3DMetricSuite(
+            components=[BoxCounts()], class_names=("car",), min_observed_points=1
+        )
+        suite.update(
+            EvalOutput(detection3d=Detection3DEvalOutput(frames=[_frame("a", (10.0,), [1], [5])]))
+        )
+        suite.reset()
+        suite.update(
+            EvalOutput(detection3d=Detection3DEvalOutput(frames=[_frame("a", (10.0,), [1], [0])]))
+        )
+
+        report = suite.result(EvalStage.VAL)
+
+        self.assertEqual(report.metric_value(MetricKey(name="num_gts_car")), 0.0)
 
 
 if __name__ == "__main__":
