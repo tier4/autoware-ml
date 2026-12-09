@@ -107,7 +107,7 @@ def _update(suite: TrackingMetricSuite, frames: list[dict]) -> None:
                         is_padding=frame.get("is_padding", False),
                         key_frame=frame.get("key_frame", True),
                         frame_meta=FrameMetaSample(
-                            ego2global=torch.eye(4, dtype=torch.float64),
+                            ego2global=torch.eye(4),
                             scene_token=frame.get("scene", "scene"),
                             timestamp=frame["time"],
                             key_frame=frame.get("key_frame", True),
