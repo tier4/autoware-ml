@@ -275,7 +275,7 @@ class TestGreedyMatcher(unittest.TestCase):
 
         self.assertEqual(match.is_tp.tolist(), [True, False, False])
         self.assertEqual(match.ignored.tolist(), [False, True, False])
-        self.assertEqual(match.matched_gt.tolist(), [0, -1, -1])
+        self.assertEqual(match.matched_gt_index.tolist(), [0, -1, -1])
 
     def test_every_threshold_starts_with_all_boxes_unclaimed(self) -> None:
         """
@@ -306,7 +306,7 @@ class TestGreedyMatcher(unittest.TestCase):
 
         self.assertEqual(match.is_tp.tolist(), [True, False, True])
         self.assertEqual(match.ignored.tolist(), [False, True, False])
-        self.assertEqual(match.matched_gt.tolist(), [0, -1, 2])
+        self.assertEqual(match.matched_gt_index.tolist(), [0, -1, 2])
 
     def test_no_prediction_gives_an_empty_match(self) -> None:
         """
@@ -316,7 +316,7 @@ class TestGreedyMatcher(unittest.TestCase):
         match = GreedyMatcher([], [], np.zeros(0)).match(1.0)
 
         self.assertEqual(match.is_tp.tolist(), [])
-        self.assertEqual(match.matched_gt.tolist(), [])
+        self.assertEqual(match.matched_gt_index.tolist(), [])
         self.assertEqual(match.ignored.tolist(), [])
 
 

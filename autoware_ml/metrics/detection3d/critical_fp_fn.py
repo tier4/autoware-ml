@@ -117,7 +117,7 @@ class CriticalFPFN(Metric[Detection3DState]):
                         "below its score floor, which must be the lowest confidence read here."
                     )
                 kept_critical = np.isfinite(kept_ttc)
-                is_tp, matched_gt, ignored = GreedyMatcher.from_centers(
+                is_tp, matched_gt_index, ignored = GreedyMatcher.from_centers(
                     gt_boxes[:, :2],
                     ignored_centers,
                     kept_boxes[:, :2],
@@ -126,7 +126,7 @@ class CriticalFPFN(Metric[Detection3DState]):
                 # Critical false positives: unmatched in-path predictions on no ignored box.
                 false_positive = (~is_tp) & (~ignored) & kept_critical
                 matched = np.zeros(gt_boxes.shape[0], dtype=bool)
-                matched[matched_gt[is_tp]] = True
+                matched[matched_gt_index[is_tp]] = True
                 # Critical false negatives: unmatched ground truth that is in-path.
                 false_negative = (~matched) & gt_critical
                 fp_total[conf] += int(false_positive.sum())

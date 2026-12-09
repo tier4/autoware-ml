@@ -251,14 +251,14 @@ class GreedyMatch(NamedTuple):
 
     Attributes:
         is_tp: Whether the prediction claimed a ground truth box the metrics count.
-        matched_gt: Index of the claimed counted box, -1 for a prediction without one. Over
+        matched_gt_index: Index of the claimed counted box, -1 for a prediction without one. Over
             several frames the index runs through the counted boxes of the frames in order.
         ignored: Whether the prediction claimed an ignored ground truth box instead, which
             leaves it out of the evaluation as neither a true nor a false positive.
     """
 
     is_tp: Bool[np.ndarray, " num_predictions"]
-    matched_gt: Int64[np.ndarray, " num_predictions"]
+    matched_gt_index: Int64[np.ndarray, " num_predictions"]
     ignored: Bool[np.ndarray, " num_predictions"]
 
 
@@ -270,7 +270,7 @@ class _ClaimPool:
     the first of them, so a claim walks one short row and returns a flat box index.
     """
 
-    __slots__ = ("_cost_rows", "_candidate_rows", "_offsets", "_claimed")
+    __slots__ = ("_cost_rows", "_candidate_rows", "_offsets", "_box_is_claimed")
 
     def __init__(
         self, frame_costs: Sequence[Float[np.ndarray, "frame_predictions frame_boxes"]]
@@ -290,11 +290,11 @@ class _ClaimPool:
             self._candidate_rows.extend(np.argsort(costs, axis=1, kind="stable").tolist())
             self._offsets.extend([num_boxes] * costs.shape[0])
             num_boxes += costs.shape[1]
-        self._claimed = np.zeros(num_boxes, dtype=bool)
+        self._box_is_claimed = np.zeros(num_boxes, dtype=bool)
 
     def release(self) -> None:
         """Free every box for the next claim pass."""
-        self._claimed[:] = False
+        self._box_is_claimed[:] = False
 
     def claim(self, pred_index: int, threshold: float) -> int:
         """Claim the nearest unclaimed box of the frame of a prediction within the threshold.
@@ -308,14 +308,13 @@ class _ClaimPool:
         """
         costs = self._cost_rows[pred_index]
         offset = self._offsets[pred_index]
-        claimed = self._claimed
         # Past the threshold nothing later in the ascending order can match either
         for candidate in self._candidate_rows[pred_index]:
             if costs[candidate] > threshold:
                 return -1
             flat = offset + candidate
-            if not claimed[flat]:
-                claimed[flat] = True
+            if not self._box_is_claimed[flat]:
+                self._box_is_claimed[flat] = True
                 return flat
         return -1
 
@@ -391,7 +390,7 @@ class GreedyMatcher:
         """
         num_predictions = self.score_order.shape[0]
         is_tp = np.zeros(num_predictions, dtype=bool)
-        matched_gt = np.full(num_predictions, -1, dtype=np.int64)
+        matched_gt_index = np.full(num_predictions, -1, dtype=np.int64)
         ignored = np.zeros(num_predictions, dtype=bool)
         self._counted.release()
         self._ignored.release()
@@ -399,10 +398,10 @@ class GreedyMatcher:
             box = self._counted.claim(pred_index, threshold)
             if box >= 0:
                 is_tp[pred_index] = True
-                matched_gt[pred_index] = box
+                matched_gt_index[pred_index] = box
                 continue
             ignored[pred_index] = self._ignored.claim(pred_index, threshold) >= 0
-        return GreedyMatch(is_tp, matched_gt, ignored)
+        return GreedyMatch(is_tp, matched_gt_index, ignored)
 
 
 class PreparedLabel:
@@ -485,7 +484,7 @@ class PreparedLabel:
         order = self._matcher.score_order
         true_positive = match.is_tp[order]
         ignored = match.ignored[order]
-        matched_flat_gt = match.matched_gt[order]
+        matched_flat_gt = match.matched_gt_index[order]
 
         heading_score = np.zeros(num_pred, dtype=np.float64)
         translation_error = np.full(num_pred, np.nan, dtype=np.float64)
