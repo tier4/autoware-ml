@@ -57,7 +57,7 @@ def _frame(
         gt_instance_ids=torch.tensor(instance_ids, dtype=torch.long),
         key_frame=True,
         frame_meta=FrameMetaSample(
-            ego2global=torch.eye(4, dtype=torch.float64),
+            ego2global=torch.eye(4),
             scene_token=scene,
             timestamp=0.0,
             key_frame=True,

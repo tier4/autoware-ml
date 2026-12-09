@@ -21,7 +21,7 @@ import json
 import logging
 from types import MappingProxyType
 
-from jaxtyping import Float32, Float64
+from jaxtyping import Float32
 from lightning.pytorch.utilities.rank_zero import rank_zero_only
 import polars as pl
 import numpy as np
@@ -394,7 +394,7 @@ class T4Dataset(BaseDataset):
         lidar_frame = LidarFrameDataModel.load_from_dictionary(
             self.dataset_records_dataframe.item(idx, DatasetTableSchema.LIDAR_FRAMES.name)[0]
         )
-        sensor_to_ego = lidar_frame.lidar_sensor_to_ego_pose_matrix.astype(np.float64)
+        sensor_to_ego = lidar_frame.lidar_sensor_to_ego_pose_matrix_fp32
         if source_view is not None:
             sensor_to_ego = sensor_to_ego @ source_view.sensor_to_frame_matrix.numpy()
         scene_token = self.scene_token(idx, lidar_frame)
@@ -402,8 +402,8 @@ class T4Dataset(BaseDataset):
             # The boxes and the points live in the lidar sensor frame, so the map transform
             # composes the sensor mounting with the ego pose of the frame
             ego2global=torch.tensor(
-                lidar_frame.lidar_frame_ego_pose_to_global_matrix @ sensor_to_ego,
-                dtype=torch.float64,
+                lidar_frame.lidar_frame_ego_pose_to_global_matrix_fp32 @ sensor_to_ego,
+                dtype=torch.float32,
             ),
             scene_token=scene_token,
             # Resolved here, against this dataset's own root, so a source over another corpus
@@ -528,7 +528,7 @@ class T4Dataset(BaseDataset):
             lidar_sensor_to_ego_pose_matrix: Float32[np.ndarray, "4 4"] = lidar_pointcloud_metadata[
                 LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix.name
             ]
-            lidar_to_ego_pose_to_global_matrix: Float64[np.ndarray, "4 4"] = (
+            lidar_to_ego_pose_to_global_matrix: Float32[np.ndarray, "4 4"] = (
                 lidar_pointcloud_metadata[
                     LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix.name
                 ]
@@ -564,7 +564,7 @@ class T4Dataset(BaseDataset):
                     ),
                     lidar_to_ego_pose_to_global_matrix=torch.tensor(
                         lidar_to_ego_pose_to_global_matrix,
-                        dtype=torch.float64,
+                        dtype=torch.float32,
                     ),
                     lidar_sensor_to_lidar_sweep_matrix=torch.tensor(
                         lidar_sensor_to_lidar_sweep_matrix,

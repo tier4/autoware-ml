@@ -45,7 +45,7 @@ def frame_meta(
         The frame metadata.
     """
     return FrameMetaSample(
-        ego2global=torch.eye(4, dtype=torch.float64) if ego2global is None else ego2global,
+        ego2global=torch.eye(4, dtype=torch.float32) if ego2global is None else ego2global,
         scene_token=scene_token,
         timestamp=0.0,
         key_frame=True,

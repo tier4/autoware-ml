@@ -182,7 +182,7 @@ def _with_key_frames(*key_frames: bool) -> ModelBatchInputs:
     """The two-sample batch whose frames carry the given key frame flags."""
     gt_batch = _batch_inputs().multi_task_gt_batch._replace(
         frame_meta_batch=FrameMetaBatch(
-            ego2globals=torch.eye(4, dtype=torch.float64).repeat(2, 1, 1),
+            ego2globals=torch.eye(4).repeat(2, 1, 1),
             scene_tokens=["scene", "scene"],
             timestamps=torch.tensor([0.0, 0.1], dtype=torch.float64),
             lanelet_map_paths=[None, None],

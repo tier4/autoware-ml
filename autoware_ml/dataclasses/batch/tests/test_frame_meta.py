@@ -41,8 +41,8 @@ class FrameMetaTestCase(unittest.TestCase):
 
     def make_ego2global(self, x: float, yaw_rad: float = 0.0) -> torch.Tensor:
         """4x4 map pose that rotates by ``yaw_rad`` about z and then translates by ``x``."""
-        matrix = torch.eye(4, dtype=torch.float64)
-        matrix[:3, :3] = self.rotation_z(yaw_rad).double()
+        matrix = torch.eye(4, dtype=torch.float32)
+        matrix[:3, :3] = self.rotation_z(yaw_rad)
         matrix[0, 3] = x
         return matrix
 
@@ -174,17 +174,13 @@ class TestFrameMetaBatchCollate(FrameMetaTestCase):
 
     def test_output_dtype(self) -> None:
         """
-        Input: the fixture samples with float64 poses, one moved to x = 1e5 + 1e-3 m.
-        Expected: the stacked poses keep float64 and the millimetre, which float32 would round
-        away at map coordinates.
-        Check: read the dtype of ``ego2globals`` and the translation.
+        Input: the fixture samples with float32 poses.
+        Expected: the stacked poses keep float32, as the metrics consume them.
+        Check: read the dtype of ``ego2globals``.
         """
-        far = self.samples[1]._replace(ego2global=self.make_ego2global(100_000.001))
+        batch = FrameMetaBatch.collate_gt_samples(self.samples, [None, None])
 
-        batch = FrameMetaBatch.collate_gt_samples([self.samples[0], far], [None, None])
-
-        self.assertEqual(batch.ego2globals.dtype, torch.float64)
-        self.assertEqual(float(batch.ego2globals[1, 0, 3]), 100_000.001)
+        self.assertEqual(batch.ego2globals.dtype, torch.float32)
 
     def test_single_sample(self) -> None:
         """
@@ -242,7 +238,7 @@ class TestFrameMetaBatchLidarAugmentation(FrameMetaTestCase):
         augmentation = self.make_augmentation(
             yaw_rad=math.pi / 2, scale_factor=2.0, translation=(1.0, -2.0, 0.5)
         )
-        expected = ego2global @ torch.linalg.inv(augmentation.transformation_matrix.double())
+        expected = ego2global @ torch.linalg.inv(augmentation.transformation_matrix)
 
         batch = FrameMetaBatch.collate_gt_samples(
             [FrameMetaSample(ego2global, "db/scene/0", 0.0, True)], [augmentation]
@@ -263,8 +259,8 @@ class TestFrameMetaBatchLidarAugmentation(FrameMetaTestCase):
         augmentation = self.make_augmentation(
             yaw_rad=math.pi / 2, scale_factor=2.0, translation=(1.0, -2.0, 0.5)
         )
-        raw_point = torch.tensor([3.0, 4.0, 5.0], dtype=torch.float64)
-        augmented_point = self.apply(augmentation.transformation_matrix.double(), raw_point)
+        raw_point = torch.tensor([3.0, 4.0, 5.0], dtype=torch.float32)
+        augmented_point = self.apply(augmentation.transformation_matrix, raw_point)
 
         batch = FrameMetaBatch.collate_gt_samples(
             [FrameMetaSample(ego2global, "db/scene/0", 0.0, True)], [augmentation]
@@ -286,9 +282,9 @@ class TestFrameMetaBatchLidarAugmentation(FrameMetaTestCase):
 
         batch = FrameMetaBatch.collate_gt_samples(self.samples[:1], [augmentation])
 
-        origin = self.apply(batch.ego2globals[0], torch.zeros(3, dtype=torch.float64))
-        torch.testing.assert_close(origin, torch.tensor([-1.0, 0.0, 0.0], dtype=torch.float64))
-        torch.testing.assert_close(batch.ego2globals[0, :3, :3], torch.eye(3, dtype=torch.float64))
+        origin = self.apply(batch.ego2globals[0], torch.zeros(3, dtype=torch.float32))
+        torch.testing.assert_close(origin, torch.tensor([-1.0, 0.0, 0.0]))
+        torch.testing.assert_close(batch.ego2globals[0, :3, :3], torch.eye(3))
 
     def test_mixed_batch_only_adjusts_augmented_samples(self) -> None:
         """
@@ -300,7 +296,7 @@ class TestFrameMetaBatchLidarAugmentation(FrameMetaTestCase):
         """
         augmentation = self.make_augmentation(yaw_rad=math.pi / 2)
         expected_first = self.samples[0].ego2global @ torch.linalg.inv(
-            augmentation.transformation_matrix.double()
+            augmentation.transformation_matrix
         )
 
         batch = FrameMetaBatch.collate_gt_samples(self.samples, [augmentation, None])
@@ -324,8 +320,8 @@ class TestFrameMetaBatchLidarAugmentation(FrameMetaTestCase):
         ego2global = self.samples[0].ego2global
         expected = (
             ego2global
-            @ torch.linalg.inv(translation.transformation_matrix.double())
-            @ torch.linalg.inv(rotation.transformation_matrix.double())
+            @ torch.linalg.inv(translation.transformation_matrix)
+            @ torch.linalg.inv(rotation.transformation_matrix)
         )
 
         batch = FrameMetaBatch.collate_gt_samples(self.samples[:1], [composed])
@@ -334,22 +330,22 @@ class TestFrameMetaBatchLidarAugmentation(FrameMetaTestCase):
 
     def test_augmentation_is_cast_to_pose_dtype(self) -> None:
         """
-        Input: a float64 pose and an augmentation whose matrix is float32.
+        Input: a float32 pose and an augmentation whose matrix is float64.
         Expected: the augmentation is cast to the pose's dtype before inversion, so the batch
-        stays float64 instead of failing on a dtype mismatch or losing the pose precision.
-        Check: read the dtype and compare against the float64 product.
+        stays float32 instead of failing on a dtype mismatch or being promoted.
+        Check: read the dtype and compare against the float32 product.
         """
         augmentation = self.make_augmentation(translation=(2.0, 0.0, 0.0))
         augmentation = augmentation._replace(
-            transformation_matrix=augmentation.transformation_matrix.to(torch.float32)
+            transformation_matrix=augmentation.transformation_matrix.to(torch.float64)
         )
         expected = self.samples[0].ego2global @ torch.linalg.inv(
-            augmentation.transformation_matrix.to(torch.float64)
+            augmentation.transformation_matrix.to(torch.float32)
         )
 
         batch = FrameMetaBatch.collate_gt_samples(self.samples[:1], [augmentation])
 
-        self.assertEqual(batch.ego2globals.dtype, torch.float64)
+        self.assertEqual(batch.ego2globals.dtype, torch.float32)
         torch.testing.assert_close(batch.ego2globals[0], expected)
 
 

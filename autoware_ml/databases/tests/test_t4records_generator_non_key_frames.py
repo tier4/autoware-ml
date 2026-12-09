@@ -280,7 +280,7 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         Input: every record of the scene with the second key frame not scored, as the database
           builds its table.
         Expected: the records fit the table schema, the frames between key frames and the
-          unscored key frame without boxes, with the float64 pose of their lidar frame.
+          unscored key frame without boxes.
         Check: the table rows, the key frame flags of the lidar frames and the pose dtype.
         """
         self.generator.sample_steps = 2
@@ -307,7 +307,7 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         self.assertEqual(frames.field("lidar_keyframe").to_list(), [False] * 12)
         self.assertEqual(
             frames.field("lidar_frame_ego_pose_to_global_matrix").dtype,
-            pl.Array(pl.Float64, shape=(4, 4)),
+            pl.Array(pl.Float32, shape=(4, 4)),
         )
 
     def test_a_scene_without_samples_has_no_records(self) -> None:
