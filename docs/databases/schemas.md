@@ -35,7 +35,6 @@ class DatasetTableSchema:
     CATEGORY_MAPPING = DatasetTableColumn("category_mapping", pl.Struct(...))
     BOXES_3D = DatasetTableColumn("boxes_3d", pl.List(pl.Struct(...)))
     BOXES_2D = DatasetTableColumn("boxes_2d", pl.List(pl.Struct(...)))
-    BOXES_2D_SOURCE = DatasetTableColumn("boxes_2d_source", pl.String)
     # Motion forecasting
     MOTION = DatasetTableColumn("motion", pl.Struct(...))
 
@@ -55,7 +54,6 @@ class DatasetRecord(BaseModel, DataModelInterface):
     category_mapping: CategoryMappingDataModel | None
     boxes_3d: Sequence[Box3DDataModel] | None
     boxes_2d: Sequence[Box2DDataModel] | None = None
-    boxes_2d_source: Box2DSource | None = None
     motion: MotionDataModel | None = None
 
     def to_dictionary(self) -> Mapping[str, Any]: ...
@@ -79,7 +77,6 @@ class DatasetRecord(BaseModel, DataModelInterface):
 | `category_mapping`  | `CategoryMappingDataModel \| None`       | `Struct`       | Mapping between category names and indices                     |
 | `boxes_3d`          | `Sequence[Box3DDataModel] \| None`       | `List(Struct)` | 3D box annotations for the sample/frame                        |
 | `boxes_2d`          | `Sequence[Box2DDataModel] \| None`       | `List(Struct)` | 2D boxes on the camera images of the sample, all of one source |
-| `boxes_2d_source`   | `Box2DSource \| None`                    | `String`       | Source of the 2D boxes, None exactly when `boxes_2d` is        |
 | `motion`            | `MotionDataModel \| None`                | `Struct`       | Source and window of a motion forecasting scenario             |
 
 ### `lidar_frames` struct fields
@@ -162,7 +159,7 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 
 ### `boxes_2d` struct fields
 
-Each list entry is a `Box2DDataModel` with the following struct fields. A record holds the boxes of one source, named by `boxes_2d_source`, a `Box2DSource`: `object_ann` for the boxes the annotators drew, `projected_3d_refined` for the 3D box annotations of a scene without annotated 2D boxes, projected into the images and refined outside this repository, as `Box2DSource` describes. Both columns are null when the dataset has no 2D boxes for the scene of the sample; `boxes_2d` is an empty list when it has but none for this sample, so a task that takes the source reads an image without objects. A record with `boxes_2d`, even an empty list, is refused when it has no image frames of the sample time `image_frames[0]`, or when a box names an image frame that is not one of them. A box is refused when its extent is not four values, is not finite or past the float32 range, or is inverted; a box of zero width or height is kept as given.
+Each list entry is a `Box2DDataModel` with the following struct fields. The column is null when the dataset has no 2D boxes for the scene of the sample, and an empty list when it has but none for this sample. A record with `boxes_2d`, even an empty list, is refused when it has no image frames of the sample time `image_frames[0]`, or when a box names an image frame that is not one of them. A box is refused when its extent is not four values, is not finite or past the float32 range, or is inverted; a box of zero width or height is kept as given.
 
 | Field                      | Polars type         | Description                                                                                                                                         |
 | -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

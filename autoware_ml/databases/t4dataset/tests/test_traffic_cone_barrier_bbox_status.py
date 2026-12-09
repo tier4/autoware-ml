@@ -181,7 +181,6 @@ class TestSampleRecord(unittest.TestCase):
                     ),
                     boxes_3d_data_model=[],
                     boxes_2d_data_model=None,
-                    boxes_2d_source=None,
                 )
 
                 record = sample_record.to_dataset_record()

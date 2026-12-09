@@ -120,9 +120,7 @@ Each row corresponds to one `DatasetRecord` (a frozen Pydantic model). The Parqu
 
 ## 2D boxes
 
-A scene with an `object_ann` table fills `boxes_2d` with its boxes on the camera keyframes of each sample; a scene without one leaves both columns null. Every keyframe of an annotated scene counts as annotated, so a sample without boxes gets an empty list.
-
-- `boxes_2d_source` follows the `automatic_annotation` flag of the `object_ann` rows: `object_ann` when no row is an automatic annotation, the boxes the annotators drew; `projected_3d_refined` when every row is, the refined projections of the 3D boxes written to the same table. A scene that mixes both raises.
+A scene with an `object_ann` table fills `boxes_2d` with its boxes on the camera keyframes of each sample; a scene without one leaves it null. Every row of the table is read, whether annotators drew it or a model wrote it. Every keyframe of an annotated scene counts as annotated, so a sample without boxes gets an empty list.
 
 - A box takes the category of its own `object_ann.category_token`, not the category of its instance: a scene may name instances its instance table does not list, or give a 2D box another category than the 3D box of its instance.
 - A box on an image frame that is not a camera keyframe of its sample, or past the size of its image, raises with its annotation token. A box is not clipped.
