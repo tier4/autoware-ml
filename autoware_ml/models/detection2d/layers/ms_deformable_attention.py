@@ -61,7 +61,8 @@ def deformable_attention_core(
     num_queries = sampling_locations.shape[1]
 
     # Slices rather than Tensor.split: the dynamo ONNX exporter cannot lower
-    # split_with_sizes below opset 18, and the repo's configs export at opset 17.
+    # split_with_sizes below opset 18, and TensorRT 8.5 and 8.6 need opset 17. The legacy
+    # exporter handles split at any opset.
     value_starts = [0, *itertools.accumulate(h * w for h, w in value_spatial_shapes)]
     flat_value = value.permute(0, 2, 3, 1).flatten(0, 1)
     value_list = [flat_value[..., start:end] for start, end in itertools.pairwise(value_starts)]
