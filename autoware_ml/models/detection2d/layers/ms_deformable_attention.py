@@ -206,9 +206,22 @@ class MSDeformableAttention(nn.Module):
             Attended features.
 
         Raises:
-            ValueError: If ``value_spatial_shapes`` does not give one shape per level, when the
-                levels are sampled.
+            ValueError: If ``value_spatial_shapes`` does not give one shape per level, or its
+                shapes do not cover exactly the values of ``value``.
         """
+        # The slices that cut value into levels do not check the sizes, as Tensor.split did
+        num_levels = len(self.num_points_list)
+        if len(value_spatial_shapes) != num_levels:
+            raise ValueError(
+                f"value_spatial_shapes gives {len(value_spatial_shapes)} shapes for "
+                f"{num_levels} levels."
+            )
+        num_values = sum(height * width for height, width in value_spatial_shapes)
+        if value.shape[1] != num_values:
+            raise ValueError(
+                f"value holds {value.shape[1]} values, but value_spatial_shapes "
+                f"{[tuple(shape) for shape in value_spatial_shapes]} cover {num_values}."
+            )
         batch_size, num_queries = query.shape[:2]
         total_points = sum(self.num_points_list)
 

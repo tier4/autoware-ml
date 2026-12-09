@@ -280,6 +280,27 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
                     num_points=num_points,
                 )
 
+    def test_rejects_level_shapes_that_do_not_match_the_values(self) -> None:
+        """Test that forward refuses level shapes that do not cover the values exactly.
+
+        Input: an attention over two levels, 4 x 8 and 2 x 4, so 40 values; called with 45
+            and with 38 values, and with one shape for the two levels.
+        Expected: each refused naming the mismatch, instead of the extra values silently
+            dropped or a reshape error that does not say why.
+        Check: the ValueError and its message.
+        """
+        attention = MSDeformableAttention(embed_dim=8, num_heads=2, num_levels=2, num_points=2)
+        query = torch.zeros(1, 3, 8)
+        reference_points = torch.full((1, 3, 1, 4), 0.5)
+        cases = (
+            ("45 values", 45, [(4, 8), (2, 4)], "holds 45 values"),
+            ("38 values", 38, [(4, 8), (2, 4)], "holds 38 values"),
+            ("one shape for two levels", 32, [(4, 8)], "1 shapes for 2 levels"),
+        )
+        for name, num_values, shapes, message in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(ValueError, message):
+                attention(query, reference_points, torch.zeros(1, num_values, 8), shapes)
+
     def test_seeded_output_matches_the_official_code(self) -> None:
         """Test that a seeded attention reproduces the official output in float32 and bfloat16.
 
