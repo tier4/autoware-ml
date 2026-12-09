@@ -313,9 +313,13 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             parameter shifted by seeded noise (so the offsets and weights are not their
             initial zeros), seeded queries and values, three reference boxes and two masked
             values; run in float32, then with the module and the inputs cast to bfloat16.
-        Expected: the outputs of the first two queries that ``MSDeformableAttention`` of
-            lyuwenyu/RT-DETR@df2a96c gives with the same weights and inputs, in each dtype.
-        Check: the outputs against the official ones, to 1e-6.
+        Expected: the outputs of the three queries that ``MSDeformableAttention`` of
+            lyuwenyu/RT-DETR@df2a96c gives with the same weights and inputs, in each dtype. They
+            were made by loading the state dict of this module, after the same seeded shift,
+            into ``MSDeformableAttention`` of ``rtdetrv2_pytorch/src/zoo/rtdetr/
+            rtdetrv2_decoder.py`` and running it on these inputs, cast to each dtype.
+        Check: the outputs against the official ones, to 1e-6 in float32 and to one bfloat16
+            step below 2 in bfloat16, so another kernel build rounding differently still passes.
         """
         torch.manual_seed(0)
         attention = MSDeformableAttention(embed_dim=8, num_heads=2, num_levels=2, num_points=[4, 2])
@@ -340,7 +344,10 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
                     [-0.4261510, 0.9773239, -0.0338956, -0.7563437],
                     [-0.0885072, -0.1520297, 1.0023755, -0.5526201],
                     [1.1054429, 0.1625579, 0.7306762, 0.4040165],
+                    [-0.4215580, -0.1333348, 0.5545291, -0.2302657],
+                    [0.6568655, -0.1051753, 0.1585166, 0.6678743],
                 ],
+                1e-6,
             ),
             (
                 torch.bfloat16,
@@ -349,10 +356,13 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
                     [-0.4355469, 0.9687500, -0.0346680, -0.7460938],
                     [-0.0834961, -0.1533203, 0.9882812, -0.5507812],
                     [1.1015625, 0.1728516, 0.7382812, 0.3945312],
+                    [-0.4199219, -0.1298828, 0.5625000, -0.2343750],
+                    [0.6601562, -0.1103516, 0.1582031, 0.6718750],
                 ],
+                2**-7,
             ),
         )
-        for dtype, expected in cases:
+        for dtype, expected, tolerance in cases:
             with self.subTest(dtype=dtype):
                 attention = attention.to(dtype)
 
@@ -363,10 +373,10 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
 
                 self.assertEqual(output.dtype, dtype)
                 torch.testing.assert_close(
-                    output[0, :2].float().reshape(4, 4),
+                    output[0].float().reshape(6, 4),
                     torch.tensor(expected),
                     rtol=0,
-                    atol=1e-6,
+                    atol=tolerance,
                 )
 
     def test_matches_a_point_by_point_reference(self) -> None:
