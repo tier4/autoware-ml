@@ -18,6 +18,7 @@ the criticality metrics (B1, B2) consume it."""
 from __future__ import annotations
 
 from math import inf
+import unittest
 
 import numpy as np
 import pytest
@@ -34,10 +35,12 @@ from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
 from autoware_ml.metrics.geometry.reachability import ReachabilityParams
 from autoware_ml.metrics.tests.conftest import (
     CLASS_NAMES,
+    CLASS_TABLE,
     EGO,
     STUB_MAP_PATH,
     collision_box,
     serve_fake_map,
+    stubbed_lanelet_map_loader,
 )
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.metrics.tests.eval_output_fixtures import (
@@ -48,23 +51,6 @@ from autoware_ml.metrics.tests.eval_output_fixtures import (
     prediction,
 )
 
-MOTION_MODELS = {
-    "car": "wheeled",
-    "truck": "wheeled",
-    "bus": "wheeled",
-    "train": "wheeled",
-    "motorcycle": "wheeled",
-    "bicycle": "omnidirectional",
-    "pedestrian": "omnidirectional",
-    "animal": "omnidirectional",
-    "barrier": "static",
-    "traffic_cone": "static",
-    "debris": "static",
-    "bicycle_rack": "static",
-    "vehicle_extension": "static",
-}
-MAX_SPEEDS = {"pedestrian": 3.0, "animal": 4.0, "bicycle": 6.0}
-
 
 @pytest.fixture(autouse=True)
 def _serve_the_road() -> None:
@@ -74,10 +60,8 @@ def _serve_the_road() -> None:
 
 def test_suite_computes_ttc_and_criticality_metrics() -> None:
     collision = CollisionTTC(
-        CLASS_NAMES,
+        CLASS_TABLE,
         vehicle=EGO,
-        motion_models=MOTION_MODELS,
-        max_speeds=MAX_SPEEDS,
         params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         max_speed_mps=10.0,
     )
@@ -147,10 +131,8 @@ def test_a_padding_frame_takes_no_part_in_the_metrics() -> None:
         components=[CriticalFPFN(confidences=(0.5,), match_threshold=2.0)],
         class_names=CLASS_NAMES,
         collision=CollisionTTC(
-            CLASS_NAMES,
+            CLASS_TABLE,
             vehicle=EGO,
-            motion_models=MOTION_MODELS,
-            max_speeds=MAX_SPEEDS,
             params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         ),
     )
@@ -188,10 +170,8 @@ def test_collision_provider_requires_the_frame_meta() -> None:
         components=[CriticalFPFN(confidences=(0.5,))],
         class_names=CLASS_NAMES,
         collision=CollisionTTC(
-            CLASS_NAMES,
+            CLASS_TABLE,
             vehicle=EGO,
-            motion_models=MOTION_MODELS,
-            max_speeds=MAX_SPEEDS,
             params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         ),
     )
@@ -204,10 +184,8 @@ def test_the_score_floor_skips_only_what_no_metric_reads() -> None:
     # propagating those predictions. The counts must not change, and a skipped box
     # must read nan so a metric that does look at it fails loud.
     collision = CollisionTTC(
-        CLASS_NAMES,
+        CLASS_TABLE,
         vehicle=EGO,
-        motion_models=MOTION_MODELS,
-        max_speeds=MAX_SPEEDS,
         params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         max_speed_mps=10.0,
     )
@@ -293,3 +271,57 @@ def test_min_num_points_without_counts_raises() -> None:
                 ]
             )
         )
+
+
+class TestTimeToCollisionOfASample(unittest.TestCase):
+    """Unit tests for the time-to-collision the detection suite hands out with a sample."""
+
+    def setUp(self) -> None:
+        """Serve one long straight road to a suite built with a collision provider."""
+        self.enterContext(stubbed_lanelet_map_loader())
+        serve_fake_map(box(-80.0, -60.0, 500.0, 60.0))
+        collision = CollisionTTC(
+            CLASS_TABLE,
+            vehicle=EGO,
+            params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
+            max_speed_mps=10.0,
+        )
+        self.suite = Detection3DMetricSuite(
+            components=[CriticalFPFN(confidences=(0.5,), match_threshold=2.0)],
+            class_names=CLASS_NAMES,
+            collision=collision,
+        )
+
+    def test_time_to_collision_does_not_share_memory_with_the_state(self) -> None:
+        """
+        Input: a suite after one frame with a lead car ahead, predicted and in the ground
+        truth, whose whole-scene time-to-collision is overwritten in place on both sides.
+        Expected: the sample carries copies of the cached time-to-collision, so the edit does
+        not reach the samples built after it.
+        Check: a second whole-scene sample still holds the finite values of the first read.
+        """
+        boxes = torch.tensor([collision_box(25.0, 0.0)], dtype=torch.float32)
+        labels = torch.tensor([0], dtype=torch.long)
+        self.suite.update(
+            detection_eval_output(
+                [
+                    detection_frame(
+                        predictions=prediction(boxes, torch.tensor([0.9]), labels),
+                        gt_boxes=boxes,
+                        gt_labels=labels,
+                        meta=frame_meta(STUB_MAP_PATH),
+                    )
+                ]
+            )
+        )
+        sample = self.suite.state_for(None).samples[0]
+        gt_ttc = sample.gt_ttc.tolist()
+        pred_ttc = sample.pred_ttc.tolist()
+        self.assertNotEqual(gt_ttc, [inf])
+
+        sample.gt_ttc.fill_(-1.0)
+        sample.pred_ttc.fill_(-1.0)
+
+        fresh = self.suite.state_for(None).samples[0]
+        self.assertEqual(fresh.gt_ttc.tolist(), gt_ttc)
+        self.assertEqual(fresh.pred_ttc.tolist(), pred_ttc)
