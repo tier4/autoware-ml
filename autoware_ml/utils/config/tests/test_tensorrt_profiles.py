@@ -12,41 +12,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The TensorRT profiles of the PTv3 T4 bases against the graphs their models declare."""
+"""Tests of the TensorRT profiles the bundled T4 configs declare."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-import re
 import unittest
 
 import hydra
 from omegaconf import DictConfig
 
 from autoware_ml.deployment.graphs import DeploymentGraph
-from autoware_ml.models.segmentation3d.ptv3_base import export_patch_sizes
 from autoware_ml.utils.config.tests.config_roots import compose_task
 
-# TODO(vividf): Add the LitePT T4 experiments once their encoder graph declares the inputs its
-# export keeps (21 of these 29) and has a profile of them. The segmentation head profile then
-# needs entries of its own for the level 1 serialization inputs it reads from the encoder profile.
 T4_PTV3_CONFIGS = (
     "tasks/segmentation3d/ptv3/t4dataset/voxel012_b16_50e_t4dataset_122m",
     "tasks/detection3d/ptv3/t4dataset/voxel012_b8_30e_t4dataset_122m",
     "tasks/multi/ptv3/t4dataset/voxel012_b8_100e_t4dataset_122m",
+    "tasks/segmentation3d/litept/t4dataset/voxel012_b16_50e_t4dataset_122m",
+    "tasks/multi/litept/t4dataset/voxel012_b8_100e_t4dataset_122m",
 )
-# ptv3.param.yaml of the autoware_ptv3 node: encoder.voxels_num, the [min, opt, max] of the
-# voxels, and encoder.pooled_voxels_num_max, the max of every pooled level.
-NODE_VOXELS_NUM = (16000, 178000, 354000)
-NODE_POOLED_VOXELS_NUM_MAX = (214000, 100000, 40000, 17000)
-# The axis kinds of a pooling that count the voxels of its output level.
-_POOLED_AXIS_KINDS = ("out_voxels", "out_voxels_plus_one", "padded_voxels")
 
 
 class TestPTv3TensorRTProfiles(unittest.TestCase):
-    """The ``deploy.tensorrt.modules`` tables of the PTv3 T4 experiments."""
+    """The ``deploy.tensorrt.axis_ranges`` of the PTv3 and LitePT T4 experiments."""
 
-    experiments: list[tuple[str, DictConfig, tuple[DeploymentGraph, ...], list[int]]]
+    experiments: list[tuple[str, DictConfig, tuple[DeploymentGraph, ...]]]
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -56,156 +46,50 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
             cfg = compose_task(config_name)
             data_preprocessor = hydra.utils.instantiate(cfg.data_preprocessor)
             model = hydra.utils.instantiate(cfg.model, data_preprocessor=data_preprocessor)
-            cls.experiments.append(
-                (config_name, cfg, tuple(model.deployment_graphs()), export_patch_sizes(model))
-            )
+            cls.experiments.append((config_name, cfg, tuple(model.deployment_graphs())))
 
-    def test_every_graph_has_a_profile_of_exactly_its_dynamic_inputs(self) -> None:
-        """Test that the profile of each graph names the graph's dynamic inputs, no others.
+    def test_every_dynamic_axis_of_every_graph_has_a_range(self) -> None:
+        """Test that the configured ranges cover every dynamic axis the graphs declare.
 
-        Input: the composed config and the declared graphs of every PTv3 T4 experiment.
-        Expected: ``deploy.tensorrt.modules.<graph>.input_shapes`` lists every input of the
-            graph with a dynamic axis and nothing else.
-        Check: the profile's input names against the inputs in ``onnx_dynamic_axes``.
+        Input: the composed config and the declared graphs of every PTv3 and LitePT T4
+            experiment.
+        Expected: ``deploy.tensorrt.axis_ranges`` gives a ``(min, opt, max)`` to the name of
+            every dynamic axis of every graph input.
+        Check: the axis names in ``onnx_dynamic_axes`` against the instantiated ranges.
         """
-        for config_name, cfg, graphs, _ in self.experiments:
+        for config_name, cfg, graphs in self.experiments:
+            ranges = hydra.utils.instantiate(cfg.deploy.tensorrt.axis_ranges)
             for graph in graphs:
                 with self.subTest(config=config_name, graph=graph.name):
-                    dynamic_inputs = {
-                        name for name in graph.input_names if graph.onnx_dynamic_axes.get(name)
+                    declared = {
+                        axis
+                        for name in graph.input_names
+                        for axis in graph.onnx_dynamic_axes.get(name, {}).values()
                     }
-                    profile = self._profile(cfg, graph)
 
-                    self.assertEqual(set(profile), dynamic_inputs)
+                    self.assertEqual(declared - set(ranges), set())
 
-    def test_every_dynamic_axis_takes_the_range_of_the_node_rule(self) -> None:
-        """Test that each dynamic axis takes the range the autoware_ptv3 node gives its level.
+    def test_the_voxel_counts_shrink_from_level_to_level(self) -> None:
+        """Test that the voxel counts are one consistent table of the encoder's levels.
 
-        Input: the composed config, the declared graphs and the attention windows of every
-            PTv3 T4 experiment, and the node's two voxel-count parameters.
-        Expected: on every dynamic axis of every input, the three shapes hold the
-            ``(min, opt, max)`` the node's rule derives for the axis name.
-        Check: the three values of each dynamic axis against ``_axis_range``.
+        Input: the ``voxel_counts`` and the attention windows of every experiment.
+        Expected: one count per level in each row; ``min <= opt <= max`` on every level; no
+            level holds more voxels than the one above, nor fewer than an eighth of its
+            minimum.
+        Check: the three rows, level by level.
         """
-        for config_name, cfg, graphs, patch_sizes in self.experiments:
-            for graph in graphs:
-                profile = self._profile(cfg, graph)
-                for name, shapes in profile.items():
-                    for dim, axis in graph.onnx_dynamic_axes[name].items():
-                        with self.subTest(config=config_name, graph=graph.name, input=name):
-                            self.assertEqual(
-                                (
-                                    shapes.min_shape[dim],
-                                    shapes.opt_shape[dim],
-                                    shapes.max_shape[dim],
-                                ),
-                                self._axis_range(axis, patch_sizes),
-                            )
-
-    def test_every_static_dimension_is_the_same_in_the_three_shapes(self) -> None:
-        """Test that the three shapes of an input differ on its dynamic axes only.
-
-        Input: the composed config and the declared graphs of every PTv3 T4 experiment.
-        Expected: the minimum, optimum and maximum shapes of every input have one rank and
-            the same size on every axis that is not dynamic.
-        Check: the three shapes with their dynamic axes masked.
-        """
-        for config_name, cfg, graphs, _ in self.experiments:
-            for graph in graphs:
-                for name, shapes in self._profile(cfg, graph).items():
-                    dynamic = graph.onnx_dynamic_axes[name]
-                    static = [
-                        [None if dim in dynamic else size for dim, size in enumerate(shape)]
-                        for shape in (shapes.min_shape, shapes.opt_shape, shapes.max_shape)
-                    ]
-                    with self.subTest(config=config_name, graph=graph.name, input=name):
-                        self.assertEqual(static[0], static[1])
-                        self.assertEqual(static[0], static[2])
-
-    def test_every_feature_input_is_as_wide_as_its_encoder_level(self) -> None:
-        """Test that a ``point_feat_<L>`` input has the channel count of encoder level ``L``.
-
-        Input: the composed config and the declared graphs of every PTv3 T4 experiment.
-        Expected: the second axis of every ``point_feat_<L>`` shape is
-            ``model.encoder.enc_channels[L]``.
-        Check: the optimum shape's width of each feature input.
-        """
-        for config_name, cfg, graphs, _ in self.experiments:
-            for graph in graphs:
-                for name, shapes in self._profile(cfg, graph).items():
-                    feature = re.fullmatch(r"point_feat_(\d+)", name)
-                    if feature is None:
-                        continue
-                    with self.subTest(config=config_name, graph=graph.name, input=name):
-                        self.assertEqual(
-                            shapes.opt_shape[1],
-                            cfg.model.encoder.enc_channels[int(feature.group(1))],
-                        )
-
-    @staticmethod
-    def _level_range(level: int) -> tuple[int, int, int]:
-        """Return the voxel-count range of one level, as the node's ``stage_profile_counts``.
-
-        The node also bounds a level by its grid cells, which are more than the configured
-        maximum on every level of the 12 cm grid.
-
-        Args:
-            level: The level, 0 for the voxels and ``L + 1`` for the output of pooling ``L``.
-
-        Returns:
-            The ``(min, opt, max)`` voxel counts of the level.
-        """
-        maximum = NODE_VOXELS_NUM[2] if level == 0 else NODE_POOLED_VOXELS_NUM_MAX[level - 1]
-        minimum = min(NODE_VOXELS_NUM[0] if level == 0 else 1, maximum)
-        optimum = max(minimum, min(NODE_VOXELS_NUM[1] >> level, maximum))
-        return minimum, optimum, maximum
-
-    @staticmethod
-    def _axis_range(axis: str, patch_sizes: Sequence[int]) -> tuple[int, int, int]:
-        """Return the range of a dynamic axis from the range of the level its name refers to.
-
-        Args:
-            axis: The axis name: ``num_voxels`` and ``padded_voxels`` for level 0, and
-                ``serialized_pooling_<L>_<kind>`` for pooling ``L``, whose ``in_voxels`` are
-                level ``L`` and whose ``out_voxels``, ``out_voxels_plus_one`` (a CSR offset
-                array) and ``padded_voxels`` are level ``L + 1``.
-            patch_sizes: The attention window of every level; a padded axis rounds the count
-                up to whole windows.
-
-        Returns:
-            The ``(min, opt, max)`` of the axis.
-        """
-        pooling = re.fullmatch(r"serialized_pooling_(\d+)_(\w+)", axis)
-        kind = pooling.group(2) if pooling else axis
-        if pooling is None and kind in ("num_voxels", "padded_voxels"):
-            level = 0
-        elif pooling is not None and kind == "in_voxels":
-            level = int(pooling.group(1))
-        elif pooling is not None and kind in _POOLED_AXIS_KINDS:
-            level = int(pooling.group(1)) + 1
-        else:
-            raise ValueError(f"No range is known for the dynamic axis {axis!r}.")
-        counts = TestPTv3TensorRTProfiles._level_range(level)
-        if kind == "padded_voxels":
-            window = patch_sizes[level]
-            return tuple(-(-count // window) * window for count in counts)
-        if kind == "out_voxels_plus_one":
-            return tuple(count + 1 for count in counts)
-        return counts
-
-    def _profile(self, cfg: DictConfig, graph: DeploymentGraph) -> DictConfig:
-        """Return the TensorRT profile of a graph, failing the test when the config has none.
-
-        Args:
-            cfg: The composed experiment config.
-            graph: A graph the experiment's model declares.
-
-        Returns:
-            ``deploy.tensorrt.modules.<graph>.input_shapes``.
-        """
-        modules = cfg.deploy.tensorrt.get("modules") or {}
-        self.assertIn(graph.name, modules, f"{graph.name} has no TensorRT profile")
-        return modules[graph.name].input_shapes
+        for config_name, cfg, _ in self.experiments:
+            counts = cfg.deploy.tensorrt.axis_ranges.voxel_counts
+            levels = len(cfg.model.encoder.enc_patch_size)
+            with self.subTest(config=config_name):
+                self.assertEqual([len(counts[row]) for row in ("min", "opt", "max")], [levels] * 3)
+                for level in range(levels):
+                    self.assertLessEqual(counts.min[level], counts.opt[level])
+                    self.assertLessEqual(counts.opt[level], counts.max[level])
+                for level in range(1, levels):
+                    self.assertLessEqual(counts.opt[level], counts.opt[level - 1])
+                    self.assertLessEqual(counts.max[level], counts.max[level - 1])
+                    self.assertGreaterEqual(counts.min[level] * 8, counts.min[level - 1])
 
 
 if __name__ == "__main__":

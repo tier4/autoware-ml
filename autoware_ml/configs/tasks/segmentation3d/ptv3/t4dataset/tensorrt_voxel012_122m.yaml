@@ -1,0 +1,16 @@
+# @package deploy.tensorrt
+# TensorRT profile of the PTv3 graphs on the 12 cm T4 grid, shared by the segmentation,
+# detection and multi-task bases.
+#
+# 16 GiB, the largest workspace the autoware_ptv3 node gives one of its engines.
+workspace_size: 17179869184
+axis_ranges:
+  _target_: autoware_ml.models.segmentation3d.ptv3_base.voxel_count_axis_ranges
+  patch_sizes: ${model.encoder.enc_patch_size}
+  # Single-sweep voxel counts of the input, then of the output of each pooling. A pooled level
+  # keeps at least an eighth of the level above (a stride-2 pooling merges up to 8 voxels) and
+  # at most the autoware_ptv3 node's pooled_voxels_num_max.
+  voxel_counts:
+    min: [16000, 2000, 250, 32, 4]
+    opt: [128000, 64000, 32000, 16000, 8000]
+    max: [202000, 202000, 100000, 40000, 17000]

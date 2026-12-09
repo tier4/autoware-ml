@@ -201,8 +201,15 @@ deploy:
 
 Every dynamic input of a module needs its min / opt / max shapes; a static input
 needs none. An entry that names no input of the module, a dynamic input without
-an entry, or a table left at the old `deploy.tensorrt.input_shapes` stops the
+shapes, or a table left at the old `deploy.tensorrt.input_shapes` stops the
 build with an error naming the key.
+
+When many inputs share a few dynamic axes, give the ranges by axis instead:
+`deploy.tensorrt.axis_ranges` maps the name of a dynamic axis, as the model's
+graphs declare it, to `[min, opt, max]`. A dynamic input without an
+`input_shapes` entry takes the range of each of its dynamic axes and its other
+dimensions from the ONNX file. The value is a mapping, or the `_target_` of a
+function that returns one, as in the PTv3 T4 bases.
 
 A graph with custom ops needs the libraries that implement them. List them under
 `deploy.tensorrt.plugin_libraries` and the build loads them, in order, before it
