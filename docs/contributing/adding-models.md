@@ -123,7 +123,10 @@ class MyModel(ModuleBaseModel):
    of every scene in time order to each batch position. The plain `DataModule` and bare
    dataloaders give no such order. The model config composes
    `/datamodule/streaming@datamodule: default_streaming_datamodule` after its database
-   datamodule to get one. Models that override an epoch-start hook
+   datamodule to get one. A model whose losses leave out the frames between key frames, which
+   carry no annotations, sets `skips_unsupervised_frames` to `True`, for example a segmentation
+   loss that honours the ignore index the dataset writes on their points. `_core_step` refuses a
+   batch holding such a frame for every other model outside of prediction. Models that override an epoch-start hook
    (`on_train_epoch_start`, `on_validation_epoch_start`, `on_test_epoch_start`,
    `on_predict_epoch_start`) call `super()` first; the validation and test hooks of the base
    model reset the metric suites.

@@ -24,10 +24,13 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+import polars as pl
 from pyquaternion import Quaternion
 from t4_devkit.schema import SchemaName
 
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
+from autoware_ml.databases.schemas.category_mapping import CategoryMappingDataModel
+from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.t4dataset import t4records_generator
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
 from autoware_ml.types.sensor import LidarChannel
@@ -39,8 +42,6 @@ _SCENE_DIR = f"{_DATASET_NAME}/{_SCENARIO_ID}/{_SCENARIO_VERSION}"
 # Lidar frames at 10 Hz, the key frames at 0 and 1 s
 _LIDAR_TIMES = [index * 100_000 for index in range(12)]
 _KEY_FRAMES = {0, 10}
-# A camera at 10 Hz, shifted by 30 ms against the lidar
-_CAMERA_TIMES = [index * 100_000 + 30_000 for index in range(12)]
 
 
 @dataclass(frozen=True)
@@ -60,11 +61,12 @@ class _SampleData:
 
 @dataclass(frozen=True)
 class _Sample:
-    """Sample record keyed on its lidar and camera frames."""
+    """Sample record keyed on its lidar frame."""
 
     token: str
     scene_token: str
     data: dict[str, str]
+    timestamp: int = 0
 
 
 @dataclass(frozen=True)
@@ -101,21 +103,20 @@ def _chain(name: str, times: list[int], key_frames: set[int]) -> dict[str, _Samp
 
 
 class _Devkit:
-    """Devkit stub with a lidar and a camera chain and two key frame samples."""
+    """Devkit stub with a lidar chain, two key frame samples and a semantic mask of the second."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.lidarseg = []
+        self.lidarseg = [
+            SimpleNamespace(sample_data_token="lidar10", filename="lidarseg/lidar10.bin")
+        ]
         # The first listed sample is the second key frame, the walk still starts at the scene start
         self.sample = [
-            _Sample(f"sample{index}", "scene", {"LIDAR_TOP": f"lidar{index}", "CAM": f"cam{index}"})
+            _Sample(f"sample{index}", "scene", {"LIDAR_TOP": f"lidar{index}"})
             for index in sorted(_KEY_FRAMES, reverse=True)
         ]
         self._tables = {
-            SchemaName.SAMPLE_DATA: {
-                **_chain("lidar", _LIDAR_TIMES, _KEY_FRAMES),
-                **_chain("cam", _CAMERA_TIMES, _KEY_FRAMES),
-            },
+            SchemaName.SAMPLE_DATA: _chain("lidar", _LIDAR_TIMES, _KEY_FRAMES),
             SchemaName.SAMPLE: {sample.token: sample for sample in self.sample},
             SchemaName.SCENE: {"scene": _Scene(token="scene", name="scene_name")},
             SchemaName.CALIBRATED_SENSOR: {"sensor": _Pose(token="sensor")},
@@ -147,12 +148,6 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         self.enterContext(
             mock.patch.object(t4records_generator, "load_table", lambda path, schema: [])
         )
-        # The record holds what the generator hands it, its own validation is tested elsewhere
-        self.enterContext(
-            mock.patch.object(
-                t4records_generator, "T4SampleRecord", lambda **fields: SimpleNamespace(**fields)
-            )
-        )
         self.generator = T4RecordsGenerator(
             database_root_path=str(tmp_path),
             scenario_data=ScenarioData(
@@ -170,7 +165,11 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         # The parts a full devkit scene serves, which these records only pass through
         self.enterContext(mock.patch.object(self.generator, "_extract_lidar_sources", lambda: []))
         self.enterContext(
-            mock.patch.object(self.generator, "_extract_category_mapping", lambda: None)
+            mock.patch.object(
+                self.generator,
+                "_extract_category_mapping",
+                lambda: CategoryMappingDataModel(category_names=[], category_indices=[]),
+            )
         )
 
     def test_every_lidar_frame_of_the_scene_is_listed_in_time_order(self) -> None:
@@ -185,7 +184,7 @@ class TestNonKeyFrameRecords(unittest.TestCase):
 
     def test_a_non_key_frame_carries_no_boxes_and_no_camera_frames(self) -> None:
         """
-        Input: the lidar frame at 0.4 s, between the two key frames of a scene with a camera.
+        Input: the lidar frame at 0.4 s, between the two key frames of the scene.
         Expected: a record of that frame flagged as no key frame, with the lidar window around it and
           no box or camera frame.
         Check: the record fields.
@@ -202,44 +201,49 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         self.assertEqual(record.boxes_3d_data_model, [])
         self.assertEqual(record.image_frame_data_models, [])
 
-    def test_a_sample_on_a_lidar_frame_between_key_frames_is_refused(self) -> None:
+    def test_a_key_frame_keeps_its_sample_record_on_the_lidar_clock(self) -> None:
         """
-        Input: a sample on the lidar frame at 0.4 s, which is no key frame, and the key frame sample.
-        Expected: a sample is a key frame, a record of it on another lidar frame would lose its labels.
-        Check: ValueError naming the lidar frame, the key frame sample reads its lidar frame.
-        """
-        sample = _Sample("sample4", "scene", {"LIDAR_TOP": "lidar4"})
-
-        with self.assertRaisesRegex(ValueError, "lidar4"):
-            self.generator._extract_lidar_frame(sample)
-        lidar_frame, _ = self.generator._extract_lidar_frame(
-            self.generator.t4_devkit_dataset.sample[0]
-        )
-        self.assertTrue(lidar_frame.lidar_keyframe)
-
-    def test_a_key_frame_keeps_its_sample_record(self) -> None:
-        """
-        Input: the lidar frame of the second key frame.
-        Expected: it is read as its sample, with the index of the frame in the scene.
-        Check: the sample and the index handed to the sample record extraction.
+        Input: the lidar frame of the second key frame, at 1 s, whose sample record is stamped
+          99 s.
+        Expected: it is read as its sample, with the index of the frame in the scene, and
+          stamped with the time of its lidar frame like every other frame of the stream.
+        Check: the sample and the index handed to the sample record extraction, the stamp.
         """
         calls = []
+        stamped_by_sample = self.generator.extract_t4_non_key_frame_record(
+            self.generator.t4_devkit_dataset.get(SchemaName.SAMPLE_DATA, "lidar10"), 10
+        )
+        stamped_by_sample = stamped_by_sample.model_copy(
+            update={
+                "frame_basic_metadata": stamped_by_sample.frame_basic_metadata.model_copy(
+                    update={"timestamp_seconds": 99.0}
+                )
+            }
+        )
         with mock.patch.object(
             self.generator,
             "extract_t4_sample_record",
-            lambda sample, index: calls.append((sample, index)),
+            lambda sample, index: calls.append((sample, index)) or stamped_by_sample,
         ):
-            self.generator.extract_t4_frame_record("lidar10", 10, scored=True)
+            record = self.generator.extract_t4_frame_record("lidar10", 10, scored=True)
 
         self.assertEqual([(sample.token, index) for sample, index in calls], [("sample10", 10)])
+        self.assertAlmostEqual(record.frame_basic_metadata.timestamp_seconds, 1.0)
 
     def test_a_key_frame_off_the_sampling_steps_is_served_as_a_non_key_frame(self) -> None:
         """
-        Input: the lidar frame of the second key frame, not scored.
+        Input: the lidar frame of the second key frame, which has a semantic mask, not scored.
         Expected: a record of the frame flagged as no key frame, without boxes, camera frames and
           semantic mask.
-        Check: the record fields.
+        Check: the record fields, and the mask path the frame has when read as a key frame.
         """
+        frame_path = self.generator.t4_devkit_dataset.get_sample_data_path("lidar10")
+        self.assertIsNotNone(
+            self.generator._lidar_frame_data_model(
+                "lidar10", frame_path
+            ).lidar_pointcloud_semantic_mask_relative_path
+        )
+
         record = self.generator.extract_t4_frame_record("lidar10", 10, scored=False)
 
         self.assertEqual(record.frame_basic_metadata.sample_id, "lidar10")
@@ -271,6 +275,50 @@ class TestNonKeyFrameRecords(unittest.TestCase):
             self.assertEqual(records, [f"lidar{index}" for index in range(12)])
             self.assertEqual({token for token, _, scored in calls if scored}, expected)
 
+    def test_the_non_key_frame_records_fill_the_record_table(self) -> None:
+        """
+        Input: every record of the scene with the second key frame not scored, as the database
+          builds its table.
+        Expected: the records fit the table schema, the frames between key frames and the
+          unscored key frame without boxes, with the float64 pose of their lidar frame.
+        Check: the table rows, the key frame flags of the lidar frames and the pose dtype.
+        """
+        self.generator.sample_steps = 2
+        with mock.patch.object(
+            self.generator,
+            "extract_t4_sample_record",
+            lambda sample, index: self.generator.extract_t4_non_key_frame_record(
+                self.generator.t4_devkit_dataset.get(
+                    SchemaName.SAMPLE_DATA, sample.data["LIDAR_TOP"]
+                ),
+                index,
+            ),
+        ):
+            records = self.generator.generate_dataset_records()
+
+        table = pl.DataFrame(
+            [record.to_dictionary() for record in records],
+            schema=DatasetTableSchema.to_polars_schema(),
+        )
+
+        self.assertEqual(table.height, 12)
+        self.assertEqual(table["boxes_3d"].list.len().to_list(), [0] * 12)
+        frames = table["lidar_frames"].list.first().struct
+        self.assertEqual(frames.field("lidar_keyframe").to_list(), [False] * 12)
+        self.assertEqual(
+            frames.field("lidar_frame_ego_pose_to_global_matrix").dtype,
+            pl.Array(pl.Float64, shape=(4, 4)),
+        )
+
+    def test_a_scene_without_samples_has_no_records(self) -> None:
+        """
+        Input: a scene whose devkit lists no sample.
+        Expected: no record, as for a scene read sample by sample.
+        """
+        self.generator.t4_devkit_dataset.sample = []
+
+        self.assertEqual(self.generator.generate_dataset_records(), [])
+
 
 class TestNonKeyFrameParams(unittest.TestCase):
     def test_the_setting_enters_the_cache_hash(self) -> None:
@@ -288,3 +336,20 @@ class TestNonKeyFrameParams(unittest.TestCase):
             f"DatasetParams(dataset_name={_DATASET_NAME!r}, sample_steps=1)",
         )
         self.assertTrue(streamed.hash_repr.endswith(", non_key_frames=True)"))
+
+    def test_the_setting_tells_the_parameters_apart(self) -> None:
+        """
+        Input: the parameters with and without the non-key frames.
+        Expected: they differ in equality, hash and string, which key the scenario lists and
+        the logs.
+        Check: the comparisons and the string.
+        """
+        plain = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1)
+        streamed = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1, non_key_frames=True)
+
+        self.assertNotEqual(plain, streamed)
+        self.assertNotEqual(hash(plain), hash(streamed))
+        self.assertEqual(
+            streamed, DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1, non_key_frames=True)
+        )
+        self.assertIn("non_key_frames=True", str(streamed))

@@ -141,7 +141,7 @@ class DatasetParams(BaseModel):
       non_key_frames: Also serve the lidar frames between the key frames, without annotations,
         so a temporal model can run on the full stream of a key frame annotated scene. Every
         ``sample_steps``-th key frame keeps its annotations, the other key frames are served
-        like the frames between them.
+        like the frames between them. Served by T4Dataset only, the other databases refuse it.
     """
 
     model_config = ConfigDict(frozen=True, strict=True)
@@ -203,6 +203,7 @@ class DatasetParams(BaseModel):
         options = {
             "require_semantic_mask": self.require_semantic_mask,
             "category_aliases": self.category_aliases,
+            "non_key_frames": self.non_key_frames,
         }
         set_options = [name for name, value in options.items() if value]
         if set_options:

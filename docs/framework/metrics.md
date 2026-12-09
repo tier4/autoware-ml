@@ -53,7 +53,9 @@ and test, while the heavier reporting runs only in test, so validation epochs st
 is cloned only for the stages where at least one of its components reports, so a heavy test-only
 suite does not exist at validation time at all.
 
-The frames between the key frames of a stream (a dataset with `non_key_frames: true`) carry no annotations: the model runs on them and every metric skips them, like the padding slots. Their eval frames carry `key_frame: false`, and `scored` combines both flags.
+The frames between the key frames of a stream (a dataset with `non_key_frames: true`) carry no
+annotations: the model runs on them and every metric skips them, like the padding slots. Their eval
+frames carry `key_frame: false`, and `scored` combines both flags.
 
 ## Lifecycle
 
@@ -118,14 +120,14 @@ function torchmetrics uses to combine that state across GPUs.
 The eval output is the typed `EvalOutput` of `autoware_ml/metrics/eval_output.py`. Its parts are
 optional, so a model fills the one(s) its task produces.
 
-| Type                       | Holds                                                        | One per |
-| -------------------------- | ------------------------------------------------------------ | ------- |
-| `EvalOutput`               | `detection3d` and `segmentation3d`, each optional            | batch   |
-| `Detection3DEvalOutput`    | `frames: Sequence[Detection3DEvalFrame]`                     | batch   |
-| `Detection3DEvalFrame`     | the fields below                                             | sample  |
-| `Segmentation3DEvalOutput` | `frames: Sequence[Segmentation3DEvalFrame]`                  | batch   |
-| `Segmentation3DEvalFrame`  | the fields below                                             | sample  |
-| `FrameMetaSample`          | `ego2global`, `scene_token`, `timestamp`, `lanelet_map_path` | frame   |
+| Type                       | Holds                                                                     | One per |
+| -------------------------- | ------------------------------------------------------------------------- | ------- |
+| `EvalOutput`               | `detection3d` and `segmentation3d`, each optional                         | batch   |
+| `Detection3DEvalOutput`    | `frames: Sequence[Detection3DEvalFrame]`                                  | batch   |
+| `Detection3DEvalFrame`     | the fields below                                                          | sample  |
+| `Segmentation3DEvalOutput` | `frames: Sequence[Segmentation3DEvalFrame]`                               | batch   |
+| `Segmentation3DEvalFrame`  | the fields below                                                          | sample  |
+| `FrameMetaSample`          | `ego2global`, `scene_token`, `timestamp`, `key_frame`, `lanelet_map_path` | frame   |
 
 `Detection3DEvalFrame`:
 
@@ -137,24 +139,27 @@ optional, so a model fills the one(s) its task produces.
 | `gt_num_points`   | lidar points inside every ground truth box                                                                                                            | a ground-truth point filter, an occlusion split, `min_observed_points` or the tracking suite |
 | `gt_instance_ids` | object identity of every ground truth box, equal across the frames of a scene                                                                         | `min_observed_points` or the tracking suite                                                  |
 | `is_padding`      | the frame only pads a streaming lane                                                                                                                  | always (defaults to `False`)                                                                 |
+| `key_frame`       | the frame is a key frame of its scene, a frame between key frames carries no annotations                                                              | always                                                                                       |
 | `frame_meta`      | the frame's `FrameMetaSample`                                                                                                                         | a region filter, a collision provider, `min_observed_points` or the tracking suite           |
 
 `Segmentation3DEvalFrame`:
 
-| Field           | Content                                                  | Required when                                     |
-| --------------- | -------------------------------------------------------- | ------------------------------------------------- |
-| `coord`         | point coordinates                                        | always                                            |
-| `pred`          | predicted class of every point                           | always                                            |
-| `target`        | ground truth class of every point, ignore index included | always                                            |
-| `scores`        | softmax probability of every class per point             | `Segmentation3DPointCloudMetricSuite` is attached |
-| `frame_meta`    | the frame's `FrameMetaSample`                            | a region filter                                   |
-| `gt_boxes`      | detection ground truth boxes                             | the partial-detection score                       |
-| `gt_box_labels` | class index of every detection ground truth box          | the partial-detection score                       |
+| Field           | Content                                                                                  | Required when                                     |
+| --------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `coord`         | point coordinates                                                                        | always                                            |
+| `pred`          | predicted class of every point                                                           | always                                            |
+| `target`        | ground truth class of every point, ignore index included                                 | always                                            |
+| `scores`        | softmax probability of every class per point                                             | `Segmentation3DPointCloudMetricSuite` is attached |
+| `is_padding`    | the frame only pads a streaming lane                                                     | always (defaults to `False`)                      |
+| `key_frame`     | the frame is a key frame of its scene, a frame between key frames carries no annotations | always                                            |
+| `frame_meta`    | the frame's `FrameMetaSample`                                                            | a region filter                                   |
+| `gt_boxes`      | detection ground truth boxes                                                             | the partial-detection score                       |
+| `gt_box_labels` | class index of every detection ground truth box                                          | the partial-detection score                       |
 
 The "Required when" column is what `requirements()` encodes: each suite folds the flags of its
 active components and filters into one `MetricRequirements`, and the first batch fails loud on a
-missing part. A padding frame is kept so every rank holds as many frames as the others for the
-gather, and the metrics leave it out.
+missing part. A padding frame and a frame between key frames are kept so every rank holds as many
+frames as the others for the gather, and the metrics leave them out.
 
 A metric records its values under bare names such as `mAP_car` in a `MetricReport`. Every
 value travels with a typed `MetricKey` that names the suite `prefix`, the taxonomy `view`, the
