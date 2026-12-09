@@ -224,7 +224,10 @@ class ModelGTBatch(NamedTuple):
 
     def supervised_mask(self) -> Bool[Tensor, " batch_size"]:
         """
-        Samples a model learns from and the metrics score: key frames that pad no lane.
+        Key frames that pad no lane, the samples the logged batch size counts.
+
+        It masks no loss: a model whose losses must leave out the frames between key frames
+        reads the ignore labels the dataset writes on them, see ``skips_unsupervised_frames``.
 
         Returns:
           Bool[Tensor, " batch_size"]: One flag per collated sample.
@@ -233,7 +236,7 @@ class ModelGTBatch(NamedTuple):
 
     def num_supervised_samples(self) -> int:
         """
-        Count the samples a model learns from, see :meth:`supervised_mask`.
+        Count the key frames that pad no lane, see :meth:`supervised_mask`.
 
         Returns:
           int: The key frames that pad no lane, zero for a batch without any.

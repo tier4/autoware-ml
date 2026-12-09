@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any, ClassVar
+import unittest
 
 import lightning as L
 import pytest
@@ -78,10 +79,8 @@ class _ForeignDataModule(L.LightningDataModule):
 
 
 def _without_sources(datamodule_type: type[DataModule]) -> DataModule:
-    """An instance of a framework datamodule built without sources."""
-    datamodule = datamodule_type.__new__(datamodule_type)
-    datamodule.sources = {}
-    return datamodule
+    """An instance of a framework datamodule built without sources, which ``setup`` never reads."""
+    return datamodule_type.__new__(datamodule_type)
 
 
 def _attach_trainer(model: ModuleBaseModel, datamodule: object | None) -> None:
@@ -193,23 +192,41 @@ def _with_key_frames(*key_frames: bool) -> ModelBatchInputs:
     return ModelBatchInputs.from_gt_batch(gt_batch)
 
 
-def test_a_step_takes_frames_between_key_frames_only_for_a_model_that_skips_them() -> None:
-    """
-    Input: a batch holding a frame between key frames, stepped by a model computing its losses on
-    every frame and by one whose losses skip the unannotated frames.
-    Expected: the frame carries no annotations, so only the second model takes it.
-    Check: a ValueError for the first model, a loss for the second.
-    """
-    batch = _with_key_frames(True, False)
-    model = _StreamingModel()
-    model.log_dict = lambda values, batch_size, **kwargs: None
-    with pytest.raises(ValueError, match="computes its losses on every frame"):
-        model.validation_step(batch, batch_idx=0)
+class TestUnsupervisedFrames(unittest.TestCase):
+    """A step over frames between key frames, which carry no annotations."""
 
-    model = _KeyFrameStreamingModel()
-    model.log_dict = lambda values, batch_size, **kwargs: None
-    model.validation_step(batch, batch_idx=0)
-    model.validation_step(_with_key_frames(True, True), batch_idx=0)
+    def test_a_step_takes_them_only_for_a_model_that_skips_them(self) -> None:
+        """
+        Input: a batch holding a frame between key frames, stepped by a model computing its
+        losses on every frame and by one whose losses skip the unannotated frames.
+        Expected: the frame carries no annotations, so only the second model takes it.
+        Check: a ValueError for the first model, a loss for the second.
+        """
+        batch = _with_key_frames(True, False)
+        model = _StreamingModel()
+        model.log_dict = lambda values, batch_size, **kwargs: None
+        with self.assertRaisesRegex(ValueError, "computes its losses on every frame"):
+            model.validation_step(batch, batch_idx=0)
+
+        model = _KeyFrameStreamingModel()
+        model.log_dict = lambda values, batch_size, **kwargs: None
+        model.validation_step(batch, batch_idx=0)
+        model.validation_step(_with_key_frames(True, True), batch_idx=0)
+
+    def test_the_logged_batch_size_counts_the_key_frames_only(self) -> None:
+        """
+        Input: batches of one key frame and one frame between key frames, of frames between key
+        frames only, and of key frames only.
+        Expected: the logged batch size counts the key frames, zero when there are none.
+        Check: the supervised mask and the count of each batch.
+        """
+        cases = (((True, False), [True, False]), ((False, False), [False, False]))
+        cases += (((True, True), [True, True]),)
+        for key_frames, expected in cases:
+            with self.subTest(key_frames=key_frames):
+                gt_batch = _with_key_frames(*key_frames).multi_task_gt_batch
+                self.assertEqual(gt_batch.supervised_mask().tolist(), expected)
+                self.assertEqual(gt_batch.num_supervised_samples(), sum(expected))
 
 
 def test_setup_ignores_the_datamodule_for_a_model_without_memory() -> None:

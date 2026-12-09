@@ -24,9 +24,11 @@ from autoware_ml.metrics.base import EvalStage, MetricRange
 from autoware_ml.metrics.detection3d.box_counts import BoxCounts
 from autoware_ml.metrics.detection3d.frame_count import FrameCount as DetectionFrameCount
 from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
+from autoware_ml.metrics.segmentation3d.accuracy import Accuracy
 from autoware_ml.metrics.segmentation3d.error_clusters import ErrorClusters
 from autoware_ml.metrics.segmentation3d.frame_count import FrameCount
 from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCloudMetricSuite
+from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.metrics.eval_output import EvalOutput, Segmentation3DEvalFrame
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.metrics.tests.eval_output_fixtures import (
@@ -127,3 +129,27 @@ class TestKeyFrameScoring(unittest.TestCase):
 
         self.assertEqual(report.metric_value(MetricKey(name="num_frames")), 1.0)
         self.assertEqual(report.metric_value(MetricKey(name="error_rate")), 0.25)
+
+    def test_the_confusion_suite_scores_the_key_frames_only(self) -> None:
+        """
+        Input: a key frame with one wrong point of four, then a padding slot and a frame between
+          key frames whose four points are all wrong against a valid target.
+        Expected: only the key frame counts, the unscored frames would pull the accuracy down.
+        Check: one frame and an accuracy of three quarters.
+        """
+        suite = Segmentation3DConfusionMatrixMetricSuite(
+            components=[FrameCount(), Accuracy()], num_classes=2, ignore_index=-1, ranges=()
+        )
+        suite.update(
+            segmentation_eval_output(
+                [
+                    _seg_frame([0, 0, 1, 1], [0, 0, 1, 0]),
+                    _seg_frame([1, 1, 1, 1], [0, 0, 0, 0], is_padding=True),
+                    _seg_frame([1, 1, 1, 1], [0, 0, 0, 0], key_frame=False),
+                ]
+            )
+        )
+        report = suite.result(EvalStage.TEST)
+
+        self.assertEqual(report.metric_value(MetricKey(name="num_frames")), 1.0)
+        self.assertEqual(report.metric_value(MetricKey(name="acc")), 0.75)

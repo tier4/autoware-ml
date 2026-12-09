@@ -136,10 +136,6 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         )
         # A config typo must fail at build, not after the epoch.
         self.match_cost = MatchCost(match_cost)
-        if collision is None and any(component.needs_ttc for component in self.components):
-            raise ValueError(
-                "A metric of the suite reads per-box TTC, give it a collision provider."
-            )
         self.collision = collision
         # A grouped suite folds the GT/pred labels onto the behaviour taxonomy at
         # state build (after the per-class GT filters), so matching happens between
@@ -551,8 +547,8 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
                 keep-mask computed for it at update time. Frames where the
                 filter was unavailable (e.g. a scene without a lanelet map) are
                 omitted from the slice entirely, so per-frame denominators only
-                count covered frames. Frames that only pad a streaming lane are
-                always omitted.
+                count covered frames. Frames that only pad a streaming lane and
+                frames between key frames are always omitted.
 
         Returns:
             Detection state consumed by the configured metric components.

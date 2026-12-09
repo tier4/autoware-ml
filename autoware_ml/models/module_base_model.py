@@ -147,9 +147,9 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
                 datamodule, or with one that is not a StreamingDataModule.
         """
         super().setup(stage)
-        datamodule = self.trainer.datamodule
         if not self.requires_streaming:
             return
+        datamodule = self.trainer.datamodule
         if not isinstance(datamodule, StreamingDataModule):
             found = "no datamodule" if datamodule is None else type(datamodule).__name__
             raise ValueError(

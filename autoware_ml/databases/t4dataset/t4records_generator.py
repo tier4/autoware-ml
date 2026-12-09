@@ -539,9 +539,6 @@ class T4RecordsGenerator:
           Tuple of:
             LidarDatasetRecord: Lidar records of the T4 sample.
             Sequence[Box3D]: Sequence of Box3D annotations in the lidar frame, in the sensor coordinate.
-
-        Raises:
-          ValueError: If the lidar frame of the sample is not a key frame.
         """
 
         calibrated_lidar_sample_data_token = sample.data[self.lidar_channel]
@@ -553,11 +550,6 @@ class T4RecordsGenerator:
         lidar_frame_data_model = self._lidar_frame_data_model(
             calibrated_lidar_sample_data_token, lidar_path
         )
-        if not lidar_frame_data_model.lidar_keyframe:
-            raise ValueError(
-                f"Sample {sample.token} has the lidar frame {calibrated_lidar_sample_data_token}, "
-                "which is not a key frame."
-            )
         return lidar_frame_data_model, box3d
 
     def _lidar_frame_data_model(
@@ -883,16 +875,16 @@ class T4RecordsGenerator:
 
     def _extract_image_frame(
         self,
-        calibrated_camera_sample_data_token: str,
+        sample: Sample,
         camera_channel_name: str,
         lidar_sensor_to_ego_pose_matrix: npt.NDArray[np.float64],
         lidar_frame_ego_pose_to_global_matrix: npt.NDArray[np.float64],
     ) -> ImageFrameDataModel:
         """
-        Extract one image frame of the scene.
+        Extract image frame from a T4 sample.
 
         Args:
-          calibrated_camera_sample_data_token: Token of the camera frame.
+          sample: T4 Sample.
           camera_channel_name: Camera channel name.
           lidar_sensor_to_ego_pose_matrix: Transformation matrix from LiDAR sensor to ego pose.
           lidar_frame_ego_pose_to_global_matrix: Transformation matrix from LiDAR ego pose to
@@ -902,6 +894,7 @@ class T4RecordsGenerator:
           ImageFrameDataModel: Image frame data model of the T4 sample.
         """
 
+        calibrated_camera_sample_data_token = sample.data[camera_channel_name]
         sd_record: SampleData = self.t4_devkit_dataset.get(
             SchemaName.SAMPLE_DATA, calibrated_camera_sample_data_token
         )
@@ -985,7 +978,7 @@ class T4RecordsGenerator:
 
         return [
             self._extract_image_frame(
-                calibrated_camera_sample_data_token=sample.data[camera_channel_name],
+                sample=sample,
                 camera_channel_name=camera_channel_name,
                 lidar_sensor_to_ego_pose_matrix=lidar_frame_data_model.lidar_sensor_to_ego_pose_matrix,
                 lidar_frame_ego_pose_to_global_matrix=lidar_frame_data_model.lidar_frame_ego_pose_to_global_matrix,
@@ -1047,9 +1040,7 @@ class T4RecordsGenerator:
             image_channel_sweep_data_models.append(
                 [
                     self._extract_image_frame(
-                        calibrated_camera_sample_data_token=current_sample.data[
-                            camera_channel_name
-                        ],
+                        sample=current_sample,
                         camera_channel_name=camera_channel_name,
                         lidar_sensor_to_ego_pose_matrix=current_lidar_sensor_to_ego_pose_matrix,
                         lidar_frame_ego_pose_to_global_matrix=current_lidar_frame_ego_pose_to_global_matrix,
@@ -1195,9 +1186,11 @@ class T4RecordsGenerator:
         Tokens of every lidar frame of the scene in time order, key frames and the frames between.
 
         Returns:
-          Sequence[str]: Lidar frame tokens.
+          Sequence[str]: Lidar frame tokens, none for a scene without samples.
         """
 
+        if not self.t4_devkit_dataset.sample:
+            return []
         first_sample = self.t4_devkit_dataset.sample[0]
         self._check_lidar_channel(first_sample)
         return [
@@ -1219,15 +1212,24 @@ class T4RecordsGenerator:
 
         Returns:
           T4SampleRecord: The sample record of a scored key frame, else the non-key frame record.
+            Every record is stamped with the time of its lidar frame, so the stream runs on one
+            clock.
         """
 
         sd_record: SampleData = self.t4_devkit_dataset.get(
             SchemaName.SAMPLE_DATA, lidar_frame_token
         )
-        if sd_record.is_key_frame and scored:
-            sample: Sample = self.t4_devkit_dataset.get(SchemaName.SAMPLE, sd_record.sample_token)
-            return self.extract_t4_sample_record(sample, frame_index)
-        return self.extract_t4_non_key_frame_record(sd_record, frame_index)
+        if not (sd_record.is_key_frame and scored):
+            return self.extract_t4_non_key_frame_record(sd_record, frame_index)
+        sample: Sample = self.t4_devkit_dataset.get(SchemaName.SAMPLE, sd_record.sample_token)
+        record = self.extract_t4_sample_record(sample, frame_index)
+        return record.model_copy(
+            update={
+                "frame_basic_metadata": record.frame_basic_metadata.model_copy(
+                    update={"timestamp_seconds": microseconds2seconds(sd_record.timestamp)}
+                )
+            }
+        )
 
     def extract_t4_non_key_frame_record(
         self, sd_record: SampleData, frame_index: int
