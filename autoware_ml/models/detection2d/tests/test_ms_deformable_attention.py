@@ -262,22 +262,23 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
         self.assertEqual(attention.attention_weights.bias.abs().sum().item(), 0.0)
 
     def test_rejects_wrong_point_counts_and_channels_not_divisible_by_heads(self) -> None:
-        """Test that wrong point counts and channels not divisible by heads are refused.
+        """Test that wrong level and point counts and channels not divisible by heads are refused.
 
-        Input: two point counts for three levels; and 30 channels for 8 heads.
-        Expected: each is refused at construction.
-        Check: a ValueError is raised for each.
+        Input: two point counts for three levels; no level; a level of no point, given as a
+            list and as one count; and 30 channels for 8 heads.
+        Expected: each is refused at construction, instead of a level silently left out or an
+            error from the parameter initialization that does not name the argument.
+        Check: a ValueError naming the cause is raised for each.
         """
-        for embed_dim, num_heads, num_levels, num_points in ((8, 2, 3, [4, 4]), (30, 8, 4, 4)):
-            with (
-                self.subTest(
-                    embed_dim=embed_dim,
-                    num_heads=num_heads,
-                    num_levels=num_levels,
-                    num_points=num_points,
-                ),
-                self.assertRaises(ValueError),
-            ):
+        cases = (
+            ("two counts for three levels", 8, 2, 3, [4, 4], "one count per level"),
+            ("no level", 8, 2, 0, 4, "num_levels must be positive"),
+            ("a level of no point", 8, 2, 2, [0, 2], "at least one sampling point"),
+            ("no point on any level", 8, 2, 2, 0, "at least one sampling point"),
+            ("30 channels for 8 heads", 30, 8, 4, 4, "divisible"),
+        )
+        for name, embed_dim, num_heads, num_levels, num_points, message in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(ValueError, message):
                 MSDeformableAttention(
                     embed_dim=embed_dim,
                     num_heads=num_heads,

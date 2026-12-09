@@ -121,10 +121,13 @@ class MSDeformableAttention(nn.Module):
                 count of its level.
 
         Raises:
-            ValueError: If ``num_points`` does not give one count per level, or ``embed_dim``
-                is not divisible by ``num_heads``.
+            ValueError: If ``num_levels`` or a point count is not positive, ``num_points``
+                does not give one count per level, or ``embed_dim`` is not divisible by
+                ``num_heads``.
         """
         super().__init__()
+        if num_levels < 1:
+            raise ValueError(f"num_levels must be positive, got {num_levels}.")
         if isinstance(num_points, int):
             num_points_list = [num_points] * num_levels
         else:
@@ -134,6 +137,10 @@ class MSDeformableAttention(nn.Module):
                     f"num_points must give one count per level ({num_levels}), "
                     f"got {num_points_list}."
                 )
+        if min(num_points_list) < 1:
+            raise ValueError(
+                f"Every level needs at least one sampling point, got {num_points_list}."
+            )
         if embed_dim % num_heads != 0:
             raise ValueError(
                 f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})."
