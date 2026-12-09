@@ -18,9 +18,14 @@ from __future__ import annotations
 
 import itertools
 import math
+from pathlib import Path
+import tempfile
 import unittest
 
 from jaxtyping import Bool, Float
+import numpy as np
+import onnx
+import onnxruntime
 import torch
 from torch import Tensor
 
@@ -399,15 +404,16 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
 
         torch.testing.assert_close(out, expected, atol=1e-5, rtol=1e-5)
 
-    def test_exports_to_onnx_opset_17_without_a_custom_op(self) -> None:
-        """Test that the attention exports with the repo's default exporter at opset 17.
+    def test_exports_to_onnx_opset_17_and_onnxruntime_matches_eager(self) -> None:
+        """Test that the attention exports at opset 17 with both exporters and runs the same.
 
-        Input: an attention over a 4 x 8 and a 2 x 4 level with 4 and 2 points, exported by
-            the dynamo exporter (the default of ``export_to_onnx``) at opset 17, the opset of
-            most task configs.
-        Expected: the export succeeds and samples with the standard GridSample operator, so
-            no custom op is needed; Tensor.split made it fail below opset 18.
-        Check: the export, the GridSample node and the domains of the graph nodes.
+        Input: an attention over a 4 x 8 and a 2 x 4 level with 4 and 2 points, exported at
+            opset 17 by the dynamo exporter, which Tensor.split made fail below opset 18, and by
+            the legacy exporter, which the opset 17 task configs use.
+        Expected: each export is at opset 17, samples with the standard GridSample operator
+            so no custom op is needed, and onnxruntime reproduces the eager output.
+        Check: the opset, the GridSample node and the domains of the graph nodes, and the
+            onnxruntime output against eager.
         """
         shapes = [(HEIGHT, WIDTH), (HEIGHT // 2, WIDTH // 2)]
 
@@ -446,11 +452,41 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             torch.randn(1, sum(height * width for height, width in shapes), 8),
         )
 
-        program = torch.onnx.export(Attention().eval(), args, dynamo=True, opset_version=17)
+        model = Attention().eval()
+        with torch.no_grad():
+            expected = model(*args).numpy()
 
-        nodes = program.model_proto.graph.node
-        self.assertIn("GridSample", {node.op_type for node in nodes})
-        self.assertEqual({node.domain for node in nodes} - {"", "ai.onnx"}, set())
+        for dynamo in (True, False):
+            with self.subTest(dynamo=dynamo), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "attention.onnx"
+                torch.onnx.export(
+                    model,
+                    args,
+                    str(path),
+                    dynamo=dynamo,
+                    opset_version=17,
+                    input_names=["query", "reference_points", "value"],
+                )
+                exported = onnx.load(str(path))
+                session = onnxruntime.InferenceSession(
+                    str(path), providers=["CPUExecutionProvider"]
+                )
+                output = session.run(
+                    None,
+                    {
+                        name: tensor.numpy()
+                        for name, tensor in zip(
+                            ("query", "reference_points", "value"), args, strict=True
+                        )
+                    },
+                )[0]
+
+                opsets = {entry.domain: entry.version for entry in exported.opset_import}
+                self.assertEqual(opsets.get("", opsets.get("ai.onnx")), 17)
+                nodes = exported.graph.node
+                self.assertIn("GridSample", {node.op_type for node in nodes})
+                self.assertEqual({node.domain for node in nodes} - {"", "ai.onnx"}, set())
+                np.testing.assert_allclose(output, expected, rtol=0, atol=1e-5)
 
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
         """Test that the state dict follows the attention layout of RT-DETRv2 checkpoints.
