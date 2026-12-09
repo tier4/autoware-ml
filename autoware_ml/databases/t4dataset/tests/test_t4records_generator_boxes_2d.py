@@ -59,6 +59,7 @@ class _ObjectAnn:
     bbox: tuple[float, float, float, float]
     instance_token: str = "instance_missing_from_the_instance_table"
     attribute_tokens: Sequence[str] = ()
+    automatic_annotation: bool = False
 
 
 @dataclass(frozen=True)
@@ -256,18 +257,49 @@ class TestBoxes2DExtraction(unittest.TestCase):
         object_ann source for the second, an image without objects.
         Check: the boxes and the source of each.
         """
-        generator = self._generator()
         self.assertEqual(
-            generator._extract_boxes_2d_annotations(_Sample("sample0"), _FRAMES), (None, None)
+            self._generator()._extract_boxes_2d_annotations(_Sample("sample0"), _FRAMES),
+            (None, None),
         )
 
         self.devkit.object_ann.append(
             _ObjectAnn("ann_other", "frame_other_sample", "category_car", (0.0, 0.0, 1.0, 1.0))
         )
         self.assertEqual(
-            generator._extract_boxes_2d_annotations(_Sample("sample1"), _FRAMES),
+            self._generator()._extract_boxes_2d_annotations(_Sample("sample1"), _FRAMES),
             ([], Box2DSource.OBJECT_ANN),
         )
+
+    def test_reads_the_source_from_the_automatic_annotation_flag(self) -> None:
+        """Test that a scene of automatic annotations gives refined boxes, and a mix raises.
+
+        Input: a scene whose object_ann rows are all automatic annotations, then a scene that
+        adds an annotated row to them.
+        Expected: the boxes of the first of the projected_3d_refined source, read as the
+        annotated ones are; a ValueError naming the scenario for the second, as a scene holds
+        the boxes of one source.
+        Check: the source and the boxes of the first, the error of the second.
+        """
+        sample = self._annotate(
+            _ObjectAnn(
+                "ann_refined",
+                "frame_CAM_FRONT",
+                "category_car",
+                (1.0, 2.0, 3.0, 4.0),
+                automatic_annotation=True,
+            )
+        )
+
+        boxes, source = self._generator()._extract_boxes_2d_annotations(sample, _FRAMES)
+
+        self.assertIs(source, Box2DSource.PROJECTED_3D_REFINED)
+        self.assertEqual([box.box2d_annotation_id for box in boxes], ["ann_refined"])
+
+        self._annotate(
+            _ObjectAnn("ann_drawn", "frame_CAM_FRONT", "category_car", (1.0, 2.0, 3.0, 4.0))
+        )
+        with self.assertRaisesRegex(ValueError, _SCENARIO_ID):
+            self._generator()
 
     def test_keeps_a_box_on_the_image_border_and_of_zero_area(self) -> None:
         """Test that a box touching the image border or of zero width is kept as annotated.

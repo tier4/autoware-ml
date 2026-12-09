@@ -316,6 +316,7 @@ class StubDevkit:
         self.lidarseg = [
             SimpleNamespace(sample_data_token=f"frame{index}") for index in labelled_samples
         ]
+        self.object_ann = []
 
 
 class TestRequireSemanticMask(unittest.TestCase):

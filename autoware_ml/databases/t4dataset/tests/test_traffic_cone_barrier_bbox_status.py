@@ -66,6 +66,7 @@ class _SceneDevkit:
 
     def __init__(self) -> None:
         self.lidarseg = []
+        self.object_ann = []
         self.sample = [_Sample(token=_SAMPLE_TOKEN, timestamp=2_000_000, scene_token=_SCENE_TOKEN)]
         self._scenes = {_SCENE_TOKEN: _Scene(token=_SCENE_TOKEN, name=_SCENE_NAME)}
 

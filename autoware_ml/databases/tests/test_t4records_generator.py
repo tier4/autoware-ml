@@ -73,6 +73,7 @@ class _ChainDevkit:
             for index, token in enumerate(tokens)
         }
         self.lidarseg = []
+        self.object_ann = []
         self._tables = {
             SchemaName.SAMPLE_DATA: sample_data,
             SchemaName.CALIBRATED_SENSOR: {"sensor": _Pose(token="sensor")},

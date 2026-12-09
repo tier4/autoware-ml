@@ -132,6 +132,7 @@ class T4RecordsGenerator:
         self.box_category_tokens, self.box_category_names = self._index_box_categories()
         self.box3d_pipelines = box3d_pipelines
         self.box2d_pipelines = box2d_pipelines
+        self.boxes_2d_source = self._boxes_2d_source()
         self.recompute_boxes3d_lidar_points_num = recompute_boxes3d_lidar_points_num
 
         # Frame index of every t4pack file of the scene, read once
@@ -448,12 +449,38 @@ class T4RecordsGenerator:
 
         return boxes_3d_data_model
 
+    def _boxes_2d_source(self) -> Box2DSource | None:
+        """
+        Source of the 2D boxes of the scene, read from the automatic_annotation flag its
+        object_ann rows carry.
+
+        The boxes the annotators drew leave the flag false or out; the refined projections of
+        the 3D boxes are written to the same table with the flag true. A scene holds the boxes
+        of one source.
+
+        Returns:
+          Box2DSource | None: object_ann when no row is an automatic annotation,
+            projected_3d_refined when every row is, None for a scene without 2D annotations.
+
+        Raises:
+          ValueError: If the scene mixes annotated and automatic rows.
+        """
+        flags = {bool(ann.automatic_annotation) for ann in self.t4_devkit_dataset.object_ann}
+        if not flags:
+            return None
+        if len(flags) > 1:
+            raise ValueError(
+                f"Scenario {self.scenario_data.scenario_id} mixes annotated and automatic 2D "
+                "annotations in its object_ann table; a scene holds the 2D boxes of one source."
+            )
+        return Box2DSource.PROJECTED_3D_REFINED if flags.pop() else Box2DSource.OBJECT_ANN
+
     def _extract_boxes_2d_annotations(
         self, sample: Sample, image_frame_data_models: Sequence[ImageFrameDataModel]
     ) -> tuple[Sequence[Box2DDataModel] | None, Box2DSource | None]:
         """
-        Extract the 2D boxes the annotators drew on the camera images of a T4 sample and process
-        them with the pipeline.
+        Extract the 2D boxes of the object_ann table on the camera images of a T4 sample and
+        process them with the pipeline.
 
         The category of a box is read from its own ``object_ann.category_token``, not through its
         instance: a scene may name instances its instance table does not list, or give a 2D box
@@ -465,15 +492,16 @@ class T4RecordsGenerator:
             drawn on.
 
         Returns:
-          tuple[Sequence[Box2DDataModel] | None, Box2DSource | None]: The boxes and their
-            source, both None for a scene without 2D annotations. The boxes are empty for an
-            annotated scene whose sample has none.
+          tuple[Sequence[Box2DDataModel] | None, Box2DSource | None]: The boxes and the source
+            of the scene, both None for a scene without 2D annotations. The boxes are empty for
+            an annotated scene whose sample has none: every keyframe of the scene counts as
+            annotated.
 
         Raises:
           ValueError: If a box is on an image frame that is not a camera frame of the sample
             time, or lies outside its image.
         """
-        if not self.t4_devkit_dataset.object_ann:
+        if self.boxes_2d_source is None:
             return None, None
 
         frames = {frame.image_frame_id: frame for frame in image_frame_data_models}
@@ -514,7 +542,7 @@ class T4RecordsGenerator:
 
         for box2d_pipeline in self.box2d_pipelines:
             boxes_2d_data_model = box2d_pipeline(boxes_2d_data_model)
-        return boxes_2d_data_model, Box2DSource.OBJECT_ANN
+        return boxes_2d_data_model, self.boxes_2d_source
 
     def _check_box2d_in_image(
         self,

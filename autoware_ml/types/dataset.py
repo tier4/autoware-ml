@@ -69,7 +69,8 @@ class Box2DSource(StrEnum):
         projected into the images through the camera calibration and refined outside this
         repository: a segmentation model (SAM) proposes masks of the object, and a
         vision-language model review keeps the boxes the image shows and moves each side to the
-        mask where it finds the object edge. They come as a label file per dataset.
+        mask where it finds the object edge. They come in the ``object_ann`` table, each row
+        marked as an automatic annotation.
     """
 
     OBJECT_ANN = "object_ann"
