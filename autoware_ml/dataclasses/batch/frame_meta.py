@@ -30,7 +30,7 @@ from __future__ import annotations
 from typing import NamedTuple
 from collections.abc import Sequence
 
-from jaxtyping import Float64
+from jaxtyping import Float32, Float64
 import torch
 from torch import Tensor
 
@@ -42,9 +42,8 @@ class FrameMetaSample(NamedTuple):
 
     Attributes:
         ego2global: 4x4 transform from the frame the points and boxes are expressed in (the
-            main lidar frame) to the map frame, with the lidar mounting composed in. It is named
-            after the ``ego2global`` key the metrics read. It stays float64, since map
-            coordinates reach 1e5 m, where a float32 step is about 8 mm.
+            main lidar frame) to the map frame. It is named after the ``ego2global`` key the
+            metrics read; the lidar mounting is already composed in.
         scene_token: Scene identifier of the frame.
         timestamp: Sample time of the frame in seconds. Epoch seconds exceed the float32
             resolution (128 s steps at 1.7e9 s), so it stays a Python float.
@@ -56,7 +55,7 @@ class FrameMetaSample(NamedTuple):
             frame out of the map-backed metric slices.
     """
 
-    ego2global: Float64[Tensor, "4 4"]
+    ego2global: Float32[Tensor, "4 4"]
     scene_token: str
     timestamp: float
     key_frame: bool
@@ -75,7 +74,7 @@ class FrameMetaBatch(NamedTuple):
         key_frames: Per-frame flags, whether the frame is a key frame of its scene.
     """
 
-    ego2globals: Float64[Tensor, "batch_size 4 4"]
+    ego2globals: Float32[Tensor, "batch_size 4 4"]
     scene_tokens: Sequence[str]
     timestamps: Float64[Tensor, " batch_size"]
     lanelet_map_paths: Sequence[str | None]
