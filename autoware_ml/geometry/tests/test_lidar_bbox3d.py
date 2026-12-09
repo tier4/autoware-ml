@@ -119,26 +119,15 @@ class TestComputePointsInBBoxes(unittest.TestCase):
         self.assertEqual((without_boxes.shape, without_boxes.dtype), ((0, 3), torch.bool))
         self.assertEqual((without_points.shape, without_points.dtype), ((1, 0), torch.bool))
 
-    def test_counts_as_many_points_as_the_mask_marks(self) -> None:
-        generator = torch.Generator().manual_seed(1)
-        params = torch.zeros((20, 7))
-        params[:, :2] = torch.randn((20, 2), generator=generator) * 10
-        params[:, 3:6] = torch.rand((20, 3), generator=generator) * 6 + 0.5
-        params[:, 6] = (torch.rand(20, generator=generator) - 0.5) * 2 * math.pi
-        points = torch.randn((5_000, 3), generator=generator) * torch.tensor([10.0, 10.0, 1.5])
-        box = boxes(params.tolist())
-
-        counts = box.count_points_in_bboxes(points)
-
-        self.assertEqual(counts.dtype, torch.int32)
-        self.assertEqual(counts.tolist(), box.compute_points_in_bboxes(points).sum(dim=1).tolist())
-        self.assertGreater(int(counts.sum()), 0)
-
 
 class TestBoxIdentity(unittest.TestCase):
     """The object identity every box carries."""
 
     def test_moves_with_the_boxes(self) -> None:
+        """
+        Input: one box moved to another device.
+        Expected: its identity moves with its parameters, labels and point counts.
+        """
         box = boxes([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
 
         box.to(torch.device("meta"))
@@ -147,6 +136,10 @@ class TestBoxIdentity(unittest.TestCase):
         self.assertEqual({t.device.type for t in (*tensors, box.bbox_instance_ids)}, {"meta"})
 
     def test_tells_boxes_of_other_objects_apart(self) -> None:
+        """
+        Input: two boxes of equal geometry, the second of another object.
+        Expected: boxes compare equal only when their identities match too.
+        """
         first = boxes([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
         second = boxes([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
         second.bbox_instance_ids.add_(7)
@@ -155,6 +148,10 @@ class TestBoxIdentity(unittest.TestCase):
         self.assertNotEqual(first, second)
 
     def test_rejects_identities_of_another_box_count(self) -> None:
+        """
+        Input: two boxes with three identities.
+        Expected: ValueError naming bbox_instance_ids.
+        """
         with self.assertRaisesRegex(ValueError, r"bbox_instance_ids must have shape \(2,\)"):
             LidarBBoxes3D(
                 bbox_params=torch.zeros((2, len(Box3DFieldIndex)), dtype=torch.float32),

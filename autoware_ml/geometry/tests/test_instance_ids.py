@@ -21,11 +21,30 @@ from autoware_ml.geometry.bbox_3d.instance_ids import hash_instance_ids
 
 class TestInstanceIds(unittest.TestCase):
     def test_equal_tokens_map_to_one_non_negative_id(self) -> None:
+        """
+        Input: three tokens, the first and the last equal.
+        Expected: int64 ids, equal for the equal tokens, different otherwise, none negative.
+        """
         ids = hash_instance_ids(["a3f1", "77c0", "a3f1"])
 
         self.assertEqual(ids.dtype.name, "int64")
         self.assertEqual(ids[0], ids[2])
         self.assertNotEqual(ids[0], ids[1])
         self.assertTrue((ids >= 0).all())
-        # Independent of the process, unlike the salted built-in hash
-        self.assertEqual(int(ids[0]), int(hash_instance_ids(["a3f1"])[0]))
+
+    def test_an_id_is_the_same_in_every_process(self) -> None:
+        """
+        Input: a known token.
+        Expected: its fixed id, which the salted built-in hash would change from run to run.
+        """
+        self.assertEqual(hash_instance_ids(["a3f1"]).tolist(), [8283816300413596152])
+
+    def test_no_token_gives_an_empty_id_array(self) -> None:
+        """
+        Input: no token.
+        Expected: an empty int64 array.
+        """
+        ids = hash_instance_ids([])
+
+        self.assertEqual(ids.dtype.name, "int64")
+        self.assertEqual(ids.shape, (0,))

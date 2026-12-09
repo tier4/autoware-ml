@@ -48,21 +48,21 @@ def flatten_box_fields(
         box, in record order.
 
     Raises:
-      ValueError: If the gathered boxes disagree with the box counts of the records.
+      ValueError: If a box of the records leaves one of the fields empty.
     """
     boxes = DatasetTableSchema.BOXES_3D.name
     counts = records[boxes].list.len().fill_null(0).to_numpy().astype(np.int64)
     offsets = np.concatenate([[0], np.cumsum(counts)])
-    flat_fields = (
-        records.select(
-            pl.col(boxes).list.eval(pl.element().struct.field(field)).alias(field)
-            for field in fields
-        )
-        .explode(list(fields))
-        .drop_nulls()
-    )
+    # A record without boxes explodes to no row, a null box list to one null row, not a box
+    exploded = records.select(
+        pl.col(boxes).list.eval(pl.element().struct.field(field)).alias(field) for field in fields
+    ).explode(list(fields), empty_as_null=False)
+    flat_fields = exploded.drop_nulls()
     if flat_fields.height != offsets[-1]:
-        raise ValueError(f"Gathered {flat_fields.height} boxes but the records list {offsets[-1]}.")
+        empty = [field for field in fields if exploded[field].null_count() > 0]
+        raise ValueError(
+            f"{offsets[-1] - flat_fields.height} boxes of the records leave {empty} empty."
+        )
     return offsets, flat_fields
 
 
@@ -118,6 +118,8 @@ class Detection3DTask(BaseDatasetTask):
 
         Raises:
           KeyError: If a box of the records carries a fine name the taxonomy does not map.
+          ValueError: If a box leaves its instance token or label empty, or a record holds two
+            boxes of one instance.
         """
         super().__init__(
             database_root_path=database_root_path,
@@ -130,6 +132,18 @@ class Detection3DTask(BaseDatasetTask):
             dataset_records_dataframe, [instance_id, label]
         )
         self.box_instance_ids = box_instance_ids(box_fields[instance_id])
+        # The tracking matching and the futures of an agent read the boxes of one instance in a
+        # frame as one object
+        record_of_box = np.repeat(np.arange(len(self.box_offsets) - 1), np.diff(self.box_offsets))
+        duplicated = (
+            pl.DataFrame({"record": record_of_box, "instance": self.box_instance_ids})
+            .is_duplicated()
+            .to_numpy()
+        )
+        if duplicated.any():
+            raise ValueError(
+                f"Record {int(record_of_box[duplicated][0])} holds two boxes of one instance."
+            )
         self.class_indices = {
             fine_name: taxonomy.class_index(fine_name)
             for fine_name in box_fields[label].unique().to_list()
@@ -260,24 +274,12 @@ class Detection3DTask(BaseDatasetTask):
         Only the label and the lidar point count are pulled out of the box structs, so the
         count never materialises the full box table.
         """
-        boxes = DatasetTableSchema.BOXES_3D.name
         label = Box3DDatasetSchema.BOX3D_LABEL_NAME.name
-        has_points = "has_lidar_points"
+        num_points = Box3DDatasetSchema.BOX3D_NUM_LIDAR_POINTS.name
+        _, box_fields = flatten_box_fields(self.dataset_records_dataframe, [label, num_points])
         class_counts = (
-            self.dataset_records_dataframe.select(
-                pl.col(boxes).list.eval(pl.element().struct.field(label)).alias(label),
-                pl.col(boxes)
-                .list.eval(
-                    pl.element().struct.field(Box3DDatasetSchema.BOX3D_NUM_LIDAR_POINTS.name) > 0
-                )
-                .alias(has_points),
-            )
-            # A record without boxes contributes no row; a null box list explodes to one null
-            # row, which is not a box either.
-            .explode(label, has_points, empty_as_null=False)
-            .drop_nulls(label)
-            .group_by(label)
-            .agg(pl.len().alias("count"), pl.col(has_points).sum().alias("valid_count"))
+            box_fields.group_by(label)
+            .agg(pl.len().alias("count"), (pl.col(num_points) > 0).sum().alias("valid_count"))
             .sort("count", descending=True)
         )
         class_names = class_counts[label].to_list()
