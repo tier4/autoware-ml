@@ -1152,10 +1152,11 @@ class TestNonKeyFrames(unittest.TestCase):
     def test_only_the_test_and_predict_splits_read_them(self) -> None:
         """
         Input: a database serving its non-key frames to every split of a streaming datamodule,
-          and the same database serving the test split only.
+          and the same database serving the test split only, then the predict split only.
         Expected: training and validation read annotated frames only, so fitting and validating
-          on it is refused, the test split is built.
-        Check: ValueError naming the split, and the test dataset holding every record.
+          on it is refused, the test and predict splits are built.
+        Check: ValueError naming the split, and the test and predict datasets holding every
+          record.
         """
         loaders = dict(
             train_dataloader=None,
@@ -1188,6 +1189,20 @@ class TestNonKeyFrames(unittest.TestCase):
         test_only.setup("test")
 
         self.assertEqual(len(test_only.datasets[SplitType.TEST]), len(self.records))
+
+        predict_only = StreamingDataModule(
+            splitter=SingleSplitSplitter(),
+            sources={
+                "streamed": DatasetSource(
+                    database=self.database, predict_dataset=build_dataset(self.database)
+                )
+            },
+            seed=0,
+            **loaders,
+        )
+        predict_only.setup("predict")
+
+        self.assertEqual(len(predict_only.datasets[SplitType.PREDICT]), len(self.records))
 
     def test_no_source_serves_cameras_from_them(self) -> None:
         """

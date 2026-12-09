@@ -279,6 +279,7 @@ class TestDatasetOptionsOnOtherDatabases(unittest.TestCase):
         options = {
             "require_semantic_mask": {"require_semantic_mask": True},
             "category_aliases": {"category_aliases": {"manmade": "legacy_manmade"}},
+            "non_key_frames": {"non_key_frames": True},
         }
         for builder_name, builder in builders.items():
             for option_name, option in options.items():

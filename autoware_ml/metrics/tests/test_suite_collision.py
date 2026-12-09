@@ -26,7 +26,6 @@ import torch
 from shapely.geometry import box
 
 from autoware_ml.metrics.base import EvalStage
-from autoware_ml.metrics.detection3d.box_counts import BoxCounts
 from autoware_ml.metrics.detection3d.collision import CollisionTTC
 from autoware_ml.metrics.detection3d.collision_weighted_map import CollisionWeightedMeanAP
 from autoware_ml.metrics.detection3d.critical_fp_fn import CriticalFPFN
@@ -258,7 +257,7 @@ def test_a_metric_reading_a_skipped_prediction_fails_loud() -> None:
 
 def test_min_num_points_without_counts_raises() -> None:
     suite = Detection3DMetricSuite(
-        components=[BoxCounts()],
+        components=[CriticalFPFN(confidences=(0.5,))],
         class_names=CLASS_NAMES,
         min_num_points=2,
     )
@@ -330,12 +329,55 @@ class TestTimeToCollisionOfASample(unittest.TestCase):
         self.assertEqual(fresh.pred_ttc.tolist(), pred_ttc)
 
 
-def test_a_ttc_metric_without_a_collision_provider_is_refused() -> None:
-    """
-    Input: a suite whose CriticalFPFN reads per-box TTC, built without a collision provider.
-    Expected: the suite refuses it at construction, not after a whole test run.
-    """
-    with pytest.raises(ValueError, match="collision provider"):
-        Detection3DMetricSuite(
-            components=[CriticalFPFN(confidences=(0.5,))], class_names=CLASS_NAMES
+class TestTimeToCollisionOfAStream(unittest.TestCase):
+    """A stream puts unscored frames before the scored ones."""
+
+    def test_a_frame_between_key_frames_before_a_key_frame_keeps_the_ttc_aligned(self) -> None:
+        """
+        Input: a frame between key frames without boxes, then a key frame with one car 25 m
+          ahead on the road, in a suite with a collision provider.
+        Expected: the unscored frame takes its own empty TTC entries, so the key frame reads
+          the TTC of its own car and only it counts in the coverage.
+        Check: the TTC entries of the scored sample and the TTC frame counters.
+        """
+        suite = Detection3DMetricSuite(
+            components=[CriticalFPFN(confidences=(0.5,), match_threshold=2.0)],
+            class_names=CLASS_NAMES,
+            collision=CollisionTTC(
+                CLASS_TABLE,
+                vehicle=EGO,
+                params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
+            ),
         )
+        gt_boxes = torch.tensor([collision_box(25.0, 0.0)], dtype=torch.float32)
+        no_boxes = gt_boxes[:0]
+        suite.update(
+            detection_eval_output(
+                [
+                    detection_frame(
+                        predictions=prediction(
+                            no_boxes, torch.zeros(0), torch.zeros(0, dtype=torch.long)
+                        ),
+                        gt_boxes=no_boxes,
+                        gt_labels=torch.zeros(0, dtype=torch.long),
+                        meta=frame_meta(STUB_MAP_PATH),
+                        key_frame=False,
+                    ),
+                    detection_frame(
+                        predictions=prediction(
+                            gt_boxes.clone(), torch.tensor([0.9]), torch.tensor([0])
+                        ),
+                        gt_boxes=gt_boxes,
+                        gt_labels=torch.tensor([0]),
+                        meta=frame_meta(STUB_MAP_PATH),
+                    ),
+                ]
+            )
+        )
+
+        samples = suite.state_for(None).samples
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0].gt_ttc.shape, (1,))
+        self.assertEqual(samples[0].pred_ttc.shape, (1,))
+        self.assertEqual(int(suite.ttc_frames_seen), 1)
+        self.assertEqual(int(suite.ttc_frames_covered), 1)

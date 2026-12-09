@@ -123,6 +123,31 @@ class TestSegmentation3DFramesEvalOutput(unittest.TestCase):
         self.assertEqual([frame.key_frame for frame in output.frames], [True, False])
         self.assertEqual([frame.scored for frame in output.frames], [True, False])
 
+    def test_flags_the_frames_padding_a_streaming_lane(self) -> None:
+        """
+        Input: two key frames, the second padding a streaming lane.
+        Expected: the padding frame is flagged for the suites to leave out.
+        Check: the padding and scored flags of both frames.
+        """
+        labels = torch.zeros(2, dtype=torch.long)
+        batch_inputs = _batch_inputs(num_frames=2)
+        gt_batch = batch_inputs.multi_task_gt_batch._replace(
+            padding_mask=torch.tensor([False, True])
+        )
+
+        output = segmentation3d_frames_eval_output(
+            torch.zeros((2, 3)),
+            labels,
+            labels,
+            torch.full((2, 2), 0.5),
+            torch.tensor([0, 1]),
+            2,
+            batch_inputs.replace(multi_task_gt_batch=gt_batch),
+        )
+
+        self.assertEqual([frame.is_padding for frame in output.frames], [False, True])
+        self.assertEqual([frame.scored for frame in output.frames], [True, False])
+
     def test_rejects_frame_meta_that_does_not_align_with_the_frames(self) -> None:
         """
         Input: two frames of points with the metadata of a single frame.
