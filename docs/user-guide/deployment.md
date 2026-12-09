@@ -58,7 +58,9 @@ leaves the run marked `FAILED`.
 
 Without MLflow logging (`~logger`), outputs land in the config's `experiment_run_dir`,
 `<working_dir>/tasks/<experiment_group_name>/<experiment_name>/<experiment_uid>/`.
-The output location is not configurable on its own.
+The output location is not configurable on its own. The Hydra directory of such a run, with the
+checkpoints, `logs/` and the `code/hydra` config dump, is
+`<working_dir>/tasks/<experiment_group_name>/<experiment_name>/_hydra/<date>/<time>/`.
 
 ## Export Modules
 
@@ -204,6 +206,43 @@ needs none. An entry that names no input of the module, a dynamic input without
 an entry, or a table left at the old `deploy.tensorrt.input_shapes` stops the
 build with an error naming the key.
 
+A graph with custom ops needs the libraries that implement them. List them under
+`deploy.tensorrt.plugin_libraries` and the build loads them, in order, before it
+parses the ONNX file.
+
+The custom ops of BEVFusion and PTv3 come from `autoware_tensorrt_plugins`, which
+the image does not include. Its
+[tier4/autoware_tensorrt_plugins](https://github.com/tier4/autoware_tensorrt_plugins)
+build splits them into two libraries, which `cmake --install` puts under
+`share/autoware_tensorrt_plugins/plugins/` of its prefix:
+`libautoware_tensorrt_plugins.so` holds the ops without external dependencies,
+`SegmentCSR` among them, and `libautoware_tensorrt_plugins_spconv.so`, which links
+spconv, holds the sparse convolutions (`GetIndicePairsImplicitGemm`,
+`ImplicitGemm`). A PTv3 deploy lists both, since `ptv3_encoder` also uses
+`SegmentCSR`; a lidar-only BEVFusion deploy (`bevfusion_lidar`) needs only the spconv
+library:
+
+```yaml
+deploy:
+  tensorrt:
+    plugin_libraries:
+      - /path/to/plugins/libautoware_tensorrt_plugins.so
+      - /path/to/plugins/libautoware_tensorrt_plugins_spconv.so
+```
+
+The
+[autoware_universe package](https://github.com/autowarefoundation/autoware_universe/tree/main/perception/autoware_tensorrt_plugins)
+builds a single `libautoware_tensorrt_plugins.so` with every op, the sparse
+convolutions included; with that build, list only it:
+`'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins.so]'`.
+
+An entry is the path of a file, absolute or relative to the working directory. The
+deploy checks the list before it builds the model and loads each library in a symbol
+scope of its own, the scope the Autoware node loads it in. Do not preload one with
+`LD_PRELOAD`: in the global scope, the C++ spconv library linked by the
+sparse-convolution library (`libautoware_tensorrt_plugins_spconv.so`, or the single
+library of the universe package) breaks the `spconv` Python package.
+
 Engines are always built strongly typed: the builder uses exactly the precisions
 the ONNX carries and never picks its own. Choose the engine's numerics with
 `deploy.onnx.precision`.
@@ -292,7 +331,10 @@ from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
 
 runner = TensorRTDeploymentRunner(
     model.deployment_declaration(), exports_dir, "cuda",
-    plugin_libraries=["<plugins_dir>/libautoware_tensorrt_plugins.so"],
+    plugin_libraries=[  # the libraries the engines were built with
+        "<plugins_dir>/libautoware_tensorrt_plugins.so",
+        "<plugins_dir>/libautoware_tensorrt_plugins_spconv.so",
+    ],
 )
 outputs = runner.run(batch)  # the model outputs by name
 ```

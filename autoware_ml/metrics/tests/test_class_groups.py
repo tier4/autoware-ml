@@ -12,18 +12,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for behaviour-taxonomy class grouping (resolve + fold, confusion + point suites)."""
+"""Tests for behaviour-taxonomy class grouping (fold, confusion + point suites)."""
 
 from __future__ import annotations
+
+import unittest
+from unittest import mock
 
 import numpy as np
 import pytest
 import torch
 
-from autoware_ml.metrics.base import EvalStage
-from autoware_ml.metrics.class_groups import fold_labels, resolve_class_groups
+from autoware_ml.metrics.base import IDENTITY, EvalStage
+from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
+from autoware_ml.metrics.class_groups import fold_labels
+from autoware_ml.metrics.eval_output import (
+    EvalOutput,
+    Segmentation3DEvalFrame,
+    Segmentation3DEvalOutput,
+)
 from autoware_ml.metrics.segmentation3d.error_clusters import ErrorClusters
 from autoware_ml.metrics.segmentation3d.iou import IoU
+from autoware_ml.metrics.segmentation3d import point_cloud
 from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCloudMetricSuite
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.metrics.report import MetricKey
@@ -33,60 +43,31 @@ from autoware_ml.metrics.tests.eval_output_fixtures import (
 )
 
 NAMES = ("car", "truck", "road", "sidewalk")
-GROUPS = {"grouped_vehicle": ["car", "truck"], "grouped_flat": ["road", "sidewalk"]}
-
-
-def test_resolve_class_groups_full_taxonomy() -> None:
-    lut, names = resolve_class_groups(NAMES, GROUPS)
-    assert names == ("grouped_vehicle", "grouped_flat")
-    assert lut.tolist() == [0, 0, 1, 1]
-
-
-def test_resolve_class_groups_singleton_and_forward_compat_member() -> None:
-    # A singleton group, plus a not-yet-trained member (ghost_point) skipped.
-    lut, names = resolve_class_groups(
-        NAMES,
-        {
-            "grouped_vehicle": ["car", "truck"],
-            "grouped_road": ["road"],
-            "grouped_walk": ["sidewalk", "ghost_point"],
-        },
-    )
-    assert names == ("grouped_vehicle", "grouped_road", "grouped_walk")
-    assert lut.tolist() == [0, 0, 1, 2]
-
-
-def test_resolve_class_groups_requires_full_partition() -> None:
-    with pytest.raises(ValueError, match="cover every trained class"):
-        resolve_class_groups(
-            NAMES, {"grouped_vehicle": ["car", "truck"]}
-        )  # road/sidewalk unassigned
-
-
-def test_resolve_class_groups_rejects_absent_only_group() -> None:
-    with pytest.raises(ValueError, match="no trained member"):
-        resolve_class_groups(
-            NAMES,
-            {
-                "grouped_vehicle": ["car", "truck"],
-                "grouped_flat": ["road", "sidewalk"],
-                "grouped_ghost": ["ghost_point", "phantom"],
-            },
-        )
+TABLE = Segmentation3DClassTable.from_catalog(
+    {
+        "car": {"group": "grouped_vehicle"},
+        "truck": {"group": "grouped_vehicle"},
+        "road": {"group": "grouped_flat"},
+        "sidewalk": {"group": "grouped_flat"},
+    },
+    NAMES,
+)
 
 
 def test_fold_labels_leaves_ignore_untouched() -> None:
-    lut, _ = resolve_class_groups(NAMES, GROUPS)
-    assert fold_labels(np.array([0, 1, 2, 3, -1]), lut).tolist() == [0, 0, 1, 1, -1]
+    assert fold_labels(np.array([0, 1, 2, 3, -1]), TABLE.group_index).tolist() == [0, 0, 1, 1, -1]
 
 
-def _confusion_suite(class_groups) -> Segmentation3DConfusionMatrixMetricSuite:
+def _confusion_suite(
+    class_table, grouped: bool = False
+) -> Segmentation3DConfusionMatrixMetricSuite:
     return Segmentation3DConfusionMatrixMetricSuite(
         components=[IoU(stages=["test"])],
         num_classes=4,
         class_names=NAMES,
         ranges=(),
-        class_groups=class_groups,
+        class_table=class_table,
+        grouped=grouped,
     )
 
 
@@ -106,7 +87,7 @@ def _update_confusion(suite) -> None:
 
 
 def test_confusion_grouped_folds_intra_group_confusion_to_tp() -> None:
-    suite = _confusion_suite(GROUPS)
+    suite = _confusion_suite(TABLE, grouped=True)
     _update_confusion(suite)
     report = suite.result(EvalStage.TEST)
     assert report.metric_value(MetricKey(name="iou_grouped_vehicle")) == pytest.approx(
@@ -138,7 +119,7 @@ def test_point_suite_serves_both_taxonomies_from_one_cache() -> None:
         num_classes=4,
         class_names=NAMES,
         ranges=(),
-        class_groups=GROUPS,
+        class_table=TABLE,
     )
     suite.update(
         segmentation_eval_output(
@@ -165,14 +146,14 @@ def test_point_suite_serves_both_taxonomies_from_one_cache() -> None:
     ) == pytest.approx(0.0)
 
 
-def test_point_suite_requires_grouped_components_with_class_groups() -> None:
+def test_point_suite_requires_grouped_components_with_class_table() -> None:
     with pytest.raises(ValueError, match="come together"):
         Segmentation3DPointCloudMetricSuite(
             components=[ErrorClusters(stages=["test"])],
             num_classes=4,
             class_names=NAMES,
             ranges=(),
-            class_groups=GROUPS,
+            class_table=TABLE,
         )
 
 
@@ -183,7 +164,7 @@ def test_point_suite_grouped_confidence_is_the_predicted_groups_mass() -> None:
         num_classes=4,
         class_names=NAMES,
         ranges=(),
-        class_groups=GROUPS,
+        class_table=TABLE,
     )
     # Raw scores: car 0.4 (argmax), truck 0.0, road 0.35, sidewalk 0.25.
     # Folded: vehicle 0.4, flat 0.6, the reported group is vehicle, so the
@@ -208,3 +189,147 @@ def test_point_suite_grouped_confidence_is_the_predicted_groups_mass() -> None:
     assert grouped.frames[0].pred[0] == 0  # grouped_vehicle
     assert grouped.frames[0].confidence[0] == pytest.approx(0.4)
     assert grouped.frames[0].target[0] == 1  # grouped_flat
+
+
+class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
+    """Unit tests for the one validation of a frame the point cloud suite runs at update."""
+
+    def test_frame_is_validated_at_update_before_caching(self) -> None:
+        """
+        Input: a frame whose coordinates carry two columns, built unchecked because the typed
+        eval output already rejects it.
+        Expected: update validates the frame once and raises before anything is cached, every
+        bucket then slices that cache unchecked.
+        Check: ValueError naming coord, and no cached array, no counted frame and no frame
+        afterwards.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"])],
+            num_classes=4,
+            class_names=NAMES,
+            ranges=(),
+        )
+        bad_frame = Segmentation3DEvalFrame.model_construct(
+            coord=torch.zeros((1, 2)),
+            pred=torch.tensor([0]),
+            target=torch.tensor([0]),
+            scores=torch.tensor([[1.0, 0.0, 0.0, 0.0]]),
+            frame_meta=None,
+            gt_boxes=None,
+            gt_box_labels=None,
+        )
+        eval_output = EvalOutput.model_construct(
+            detection3d=None,
+            segmentation3d=Segmentation3DEvalOutput.model_construct(frames=[bad_frame]),
+        )
+
+        with self.assertRaisesRegex(ValueError, "coord needs x, y and z"):
+            suite.update(eval_output)
+
+        self.assertEqual(len(suite.coord), 0)
+        self.assertEqual(len(suite.gt_boxes), 0)
+        self.assertEqual(suite.frame_count(IDENTITY), 0)
+        self.assertEqual(len(suite.state_for(None).frames), 0)
+
+    def test_grouped_view_is_validated_at_update_before_caching(self) -> None:
+        """
+        Input: a grouped suite and one valid frame of two points, with the score reduction
+        patched to return the grouped confidence and entropy of one point only.
+        Expected: update validates the grouped view next to the per-class one, so the frame
+        raises before either view is cached.
+        Check: ValueError naming confidence, and no cached array of either view and no counted
+        frame afterwards.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"])],
+            grouped_components=[ErrorClusters(stages=["test"])],
+            num_classes=4,
+            class_names=NAMES,
+            ranges=(),
+            class_table=TABLE,
+        )
+        reduce_scores = point_cloud._reduce_scores
+
+        def reduce_then_drop_a_grouped_point(scores, pred):
+            confidence, entropy = reduce_scores(scores, pred)
+            if scores.shape[1] == len(TABLE.group_names):
+                return confidence[:1], entropy[:1]
+            return confidence, entropy
+
+        frame = segmentation_frame(
+            coord=torch.zeros((2, 3)),
+            pred=torch.tensor([0, 2]),
+            target=torch.tensor([0, 2]),
+            scores=torch.full((2, 4), 0.25),
+        )
+        with mock.patch.object(
+            point_cloud, "_reduce_scores", side_effect=reduce_then_drop_a_grouped_point
+        ):
+            with self.assertRaisesRegex(ValueError, "confidence carries 1 rows for 2 points"):
+                suite.update(segmentation_eval_output([frame]))
+
+        self.assertEqual(len(suite.coord), 0)
+        self.assertEqual(len(suite.confidence), 0)
+        self.assertEqual(len(suite.grouped_confidence), 0)
+        self.assertEqual(suite.frame_count(IDENTITY), 0)
+
+
+class TestConfusionSuiteGroupedFlag(unittest.TestCase):
+    """Unit tests for the grouped flag of the confusion matrix suite."""
+
+    def test_a_class_table_without_the_flag_reports_per_class(self) -> None:
+        """
+        Input: a suite given a class table but not ``grouped``, and a frame whose cars are all
+        predicted as trucks.
+        Expected: the report keeps the trained classes, a car IoU of 0 and no group key.
+        """
+        suite = _confusion_suite(TABLE)
+        _update_confusion(suite)
+        report = suite.result(EvalStage.TEST)
+
+        self.assertEqual(report.metric_value(MetricKey(name="iou_car")), 0.0)
+        self.assertNotIn(MetricKey(name="iou_grouped_vehicle"), report.metric_names())
+
+    def test_the_flag_without_a_class_table_raises(self) -> None:
+        """
+        Input: a suite with ``grouped`` set and no class table.
+        Expected: ValueError, the table carries the groups.
+        """
+        with self.assertRaisesRegex(ValueError, "grouped needs a class_table"):
+            _confusion_suite(None, grouped=True)
+
+
+class TestSegmentationSuitesClassTable(unittest.TestCase):
+    """Unit tests for the class table check of the segmentation suites."""
+
+    OTHER_ORDER = ("truck", "car", "road", "sidewalk")
+
+    def test_confusion_suite_rejects_a_table_of_other_classes(self) -> None:
+        """
+        Input: a confusion suite whose class names are the table classes in another order.
+        Expected: ValueError, the groups would be read at the wrong labels.
+        """
+        with self.assertRaisesRegex(ValueError, "class_table describes the classes"):
+            Segmentation3DConfusionMatrixMetricSuite(
+                components=[IoU(stages=["test"])],
+                num_classes=4,
+                class_names=self.OTHER_ORDER,
+                ranges=(),
+                class_table=TABLE,
+                grouped=True,
+            )
+
+    def test_point_suite_rejects_a_table_of_other_classes(self) -> None:
+        """
+        Input: a point cloud suite whose class names are the table classes in another order.
+        Expected: ValueError, the groups would be read at the wrong labels.
+        """
+        with self.assertRaisesRegex(ValueError, "class_table describes the classes"):
+            Segmentation3DPointCloudMetricSuite(
+                components=[ErrorClusters(stages=["test"])],
+                grouped_components=[ErrorClusters(stages=["test"])],
+                num_classes=4,
+                class_names=self.OTHER_ORDER,
+                ranges=(),
+                class_table=TABLE,
+            )
