@@ -1,0 +1,25 @@
+_target_: autoware_ml.datamodule.t4dataset.dataset.T4Dataset
+_convert_: all
+
+defaults:
+  - default_detection2d@dataset_tasks.detection2d
+
+# Every camera of a record is its own sample, its image and its 2D boxes
+camera_sources:
+  - CAM_FRONT
+  - CAM_FRONT_LEFT
+  - CAM_FRONT_RIGHT
+  - CAM_BACK
+  - CAM_BACK_LEFT
+  - CAM_BACK_RIGHT
+
+# When a camera holds more 2D boxes than this, the first `max_num_2d_gt_bboxes` are kept and
+# the rest are dropped. The annotated T4 images hold at most 74.
+max_num_2d_gt_bboxes: 100
+
+# Database the dataset reads. A source over another database composes its own copy of this
+# config with that database's values.
+database_root_path: ${database.root_path}
+lidar_intensity_scale: ${database.lidar_intensity_scale}
+
+transforms: ???
