@@ -266,15 +266,26 @@ Set `non_finite_guard: null` to turn it off.
 
 ### `logger`
 
-MLflow experiment tracking:
+Experiment logger that records the train, test and deploy runs:
 
 ```yaml
 logger:
-  _target_: lightning.pytorch.loggers.MLFlowLogger
-  tracking_uri: sqlite:///mlruns/mlflow.db
+  _target_: autoware_ml.loggers.mlflow_logger.MlflowExperimentLogger
+  tags: {}
+  trainer_logger:
+    tracking_uri: sqlite:///mlruns/mlflow.db
 ```
 
-Autoware-ML populates `experiment_name`, `run_name`, `run_id`, and default tags automatically at runtime.
+- `tags`: added to every run, common to all loggers. The tags Autoware-ML sets on every run
+  (`config_name`, `task`, `model`, `config_variant`, `stage`, `hydra_dir`, `artifact_dir`,
+  `hostname`, `git_sha`), the lineage tags of a test or deploy run (`checkpoint_path`,
+  `source_run_id`, `source_checkpoint_count`, `source_run_ids`) and the tags of the backend
+  (`param_drift`, `mlflow.*`) are refused.
+- `trainer_logger`: arguments of the Lightning logger of the backend, here
+  `lightning.pytorch.loggers.MLFlowLogger`. Autoware-ML sets the experiment, the name, the id,
+  the tags and the artifact location of every run itself, so the logger refuses them here.
+
+Remove the node with `~logger` to run without an experiment logger.
 
 ### `deploy`
 

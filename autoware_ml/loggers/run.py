@@ -14,17 +14,21 @@
 
 """Run bookkeeping shared by every experiment logger.
 
-A run is one train, test or deploy invocation of a task config. The names of its experiment and
-of the run, its tags, the records written into its directory and the lineage between runs do not
-depend on the experiment logger that records it.
+A run is one train, test or deploy invocation of a task config. The experiment logger that records
+a run gives it its id and its directory. The names of its experiment and of the run, its tags, the
+records written into its directory and the lineage between runs do not depend on that logger.
 """
 
 import json
 import logging
+import os
 import socket
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from hydra.core.hydra_config import HydraConfig
@@ -34,9 +38,132 @@ RUN_METADATA_FILENAME = "run_metadata.json"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_ARTIFACTS_DIRNAME = "config"
 AUTOWARE_ML_RUN_ID_ENV = "AUTOWARE_ML_RUN_ID"
+AUTOWARE_ML_RUN_REOPENED_ENV = "AUTOWARE_ML_RUN_REOPENED"
 AUTOWARE_ML_HYDRA_RUN_DIR_ENV = "AUTOWARE_ML_HYDRA_RUN_DIR"
+# Tags build_run_tags sets on every run, which the tags of the config must not replace.
+RUN_TAG_KEYS = frozenset(
+    {
+        "config_name",
+        "task",
+        "model",
+        "config_variant",
+        "stage",
+        "hydra_dir",
+        "artifact_dir",
+        "hostname",
+        "git_sha",
+    }
+)
+# Tags a test or deploy run adds to name the checkpoints and the runs it was made from.
+LINEAGE_TAG_KEYS = frozenset(
+    {"checkpoint_path", "source_run_id", "source_checkpoint_count", "source_run_ids"}
+)
 
 _logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RunSpec:
+    """A run before its experiment logger creates it.
+
+    Attributes:
+        experiment_name: Experiment of the run, see :func:`generate_experiment_name`.
+        run_name: Name of the run, see :func:`generate_run_name`.
+        config_name: User-facing config name, recorded in the run tags.
+        stage: Pipeline stage such as ``train``, ``test``, or ``deploy``.
+        parent_run_id: Run this one nests under, if any.
+        extra_tags: Tags added to the default run tags.
+        hydra_dir: Hydra output directory of the run, or ``None`` to place it in the run
+            directory.
+    """
+
+    experiment_name: str
+    run_name: str
+    config_name: str
+    stage: str
+    parent_run_id: str | None = None
+    extra_tags: Mapping[str, str] = field(default_factory=dict)
+    hydra_dir: Path | None = None
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """A run as its experiment logger records it.
+
+    Attributes:
+        logger: Name of the experiment logger that records the run, such as ``mlflow``.
+        experiment_name: Experiment of the run, see :func:`generate_experiment_name`.
+        run_id: Id of the run in its experiment logger.
+        run_name: Name of the run, see :func:`generate_run_name`.
+        tags: Tags of the run.
+        artifact_dir: Directory holding the files of the run: checkpoints, exports, the persisted
+            config and the run metadata.
+        hydra_dir: Hydra output directory of the run.
+        reopened: Whether the run continues an earlier invocation, as a resumed training does.
+    """
+
+    logger: str
+    experiment_name: str
+    run_id: str
+    run_name: str
+    tags: Mapping[str, str]
+    artifact_dir: Path
+    hydra_dir: Path
+    reopened: bool
+
+    @property
+    def checkpoints_dir(self) -> Path:
+        """Directory used for model checkpoints."""
+        return self.artifact_dir / "checkpoints"
+
+    @property
+    def exports_dir(self) -> Path:
+        """Directory used for deployment exports."""
+        return self.artifact_dir / "exports"
+
+    @property
+    def config_dir(self) -> Path:
+        """Directory used for persisted run configs."""
+        return self.artifact_dir / CONFIG_ARTIFACTS_DIRNAME
+
+
+def read_run_reopened_env() -> bool:
+    """Read whether the run the CLI handed to the entrypoint continues an earlier invocation.
+
+    Returns:
+        ``True`` for a reopened run, ``False`` for a run the CLI created.
+
+    Raises:
+        ValueError: If ``AUTOWARE_ML_RUN_REOPENED`` is not ``true`` or ``false``.
+    """
+    value = os.environ.get(AUTOWARE_ML_RUN_REOPENED_ENV)
+    if value not in ("true", "false"):
+        raise ValueError(
+            f"{AUTOWARE_ML_RUN_REOPENED_ENV} must be 'true' or 'false' next to "
+            f"{AUTOWARE_ML_RUN_ID_ENV}, got {value!r}."
+        )
+    return value == "true"
+
+
+def generate_scratch_hydra_dir(experiment_name: str, started_at: datetime) -> Path:
+    """Return the Hydra output directory of a command that records no run.
+
+    Args:
+        experiment_name: Experiment name from :func:`generate_experiment_name`.
+        started_at: Start of the command.
+
+    Returns:
+        ``mlruns/<experiment_name>/artifacts/_hydra/<date>/<time>`` under the repository.
+    """
+    return (
+        REPO_ROOT
+        / "mlruns"
+        / experiment_name
+        / "artifacts"
+        / "_hydra"
+        / started_at.strftime("%Y-%m-%d")
+        / started_at.strftime("%H-%M-%S")
+    )
 
 
 def generate_experiment_name(experiment_group_name: str, experiment_name: str) -> str:
@@ -114,8 +241,8 @@ def build_run_tags(
     config_name: str,
     hydra_dir: Path,
     stage: str,
-    artifact_dir: Path | None = None,
-    extra_tags: dict[str, Any] | None = None,
+    artifact_dir: Path,
+    extra_tags: Mapping[str, str],
 ) -> dict[str, str]:
     """Build the default run tag set.
 
@@ -123,12 +250,18 @@ def build_run_tags(
         config_name: User-facing config name.
         hydra_dir: Hydra output directory for the run.
         stage: Pipeline stage such as ``train``, ``test``, or ``deploy``.
-        artifact_dir: Optional artifact directory for the run.
-        extra_tags: Additional user-provided tags merged into the defaults.
+        artifact_dir: Directory holding the files of the run.
+        extra_tags: Lineage tags merged into the defaults, keys of ``LINEAGE_TAG_KEYS``.
 
     Returns:
         Tag dictionary attached to the run.
+
+    Raises:
+        ValueError: If ``extra_tags`` has a key that is not a lineage tag.
     """
+    unknown = sorted(extra_tags.keys() - LINEAGE_TAG_KEYS)
+    if unknown:
+        raise ValueError(f"Run tags {unknown} are not lineage tags {sorted(LINEAGE_TAG_KEYS)}.")
     parts = config_name.split("/")
     tags = {
         "config_name": config_name,
@@ -137,13 +270,11 @@ def build_run_tags(
         "config_variant": parts[-1] if parts else "",
         "stage": stage,
         "hydra_dir": str(hydra_dir),
+        "artifact_dir": str(artifact_dir),
         "hostname": socket.gethostname(),
         "git_sha": get_git_sha(),
     }
-    if artifact_dir is not None:
-        tags["artifact_dir"] = str(artifact_dir)
-    if extra_tags:
-        tags.update({key: str(value) for key, value in extra_tags.items()})
+    tags.update({key: str(value) for key, value in extra_tags.items()})
     return tags
 
 
@@ -262,6 +393,60 @@ def resolve_parent_run_id(checkpoint_path: Path | None) -> str | None:
     if metadata is None:
         return None
     return metadata.get("run_id")
+
+
+def build_run_metadata(
+    run: RunContext,
+    config_name: str,
+    stage: str,
+    extra_metadata: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build the metadata persisted next to the files of a run.
+
+    Args:
+        run: The run.
+        config_name: User-facing config name.
+        stage: Pipeline stage such as ``train``, ``test``, or ``deploy``.
+        extra_metadata: Stage-specific entries, such as the checkpoints a test or deploy reads.
+
+    Returns:
+        The metadata a later stage reads to find the run of a checkpoint.
+    """
+    return {
+        "logger": run.logger,
+        "run_id": run.run_id,
+        "experiment_name": run.experiment_name,
+        "config_name": config_name,
+        "hydra_dir": str(run.hydra_dir),
+        "artifact_dir": str(run.artifact_dir),
+        "stage": stage,
+        **extra_metadata,
+    }
+
+
+def write_run_records(
+    cfg: DictConfig,
+    run: RunContext,
+    config_name: str,
+    stage: str,
+    extra_metadata: Mapping[str, Any] = MappingProxyType({}),
+) -> None:
+    """Persist what a run was made from into its directory.
+
+    Writes the resolved config and the CLI overrides under ``config/`` and the run metadata next
+    to them.
+
+    Args:
+        cfg: Hydra configuration.
+        run: The run.
+        config_name: User-facing config name.
+        stage: Pipeline stage such as ``train``, ``test``, or ``deploy``.
+        extra_metadata: Stage-specific metadata entries.
+    """
+    write_run_config_artifacts(cfg, run.artifact_dir)
+    write_run_metadata(
+        run.artifact_dir, build_run_metadata(run, config_name, stage, extra_metadata)
+    )
 
 
 def write_run_config_artifacts(cfg: DictConfig, artifact_dir: Path) -> None:

@@ -40,8 +40,11 @@ Training runs automatically log:
 - **Metrics**: Loss curves, task-specific metrics, learning rate
 - **Hyperparameters**: Complete Hydra configuration
 - **Artifacts**: Resolved config snapshots, run metadata, saved checkpoints, and deploy exports
+- **System metrics**: CPU, memory and GPU usage while the stage runs
 
-Testing and deployment create separate runs in the same experiment and keep lineage to the source training run. Deployment runs also log exported ONNX and TensorRT artifacts.
+Testing and deployment create separate runs in the same experiment and keep lineage to the source training run. Testing runs also log system metrics. Deployment runs also log exported ONNX and TensorRT artifacts.
+
+A run ends `FINISHED` when its stage returns and `FAILED` when anything after its creation raises, for training, testing and deployment alike.
 
 ## Using the UI
 
