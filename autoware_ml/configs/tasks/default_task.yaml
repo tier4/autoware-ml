@@ -1,10 +1,11 @@
 # @package _global_
 # Root of every experiment config. It composes the runtime modules of the task configs and adds
 # the experiment bookkeeping on top: the experiment name, the run directory layout and the
-# callbacks every experiment shares.
+# callbacks every experiment shares. The experiment logger is chosen with logger=<name> and
+# removed with ~logger.
 defaults:
   - /defaults/modules/callbacks
-  - /defaults/modules/logger
+  - /logger: mlflow
   - /defaults/modules/deploy
   - /defaults/modules/trainer
   - /defaults/modules/model

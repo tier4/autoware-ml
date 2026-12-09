@@ -37,6 +37,7 @@ from autoware_ml.loggers.run import (
     AUTOWARE_ML_RUN_REOPENED_ENV,
     RunSpec,
 )
+from autoware_ml.utils.config.tests.config_roots import compose_task
 
 CONFIG_NAME = "detection3d/tiny/tiny_b1_1e_corpus"
 EXPERIMENT_GROUP_NAME = "centerpoint/t4_v2"
@@ -135,6 +136,35 @@ class TestBuildExperimentLogger(ExperimentLoggerBuilderTestCase):
         """
         cfg = self.run_cfg()
         del cfg["logger"]
+
+        self.assertIsNone(build_experiment_logger(cfg))
+
+    def test_bundled_default_logger_builds_the_mlflow_logger(self) -> None:
+        """
+        Input: ``default_task.yaml`` composed from the bundled configs, its MLflow store moved
+            to the temporary directory.
+        Expected: the ``logger`` group selects ``mlflow``, which extends ``base`` into a node
+            the MLflow experiment logger takes.
+        Check: the type and the empty tags of the built logger.
+        """
+        tracking_uri = f"sqlite:///{self.tmp_path / 'mlruns' / 'mlflow.db'}"
+        cfg = compose_task(
+            "tasks/default_task", [f"logger.trainer_logger.tracking_uri={tracking_uri}"]
+        )
+        self.addCleanup(clear_hydra_runtime)
+
+        experiment_logger = self.experiment_logger(cfg)
+
+        self.assertEqual(experiment_logger.tags, {})
+
+    def test_bundled_config_without_logger_has_no_experiment_logger(self) -> None:
+        """
+        Input: ``default_task.yaml`` composed from the bundled configs with ``~logger``.
+        Expected: no experiment logger.
+        Check: the builder returns None.
+        """
+        cfg = compose_task("tasks/default_task", ["~logger"])
+        self.addCleanup(clear_hydra_runtime)
 
         self.assertIsNone(build_experiment_logger(cfg))
 

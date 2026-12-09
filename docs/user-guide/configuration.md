@@ -16,6 +16,7 @@ configs/
 ├── datamodule/  # Datamodule, dataset, dataloader and sampling configs
 ├── defaults/    # Module defaults under defaults/modules
 ├── ego/         # Ego vehicle configs
+├── logger/      # Experiment logger configs, one per backend
 ├── metrics/     # Metric suites per dataset and task
 └── tasks/       # Experiment configs, one tree per task and model
 ```
@@ -266,11 +267,14 @@ Set `non_finite_guard: null` to turn it off.
 
 ### `logger`
 
-Experiment logger that records the train, test and deploy runs:
+Experiment logger that records the train, test and deploy runs. It is a config group, and
+`default_task.yaml` selects `mlflow`. Every logger config extends `logger/base.yaml`, which
+cannot be selected on its own, and `mlflow` composes to:
 
 ```yaml
 logger:
   _target_: autoware_ml.loggers.mlflow_logger.MlflowExperimentLogger
+  _convert_: all
   tags: {}
   trainer_logger:
     tracking_uri: sqlite:///mlruns/mlflow.db
@@ -285,7 +289,9 @@ logger:
   `lightning.pytorch.loggers.MLFlowLogger`. Autoware-ML sets the experiment, the name, the id,
   the tags and the artifact location of every run itself, so the logger refuses them here.
 
-Remove the node with `~logger` to run without an experiment logger.
+Select another logger with `logger=<name>` on the command line or with
+`override /logger: <name>` in the defaults list of a config. Remove it with `~logger` to run
+without an experiment logger. The bundled task and model configs set nothing about the logger.
 
 ### `deploy`
 
