@@ -39,7 +39,12 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
-from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
+from autoware_ml.deployment.graphs import (
+    DeploymentGraph,
+    ExportModule,
+    GraphExecutor,
+    GraphTensor,
+)
 from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
@@ -61,7 +66,7 @@ from autoware_ml.ops.voxelization.voxelization import VoxelsData
 from autoware_ml.utils.deploy import ExportSpec
 
 
-class BEVFusionLidarExportModule(nn.Module):
+class BEVFusionLidarExportModule(ExportModule):
     """The ``bevfusion_lidar`` graph: the lidar-only main body on single-sample voxel tensors.
 
     Used when the image branch is disabled. The module holds the export copies of the lidar
@@ -265,6 +270,7 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
         log_dict_configs: LogDictConfigs,
         optimizer: Callable[..., Optimizer] | None = None,
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
+        metric_suites: Sequence[MetricSuite] | None = None,
         metrics: Sequence[MetricSuite] | None = None,
         partial_annotations: PartialAnnotations | None = None,
     ) -> None:
@@ -281,7 +287,8 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
             log_dict_configs: Logging configuration for training and validation.
             optimizer: Optimizer factory.
             scheduler: Scheduler factory.
-            metrics: Detection metrics accumulated during validation and test.
+            metric_suites: Detection metric suites accumulated during validation and test.
+            metrics: Deprecated name of ``metric_suites``.
             partial_annotations: Maps the dataset's per-sample annotation flag to the classes
                 the head must not supervise in that sample. None supervises every class.
 
@@ -293,6 +300,7 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
             data_preprocessor=data_preprocessor,
             optimizer=optimizer,
             scheduler=scheduler,
+            metric_suites=metric_suites,
             metrics=metrics,
             log_dict_configs=log_dict_configs,
         )

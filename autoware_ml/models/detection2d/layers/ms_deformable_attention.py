@@ -61,7 +61,8 @@ def deformable_attention_core(
     num_queries = sampling_locations.shape[1]
 
     # Slices rather than Tensor.split: the dynamo ONNX exporter cannot lower
-    # split_with_sizes below opset 18, and the repo's configs export at opset 17.
+    # split_with_sizes below opset 18, and TensorRT 8.5 and 8.6 need opset 17. The legacy
+    # exporter handles split at any opset.
     value_starts = [0, *itertools.accumulate(h * w for h, w in value_spatial_shapes)]
     flat_value = value.permute(0, 2, 3, 1).flatten(0, 1)
     value_list = [flat_value[..., start:end] for start, end in itertools.pairwise(value_starts)]
@@ -120,10 +121,13 @@ class MSDeformableAttention(nn.Module):
                 count of its level.
 
         Raises:
-            ValueError: If ``num_points`` does not give one count per level, or ``embed_dim``
-                is not divisible by ``num_heads``.
+            ValueError: If ``num_levels`` or a point count is not positive, ``num_points``
+                does not give one count per level, or ``embed_dim`` is not divisible by
+                ``num_heads``.
         """
         super().__init__()
+        if num_levels < 1:
+            raise ValueError(f"num_levels must be positive, got {num_levels}.")
         if isinstance(num_points, int):
             num_points_list = [num_points] * num_levels
         else:
@@ -133,6 +137,10 @@ class MSDeformableAttention(nn.Module):
                     f"num_points must give one count per level ({num_levels}), "
                     f"got {num_points_list}."
                 )
+        if min(num_points_list) < 1:
+            raise ValueError(
+                f"Every level needs at least one sampling point, got {num_points_list}."
+            )
         if embed_dim % num_heads != 0:
             raise ValueError(
                 f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})."
@@ -206,9 +214,22 @@ class MSDeformableAttention(nn.Module):
             Attended features.
 
         Raises:
-            ValueError: If ``value_spatial_shapes`` does not give one shape per level, when the
-                levels are sampled.
+            ValueError: If ``value_spatial_shapes`` does not give one shape per level, or its
+                shapes do not cover exactly the values of ``value``.
         """
+        # The slices that cut value into levels do not check the sizes, as Tensor.split did
+        num_levels = len(self.num_points_list)
+        if len(value_spatial_shapes) != num_levels:
+            raise ValueError(
+                f"value_spatial_shapes gives {len(value_spatial_shapes)} shapes for "
+                f"{num_levels} levels."
+            )
+        num_values = sum(height * width for height, width in value_spatial_shapes)
+        if value.shape[1] != num_values:
+            raise ValueError(
+                f"value holds {value.shape[1]} values, but value_spatial_shapes "
+                f"{[tuple(shape) for shape in value_spatial_shapes]} cover {num_values}."
+            )
         batch_size, num_queries = query.shape[:2]
         total_points = sum(self.num_points_list)
 

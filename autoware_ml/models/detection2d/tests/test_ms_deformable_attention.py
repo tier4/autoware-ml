@@ -18,9 +18,14 @@ from __future__ import annotations
 
 import itertools
 import math
+from pathlib import Path
+import tempfile
 import unittest
 
 from jaxtyping import Bool, Float
+import numpy as np
+import onnx
+import onnxruntime
 import torch
 from torch import Tensor
 
@@ -257,28 +262,50 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
         self.assertEqual(attention.attention_weights.bias.abs().sum().item(), 0.0)
 
     def test_rejects_wrong_point_counts_and_channels_not_divisible_by_heads(self) -> None:
-        """Test that wrong point counts and channels not divisible by heads are refused.
+        """Test that wrong level and point counts and channels not divisible by heads are refused.
 
-        Input: two point counts for three levels; and 30 channels for 8 heads.
-        Expected: each is refused at construction.
-        Check: a ValueError is raised for each.
+        Input: two point counts for three levels; no level; a level of no point, given as a
+            list and as one count; and 30 channels for 8 heads.
+        Expected: each is refused at construction, instead of a level silently left out or an
+            error from the parameter initialization that does not name the argument.
+        Check: a ValueError naming the cause is raised for each.
         """
-        for embed_dim, num_heads, num_levels, num_points in ((8, 2, 3, [4, 4]), (30, 8, 4, 4)):
-            with (
-                self.subTest(
-                    embed_dim=embed_dim,
-                    num_heads=num_heads,
-                    num_levels=num_levels,
-                    num_points=num_points,
-                ),
-                self.assertRaises(ValueError),
-            ):
+        cases = (
+            ("two counts for three levels", 8, 2, 3, [4, 4], "one count per level"),
+            ("no level", 8, 2, 0, 4, "num_levels must be positive"),
+            ("a level of no point", 8, 2, 2, [0, 2], "at least one sampling point"),
+            ("no point on any level", 8, 2, 2, 0, "at least one sampling point"),
+            ("30 channels for 8 heads", 30, 8, 4, 4, "divisible"),
+        )
+        for name, embed_dim, num_heads, num_levels, num_points, message in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(ValueError, message):
                 MSDeformableAttention(
                     embed_dim=embed_dim,
                     num_heads=num_heads,
                     num_levels=num_levels,
                     num_points=num_points,
                 )
+
+    def test_rejects_level_shapes_that_do_not_match_the_values(self) -> None:
+        """Test that forward refuses level shapes that do not cover the values exactly.
+
+        Input: an attention over two levels, 4 x 8 and 2 x 4, so 40 values; called with 45
+            and with 38 values, and with one shape for the two levels.
+        Expected: each refused naming the mismatch, instead of the extra values silently
+            dropped or a reshape error that does not say why.
+        Check: the ValueError and its message.
+        """
+        attention = MSDeformableAttention(embed_dim=8, num_heads=2, num_levels=2, num_points=2)
+        query = torch.zeros(1, 3, 8)
+        reference_points = torch.full((1, 3, 1, 4), 0.5)
+        cases = (
+            ("45 values", 45, [(4, 8), (2, 4)], "holds 45 values"),
+            ("38 values", 38, [(4, 8), (2, 4)], "holds 38 values"),
+            ("one shape for two levels", 32, [(4, 8)], "1 shapes for 2 levels"),
+        )
+        for name, num_values, shapes, message in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(ValueError, message):
+                attention(query, reference_points, torch.zeros(1, num_values, 8), shapes)
 
     def test_seeded_output_matches_the_official_code(self) -> None:
         """Test that a seeded attention reproduces the official output in float32 and bfloat16.
@@ -287,9 +314,13 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             parameter shifted by seeded noise (so the offsets and weights are not their
             initial zeros), seeded queries and values, three reference boxes and two masked
             values; run in float32, then with the module and the inputs cast to bfloat16.
-        Expected: the outputs of the first two queries that ``MSDeformableAttention`` of
-            lyuwenyu/RT-DETR@df2a96c gives with the same weights and inputs, in each dtype.
-        Check: the outputs against the official ones, to 1e-6.
+        Expected: the outputs of the three queries that ``MSDeformableAttention`` of
+            lyuwenyu/RT-DETR@df2a96c gives with the same weights and inputs, in each dtype. They
+            were made by loading the state dict of this module, after the same seeded shift,
+            into ``MSDeformableAttention`` of ``rtdetrv2_pytorch/src/zoo/rtdetr/
+            rtdetrv2_decoder.py`` and running it on these inputs, cast to each dtype.
+        Check: the outputs against the official ones, to 1e-6 in float32 and to one bfloat16
+            step below 2 in bfloat16, so another kernel build rounding differently still passes.
         """
         torch.manual_seed(0)
         attention = MSDeformableAttention(embed_dim=8, num_heads=2, num_levels=2, num_points=[4, 2])
@@ -314,7 +345,10 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
                     [-0.4261510, 0.9773239, -0.0338956, -0.7563437],
                     [-0.0885072, -0.1520297, 1.0023755, -0.5526201],
                     [1.1054429, 0.1625579, 0.7306762, 0.4040165],
+                    [-0.4215580, -0.1333348, 0.5545291, -0.2302657],
+                    [0.6568655, -0.1051753, 0.1585166, 0.6678743],
                 ],
+                1e-6,
             ),
             (
                 torch.bfloat16,
@@ -323,10 +357,13 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
                     [-0.4355469, 0.9687500, -0.0346680, -0.7460938],
                     [-0.0834961, -0.1533203, 0.9882812, -0.5507812],
                     [1.1015625, 0.1728516, 0.7382812, 0.3945312],
+                    [-0.4199219, -0.1298828, 0.5625000, -0.2343750],
+                    [0.6601562, -0.1103516, 0.1582031, 0.6718750],
                 ],
+                2**-7,
             ),
         )
-        for dtype, expected in cases:
+        for dtype, expected, tolerance in cases:
             with self.subTest(dtype=dtype):
                 attention = attention.to(dtype)
 
@@ -337,10 +374,10 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
 
                 self.assertEqual(output.dtype, dtype)
                 torch.testing.assert_close(
-                    output[0, :2].float().reshape(4, 4),
+                    output[0].float().reshape(6, 4),
                     torch.tensor(expected),
                     rtol=0,
-                    atol=1e-6,
+                    atol=tolerance,
                 )
 
     def test_matches_a_point_by_point_reference(self) -> None:
@@ -378,15 +415,16 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
 
         torch.testing.assert_close(out, expected, atol=1e-5, rtol=1e-5)
 
-    def test_exports_to_onnx_opset_17_without_a_custom_op(self) -> None:
-        """Test that the attention exports with the repo's default exporter at opset 17.
+    def test_exports_to_onnx_opset_17_and_onnxruntime_matches_eager(self) -> None:
+        """Test that the attention exports at opset 17 with both exporters and runs the same.
 
-        Input: an attention over a 4 x 8 and a 2 x 4 level with 4 and 2 points, exported by
-            the dynamo exporter (the default of ``export_to_onnx``) at opset 17, the opset of
-            most task configs.
-        Expected: the export succeeds and samples with the standard GridSample operator, so
-            no custom op is needed; Tensor.split made it fail below opset 18.
-        Check: the export, the GridSample node and the domains of the graph nodes.
+        Input: an attention over a 4 x 8 and a 2 x 4 level with 4 and 2 points, exported at
+            opset 17 by the dynamo exporter, which Tensor.split made fail below opset 18, and by
+            the legacy exporter, which the opset 17 task configs use.
+        Expected: each export is at opset 17, samples with the standard GridSample operator
+            so no custom op is needed, and onnxruntime reproduces the eager output.
+        Check: the opset, the GridSample node and the domains of the graph nodes, and the
+            onnxruntime output against eager.
         """
         shapes = [(HEIGHT, WIDTH), (HEIGHT // 2, WIDTH // 2)]
 
@@ -425,11 +463,41 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             torch.randn(1, sum(height * width for height, width in shapes), 8),
         )
 
-        program = torch.onnx.export(Attention().eval(), args, dynamo=True, opset_version=17)
+        model = Attention().eval()
+        with torch.no_grad():
+            expected = model(*args).numpy()
 
-        nodes = program.model_proto.graph.node
-        self.assertIn("GridSample", {node.op_type for node in nodes})
-        self.assertEqual({node.domain for node in nodes} - {"", "ai.onnx"}, set())
+        for dynamo in (True, False):
+            with self.subTest(dynamo=dynamo), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "attention.onnx"
+                torch.onnx.export(
+                    model,
+                    args,
+                    str(path),
+                    dynamo=dynamo,
+                    opset_version=17,
+                    input_names=["query", "reference_points", "value"],
+                )
+                exported = onnx.load(str(path))
+                session = onnxruntime.InferenceSession(
+                    str(path), providers=["CPUExecutionProvider"]
+                )
+                output = session.run(
+                    None,
+                    {
+                        name: tensor.numpy()
+                        for name, tensor in zip(
+                            ("query", "reference_points", "value"), args, strict=True
+                        )
+                    },
+                )[0]
+
+                opsets = {entry.domain: entry.version for entry in exported.opset_import}
+                self.assertEqual(opsets.get("", opsets.get("ai.onnx")), 17)
+                nodes = exported.graph.node
+                self.assertIn("GridSample", {node.op_type for node in nodes})
+                self.assertEqual({node.domain for node in nodes} - {"", "ai.onnx"}, set())
+                np.testing.assert_allclose(output, expected, rtol=0, atol=1e-5)
 
     def test_state_dict_follows_rt_detr_v2_checkpoints(self) -> None:
         """Test that the state dict follows the attention layout of RT-DETRv2 checkpoints.
@@ -457,17 +525,20 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             },
         )
 
-    def test_value_mask_zeroes_the_padding(self) -> None:
-        """Test that the value mask zeroes the padding.
+    def test_value_mask_zeroes_the_padding_after_the_value_projection(self) -> None:
+        """Test that the value mask zeroes the projected values of the padding.
 
-        Input: a fresh attention over two levels and random values, the right half of every
-        level marked as padding by ``value_mask``.
-        Expected: the output equals that of values whose padding is zero, since the fresh value
-        projection has a zero bias, and differs from the output without the mask.
+        Input: an attention over two levels with a non-zero value projection bias and random
+        values, the right half of every level marked as padding by ``value_mask``.
+        Expected: the output equals that of the attention whose projected values are zeroed
+        at the padding, as the official code masks after the projection; masking the values
+        before it differs, since the bias would reach the padding.
         Check: the masked output against both.
         """
         torch.manual_seed(0)
         attention = MSDeformableAttention(embed_dim=16, num_heads=2, num_levels=2, num_points=2)
+        with torch.no_grad():
+            attention.value_proj.bias.uniform_(0.5, 1.0)
         shapes = [(HEIGHT, WIDTH), (2, 4)]
         query = torch.randn(1, 5, 16)
         reference = torch.tensor([0.5, 0.5, 0.8, 0.8]).expand(1, 5, 1, 4)
@@ -478,9 +549,14 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
 
         masked = attention(query, reference, value, shapes, value_mask)
 
-        zeroed = value * value_mask[..., None]
-        torch.testing.assert_close(masked, attention(query, reference, zeroed, shapes))
-        self.assertFalse(torch.allclose(masked, attention(query, reference, value, shapes)))
+        handle = attention.value_proj.register_forward_hook(
+            lambda module, inputs, output: output * value_mask[..., None]
+        )
+        projected_then_zeroed = attention(query, reference, value, shapes)
+        handle.remove()
+        torch.testing.assert_close(masked, projected_then_zeroed)
+        zeroed_then_projected = attention(query, reference, value * value_mask[..., None], shapes)
+        self.assertFalse(torch.allclose(masked, zeroed_then_projected))
 
     def test_gradients_reach_every_parameter_the_queries_and_the_values(self) -> None:
         """Test that gradients reach every parameter, the queries and the values.

@@ -415,10 +415,14 @@ own reachable sets enter through the collision metrics, not through the filter.
 **Class catalog.** Every dataset family keeps a class catalog per task in
 `configs/metrics/<dataset>/<task>/class_catalog/`, one row per class name with its behaviour group,
 the distance it is evaluated up to (`max_distance`), its collision `motion_model` and `max_speed`,
-and whether the partial detection score checks it. A model reads the rows of the classes it
-trains, and a trained class the catalog does not list stops the run.
+and whether the partial detection score checks it. A class table (`Detection3DClassTable`,
+`Segmentation3DClassTable`) selects the rows of the classes a model trains and lays their settings
+out in label order, and a trained class the catalog does not list stops the run. The suites and
+the collision provider take that table as `class_table`.
 
-**Behaviour groups.** `class_groups` folds the trained classes onto behaviour-equivalent groups.
+**Behaviour groups.** The class table folds the trained classes onto the behaviour-equivalent
+groups of the catalog: a detection suite and a segmentation confusion suite with `grouped: true`,
+and the `grouped_components` of the point cloud suite.
 Confusing a bus for a truck does not change how the vehicle drives, so inside a group it counts
 as a hit. Grouping always replaces the class axis, never extends it: the same suite is configured
 twice, once per class and once grouped under its own prefix, and both views share one
@@ -1344,7 +1348,8 @@ confident error is what hides an obstacle.
 
 ## Attaching metrics
 
-`model.metrics` is a list of suites, so a joint segmentation and detection model lists several.
+`model.metric_suites` is a list of metric suites, so a joint segmentation and detection model lists several.
+`model.metrics` is a deprecated alias of `model.metric_suites` and logs a warning.
 Each suite is given its `components`, and each component its stages and optional filter. The
 suites live in the `metrics` config groups of each database and read the tunable pieces (class
 names, ranges, filters, groups) from interpolation variables, because Hydra replaces a list wholesale rather than merging
@@ -1352,10 +1357,10 @@ it, so overriding a suite directly would mean restating every field.
 
 ```yaml
 model:
-  metrics:
+  metric_suites:
     - _target_: autoware_ml.metrics.detection3d.suite.Detection3DMetricSuite
       class_names: ${taxonomy.detection3d.class_names}
-      max_distances: ${metric_params.detection3d.max_distances}
+      class_table: ${metric_params.detection3d.class_table}
       ranges: ${metric_ranges}
       components:
         - { _target_: autoware_ml.metrics.detection3d.mean_ap.MeanAP, stages: [val, test] }

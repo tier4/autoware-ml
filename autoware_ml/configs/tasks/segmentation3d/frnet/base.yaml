@@ -98,7 +98,9 @@ deploy:
 model:
   _target_: autoware_ml.models.segmentation3d.frnet.FRNet
   _convert_: all
-  metrics: ${metrics}
+  metric_suites: ${metric_suites}
+  # FRNet rejects a taxonomy with label sets, it cannot train on them.
+  class_sets: ${oc.select:taxonomy.segmentation3d.class_sets,null}
   log_dict_configs:
     _target_: autoware_ml.models.module_base_model.LogDictConfigs
     _convert_: all

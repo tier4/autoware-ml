@@ -56,5 +56,16 @@ callbacks:
     _target_: autoware_ml.callbacks.grad_norm_monitor.GradNormMonitor
     norm_type: l2
 
+  # Raises NonFiniteTrainingError so a run that can no longer learn stops instead of training
+  # on to a NaN checkpoint. Without a gradient scaler (32-true, bf16-mixed) it raises at the
+  # first batch whose loss is non-finite on any rank, since that optimizer step already wrote
+  # NaN into the weights. Under 16-mixed, whose scaler skips such steps, it raises after
+  # max_consecutive_non_finite such batches in a row (used only there) or after
+  # max_consecutive_skipped_steps optimizer steps in a row skipped by the scaler.
+  non_finite_guard:
+    _target_: autoware_ml.callbacks.non_finite_guard.NonFiniteGuard
+    max_consecutive_non_finite: 20
+    max_consecutive_skipped_steps: 50
+
   model_summary_example_input:
     _target_: autoware_ml.callbacks.model_summary_example_input.ModelSummaryExampleInput

@@ -108,6 +108,18 @@ def _build(
     return model
 
 
+def _fit_loop_state(*, is_last_batch: bool, processed: int) -> dict:
+    """Loop state of a Lightning checkpoint with the given batch progress of the epoch."""
+    return {
+        "fit_loop": {
+            "epoch_loop.batch_progress": {
+                "is_last_batch": is_last_batch,
+                "current": {"processed": processed},
+            }
+        }
+    }
+
+
 class TestBuildDataPreprocessor:
     """``build_data_preprocessor`` instantiates ``cfg.data_preprocessor``."""
 
@@ -196,6 +208,17 @@ class TestBuildModel:
         assert torch.equal(model.layer.weight, weight)
         assert torch.equal(model.layer.bias, bias)
         assert not model.training
+
+    def test_sets_eval_without_weights(self) -> None:
+        """
+        Input: the minimal config, no weights and ``set_eval=True``, as the tools that export
+            random weights call it.
+        Expected: every module is in eval mode, which ``build_export_specs`` requires.
+        Check: ``training`` of every module.
+        """
+        model = _build(_model_cfg(), set_eval=True)
+
+        assert not any(module.training for module in model.modules())
 
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device to move to")
     def test_moves_the_model_to_the_requested_device_without_weights(self) -> None:
@@ -384,6 +407,7 @@ class TestBuildModel:
                 "epoch": 3,
                 "global_step": 40,
                 "state_dict": {"layer.weight": torch.full((1, _HIDDEN_SIZE), 9.0)},
+                "loops": _fit_loop_state(is_last_batch=True, processed=10),
             },
             resume_path,
         )
@@ -395,6 +419,49 @@ class TestBuildModel:
         assert f"Resuming from '{resume_path}'" in caplog.text
         assert "epoch 3 (global step 40)" in caplog.text
         assert "continues at epoch 4" in caplog.text
+
+    def test_mid_epoch_resume_reports_the_next_batch(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """
+        Test that a mid-epoch resume checkpoint is reported as continuing its own epoch.
+
+        Input: a resume checkpoint of epoch 3 written after batch 6 of the epoch.
+        Expected: the log names the batch the epoch continues with.
+        Check: the logged text.
+        """
+        caplog.set_level("INFO")
+        resume_path = tmp_path / "last.ckpt"
+        torch.save(
+            {
+                "epoch": 3,
+                "global_step": 36,
+                "loops": _fit_loop_state(is_last_batch=False, processed=6),
+            },
+            resume_path,
+        )
+
+        _build(_model_cfg(), resume_checkpoint_path=str(resume_path))
+
+        assert "in epoch 3 after batch 6 (global step 36)" in caplog.text
+        assert "continues epoch 3 with batch 7" in caplog.text
+
+    def test_resume_checkpoint_without_loop_state_raises(self, tmp_path: Path) -> None:
+        """
+        Test that a resume checkpoint without the loop state fails instead of guessing.
+
+        Input: a resume checkpoint with the epoch and step but no loop state, then one whose
+            batch progress misses is_last_batch.
+        Expected: a KeyError for both, never a resume reported at the next epoch.
+        Check: the raised error.
+        """
+        resume_path = tmp_path / "last.ckpt"
+        loops = _fit_loop_state(is_last_batch=False, processed=6)
+        del loops["fit_loop"]["epoch_loop.batch_progress"]["is_last_batch"]
+        for payload in ({}, {"loops": loops}):
+            torch.save({"epoch": 3, "global_step": 36, **payload}, resume_path)
+            with pytest.raises(KeyError):
+                _build(_model_cfg(), resume_checkpoint_path=str(resume_path))
 
 
 class TestResolveWeightsPaths:
