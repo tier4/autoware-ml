@@ -24,7 +24,6 @@ from omegaconf import OmegaConf
 
 from autoware_ml.builders.tests.conftest import HydraRuntime
 from autoware_ml.loggers.run import (
-    REPO_ROOT,
     LINEAGE_TAG_KEYS,
     RUN_METADATA_FILENAME,
     RUN_TAG_KEYS,
@@ -231,17 +230,20 @@ class TestRunRecords:
             "checkpoint_path": "/ckpt/best.ckpt",
         }
 
-    def test_scratch_hydra_dir_is_dated_under_the_experiment(self) -> None:
-        hydra_dir = generate_scratch_hydra_dir(SAMPLE_EXPERIMENT_NAME, datetime(2026, 3, 17, 9))
+    def test_scratch_hydra_dir_is_dated_under_the_experiment(self, tmp_path: Path) -> None:
+        """
+        Test that a command without a run keeps its Hydra output under the working directory.
+
+        Input: A working directory, an experiment and a start time.
+        Expected: A directory dated by the start time under the experiment in ``tasks``.
+        Check: The full path of the directory.
+        """
+        hydra_dir = generate_scratch_hydra_dir(
+            tmp_path, SAMPLE_EXPERIMENT_NAME, datetime(2026, 3, 17, 9)
+        )
 
         assert hydra_dir == (
-            REPO_ROOT
-            / "mlruns"
-            / SAMPLE_EXPERIMENT_NAME
-            / "artifacts"
-            / "_hydra"
-            / "2026-03-17"
-            / "09-00-00"
+            tmp_path / "tasks" / SAMPLE_EXPERIMENT_NAME / "_hydra" / "2026-03-17" / "09-00-00"
         )
 
 
