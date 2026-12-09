@@ -21,12 +21,12 @@ import numpy as np
 from jaxtyping import Int64
 
 
-def hash_instance_ids(instance_ids: Sequence[str]) -> Int64[np.ndarray, " num_ids"]:
+def hash_instance_ids(instance_tokens: Sequence[str]) -> Int64[np.ndarray, " num_ids"]:
     """
     Map annotation instance tokens to stable non-negative integers.
 
     Args:
-      instance_ids: Instance token of every box.
+      instance_tokens: Instance token of every box.
 
     Returns:
       One 63-bit hash per token, equal for equal tokens in every process.
@@ -35,7 +35,7 @@ def hash_instance_ids(instance_ids: Sequence[str]) -> Int64[np.ndarray, " num_id
         [
             int.from_bytes(hashlib.blake2b(token.encode(), digest_size=8).digest(), "little")
             & 0x7FFF_FFFF_FFFF_FFFF
-            for token in instance_ids
+            for token in instance_tokens
         ],
         dtype=np.int64,
     )
