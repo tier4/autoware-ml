@@ -821,5 +821,4 @@ class NuScenesRecordsGenerator:
             boxes_3d_data_model=boxes_3d_data_model,
             # nuScenes has no 2D box annotations
             boxes_2d_data_model=None,
-            boxes_2d_source=None,
         )

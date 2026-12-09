@@ -33,7 +33,6 @@ from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.databases.t4dataset import t4records_generator
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
 from autoware_ml.databases.taxonomy import LabelVocabulary
-from autoware_ml.types.dataset import Box2DSource
 from autoware_ml.types.sensor import LidarChannel
 
 _DATASET_NAME = "db_test_v1"
@@ -173,8 +172,8 @@ class TestBoxes2DExtraction(unittest.TestCase):
         the instance table does not list.
         Expected: two boxes in annotation order, each on its frame, with the annotation token,
         the instance token as given, the category of the object_ann, the attributes and the
-        extent as annotated, all of the object_ann source.
-        Check: every field of both boxes and the source.
+        extent as annotated.
+        Check: every field of both boxes.
         """
         sample = self._annotate(
             _ObjectAnn(
@@ -187,9 +186,8 @@ class TestBoxes2DExtraction(unittest.TestCase):
             _ObjectAnn("ann_back", "frame_CAM_BACK", "category_car", (0.0, 0.0, 1440.0, 1080.0)),
         )
 
-        boxes, source = self._generator()._extract_boxes_2d_annotations(sample, _FRAMES)
+        boxes = self._generator()._extract_boxes_2d_annotations(sample, _FRAMES)
 
-        self.assertIs(source, Box2DSource.OBJECT_ANN)
         self.assertEqual(
             [
                 (
@@ -241,7 +239,7 @@ class TestBoxes2DExtraction(unittest.TestCase):
             LabelVocabulary({"vehicle.car": "car", "static_object.bollard": None})
         )
 
-        boxes, _ = self._generator([resolver])._extract_boxes_2d_annotations(sample, _FRAMES)
+        boxes = self._generator([resolver])._extract_boxes_2d_annotations(sample, _FRAMES)
 
         self.assertEqual(
             [(box.box2d_dataset_label_name, box.box2d_label_name) for box in boxes],
@@ -253,13 +251,11 @@ class TestBoxes2DExtraction(unittest.TestCase):
 
         Input: a sample of a scene whose object_ann table is empty, then a sample without boxes
         of a scene with one annotation on another sample.
-        Expected: None for the boxes and the source of the first; an empty list of the
-        object_ann source for the second, an image without objects.
-        Check: the boxes and the source of each.
+        Expected: None for the first; an empty list for the second, an image without objects.
+        Check: the boxes of each.
         """
         self.assertEqual(
-            self._generator()._extract_boxes_2d_annotations(_Sample("sample0"), _FRAMES),
-            (None, None),
+            self._generator()._extract_boxes_2d_annotations(_Sample("sample0"), _FRAMES), None
         )
 
         self.devkit.object_ann.append(
@@ -267,39 +263,30 @@ class TestBoxes2DExtraction(unittest.TestCase):
         )
         self.assertEqual(
             self._generator()._extract_boxes_2d_annotations(_Sample("sample1"), _FRAMES),
-            ([], Box2DSource.OBJECT_ANN),
+            [],
         )
 
-    def test_reads_the_source_from_the_automatic_annotation_flag(self) -> None:
-        """Test that a scene of automatic annotations gives refined boxes, and a mix raises.
+    def test_reads_the_rows_a_model_wrote_as_the_annotated_ones(self) -> None:
+        """Test that a row of an automatic annotation is read like a row annotators drew.
 
-        Input: a scene whose object_ann rows are all automatic annotations, then a scene that
-        adds an annotated row to them.
-        Expected: the boxes of the first of the projected_3d_refined source, read as the
-        annotated ones are; a ValueError naming the scenario for the second, as a scene holds
-        the boxes of one source.
-        Check: the source and the boxes of the first, the error of the second.
+        Input: a sample with an annotated box and an automatic one on CAM_FRONT.
+        Expected: both boxes, in annotation order, whatever wrote them.
+        Check: the annotation ids of the boxes.
         """
         sample = self._annotate(
+            _ObjectAnn("ann_drawn", "frame_CAM_FRONT", "category_car", (1.0, 2.0, 3.0, 4.0)),
             _ObjectAnn(
-                "ann_refined",
+                "ann_automatic",
                 "frame_CAM_FRONT",
                 "category_car",
-                (1.0, 2.0, 3.0, 4.0),
+                (5.0, 6.0, 7.0, 8.0),
                 automatic_annotation=True,
-            )
+            ),
         )
 
-        boxes, source = self._generator()._extract_boxes_2d_annotations(sample, _FRAMES)
+        boxes = self._generator()._extract_boxes_2d_annotations(sample, _FRAMES)
 
-        self.assertIs(source, Box2DSource.PROJECTED_3D_REFINED)
-        self.assertEqual([box.box2d_annotation_id for box in boxes], ["ann_refined"])
-
-        self._annotate(
-            _ObjectAnn("ann_drawn", "frame_CAM_FRONT", "category_car", (1.0, 2.0, 3.0, 4.0))
-        )
-        with self.assertRaisesRegex(ValueError, _SCENARIO_ID):
-            self._generator()
+        self.assertEqual([box.box2d_annotation_id for box in boxes], ["ann_drawn", "ann_automatic"])
 
     def test_keeps_a_box_on_the_image_border_and_of_zero_area(self) -> None:
         """Test that a box touching the image border or of zero width is kept as annotated.
@@ -313,7 +300,7 @@ class TestBoxes2DExtraction(unittest.TestCase):
             _ObjectAnn("ann_thin", "frame_CAM_FRONT", "category_car", (5.0, 6.0, 5.0, 8.0)),
         )
 
-        boxes, _ = self._generator()._extract_boxes_2d_annotations(sample, _FRAMES)
+        boxes = self._generator()._extract_boxes_2d_annotations(sample, _FRAMES)
 
         self.assertEqual(
             [box.box2d_params.tolist() for box in boxes],

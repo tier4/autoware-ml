@@ -25,7 +25,6 @@ from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
 from autoware_ml.databases.schemas.lidar_sources import LidarSourceDataModel
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.databases.schemas.category_mapping import CategoryMappingDataModel
-from autoware_ml.types.dataset import Box2DSource
 
 
 class T4SampleRecord(BaseModel):
@@ -40,7 +39,6 @@ class T4SampleRecord(BaseModel):
     category_mapping_data_model: CategoryMappingDataModel
     boxes_3d_data_model: Sequence[Box3DDataModel]
     boxes_2d_data_model: Sequence[Box2DDataModel] | None
-    boxes_2d_source: Box2DSource | None
 
     def to_dataset_record(self) -> DatasetRecord:
         """
@@ -65,5 +63,4 @@ class T4SampleRecord(BaseModel):
             category_mapping=self.category_mapping_data_model,
             boxes_3d=self.boxes_3d_data_model,
             boxes_2d=self.boxes_2d_data_model,
-            boxes_2d_source=self.boxes_2d_source,
         )
