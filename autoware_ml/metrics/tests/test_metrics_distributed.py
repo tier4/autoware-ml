@@ -30,7 +30,10 @@ from __future__ import annotations
 import pytest
 import torch
 
+from autoware_ml.dataclasses.models.detection2d.predictions import Detection2DSamplePredictions
 from autoware_ml.metrics.base import EvalStage, MetricRange
+from autoware_ml.metrics.detection2d.suite import Detection2DMetricSuite
+from autoware_ml.metrics.detection2d.voc_map import VOCMeanAP
 from autoware_ml.metrics.detection3d.heading_ap import HeadingAP
 from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.nds import Nds
@@ -41,7 +44,7 @@ from autoware_ml.metrics.segmentation3d.accuracy import Accuracy
 from autoware_ml.metrics.segmentation3d.iou import IoU
 from autoware_ml.metrics.segmentation3d.precision_recall_f1 import PrecisionRecallF1
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
-from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.metrics.eval_output import Detection2DEvalFrame, Detection2DEvalOutput, EvalOutput
 from autoware_ml.metrics.tests.eval_output_fixtures import (
     detection_eval_output,
     detection_frame,
@@ -107,6 +110,28 @@ def _det3d_shard(rank: int) -> EvalOutput:
     )
 
 
+def _det2d_shard(rank: int) -> EvalOutput:
+    """Two images per rank: a car found at x = 10 * rank, and an image without boxes."""
+    box = torch.tensor([[10.0 * rank, 0.0, 10.0 * rank + 19.0, 19.0]])
+    found = Detection2DEvalFrame(
+        predictions=Detection2DSamplePredictions(
+            bboxes_2d=box + 1.0, scores_2d=torch.tensor([0.9]), labels_2d=torch.tensor([0])
+        ),
+        gt_bboxes=box,
+        gt_labels=torch.tensor([0]),
+    )
+    empty = Detection2DEvalFrame(
+        predictions=Detection2DSamplePredictions(
+            bboxes_2d=torch.zeros((0, 4)),
+            scores_2d=torch.zeros(0),
+            labels_2d=torch.zeros(0, dtype=torch.int64),
+        ),
+        gt_bboxes=torch.zeros((0, 4)),
+        gt_labels=torch.zeros(0, dtype=torch.int64),
+    )
+    return EvalOutput(detection2d=Detection2DEvalOutput(frames=[found, empty]))
+
+
 def _assert_reports_equal(actual: MetricReport, expected: MetricReport) -> None:
     actual_keys = set(actual.metric_names())
     expected_keys = set(expected.metric_names())
@@ -144,6 +169,20 @@ def _det3d_worker(rank: int, world_size: int) -> None:
         _assert_reports_equal(report, reference.result(EvalStage.VAL))
 
 
+def _det2d_worker(rank: int, world_size: int) -> None:
+    metric = Detection2DMetricSuite(components=[VOCMeanAP()], class_names=("car", "pedestrian"))
+    metric.update(_det2d_shard(rank))
+    report = metric.result(EvalStage.TEST)  # list-state gather inside compute, then build report
+
+    if rank == 0:
+        reference = Detection2DMetricSuite(
+            components=[VOCMeanAP()], class_names=("car", "pedestrian"), sync_on_compute=False
+        )
+        for other in range(world_size):
+            reference.update(_det2d_shard(other))
+        _assert_reports_equal(report, reference.result(EvalStage.TEST))
+
+
 @pytest.mark.parametrize("world_size", _WORLD_SIZES)
 def test_seg3d_metric_sync_matches_single_process(world_size: int) -> None:
     spawn_gloo_workers(_seg3d_worker, world_size=world_size)
@@ -152,3 +191,8 @@ def test_seg3d_metric_sync_matches_single_process(world_size: int) -> None:
 @pytest.mark.parametrize("world_size", _WORLD_SIZES)
 def test_det3d_metric_sync_matches_single_process(world_size: int) -> None:
     spawn_gloo_workers(_det3d_worker, world_size=world_size)
+
+
+@pytest.mark.parametrize("world_size", _WORLD_SIZES)
+def test_det2d_metric_sync_matches_single_process(world_size: int) -> None:
+    spawn_gloo_workers(_det2d_worker, world_size=world_size)
