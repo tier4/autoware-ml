@@ -296,13 +296,11 @@ def test_camera_sources_serve_each_image_with_the_2d_boxes_of_its_camera() -> No
     columns = (
         DatasetTableSchema.IMAGE_FRAMES,
         DatasetTableSchema.BOXES_2D,
-        DatasetTableSchema.BOXES_2D_SOURCE,
     )
     records = pl.DataFrame(
         {
             DatasetTableSchema.IMAGE_FRAMES.name: [[[camera_frame(camera) for camera in cameras]]],
             DatasetTableSchema.BOXES_2D.name: [boxes],
-            DatasetTableSchema.BOXES_2D_SOURCE.name: ["object_ann"],
         },
         schema={column.name: column.dtype for column in columns},
     )
@@ -314,11 +312,7 @@ def test_camera_sources_serve_each_image_with_the_2d_boxes_of_its_camera() -> No
         dataset_records_dataframe=records,
         transforms=None,
         dataset_tasks=MappingProxyType(
-            {
-                "detection2d": partial(
-                    Detection2DTask, taxonomy=taxonomy, box2d_sources=["object_ann"]
-                )
-            }
+            {"detection2d": partial(Detection2DTask, taxonomy=taxonomy)}
         ),
         camera_sources=["CAM_BACK", "CAM_FRONT"],
     )

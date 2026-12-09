@@ -3,6 +3,3 @@ _convert_: all
 _partial_: true
 
 taxonomy: ${taxonomy.detection2d}
-# The records of another source, or without 2D boxes, are refused
-box2d_sources:
-  - object_ann

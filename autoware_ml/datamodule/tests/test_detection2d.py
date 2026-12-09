@@ -28,7 +28,6 @@ from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
 from autoware_ml.datamodule.common.detection2d import Detection2DTask
-from autoware_ml.types.dataset import Box2DSource
 from autoware_ml.types.geometry import Box2DFieldIndex
 
 _ROOT = "/data/t4dataset"
@@ -94,42 +93,33 @@ def box(channel: str, label: str, extent: Sequence[float]) -> dict:
     ).to_dictionary()
 
 
-def records(rows: Sequence[tuple[list[dict] | None, str | None]]) -> pl.DataFrame:
+def records(rows: Sequence[list[dict] | None]) -> pl.DataFrame:
     """
     Record table of records with the keyframes of CAM_FRONT, CAM_BACK and CAM_LEFT.
 
     Args:
-      rows: 2D boxes and their source of every record.
+      rows: 2D boxes of every record, None for a scene without 2D boxes.
 
     Returns:
       pl.DataFrame: The records, with the columns the task reads.
     """
-    columns = (
-        DatasetTableSchema.BOXES_2D,
-        DatasetTableSchema.BOXES_2D_SOURCE,
-        DatasetTableSchema.IMAGE_FRAMES,
-    )
+    columns = (DatasetTableSchema.BOXES_2D, DatasetTableSchema.IMAGE_FRAMES)
     cameras = [[frame("CAM_FRONT"), frame("CAM_BACK"), frame("CAM_LEFT")]]
     return pl.DataFrame(
         {
-            DatasetTableSchema.BOXES_2D.name: [boxes for boxes, _ in rows],
-            DatasetTableSchema.BOXES_2D_SOURCE.name: [source for _, source in rows],
+            DatasetTableSchema.BOXES_2D.name: list(rows),
             DatasetTableSchema.IMAGE_FRAMES.name: [cameras for _ in rows],
         },
         schema={column.name: column.dtype for column in columns},
     )
 
 
-def build_task(
-    rows: Sequence[tuple[list[dict] | None, str | None]],
-    box2d_sources: Sequence[str] = ("object_ann",),
-) -> Detection2DTask:
+def build_task(rows: Sequence[list[dict] | None]) -> Detection2DTask:
     """
     2D detection task over the given records.
 
     Args:
-      rows: 2D boxes and their source of every record.
-      box2d_sources: Sources the task serves.
+      rows: 2D boxes of every record.
 
     Returns:
       Detection2DTask: Task serving those records.
@@ -138,7 +128,6 @@ def build_task(
         database_root_path=_ROOT,
         dataset_records_dataframe=records(rows),
         taxonomy=_TAXONOMY,
-        box2d_sources=box2d_sources,
     )
 
 
@@ -147,14 +136,11 @@ def test_boxes_follow_the_given_cameras_with_the_box_middle_as_center() -> None:
     # camera without boxes is an image without objects
     task = build_task(
         [
-            (
-                [
-                    box("CAM_FRONT", "car", (10.0, 20.0, 30.0, 60.0)),
-                    box("CAM_BACK", "pedestrian", (0.0, 0.0, 4.0, 8.0)),
-                    box("CAM_FRONT", "bicycle", (100.0, 100.0, 110.0, 130.0)),
-                ],
-                "object_ann",
-            )
+            [
+                box("CAM_FRONT", "car", (10.0, 20.0, 30.0, 60.0)),
+                box("CAM_BACK", "pedestrian", (0.0, 0.0, 4.0, 8.0)),
+                box("CAM_FRONT", "bicycle", (100.0, 100.0, 110.0, 130.0)),
+            ]
         ]
     )
 
@@ -172,7 +158,7 @@ def test_boxes_follow_the_given_cameras_with_the_box_middle_as_center() -> None:
 
 
 def test_the_data_sample_holds_every_camera_in_record_order() -> None:
-    task = build_task([([box("CAM_LEFT", "car", (1.0, 2.0, 3.0, 4.0))], "object_ann")])
+    task = build_task([[box("CAM_LEFT", "car", (1.0, 2.0, 3.0, 4.0))]])
 
     sample = task.get_data_sample(0).detection2d_gt_sample
 
@@ -182,58 +168,30 @@ def test_the_data_sample_holds_every_camera_in_record_order() -> None:
 
 
 def test_refuses_a_camera_the_record_lacks() -> None:
-    task = build_task([([], "object_ann")])
+    task = build_task([[]])
 
     with pytest.raises(ValueError, match="CAM_RIGHT"):
         task.get_camera_boxes(0, ["CAM_FRONT", "CAM_RIGHT"])
 
 
-@pytest.mark.parametrize(
-    ("rows", "box2d_sources"),
-    [
-        # A scene without 2D boxes would train its images as images without objects
-        ([([], "object_ann"), (None, None)], ("object_ann",)),
-        # Refined projections are not served unless asked for
-        ([([], "projected_3d_refined")], ("object_ann",)),
-    ],
-)
-def test_refuses_records_of_a_source_it_does_not_serve(
-    rows: Sequence[tuple[list[dict] | None, str | None]], box2d_sources: Sequence[str]
-) -> None:
-    with pytest.raises(ValueError, match="source"):
-        build_task(rows, box2d_sources)
-
-
-def test_refuses_an_empty_choice_of_sources() -> None:
-    # Even over no records, a task serving no source is a config mistake
-    with pytest.raises(ValueError, match="at least one source"):
-        build_task([], box2d_sources=())
-
-
-def test_serves_every_source_it_is_given() -> None:
-    task = build_task(
-        [([], "object_ann"), ([], "projected_3d_refined")],
-        box2d_sources=(Box2DSource.OBJECT_ANN, "projected_3d_refined"),
-    )
-
-    assert task.box2d_sources == frozenset(Box2DSource)
+def test_refuses_records_of_a_scene_without_2d_boxes() -> None:
+    # Their images would otherwise train as images without objects
+    with pytest.raises(ValueError, match="1 of 2 records"):
+        build_task([[], None])
 
 
 def test_refuses_a_record_table_without_the_2d_box_columns() -> None:
     with pytest.raises(ValueError, match="Rebuild the database cache"):
         Detection2DTask(
             database_root_path=_ROOT,
-            dataset_records_dataframe=records([([], "object_ann")]).drop(
-                DatasetTableSchema.BOXES_2D_SOURCE.name
-            ),
+            dataset_records_dataframe=records([[]]).drop(DatasetTableSchema.BOXES_2D.name),
             taxonomy=_TAXONOMY,
-            box2d_sources=("object_ann",),
         )
 
 
 def test_an_untrained_name_maps_to_the_ignore_index_and_an_unknown_name_raises() -> None:
-    task = build_task([([box("CAM_FRONT", "bicycle", (0.0, 0.0, 1.0, 1.0))], "object_ann")])
+    task = build_task([[box("CAM_FRONT", "bicycle", (0.0, 0.0, 1.0, 1.0))]])
     assert task.class_indices == {"bicycle": _IGNORE}
 
     with pytest.raises(KeyError):
-        build_task([([box("CAM_FRONT", "truck", (0.0, 0.0, 1.0, 1.0))], "object_ann")])
+        build_task([[box("CAM_FRONT", "truck", (0.0, 0.0, 1.0, 1.0))]])

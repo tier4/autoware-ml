@@ -104,7 +104,7 @@ class TestDetection2DDatasetConfigs(unittest.TestCase):
         Input: the train and test 2D detection dataset configs, composed with a taxonomy, a
         database and no transforms.
         Expected: each builds a T4Dataset that serves the six cameras one by one with up to
-        100 boxes each, and a 2D detection task of the object_ann source with the taxonomy.
+        100 boxes each, and a 2D detection task with the taxonomy.
         Check: the camera sources, the box limit and the task builder of each dataset.
         """
         register_config_resolvers(Settings())
@@ -154,7 +154,6 @@ class TestDetection2DDatasetConfigs(unittest.TestCase):
                 self.assertEqual(dataset.max_num_2d_gt_bboxes, 100)
                 build_task = dataset.task_builders[TaskType.DETECTION2D]
                 self.assertIs(build_task.func, Detection2DTask)
-                self.assertEqual(build_task.keywords["box2d_sources"], ["object_ann"])
                 self.assertIs(build_task.keywords["taxonomy"], taxonomy)
 
 

@@ -28,7 +28,6 @@ from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
 from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
-from autoware_ml.types.dataset import Box2DSource
 from autoware_ml.types.geometry import Box2DFieldIndex
 
 logger = logging.getLogger(__name__)
@@ -39,15 +38,13 @@ class Detection2DTask(BaseDatasetTask):
     Read the 2D boxes of the camera images of a record, per camera.
 
     The records store the fine label name of every box, the taxonomy resolves it to a class
-    index when a sample is loaded, as for the 3D boxes. A record names the source of its boxes,
-    and the task serves only the sources it is given: a record of another source, or without
-    2D boxes, is refused when the task is bound to the records, since its images would
-    otherwise train as images without objects.
+    index when a sample is loaded, as for the 3D boxes. A record without 2D boxes is refused
+    when the task is bound to the records, since its images would otherwise train as images
+    without objects.
     """
 
     COLUMNS = (
         DatasetTableSchema.BOXES_2D.name,
-        DatasetTableSchema.BOXES_2D_SOURCE.name,
         DatasetTableSchema.IMAGE_FRAMES.name,
     )
 
@@ -56,7 +53,6 @@ class Detection2DTask(BaseDatasetTask):
         database_root_path: str,
         dataset_records_dataframe: pl.DataFrame,
         taxonomy: LabelTaxonomy,
-        box2d_sources: Sequence[Box2DSource | str],
     ) -> None:
         """
         Initialize the 2D detection task.
@@ -65,22 +61,17 @@ class Detection2DTask(BaseDatasetTask):
           database_root_path: Root directory of the database.
           dataset_records_dataframe: Records of the corpus.
           taxonomy: Taxonomy that maps the fine label name of a box to its class index.
-          box2d_sources: Sources of the 2D boxes the task serves.
 
         Raises:
-          ValueError: If no source is given, or a record holds no 2D boxes or boxes of another
-            source.
+          ValueError: If a record holds no 2D boxes.
           KeyError: If a box of the records carries a fine name the taxonomy does not map.
         """
         super().__init__(
             database_root_path=database_root_path,
             dataset_records_dataframe=dataset_records_dataframe,
         )
-        if not box2d_sources:
-            raise ValueError(f"{self} needs at least one source of 2D boxes to serve.")
         self.taxonomy = taxonomy
-        self.box2d_sources = frozenset(Box2DSource(source) for source in box2d_sources)
-        self._check_sources()
+        self._check_annotated()
         self.class_indices = {
             fine_name: taxonomy.class_index(fine_name) for fine_name in self._record_label_names()
         }
@@ -93,7 +84,7 @@ class Detection2DTask(BaseDatasetTask):
           dataset_records_dataframe: Records of the corpus.
 
         Returns:
-          pl.DataFrame: The records with their 2D boxes, their source and their image frames.
+          pl.DataFrame: The records with their 2D boxes and their image frames.
 
         Raises:
           ValueError: If a column is missing, as in a record table built before the 2D boxes.
@@ -108,22 +99,18 @@ class Detection2DTask(BaseDatasetTask):
             )
         return dataset_records_dataframe.select(list(self.COLUMNS))
 
-    def _check_sources(self) -> None:
+    def _check_annotated(self) -> None:
         """
-        Refuse records without 2D boxes or with boxes of a source the task does not serve.
+        Refuse records of a scene without 2D boxes.
 
         Raises:
-          ValueError: If such a record is bound, with the count of each source found.
+          ValueError: If such a record is bound, with their count.
         """
-        sources = self.dataset_records_dataframe[DatasetTableSchema.BOXES_2D_SOURCE.name]
-        # A record without 2D boxes has a null source, which is_in leaves null
-        served = sources.is_in([source.value for source in self.box2d_sources]).fill_null(False)
-        if not served.all():
-            counts = sources.filter(~served).value_counts(sort=True).rows()
+        missing = self.dataset_records_dataframe[DatasetTableSchema.BOXES_2D.name].null_count()
+        if missing:
             raise ValueError(
-                f"{self} serves the 2D boxes of {sorted(self.box2d_sources)}, but "
-                f"{int((~served).sum())} of {len(sources)} records hold none of them "
-                f"(source: record count {dict(counts)}). Leave their scenarios out."
+                f"{self} needs 2D boxes, but {missing} of {len(self.dataset_records_dataframe)} "
+                "records are of scenes without 2D annotations. Leave their scenarios out."
             )
 
     def _record_label_names(self) -> list[str]:
