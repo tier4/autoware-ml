@@ -1157,9 +1157,7 @@ class T4RecordsGenerator:
                 -1, self.lidar_pointcloud_num_features
             )
         lidar_points = torch.tensor(points[:, :3], dtype=torch.float32)  # Only take the x, y, z
-        # (num_of_bboxes, point_mask)
-        points_in_bboxes = lidar_bboxes_3d.compute_points_in_bboxes(points=lidar_points)
-        points_in_bboxes_num = points_in_bboxes.sum(dim=1).int().numpy()
+        points_in_bboxes_num = lidar_bboxes_3d.count_points_in_bboxes(lidar_points).numpy()
 
         # Update the number of lidar points in each box3d annotation
         updated_boxes_3d_data_models = []

@@ -381,6 +381,21 @@ class BaseBBoxes3D(ABC):
             "Subclasses must implement the `compute_points_in_bboxes` method."
         )
 
+    @abstractmethod
+    def count_points_in_bboxes(
+        self, points: Float32[Tensor, "num_points 3"]
+    ) -> Int32[Tensor, " num_bboxes"]:
+        """
+        Count the points inside each 3D bounding box.
+
+        Args:
+            points (Float32[Tensor, "num_points 3"]): The point cloud data in shape (N, 3).
+
+        Returns:
+            Int32[Tensor, "num_bboxes"]: Number of points inside every box, surfaces included.
+        """
+        raise NotImplementedError("Subclasses must implement the `count_points_in_bboxes` method.")
+
     @property
     def bev_center(self) -> Float32[Tensor, "num_bboxes 2"]:
         """

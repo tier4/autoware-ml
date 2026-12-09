@@ -119,6 +119,25 @@ class TestComputePointsInBBoxes(unittest.TestCase):
         self.assertEqual((without_boxes.shape, without_boxes.dtype), ((0, 3), torch.bool))
         self.assertEqual((without_points.shape, without_points.dtype), ((1, 0), torch.bool))
 
+    def test_counts_as_many_points_as_the_mask_marks(self) -> None:
+        """
+        Input: 20 random rotated boxes and 5000 random points around them.
+        Expected: int32 counts equal to the row sums of the dense inside mask, not all zero.
+        """
+        generator = torch.Generator().manual_seed(1)
+        params = torch.zeros((20, 7))
+        params[:, :2] = torch.randn((20, 2), generator=generator) * 10
+        params[:, 3:6] = torch.rand((20, 3), generator=generator) * 6 + 0.5
+        params[:, 6] = (torch.rand(20, generator=generator) - 0.5) * 2 * math.pi
+        points = torch.randn((5_000, 3), generator=generator) * torch.tensor([10.0, 10.0, 1.5])
+        box = boxes(params.tolist())
+
+        counts = box.count_points_in_bboxes(points)
+
+        self.assertEqual(counts.dtype, torch.int32)
+        self.assertEqual(counts.tolist(), box.compute_points_in_bboxes(points).sum(dim=1).tolist())
+        self.assertGreater(int(counts.sum()), 0)
+
 
 class TestBoxIdentity(unittest.TestCase):
     """The object identity every box carries."""
