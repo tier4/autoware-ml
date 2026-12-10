@@ -78,8 +78,8 @@ class TestPolygons(unittest.TestCase):
     def test_rejects_malformed_polygons(self) -> None:
         """Test that malformed polygons are rejected when the transform is built.
 
-        Input: an odd number of values, two vertices, a coordinate outside [0, 1], and
-        nested pairs instead of a flat list.
+        Input: an odd number of values, two vertices, a coordinate outside [0, 1], a NaN
+        coordinate, and nested pairs instead of a flat list.
         Expected: each is rejected at configuration time instead of painting a wrong region.
         Check: normalize_polygon raises ValueError.
         """
@@ -87,6 +87,7 @@ class TestPolygons(unittest.TestCase):
             [0.0, 0.0, 1.0],
             [0.0, 0.0, 1.0, 1.0],
             [0.0, 0.0, 1.5, 0.0, 0.0, 1.0],
+            [0.0, 0.0, float("nan"), 0.0, 0.0, 1.0],
             [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
         ):
             with self.subTest(polygon=polygon), self.assertRaises(ValueError):

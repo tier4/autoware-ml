@@ -66,7 +66,7 @@ def normalize_polygon(polygon: Sequence[float]) -> Float32[np.ndarray, "num_vert
     vertices = values.reshape(-1, 2)
     if vertices.shape[0] < 3:
         raise ValueError(f"A polygon needs at least three vertices, got {vertices.shape[0]}.")
-    if np.any((vertices < 0.0) | (vertices > 1.0)):
+    if not np.all((vertices >= 0.0) & (vertices <= 1.0)):
         raise ValueError("Polygon coordinates are normalized to the image size, within [0, 1].")
     return vertices
 
