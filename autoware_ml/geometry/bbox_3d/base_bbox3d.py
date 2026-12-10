@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import copy
+import hashlib
 from collections.abc import Sequence
 
 from jaxtyping import Float32, Int32, Int64, Bool
@@ -607,6 +608,27 @@ class BaseBBoxes3D(ABC):
             BaseBBoxes3D: A deep copy of the 3D bounding boxes.
         """
         return copy.deepcopy(self)
+
+    @staticmethod
+    def hash_instance_ids(instance_tokens: Sequence[str]) -> Int64[np.ndarray, " num_ids"]:
+        """
+        Map annotation instance tokens to stable non-negative integers.
+
+        Args:
+            instance_tokens (Sequence[str]): Instance token of every box.
+
+        Returns:
+            Int64[np.ndarray, (num_ids,)]: One 63-bit hash per token, equal for equal tokens in
+                every process.
+        """
+        return np.asarray(
+            [
+                int.from_bytes(hashlib.blake2b(token.encode(), digest_size=8).digest(), "little")
+                & 0x7FFF_FFFF_FFFF_FFFF
+                for token in instance_tokens
+            ],
+            dtype=np.int64,
+        )
 
     @classmethod
     def from_numpy(
