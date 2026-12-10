@@ -1,14 +1,17 @@
 # @package _global_
 defaults:
   - ../base
+  # The metric suites of both tasks, the joint suite, the observed detection and the tracking
+  # suites, their ranges and the datamodule belong to the evaluated database, so the range base
+  # composes them. Loaded before _self_ so the overrides below win over the defaults.
   - /metrics/t4dataset/detection3d/default_detection3d_metrics
   - /metrics/t4dataset/segmentation3d/default_segmentation3d_metrics
   - /metrics/t4dataset/det3d_seg3d/default_det3d_seg3d_metrics
-  - /metrics/t4dataset/detection3d@detection3d_metrics: default_detection3d_metric_suites
-  - /metrics/t4dataset/segmentation3d@segmentation3d_metrics: default_segmentation3d_metric_suites
-  - /metrics/t4dataset/det3d_seg3d@det3d_seg3d_metrics: default_det3d_seg3d_metric_suites
-  - /metrics/t4dataset/detection3d@observed_detection3d_metrics: observed_detection3d_metric_suites
-  - /metrics/t4dataset/tracking@tracking_metrics: default_tracking_metric_suites
+  - /metrics/t4dataset/detection3d@detection3d_metric_suites: default_detection3d_metric_suites
+  - /metrics/t4dataset/segmentation3d@segmentation3d_metric_suites: default_segmentation3d_metric_suites
+  - /metrics/t4dataset/det3d_seg3d@det3d_seg3d_metric_suites: default_det3d_seg3d_metric_suites
+  - /metrics/t4dataset/detection3d@observed_detection3d_metric_suites: observed_detection3d_metric_suites
+  - /metrics/t4dataset/tracking@tracking_metric_suites: default_tracking_metric_suites
   - /metrics/t4dataset/detection3d@metric_ranges: default_detection3d_120m_metric_ranges
   - /datamodule@datamodule: t4dataset/default_det3d_seg3d_datamodule
   - /datamodule/streaming@datamodule: default_streaming_datamodule
@@ -16,6 +19,7 @@ defaults:
   - /ego@ego: ???
   - _self_
 
+# Detection classes first and in the same order, so both tasks share their indices
 taxonomy:
   detection3d:
     class_names:
@@ -51,11 +55,14 @@ taxonomy:
 point_cloud_range: [-122.88, -122.88, -2.30, 122.88, 122.88, 5.38]
 num_anchor: 1800
 track_birth_score: 0.2
-# Points a box needs in one frame for the head to supervise and the temporal metrics to count it
 min_observed_points: 2
 
-metrics: ${merge_lists:${detection3d_metrics},${observed_detection3d_metrics},${segmentation3d_metrics},${det3d_seg3d_metrics},${tracking_metrics}}
+# The model scores the detection suites, the detection suites of the observed boxes, the
+# segmentation suites, the joint suite and the tracking suites.
+metric_suites: ${merge_lists:${detection3d_metric_suites},${observed_detection3d_metric_suites},${segmentation3d_metric_suites},${det3d_seg3d_metric_suites},${tracking_metric_suites}}
 
+# Boxes carrying one of these (class, attribute) pairs are dropped from training and evaluation
+# alike.
 filter_attributes:
   - [bicycle, vehicle_state.parked]
   - [bicycle, two_wheel_vehicle_state.without_rider]
@@ -69,28 +76,7 @@ model:
   bbox_head:
     num_output: 600
     num_temp_instances: 1200
-    default_time_interval: 0.1
-    min_time_interval: 0.05
-    max_time_interval: 2.0
-    confidence_decay: 0.36
     dn_query_budget: 400
-    min_observed_points: ${min_observed_points}
-    lidar_sampling: sparse_bev
-    bev:
-      _target_: autoware_ml.models.sparsedrive.lidar_stages.PTv3StageBEVPyramid
-      point_cloud_range: ${point_cloud_range}
-      grid_size: ${grid_size}
-      stage_strides: ${det_feature_strides}
-      projected_strides: [8]
-      in_channels: ${model.det_fusion.out_channels}
-      channels: 128
-      bev_encoder:
-        _target_: autoware_ml.models.detection3d.ptv3.PTv3BEVEncoder
-        in_channels: ${model.bbox_head.bev.channels}
-        hidden_channels: ${model.bbox_head.bev.channels}
-        out_channels: ${model.bbox_head.bev.channels}
-        dilations: [1, 2, 5, 2]
-      num_downsampled: 0
 
 datasets:
   train:
@@ -98,6 +84,10 @@ datasets:
       _target_: autoware_ml.transforms.base.TransformsCompose
       _convert_: all
 
+      # Every frame of a stream shares one draw of the global rotation, scale and translation,
+      # so the ego motion between the frames stays consistent. RandomRotateTargetAngle draws per
+      # frame and would break it. No BBoxesMinPointsFilter, the head and the temporal suites skip
+      # the boxes below min_observed_points, so the boxes of an instance stay in every frame.
       pipeline:
         - _target_: autoware_ml.transforms.point_cloud.loading.LoadPointsFromFile
           _convert_: all
@@ -136,6 +126,8 @@ datasets:
           scale_range: [0.9, 1.1]
           shift_range: [-0.02, 0.02]
 
+        # Boxes are served as stored: a non finite velocity is zeroed (unannotated, at rest)
+        # and boxes whose geometry cannot become a target are dropped.
         - _target_: autoware_ml.transforms.boxes3d.filters.BBoxesPhysicalFilter
           _convert_: all
 
@@ -173,6 +165,8 @@ datasets:
 
           points_range: ${point_cloud_range}
 
+        # Boxes are served as stored: a non finite velocity is zeroed (unannotated, at rest)
+        # and boxes whose geometry cannot become a target are dropped.
         - _target_: autoware_ml.transforms.boxes3d.filters.BBoxesPhysicalFilter
           _convert_: all
 
@@ -193,11 +187,10 @@ datasets:
 
           point_cloud_range: ${point_cloud_range}
 
+# The datamodule binds the datasets above to the splits of its sources and streams the frames of
+# every scenario in order. Validation and predict read the test dataset.
 datamodule:
   train_dataloader:
     stream_consistent_augmentation: true
   predict_dataloader:
     batch_size: 1
-
-callbacks:
-  early_stopping: null

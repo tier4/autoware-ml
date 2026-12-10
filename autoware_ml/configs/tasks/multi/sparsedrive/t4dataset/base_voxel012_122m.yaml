@@ -9,7 +9,12 @@ max_voxels: 524288
 det_feature_strides: [2, 4, 8]
 
 model:
+  bbox_head:
+    bev:
+      # The coarsest fused stage, 0.96 m cells
+      projected_strides: [8]
   det_fusion:
+    # One more stage than det_feature_strides: the deepest stage only feeds the first fusion
     stage_channels:
       - ${model.encoder.enc_channels[1]}
       - ${model.encoder.enc_channels[2]}

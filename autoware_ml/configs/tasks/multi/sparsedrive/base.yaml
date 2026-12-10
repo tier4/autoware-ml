@@ -8,12 +8,20 @@ defaults:
 
 database: ???
 point_cloud_range: ???
+# Edge of the cubic voxels the encoder serializes, in meters.
 grid_size: ???
 max_voxels: ???
 
+# Anchors and queries of the detection head.
 num_anchor: ???
+# Total pooling strides of the fused encoder stages the detection head samples, finest first.
 det_feature_strides: ???
+# Score from which a query keeps its instance in a temporal slot in training and starts a track
+# at inference, shared by the head, its export metadata and the tracking suites.
 track_birth_score: ???
+# Points a box needs in one frame for the head to supervise it and the temporal suites to count
+# it, shared like track_birth_score.
+min_observed_points: ???
 
 optimizer:
   _target_: torch.optim.AdamW
@@ -38,7 +46,11 @@ trainer:
   gradient_clip_algorithm: norm
 
 callbacks:
+  # A summary forward pass would feed the instance bank one frame outside its stream, so the
+  # summary lists the modules without FLOPs.
   model_summary_example_input: null
+  # Trained for a fixed number of epochs.
+  early_stopping: null
 
 deploy:
   onnx:
@@ -81,7 +93,7 @@ deploy:
 model:
   _target_: autoware_ml.models.sparsedrive.model.SparseDriveModel
   _convert_: all
-  metrics: ${metrics}
+  metric_suites: ${metric_suites}
   log_dict_configs:
     _target_: autoware_ml.models.module_base_model.LogDictConfigs
     _convert_: all
@@ -135,8 +147,33 @@ model:
     cls_threshold_to_reg: 0.05
     num_output: ???
     num_temp_instances: ???
+    # Frame gaps in seconds: the gap assumed without history and the range that keeps the memory
+    # of the last frame, whose confidence decays per second
+    default_time_interval: 0.1
+    min_time_interval: 0.05
+    max_time_interval: 2.0
+    confidence_decay: 0.36
     track_birth_score: ${track_birth_score}
+    min_observed_points: ${min_observed_points}
     dn_query_budget: ???
+    # Samples the sparse voxels and the projected stages of the bev block
+    lidar_sampling: sparse_bev
+    bev:
+      _target_: autoware_ml.models.sparsedrive.lidar_stages.PTv3StageBEVPyramid
+      point_cloud_range: ${point_cloud_range}
+      grid_size: ${grid_size}
+      stage_strides: ${det_feature_strides}
+      # Some of det_feature_strides, set next to them
+      projected_strides: ???
+      in_channels: ${model.det_fusion.out_channels}
+      channels: 128
+      bev_encoder:
+        _target_: autoware_ml.models.detection3d.ptv3.PTv3BEVEncoder
+        in_channels: ${model.bbox_head.bev.channels}
+        hidden_channels: ${model.bbox_head.bev.channels}
+        out_channels: ${model.bbox_head.bev.channels}
+        dilations: [1, 2, 5, 2]
+      num_downsampled: 0
     # Fused bf16 attention in the export, needs the fp16 det3d_head graph and SM80+
     use_bf16_attention: true
 
