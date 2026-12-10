@@ -32,6 +32,7 @@ _BLOCKS = (
     "bev_neck",
     "encoder",
     "seg3d_head",
+    "det3d_head",
     "tensorrt",
     "focal2d_head",
     "voxel_encoder",

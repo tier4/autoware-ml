@@ -1,0 +1,12 @@
+# @package deploy.verification.outputs.ptv3_encoder
+# The fp32 engine runs with TF32: on three j6gen2 batches the features differ by up to 0.034.
+point_feat_0:
+  tolerance: 0.1
+point_feat_1:
+  tolerance: 0.1
+point_feat_2:
+  tolerance: 0.1
+point_feat_3:
+  tolerance: 0.1
+point_feat_4:
+  tolerance: 0.1

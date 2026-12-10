@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests of the TensorRT profiles the bundled T4 configs declare."""
+"""Tests of the TensorRT profiles and verification rules the bundled T4 configs declare."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import hydra
 from omegaconf import DictConfig, OmegaConf
 
 from autoware_ml.deployment.graphs import DeploymentGraph
+from autoware_ml.deployment.verification.export_verification import VerificationConfig
 from autoware_ml.utils.config.tests.config_roots import compose_task
 
 T4_PTV3_CONFIGS = (
@@ -38,7 +39,9 @@ BEVFUSION_T4_LIDAR_CONFIG = (
 
 
 class TestPTv3TensorRTProfiles(unittest.TestCase):
-    """The ``deploy.tensorrt.axis_ranges`` of the PTv3 and LitePT T4 experiments."""
+    """The ``deploy.tensorrt.axis_ranges`` and ``deploy.verification.outputs`` of the PTv3 and
+    LitePT T4 experiments.
+    """
 
     experiments: list[tuple[str, DictConfig, tuple[DeploymentGraph, ...]]]
 
@@ -94,6 +97,23 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
                     self.assertLessEqual(counts.opt[level], counts.opt[level - 1])
                     self.assertLessEqual(counts.max[level], counts.max[level - 1])
                     self.assertGreaterEqual(counts.min[level] * 8, counts.min[level - 1])
+
+    def test_every_output_rule_names_a_declared_graph_output(self) -> None:
+        """Test that the verification rules parse and name outputs the graphs declare.
+
+        Input: the composed config and the declared graphs of every PTv3 and LitePT T4
+            experiment.
+        Expected: ``deploy.verification`` parses, and each of its rules names a declared
+            graph and one of that graph's outputs.
+        Check: the rule's graph and output names against the declared ones.
+        """
+        for config_name, cfg, graphs in self.experiments:
+            outputs = {graph.name: set(graph.output_names) for graph in graphs}
+            rules = VerificationConfig.from_deploy_cfg(cfg.deploy).outputs
+            for graph_name, graph_rules in rules.items():
+                with self.subTest(config=config_name, graph=graph_name):
+                    self.assertIn(graph_name, outputs)
+                    self.assertLessEqual(set(graph_rules), outputs[graph_name])
 
 
 class TestBEVFusionLidarTensorRTProfile(unittest.TestCase):
