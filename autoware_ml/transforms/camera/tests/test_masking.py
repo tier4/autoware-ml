@@ -26,6 +26,7 @@ from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.transforms.camera.masking import (
     MaskEgoVehicle,
     database_group,
+    database_name,
     normalize_polygon,
     rasterize_polygon,
 )
@@ -37,39 +38,53 @@ LEFT_HALF = [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]
 BOTTOM_ROW = [[0.0, 1.0], [1.0, 1.0], [1.0, 1.0], [0.0, 1.0]]
 
 
+class TestDatabaseName(unittest.TestCase):
+    """Database name of a scene token."""
+
+    def test_reads_the_database_of_a_t4_token(self) -> None:
+        """Test that the database is the first component of a T4 scene token.
+
+        Input: a T4 scene token and a nuScenes scene token.
+        Expected: the T4 token gives its database with the version, the nuScenes token, which
+        has no database part, is returned whole.
+        Check: the name of each token.
+        """
+        self.assertEqual(database_name("db_j6gen2_v3/uuid/0"), "db_j6gen2_v3")
+        self.assertEqual(database_name("scene-0061"), "scene-0061")
+
+
 class TestDatabaseGroup(unittest.TestCase):
-    """Database group of a scene token."""
+    """Database group of a database name."""
 
     def test_drops_the_version_of_the_database(self) -> None:
         """Test that every version of a database maps onto one group.
 
-        Input: scene tokens of several versions of one database.
+        Input: several versions of one database.
         Expected: every version maps onto the database name without ``_v<N>``.
-        Check: the group of each token.
+        Check: the group of each database.
         """
         for version in ("v1", "v3", "v12"):
             with self.subTest(version=version):
-                self.assertEqual(database_group(f"db_j6gen2_{version}/uuid/0"), "db_j6gen2")
+                self.assertEqual(database_group(f"db_j6gen2_{version}"), "db_j6gen2")
 
     def test_keeps_databases_that_share_a_prefix_apart(self) -> None:
         """Test that databases whose names share a prefix stay in separate groups.
 
-        Input: scene tokens of db_jpntaxi_v1 and db_jpntaxigen2_v1, one name a prefix of the
-        other.
+        Input: db_jpntaxi_v1 and db_jpntaxigen2_v1, one name a prefix of the other.
         Expected: the two vehicle generations land in two groups.
-        Check: the group of each token.
+        Check: the group of each database.
         """
-        self.assertEqual(database_group("db_jpntaxi_v1/uuid/0"), "db_jpntaxi")
-        self.assertEqual(database_group("db_jpntaxigen2_v1/uuid/0"), "db_jpntaxigen2")
+        self.assertEqual(database_group("db_jpntaxi_v1"), "db_jpntaxi")
+        self.assertEqual(database_group("db_jpntaxigen2_v1"), "db_jpntaxigen2")
 
     def test_keeps_a_database_without_version(self) -> None:
         """Test that a database without a version suffix is its own group.
 
-        Input: a scene token whose database has no version suffix.
+        Input: a database without a version suffix.
         Expected: the database name is the group.
-        Check: the group of the token.
+        Check: the group of the database.
         """
-        self.assertEqual(database_group("db_default/uuid/0"), "db_default")
+        self.assertEqual(database_group("db_default"), "db_default")
 
 
 class TestPolygons(unittest.TestCase):

@@ -32,17 +32,33 @@ from autoware_ml.transforms.base import BaseTransform
 _DATABASE_VERSION_SUFFIX = re.compile(r"_v\d+$")
 
 
-def database_group(scene_token: str) -> str:
-    """Name of the database a scene was recorded in, without its version.
+def database_name(scene_token: str) -> str:
+    """Name of the database a scene was recorded in.
+
+    The T4 scene token is ``<database>/<scene_uuid>/<version>``, see
+    ``autoware_ml.datamodule.t4dataset.frame_meta.scene_dir_fragment``. A nuScenes token
+    (``scene-0061``) has no database part, so the whole token is returned and it never matches
+    a configured database.
 
     Args:
-        scene_token: Scene token ``<database>/<scene_uuid>/<version>`` of the frame.
+        scene_token: Scene token of the frame.
 
     Returns:
-        The database name with its ``_v<N>`` suffix removed, e.g. ``db_j6gen2`` for a scene of
+        The first component of the token, e.g. ``db_j6gen2_v3``.
+    """
+    return scene_token.split("/", 1)[0]
+
+
+def database_group(database: str) -> str:
+    """Name of a database without its version.
+
+    Args:
+        database: Database name, see :func:`database_name`.
+
+    Returns:
+        The database name with its ``_v<N>`` suffix removed, e.g. ``db_j6gen2`` for
         ``db_j6gen2_v3``.
     """
-    database = scene_token.split("/", 1)[0]
     return _DATABASE_VERSION_SUFFIX.sub("", database)
 
 
@@ -179,8 +195,8 @@ class EgoVehicleRegions:
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
-        database = scene_token.split("/", 1)[0]
-        group = database if database in self.polygons else database_group(scene_token)
+        database = database_name(scene_token)
+        group = database if database in self.polygons else database_group(database)
         camera_polygons = self.polygons.get(group)
         if not camera_polygons:
             return None
