@@ -93,12 +93,15 @@ class TestPolygons(unittest.TestCase):
     def test_rejects_malformed_polygons(self) -> None:
         """Test that malformed polygons are rejected when the transform is built.
 
-        Input: a flat list instead of [x, y] vertices, a vertex with one coordinate, a vertex
-        with three, two vertices, a coordinate outside [0, 1], and a NaN coordinate.
+        Input: an empty list, empty vertices, a flat list instead of [x, y] vertices, a vertex
+        with one coordinate, a vertex with three, two vertices, a coordinate outside [0, 1], and
+        a NaN coordinate.
         Expected: each is rejected at configuration time instead of painting a wrong region.
         Check: building MaskEgoVehicle raises ValueError.
         """
         for polygon in (
+            [],
+            [[], [], []],
             [0.0, 0.0, 0.5, 0.0, 0.0, 1.0],
             [[0.0, 0.0], [1.0], [0.0, 1.0]],
             [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -195,14 +198,17 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
     def test_rejects_a_fill_value_that_does_not_fit_the_channels(self) -> None:
         """Test that a fill value of the wrong shape is rejected with the counts it mismatches.
 
-        Input: a nested fill value, and fill values of 2 and 4 values for 3-channel images.
-        Expected: the nested one is rejected when the transform is built, the others on the
-        first frame, before any pixel is painted.
+        Input: a nested and an empty fill value, and fill values of 2 and 4 values for 3-channel
+        images.
+        Expected: the nested and the empty one are rejected when the transform is built, as they
+        fit no image; the others on the first frame, before any pixel is painted.
         Check: ValueError for each.
         """
         polygons = {"db_largebus": {"CAM_0": BOTTOM_ROW}}
         with self.assertRaisesRegex(ValueError, "nested"):
             MaskEgoVehicle(polygons=polygons, fill_value=[[0.1, 0.2, 0.3]])
+        with self.assertRaisesRegex(ValueError, "got none"):
+            MaskEgoVehicle(polygons=polygons, fill_value=[])
         for fill_value in ([0.1, 0.2], [0.1, 0.2, 0.3, 0.4]):
             with self.subTest(fill_value=fill_value):
                 transform = MaskEgoVehicle(polygons=polygons, fill_value=fill_value)
