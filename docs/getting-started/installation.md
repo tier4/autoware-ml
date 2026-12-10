@@ -258,6 +258,14 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
 
 ## Project Setup
 
+Create the settings of the checkout from the template, then set the dataset root in it, see
+[Settings](#settings):
+
+```bash
+cd ~/autoware-ml
+cp .env.example .env
+```
+
 === "With Docker"
 
     Pull the latest Docker image from our registry:
@@ -361,13 +369,8 @@ We assume all datasets are stored in the same directory. You can organize paths 
 
 The settings of a checkout live in `.env` at the repository root. Docker and `pixi` runs read
 the same file, and it is the only place autoware-ml reads them from. Git ignores it, so every
-checkout and worktree holds its own copy. Create it from the template:
-
-```bash
-cp .env.example .env
-```
-
-Then set the dataset root there:
+checkout and worktree holds its own copy, created from `.env.example` in
+[Project Setup](#project-setup). Set the dataset root there:
 
 ```bash
 # Required, read only.
