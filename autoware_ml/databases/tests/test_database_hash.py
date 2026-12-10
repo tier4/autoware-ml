@@ -275,6 +275,36 @@ class TestT4DatabaseHash(unittest.TestCase):
 
         self.assertNotEqual(reference, self._build_database().database_hash)
 
+    def test_hands_its_2d_box_pipelines_to_every_records_generator(self) -> None:
+        """
+        Test that the database hands its 2D box pipelines to the records generator of every
+        scenario, so the records are built with the pipelines its hash names.
+        """
+        database = self._build_database()
+        received = []
+
+        class _Generator:
+            """Records generator that keeps the pipelines it is given and builds no record."""
+
+            def __init__(self, **kwargs: object) -> None:
+                received.append(kwargs["box2d_pipelines"])
+
+            def generate_dataset_records(self) -> list:
+                return []
+
+            def mask_category_names(self) -> frozenset[str]:
+                return frozenset()
+
+        with patch.object(t4dataset, "T4RecordsGenerator", _Generator):
+            database._run_t4records_generator(database.get_unique_scenario_data())
+
+        self.assertGreater(len(received), 0)
+        for pipelines in received:
+            self.assertEqual(
+                [str(pipeline) for pipeline in pipelines],
+                [str(pipeline) for pipeline in database._box2d_pipelines],
+            )
+
     def test_hash_tracks_the_generator_sweep_window(self) -> None:
         """
         Test that the sweep window the records generator stores per sample is part of the hash,

@@ -29,6 +29,8 @@ from t4_devkit.schema import SchemaName
 from autoware_ml.databases.box2d_pipelines.box2d_label_resolver import Box2DLabelResolver
 from autoware_ml.databases.box2d_pipelines.box2d_pipeline import Box2DPipeline
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
+from autoware_ml.databases.schemas.category_mapping import CategoryMappingDataModel
+from autoware_ml.databases.schemas.frame_basic_metadata import FrameBasicMetadata
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.databases.t4dataset import t4records_generator
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
@@ -262,6 +264,69 @@ class TestBoxes2DExtraction(unittest.TestCase):
         )
 
         self.assertIsNone(self._generator(None)._extract_boxes_2d_annotations(sample, _FRAMES))
+
+    def test_the_boxes_reach_the_stored_record(self) -> None:
+        """Test that the 2D boxes of a sample reach the dataset record of the sample.
+
+        Input: a sample with a box on CAM_FRONT, run through extract_t4_sample_record with its
+        other extraction steps stubbed, then turned into a dataset record.
+        Expected: the record holds the box, on its image frame, so the generator hands its
+        boxes to the sample record and the sample record to the dataset record, which checks
+        the frame.
+        Check: the annotation ids and frames of the record's 2D boxes.
+        """
+        sample = self._annotate(
+            _ObjectAnn("ann_front", "frame_CAM_FRONT", "category_car", (1.0, 2.0, 3.0, 4.0))
+        )
+        generator = self._generator()
+        metadata = FrameBasicMetadata(
+            scenario_id=_SCENARIO_ID,
+            sample_id=sample.token,
+            sample_index=0,
+            timestamp_seconds=1.0,
+            scenario_name=_SCENARIO_ID,
+            location=None,
+            vehicle_type=None,
+            traffic_cone_barrier_bbox_status=None,
+        )
+        stubs = {
+            "_check_lidar_channel": None,
+            "_extract_sample_basic_metadata": metadata,
+            "_extract_lidar_frame": (None, []),
+            "_extract_boxes_3d_annotations": [],
+            "_extract_lidar_window": [],
+            "_extract_lidar_sources": [],
+            "_extract_image_channel_frames": _FRAMES,
+            "_extract_image_channel_sweeps": [],
+            "_extract_category_mapping": CategoryMappingDataModel(
+                category_names=["car"], category_indices=[0]
+            ),
+        }
+        for name, value in stubs.items():
+            patcher = patch.object(generator, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        record = generator.extract_t4_sample_record(sample, 0).to_dataset_record()
+
+        self.assertEqual(
+            [(box.box2d_annotation_id, box.box2d_image_frame_id) for box in record.boxes_2d],
+            [("ann_front", "frame_CAM_FRONT")],
+        )
+
+    def test_a_sample_without_camera_frames_has_no_2d_boxes(self) -> None:
+        """Test that a sample of an annotated scene without camera frames gets None.
+
+        Input: an annotated scene, and one of its samples with no camera frame at its time.
+        Expected: None, as the sample has no image to hold boxes; an empty list would be refused
+        by the dataset record, which needs the frames the boxes are on.
+        Check: the boxes of the sample.
+        """
+        self.devkit.object_ann.append(
+            _ObjectAnn("ann_other", "frame_other_sample", "category_car", (0.0, 0.0, 1.0, 1.0))
+        )
+
+        self.assertIsNone(self._generator()._extract_boxes_2d_annotations(_Sample("sample1"), []))
 
     def test_tells_an_unannotated_scene_from_a_sample_without_boxes(self) -> None:
         """Test that a scene without 2D annotations gives None and an annotated sample [].

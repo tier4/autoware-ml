@@ -468,8 +468,8 @@ class T4RecordsGenerator:
             drawn on.
 
         Returns:
-          Sequence[Box2DDataModel] | None: The boxes, None for a database without 2D boxes or
-            a scene without 2D annotations. They are empty for an annotated scene whose sample
+          Sequence[Box2DDataModel] | None: The boxes, None for a database without 2D boxes, a
+            scene without 2D annotations or a sample without camera frames. They are empty for an annotated scene whose sample
             has none: every keyframe of the scene counts as annotated on every camera, so a
             database reads 2D boxes only from scenes annotated that way.
 
@@ -477,7 +477,12 @@ class T4RecordsGenerator:
           ValueError: If a box is on an image frame that is not a camera frame of the sample
             time, or lies outside its image.
         """
-        if self.box2d_pipelines is None or not self.t4_devkit_dataset.object_ann:
+        # A sample without a camera frame at its time has no image to hold boxes
+        if (
+            self.box2d_pipelines is None
+            or not self.t4_devkit_dataset.object_ann
+            or not image_frame_data_models
+        ):
             return None
 
         frames = {frame.image_frame_id: frame for frame in image_frame_data_models}
