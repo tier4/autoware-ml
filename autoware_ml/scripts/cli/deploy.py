@@ -39,13 +39,17 @@ from autoware_ml.builders.model_builder import (
     build_weight_checkpoint_paths,
 )
 from autoware_ml.datamodule.data_module import DataModule
-from autoware_ml.deployment.deployment_export import DeploymentExport
+from autoware_ml.deployment.deployment_export import DeploymentExport, declared_deployment
 from autoware_ml.deployment.evaluation.export_evaluation import (
     EvaluationConfig,
     check_export_can_be_evaluated,
     evaluate_export,
 )
 from autoware_ml.deployment.evaluation.report import EvaluationResult, flatten_results
+from autoware_ml.deployment.verification.export_verification import (
+    VerificationConfig,
+    verify_export,
+)
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.utils.mlflow_helpers import (
     MlflowRunContext,
@@ -84,6 +88,7 @@ def deploy(
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
     datamodule: DataModule,
+    verification_cfg: VerificationConfig,
     evaluation_cfg: EvaluationConfig,
     config_name: str,
     release: str | None,
@@ -98,7 +103,9 @@ def deploy(
         model: The trained model to be deployed.
         export_specs: The model's export specifications, resolved and checked before the
             deploy run exists.
-        datamodule: Data module the evaluation reads its split from.
+        datamodule: Data module the verification reads its prediction batches from and
+            the evaluation its split.
+        verification_cfg: The ``deploy.verification`` section.
         evaluation_cfg: The ``deploy.evaluation`` section.
         config_name: User-facing config name stamped into the ONNX metadata.
         release: ``vMAJOR.MINOR.PATCH`` stamped into the ONNX metadata, or ``None``
@@ -125,6 +132,8 @@ def deploy(
         if should_export_stage(deploy_cfg.get("tensorrt"))
         else ()
     )
+    if verification_cfg.enabled:
+        verify_export(verification_cfg, model, datamodule, output_dir, plugin_libraries)
     results = (
         evaluate_export(evaluation_cfg, model, datamodule, output_dir, plugin_libraries)
         if evaluation_cfg.enabled
@@ -214,6 +223,7 @@ def run_deploy(cfg: DictConfig) -> None:
     validate_onnx_names_not_configured(cfg.deploy.onnx)  # before the run and the model exist
     if should_export_stage(cfg.deploy.get("tensorrt")):
         resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)  # checked now, loaded by the build
+    verification_cfg = VerificationConfig.from_deploy_cfg(cfg.deploy)
     evaluation_cfg = EvaluationConfig.from_deploy_cfg(cfg.deploy)
     if release is None:
         logger.warning(
@@ -241,6 +251,8 @@ def run_deploy(cfg: DictConfig) -> None:
     # deploy.onnx.modules entry, stops the deploy without leaving a FAILED run behind.
     datamodule, model, export_specs = _build(cfg, weights_path)
     validate_onnx_modules_exported(cfg.deploy.onnx, export_specs)
+    if verification_cfg.enabled:
+        declared_deployment(model, "deploy.verification")
     if evaluation_cfg.enabled:
         check_export_can_be_evaluated(evaluation_cfg, model, datamodule)
 
@@ -268,6 +280,7 @@ def run_deploy(cfg: DictConfig) -> None:
             model,
             export_specs,
             datamodule,
+            verification_cfg,
             evaluation_cfg,
             release,
             run_context=None,
@@ -289,6 +302,7 @@ def run_deploy(cfg: DictConfig) -> None:
             model,
             export_specs,
             datamodule,
+            verification_cfg,
             evaluation_cfg,
             release,
             run_context=run_context,
@@ -346,6 +360,7 @@ def _export(
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
     datamodule: DataModule,
+    verification_cfg: VerificationConfig,
     evaluation_cfg: EvaluationConfig,
     release: str | None,
     run_context: MlflowRunContext | None,
@@ -359,7 +374,9 @@ def _export(
         config_name: User-facing config name.
         model: The built model.
         export_specs: The model's export specifications.
-        datamodule: Data module the evaluation reads its split from.
+        datamodule: Data module the verification reads its prediction batches from and
+            the evaluation its split.
+        verification_cfg: The ``deploy.verification`` section.
         evaluation_cfg: The ``deploy.evaluation`` section.
         release: ``vMAJOR.MINOR.PATCH`` of the export, or ``None``.
         run_context: The deploy run, whose ``exports`` directory receives the outputs. Without
@@ -381,6 +398,7 @@ def _export(
         model=model,
         export_specs=export_specs,
         datamodule=datamodule,
+        verification_cfg=verification_cfg,
         evaluation_cfg=evaluation_cfg,
         config_name=config_name,
         release=release,

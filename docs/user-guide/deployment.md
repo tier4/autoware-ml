@@ -377,8 +377,9 @@ outputs = runner.run(batch)  # the model outputs by name
 The engine's tensor names are the graph's declared `input_names` and
 `output_names`, so an engine built elsewhere (with `trtexec` from the exported
 ONNX, say) loads the same way; `plugin_libraries` lists the plugin libraries it
-was built with. The [evaluation](#evaluating-the-export) of the deploy command
-runs the engines with this runner.
+was built with. The [verification](#verifying-the-export) and the
+[evaluation](#evaluating-the-export) of the deploy command run the engines with
+this runner.
 
 ## Optional Graph Modification
 
@@ -399,12 +400,62 @@ Use for operator replacement, shape inference fixes, or custom plugin insertion.
 Modifiers run before the precision conversion and the metadata stamp, so the
 shipped file reflects them.
 
+## Verifying the Export
+
+An export produces engines; it does not show that they compute what the model
+computes. A model that declares its deployment graphs can check that in a step
+of the deploy that runs after the export and before the evaluation, disabled by
+default:
+
+```yaml
+deploy:
+  tensorrt:
+    enabled: true
+  verification:
+    enabled: true
+    tolerance: 0.01
+    mismatch_tolerance: 0.0
+    num_batches: 1
+```
+
+The step runs the model's `deployment_forward()` twice on each of the first
+`num_batches` prediction batches, with every graph on its TensorRT engine and
+with every graph on its PyTorch module, and compares the model outputs by name.
+The code between the graphs is the same in both runs, so a difference comes from
+the engines. A float output passes when every element agrees within the absolute
+`tolerance`. An integer or boolean output (labels, indices, masks) has to match
+exactly; `mismatch_tolerance` lets that share of its elements differ, for labels
+that flip where two scores tie within the noise of a backend. A NaN, a shape
+mismatch and an output whose dtype changes kind (float against integer) fail. A
+failed output fails the deploy, after the artifacts are written, with one log
+line per output. The engines are loaded with the plugin libraries the build
+loaded, `deploy.tensorrt.plugin_libraries`.
+
+What cannot work stops the deploy before the MLflow run exists: an unknown key
+under `deploy.verification`, an infinite tolerance and the step enabled with
+`deploy.tensorrt` disabled when the config is read, and a model without
+`deployment_graphs()` once the model is built.
+
+TensorRT builds fp32 engines with TF32, as Autoware's builder does, so an fp32
+engine differs from PyTorch by more than rounding, and an fp16 engine more again.
+The default tolerance is a starting point, not a bound that holds for every fp32
+model: set one measured on the model. The step shows that the engines compute
+what the graphs compute; whether the difference moves the results is for the
+[evaluation](#evaluating-the-export) to tell.
+
+The comparison is by position. The outputs of a graph that selects proposals
+with a top-k inside the export (the TransFusion head of BEVFusion and PTv3
+detection) reorder between two backends wherever two scores are close, which the
+TF32 noise alone is enough for: do not enable the step for these models, and
+use the [evaluation](#evaluating-the-export) instead.
+
 ## Evaluating the Export
 
-The evaluation scores the export on ground truth: it runs the model's
-`deployment_forward()` over a split in PyTorch and on the TensorRT engines and
-reports the metrics and the latency of both. It is the last step of the deploy,
-disabled by default:
+The verification compares raw outputs on a few batches. The evaluation scores the
+export on ground truth: it runs the model's `deployment_forward()` over a split
+in PyTorch and on the TensorRT engines and reports the metrics and the latency
+of both. It is the last step of the deploy, after the verification, and disabled
+by default:
 
 ```yaml
 deploy:

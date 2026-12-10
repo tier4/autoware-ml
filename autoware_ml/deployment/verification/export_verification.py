@@ -21,6 +21,7 @@ import logging
 from pathlib import Path
 
 import lightning as L
+from omegaconf import DictConfig, OmegaConf
 from pydantic import BaseModel, ConfigDict, Field
 
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
@@ -31,7 +32,7 @@ from autoware_ml.deployment.verification.tensorrt_verification import (
     verify_tensorrt_deployment,
 )
 from autoware_ml.models.module_base_model import ModuleBaseModel
-from autoware_ml.utils.deploy import get_predict_batches
+from autoware_ml.utils.deploy import get_predict_batches, should_export_stage
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,33 @@ class VerificationConfig(BaseModel):
     tolerance: float = Field(default=0.01, ge=0, allow_inf_nan=False)
     mismatch_tolerance: float = Field(default=0.0, ge=0, le=1)
     num_batches: int = Field(default=1, ge=1)
+
+    @classmethod
+    def from_deploy_cfg(cls, deploy_cfg: DictConfig) -> VerificationConfig:
+        """Parse ``deploy.verification``; a config without the section leaves it disabled.
+
+        Args:
+            deploy_cfg: The ``deploy`` section of the Hydra configuration.
+
+        Returns:
+            The parsed section.
+
+        Raises:
+            pydantic.ValidationError: On an unknown key or a value out of range.
+            ValueError: When the verification is enabled and the TensorRT stage is not, so
+                there would be no engine to verify.
+        """
+        section = deploy_cfg.get("verification")
+        cfg = cls.model_validate(
+            {} if section is None else OmegaConf.to_container(section, resolve=True)
+        )
+        if cfg.enabled and not should_export_stage(deploy_cfg.get("tensorrt")):
+            raise ValueError(
+                "deploy.verification.enabled=true verifies the TensorRT engines, but "
+                "deploy.tensorrt is disabled. Enable deploy.tensorrt or disable "
+                "deploy.verification."
+            )
+        return cfg
 
 
 def verify_export(
