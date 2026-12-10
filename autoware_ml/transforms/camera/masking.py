@@ -251,11 +251,17 @@ class MaskEgoVehicle(BaseTransform):
                 in the range the images are loaded in. Zero, the default, paints them black.
 
         Raises:
-            ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
+            ValueError: If a polygon is malformed, see :func:`normalize_polygon`, or
+                ``fill_value`` is neither one value nor a flat list of values.
         """
         super().__init__(probability=None)
         self.regions = EgoVehicleRegions(polygons)
         self.fill_value = torch.as_tensor(fill_value, dtype=torch.float32)
+        if self.fill_value.ndim > 1:
+            raise ValueError(
+                "fill_value is one value or one value per channel, got a nested list of shape "
+                f"{tuple(self.fill_value.shape)}."
+            )
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Paint the ego vehicle regions of every configured camera of the sample.
@@ -267,7 +273,8 @@ class MaskEgoVehicle(BaseTransform):
             The sample with the ego vehicle regions painted with ``fill_value``.
 
         Raises:
-            ValueError: If a camera to mask already carries an image augmentation.
+            ValueError: If a camera to mask already carries an image augmentation, or
+                ``fill_value`` has neither one value nor one per channel of the images.
         """
         found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
         if found is None:
@@ -279,6 +286,12 @@ class MaskEgoVehicle(BaseTransform):
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
         images = camera_image_data.images.clone()
+        num_channels = images.shape[1]
+        if self.fill_value.numel() not in (1, num_channels):
+            raise ValueError(
+                f"fill_value has {self.fill_value.numel()} values, but the images have "
+                f"{num_channels} channels: give one value, or one per channel."
+            )
         height, width = images.shape[-2:]
         fill_value = self.fill_value.to(images.dtype).reshape(-1, 1)
         for index, name in cameras:

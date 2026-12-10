@@ -175,6 +175,23 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
                 np.testing.assert_allclose(images[0, channel, -1].numpy(), value)
                 np.testing.assert_allclose(images[0, channel, :-1].numpy(), 0.5)
 
+    def test_rejects_a_fill_value_that_does_not_fit_the_channels(self) -> None:
+        """Test that a fill value of the wrong shape is rejected with the counts it mismatches.
+
+        Input: a nested fill value, and fill values of 2 and 4 values for 3-channel images.
+        Expected: the nested one is rejected when the transform is built, the others on the
+        first frame, before any pixel is painted.
+        Check: ValueError for each.
+        """
+        polygons = {"db_largebus": {"CAM_0": BOTTOM_ROW}}
+        with self.assertRaisesRegex(ValueError, "nested"):
+            MaskEgoVehicle(polygons=polygons, fill_value=[[0.1, 0.2, 0.3]])
+        for fill_value in ([0.1, 0.2], [0.1, 0.2, 0.3, 0.4]):
+            with self.subTest(fill_value=fill_value):
+                transform = MaskEgoVehicle(polygons=polygons, fill_value=fill_value)
+                with self.assertRaisesRegex(ValueError, f"{len(fill_value)} values.*3 channels"):
+                    transform(self.build_frame("db_largebus_v1/uuid/0"))
+
     def test_picks_the_polygons_of_the_group_of_the_frame(self) -> None:
         """Test that a frame is painted with the polygons of its own database group.
 
