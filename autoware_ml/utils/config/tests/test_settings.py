@@ -47,9 +47,17 @@ class TestSettingsRead(unittest.TestCase):
         return Settings.read(self.settings_file)
 
     def test_the_template_leaves_every_setting_unset(self) -> None:
+        """
+        Input: the ``.env.example`` template of the checkout.
+        Expected: it is a valid settings file that sets nothing.
+        """
         self.assertEqual(Settings.read(SETTINGS_TEMPLATE), Settings())
 
     def test_rejects_a_missing_file(self) -> None:
+        """
+        Input: a settings file that does not exist.
+        Expected: a FileNotFoundError that names the template to copy.
+        """
         with self.assertRaisesRegex(FileNotFoundError, "Copy .*\\.env\\.example"):
             Settings.read(self.settings_file)
 
