@@ -131,34 +131,18 @@ def _load_plugin_library(library: str) -> None:
             path,
         )
     elif len(registered) < provided:
-        _REFUSED_PLUGIN_LIBRARIES[path] = _refusal(path, provided, registered)
+        loaded = ", ".join(str(earlier) for earlier in sorted(_LOADED_PLUGIN_LIBRARIES))
+        _REFUSED_PLUGIN_LIBRARIES[path] = (
+            f"The TensorRT plugin library {path} provides {provided} plugin creators but "
+            f"registered {len(registered)} ({', '.join(registered) or 'none'}): the others are "
+            f"already registered in this process (libraries loaded: {loaded or 'none'}), or it "
+            "does not register them as it loads. Let one library provide each plugin and "
+            "restart the process."
+        )
         raise ValueError(_REFUSED_PLUGIN_LIBRARIES[path])
     _LOADED_PLUGIN_LIBRARIES.add(path)
     logger.info(
         "Loaded TensorRT plugin library %s: %s", path, ", ".join(registered) or "no creators"
-    )
-
-
-def _refusal(path: Path, provided: int, registered: Sequence[str]) -> str:
-    """Return the error of a library that registered fewer creators than it provides.
-
-    Args:
-        path: The resolved path of the library.
-        provided: How many creators its ``getCreators`` reports.
-        registered: The names of the creators it registered.
-
-    Returns:
-        The message, naming the library, both counts and the libraries loaded before it.
-    """
-    loaded = ", ".join(str(earlier) for earlier in sorted(_LOADED_PLUGIN_LIBRARIES))
-    return (
-        f"The TensorRT plugin library {path} provides {provided} plugin creators but "
-        f"registered {len(registered)} ({', '.join(registered) or 'none'}). TensorRT keeps "
-        "the first creator a process registers for a name, version and namespace. The "
-        f"others were registered before it, by a library of this or an earlier list "
-        f"({loaded or 'none'}) or outside {_PLUGIN_LIBRARIES_KEY}; or the library does not "
-        "register its creators as it loads. Let one library provide each plugin, and "
-        "restart the process: the library cannot register again in this one."
     )
 
 

@@ -13,20 +13,9 @@ model:
 
 deploy:
   tensorrt:
-    # From one voxel to the evaluation voxel budget (eval_max_voxels), the most the
-    # preprocessing hands the engine, with half the budget as the optimum.
     modules:
       bevfusion_lidar:
-        input_shapes:
-          voxels:
-            min_shape: [1, "${max_num_points}", "${model.lidar_network.pts_voxel_encoder.in_channels}"]
-            opt_shape: [80000, "${max_num_points}", "${model.lidar_network.pts_voxel_encoder.in_channels}"]
-            max_shape: ["${eval_max_voxels}", "${max_num_points}", "${model.lidar_network.pts_voxel_encoder.in_channels}"]
-          coors:
-            min_shape: [1, 3]
-            opt_shape: [80000, 3]
-            max_shape: ["${eval_max_voxels}", 3]
-          num_points_per_voxel:
-            min_shape: [1]
-            opt_shape: [80000]
-            max_shape: ["${eval_max_voxels}"]
+        axis_ranges:
+          # From one voxel to the evaluation voxel budget, the most the preprocessing hands
+          # the engine, with half the budget as the optimum.
+          voxels_num: [1, 80000, "${eval_max_voxels}"]
