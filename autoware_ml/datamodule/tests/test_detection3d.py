@@ -27,7 +27,7 @@ import pytest
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
 from autoware_ml.datamodule.common.detection3d import Detection3DTask, box_instance_ids
-from autoware_ml.geometry.bbox_3d.instance_ids import hash_instance_ids
+from autoware_ml.geometry.bbox_3d.base_bbox3d import BaseBBoxes3D
 from autoware_ml.types.geometry import Box3DFieldIndex
 
 _ROOT = "/data/t4dataset"
@@ -260,10 +260,10 @@ class TestBoxInstanceIds(unittest.TestCase):
         self.assertEqual(
             served,
             [
-                hash_instance_ids(["x", "y"]).tolist(),
+                BaseBBoxes3D.hash_instance_ids(["x", "y"]).tolist(),
                 [],
-                hash_instance_ids(["x"]).tolist(),
-                hash_instance_ids(["z"]).tolist(),
+                BaseBBoxes3D.hash_instance_ids(["x"]).tolist(),
+                BaseBBoxes3D.hash_instance_ids(["z"]).tolist(),
             ],
         )
 

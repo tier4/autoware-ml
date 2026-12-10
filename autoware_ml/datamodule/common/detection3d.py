@@ -26,7 +26,7 @@ from autoware_ml.databases.schemas.box3d_schemas import Box3DDatasetSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
-from autoware_ml.geometry.bbox_3d.instance_ids import hash_instance_ids
+from autoware_ml.geometry.bbox_3d.base_bbox3d import BaseBBoxes3D
 from autoware_ml.geometry.bbox_3d.lidar_bbox3d import LidarBBoxes3D
 from autoware_ml.types.geometry import Box3DFieldIndex, Box3DCenterCoordinateType
 
@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 def flatten_box_fields(
     records: pl.DataFrame, fields: Sequence[str]
-) -> tuple[Int64[np.ndarray, " num_records_plus_1"], pl.DataFrame]:
+) -> tuple[Int64[np.ndarray, " num_offsets"], pl.DataFrame]:
     """
     Gather some fields of every box of every record, without reading the others.
 
@@ -44,8 +44,9 @@ def flatten_box_fields(
       fields: Names of the box fields to gather.
 
     Returns:
-      tuple: Offset of every record's boxes (one more than the records) and the fields of every
-        box, in record order.
+      tuple: Start of every record's boxes in the flat boxes, followed by the total number of
+        boxes, so ``offsets[i]:offsets[i + 1]`` are the boxes of record ``i``, and the fields of
+        every box, in record order.
 
     Raises:
       ValueError: If a box of the records leaves one of the fields empty.
@@ -81,7 +82,7 @@ def box_instance_ids(tokens: pl.Series) -> Int64[np.ndarray, " num_boxes"]:
     return (
         tokens.replace_strict(
             unique_tokens,
-            pl.Series(hash_instance_ids(unique_tokens.to_list()), dtype=pl.Int64),
+            pl.Series(BaseBBoxes3D.hash_instance_ids(unique_tokens.to_list()), dtype=pl.Int64),
             return_dtype=pl.Int64,
         )
         .to_numpy()
