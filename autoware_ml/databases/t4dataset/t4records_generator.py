@@ -476,11 +476,12 @@ class T4RecordsGenerator:
           ValueError: If a box is on an image frame that is not a camera frame of the sample
             time, or lies outside its image.
         """
-        # A sample without a camera frame at its time has no image to hold boxes
+        # A sample without a camera frame at its time has no image to hold boxes. Its boxes, if
+        # any, are on frames it lacks, so they go through the loop below and raise.
         if (
             self.box2d_pipelines is None
             or not self.t4_devkit_dataset.object_ann
-            or not image_frame_data_models
+            or (not image_frame_data_models and not sample.ann_2ds)
         ):
             return None
 
