@@ -32,6 +32,7 @@ from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+from autoware_ml.types.dataset import SplitType
 
 
 class _PointSumModel(ModuleBaseModel):
@@ -212,6 +213,34 @@ class TestUnsupervisedFrames(unittest.TestCase):
         model.log_dict = lambda values, batch_size, **kwargs: None
         model.validation_step(batch, batch_idx=0)
         model.validation_step(_with_key_frames(True, True), batch_idx=0)
+
+    def test_a_test_run_on_them_is_refused_at_setup(self) -> None:
+        """
+        Input: a datamodule whose test source serves frames between key frames, set up for a
+          test by a model computing its losses on every frame and by one whose losses skip the
+          unannotated frames, and for fitting by the first model.
+        Expected: the first model cannot test on such frames, so its test setup is refused
+          before any record is read, the other setups pass.
+        Check: a ValueError naming the source for the first test setup only.
+        """
+        datamodule = _without_sources(StreamingDataModule)
+        datamodule.sources = {
+            "streamed": SimpleNamespace(
+                dataset=lambda split: object(),
+                database=SimpleNamespace(
+                    serves_non_key_frames=lambda split: split == SplitType.TEST
+                ),
+            )
+        }
+        model = _PointSumModel()
+        _attach_trainer(model, datamodule)
+        with self.assertRaisesRegex(ValueError, r"sources \['streamed'\] serve frames between"):
+            model.setup("test")
+        model.setup("fit")
+
+        model = _KeyFrameStreamingModel()
+        _attach_trainer(model, datamodule)
+        model.setup("test")
 
     def test_the_logged_batch_size_counts_the_key_frames_only(self) -> None:
         """

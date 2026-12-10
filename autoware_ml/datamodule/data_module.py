@@ -145,13 +145,15 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
 
         self.sources: dict[str, DatasetSource] = dict(sources)
         for name, source in self.sources.items():
-            if source.database.serves_non_key_frames and any(
-                dataset.serves_cameras for dataset in source.datasets.values()
-            ):
-                raise ValueError(
-                    f"Source {name} serves cameras from database {source.database.version}, "
-                    "whose frames between key frames hold no camera frames."
-                )
+            for split, dataset in source.datasets.items():
+                if dataset.serves_cameras and source.database.serves_non_key_frames(
+                    _RECORD_SPLIT[split]
+                ):
+                    raise ValueError(
+                        f"Source {name} serves cameras to split {split} from database "
+                        f"{source.database.version}, whose frames between key frames hold no "
+                        "camera frames."
+                    )
         self.datasets: dict[SplitType, ConcatDataset] = {}
         self.train_dataloader_config = train_dataloader
         self.validation_dataloader_config = validation_dataloader
@@ -230,7 +232,7 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
                 unlabelled = [
                     name
                     for name, source in sources.items()
-                    if source.database.serves_non_key_frames
+                    if source.database.serves_non_key_frames(split)
                 ]
                 if unlabelled:
                     raise ValueError(
