@@ -47,11 +47,19 @@ from typing import Protocol
 import lanelet2
 import numpy as np
 import shapely  # TODO: remove the shapely operations of this module to speed up the evaluation.
+from jaxtyping import Bool, Float
 from shapely import STRtree
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
+from autoware_ml.metrics.geometry.region_raster import RegionRaster
+
 logger = logging.getLogger(__name__)
+
+# Raster cell side, in metres, of the per-map lookup behind LaneletMap.contains. The
+# lookup is exact at any size, the size only sets how many points take the exact
+# edge test (fewer with smaller cells) against memory and build time.
+REGION_RASTER_CELL_SIZE = 0.5
 
 
 # Way ``type`` values that describe a closed area we can use as a region.
@@ -369,9 +377,9 @@ class LaneletMap:
             # RegionFilter construction instead.
             return Polygon()
         union = unary_union(polygons)
-        # Prepared geometry turns the per-point containment test from the slow
-        # generic path into an indexed one, the difference between minutes and
-        # milliseconds per frame at full point-cloud resolution.
+        # Prepared geometry turns the box footprint intersects test and the shapely
+        # queries that build the region raster from the slow generic path into an
+        # indexed one.
         shapely.prepare(union)
         return union
 
@@ -415,12 +423,34 @@ class LaneletMap:
         shapely.prepare(eroded)
         return eroded
 
+    @lru_cache(maxsize=None)
+    def _region_raster(
+        self, geometry: str, tokens: tuple[str, ...] = (), margin: float = 0.0
+    ) -> RegionRaster:
+        """Raster lookup of one of the geometries :meth:`contains` reads, built once.
+
+        Args:
+            geometry: ``region``, ``expanded``, ``full`` or ``eroded_full``.
+            tokens: Region tokens, for ``region`` and ``expanded``.
+            margin: Positive buffer distance, for ``expanded`` and ``eroded_full``.
+
+        Returns:
+            The raster of that geometry.
+        """
+        shapes = {
+            "region": lambda: self.region_union(tokens),
+            "expanded": lambda: self._expanded_region(tokens, margin),
+            "full": self._full_surface,
+            "eroded_full": lambda: self._eroded_full_surface(margin),
+        }
+        return RegionRaster(shapes[geometry](), cell_size=REGION_RASTER_CELL_SIZE)
+
     def contains(
         self,
         tokens: tuple[str, ...],
-        xy: np.ndarray,
+        xy: Float[np.ndarray, "num_points 2"],
         margin: float = 0.0,
-    ) -> np.ndarray:
+    ) -> Bool[np.ndarray, " num_points"]:
         """Boolean mask of map-frame ``xy`` points inside the union of ``tokens``.
 
         ``margin`` moves the region border by that many meters, its sign picking
@@ -434,6 +464,9 @@ class LaneletMap:
           points within ``margin`` of it. Points belonging to another mapped
           region are never claimed, so adjacent regions do not overlap.
 
+        Each geometry is answered by a raster lookup built once per map
+        (:class:`RegionRaster`), equal to ``shapely.contains`` point for point.
+
         Args:
             tokens: Region tokens to unite.
             xy: Map-frame points ``(N, 2)``.
@@ -442,21 +475,19 @@ class LaneletMap:
         Returns:
             Boolean mask ``(N,)``.
         """
-        if xy.shape[0] == 0:
-            return np.zeros((0,), dtype=bool)
-        points = shapely.points(xy[:, 0], xy[:, 1])
-        mask = np.asarray(shapely.contains(self.region_union(tuple(tokens)), points), dtype=bool)
-        if margin == 0.0:
-            return mask
+        tokens = tuple(tokens)
+        margin = float(margin)
+        xy = np.asarray(xy, dtype=np.float64)
+
+        def inside(geometry: str, *key) -> np.ndarray:
+            return self._region_raster(geometry, *key).contains(xy)
+
+        mask = inside("region", tokens)
         if margin > 0.0:
-            in_expanded = np.asarray(
-                shapely.contains(self._expanded_region(tuple(tokens), float(margin)), points),
-                dtype=bool,
-            )
-            on_map = np.asarray(shapely.contains(self._full_surface(), points), dtype=bool)
-            return mask | (in_expanded & ~on_map)
-        eroded = self._eroded_full_surface(-float(margin))
-        return mask & np.asarray(shapely.contains(eroded, points), dtype=bool)
+            return mask | (inside("expanded", tokens, margin) & ~inside("full"))
+        if margin < 0.0:
+            return mask & inside("eroded_full", (), -margin)
+        return mask
 
     def intersects(
         self,

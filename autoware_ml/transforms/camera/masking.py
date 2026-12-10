@@ -33,41 +33,61 @@ from autoware_ml.transforms.base import BaseTransform
 _DATABASE_VERSION_SUFFIX = re.compile(r"_v\d+$")
 
 
-def database_group(scene_token: str) -> str:
-    """Name of the database a scene was recorded in, without its version.
+def database_name(scene_token: str) -> str:
+    """Name of the database a scene was recorded in.
+
+    The T4 scene token is ``<database>/<scene_uuid>/<version>``, see
+    ``autoware_ml.datamodule.t4dataset.frame_meta.scene_dir_fragment``. A nuScenes token
+    (``scene-0061``) has no database part, so the whole token is returned and it never matches
+    a configured database.
 
     Args:
-        scene_token: Scene token ``<database>/<scene_uuid>/<version>`` of the frame.
+        scene_token: Scene token of the frame.
 
     Returns:
-        The database name with its ``_v<N>`` suffix removed, e.g. ``db_j6gen2`` for a scene of
+        The first component of the token, e.g. ``db_j6gen2_v3``.
+    """
+    return scene_token.split("/", 1)[0]
+
+
+def database_group(database: str) -> str:
+    """Name of a database without its version.
+
+    Args:
+        database: Database name, see :func:`database_name`.
+
+    Returns:
+        The database name with its ``_v<N>`` suffix removed, e.g. ``db_j6gen2`` for
         ``db_j6gen2_v3``.
     """
-    database = scene_token.split("/", 1)[0]
     return _DATABASE_VERSION_SUFFIX.sub("", database)
 
 
-def normalize_polygon(polygon: Sequence[float]) -> Float32[np.ndarray, "num_vertices 2"]:
-    """Validate a flat ``[x0, y0, x1, y1, ...]`` polygon in normalized image coordinates.
+def normalize_polygon(
+    polygon: Sequence[Sequence[float]],
+) -> Float32[np.ndarray, "num_vertices 2"]:
+    """Validate a ``[[x0, y0], [x1, y1], ...]`` polygon in normalized image coordinates.
 
     Args:
-        polygon: Vertices as x, y pairs, x along the image width and y along its height, both
-            in ``[0, 1]``.
+        polygon: Vertices as ``[x, y]`` pairs, x along the image width and y along its height,
+            both in ``[0, 1]``.
 
     Returns:
         The vertices as an array of shape ``(num_vertices, 2)``.
 
     Raises:
-        ValueError: If the polygon has an odd number of values, fewer than three vertices or a
-            value outside ``[0, 1]``.
+        ValueError: If a vertex is not an ``[x, y]`` pair, or the polygon has fewer than three
+            vertices or a value outside ``[0, 1]``.
     """
-    values = np.asarray(polygon, dtype=np.float32)
-    if values.ndim != 1 or values.size % 2 != 0:
-        raise ValueError(f"A polygon is a flat list of x, y pairs, got {len(values)} values.")
-    vertices = values.reshape(-1, 2)
+    try:
+        vertices = np.asarray(polygon, dtype=np.float32)
+    except ValueError:
+        vertices = None
+    if vertices is None or vertices.ndim != 2 or vertices.shape[1] != 2:
+        raise ValueError(f"A polygon is a list of [x, y] vertices, got {polygon!r}.")
     if vertices.shape[0] < 3:
         raise ValueError(f"A polygon needs at least three vertices, got {vertices.shape[0]}.")
-    if np.any((vertices < 0.0) | (vertices > 1.0)):
+    if not np.all((vertices >= 0.0) & (vertices <= 1.0)):
         raise ValueError("Polygon coordinates are normalized to the image size, within [0, 1].")
     return vertices
 
@@ -121,17 +141,19 @@ class EgoVehicleRegions:
     cameras without a polygon are not masked, as the vehicle behind a database can change between
     versions.
 
-    The database of a frame is read from its scene token. A frame of a database without polygons,
-    a camera without a polygon and a frame without frame metadata have no region, so a dataset
-    that mixes vehicle platforms only covers the platforms that are configured.
+    The database of a frame is read from its scene token. A frame of a database without polygons
+    and a camera without a polygon have no region, so a dataset that mixes vehicle platforms only
+    covers the platforms that are configured. A misspelled database or camera name therefore looks
+    the same as one left out: nothing is masked and nothing is reported.
     """
 
-    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[float]]]) -> None:
+    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]]) -> None:
         """Validate the polygons.
 
         Args:
             polygons: For every database, with or without its version, the polygon of every
-                camera, a flat ``[x0, y0, x1, y1, ...]`` list of normalized raw-image coordinates.
+                camera, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized raw-image
+                coordinates.
 
         Raises:
             ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
@@ -146,13 +168,14 @@ class EgoVehicleRegions:
         # rasterized once, keyed by database, camera and image size.
         self._masks: dict[tuple[str, str, int, int], Bool[torch.Tensor, "height width"]] = {}
 
-    def cameras_of(
+    def masked_cameras(
         self, model_gt_sample: ModelGTSample, user: str
     ) -> tuple[str, list[tuple[int, str]]] | None:
-        """Find the cameras of a sample that have a region.
+        """Find the cameras of a sample to mask, and check that none is augmented yet.
 
         Args:
-            model_gt_sample: Sample holding the loaded camera images.
+            model_gt_sample: Sample holding the loaded camera images and the frame metadata,
+                which the calling transform requires.
             user: Name of the calling transform, for the error message.
 
         Returns:
@@ -166,16 +189,19 @@ class EgoVehicleRegions:
                 leaves the augmentation matrix as it is, so a padded image is not detected: the
                 transform must run before the padding too.
         """
-        if model_gt_sample.frame_meta is None or model_gt_sample.camera_image_data is None:
-            return None
-        scene_token = model_gt_sample.frame_meta.scene_token
-        database = scene_token.split("/", 1)[0]
-        group = database if database in self.polygons else database_group(scene_token)
+        # Both are checked in the _validate_required_keys() of the calling transform
+        scene_token = (
+            model_gt_sample.frame_meta.scene_token  # type: ignore[reportOptionalMemberAccess]
+        )
+        camera_image_data: BaseImages = (
+            model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
+        )
+        database = database_name(scene_token)
+        group = database if database in self.polygons else database_group(database)
         camera_polygons = self.polygons.get(group)
         if not camera_polygons:
             return None
 
-        camera_image_data = model_gt_sample.camera_image_data
         cameras = [
             (index, name)
             for index, name in enumerate(camera_image_data.camera_names)
@@ -184,12 +210,9 @@ class EgoVehicleRegions:
         if not cameras:
             return None
 
-        augmentation_matrices = camera_image_data.image_augmentation_matrices
-        identity = torch.eye(
-            4, dtype=augmentation_matrices.dtype, device=augmentation_matrices.device
-        )
+        is_augmented = camera_image_data.is_camera_augmented()
         for index, name in cameras:
-            if not torch.allclose(augmentation_matrices[index], identity):
+            if is_augmented[index]:
                 raise ValueError(
                     f"{user} must run before any image-space transform, but camera {name!r} "
                     "already carries an image augmentation. Its ego vehicle polygon is drawn on "
@@ -204,7 +227,7 @@ class EgoVehicleRegions:
         """Return the rasterized polygon of one camera of one group.
 
         Args:
-            group: Key of the polygons of the frame, see :meth:`cameras_of`.
+            group: Key of the polygons of the frame, see :meth:`masked_cameras`.
             camera: Camera name.
             height: Image height in pixels.
             width: Image width in pixels.
@@ -230,30 +253,37 @@ class MaskEgoVehicle(BaseTransform):
 
     Required keys:
         - camera_image_data: the loaded images of every camera.
+        - frame_meta: the scene token, which names the database of the frame.
     """
 
-    _required_keys = ["camera_image_data"]
+    _required_keys = ["camera_image_data", "frame_meta"]
 
     def __init__(
         self,
-        polygons: Mapping[str, Mapping[str, Sequence[float]]],
+        polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]],
         fill_value: float | Sequence[float] = 0.0,
     ) -> None:
         """Initialize the MaskEgoVehicle transform.
 
         Args:
             polygons: For every database, with or without its version, the polygon of every
-                camera to mask, a flat ``[x0, y0, x1, y1, ...]`` list of normalized raw-image
-                coordinates, see :class:`EgoVehicleRegions`.
+                camera to mask, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized
+                raw-image coordinates, see :class:`EgoVehicleRegions`.
             fill_value: Value of the masked pixels, one for every channel or one per channel,
                 in the range the images are loaded in. Zero, the default, paints them black.
 
         Raises:
-            ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
+            ValueError: If a polygon is malformed, see :func:`normalize_polygon`, or
+                ``fill_value`` is neither one value nor a flat list of values.
         """
         super().__init__(probability=None)
         self.regions = EgoVehicleRegions(polygons)
         self.fill_value = torch.as_tensor(fill_value, dtype=torch.float32)
+        if self.fill_value.ndim > 1:
+            raise ValueError(
+                "fill_value is one value or one value per channel, got a nested list of shape "
+                f"{tuple(self.fill_value.shape)}."
+            )
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Paint the ego vehicle regions of every configured camera of the sample.
@@ -265,9 +295,10 @@ class MaskEgoVehicle(BaseTransform):
             The sample with the ego vehicle regions painted with ``fill_value``.
 
         Raises:
-            ValueError: If a camera to mask already carries an image augmentation.
+            ValueError: If a camera to mask already carries an image augmentation, or
+                ``fill_value`` has neither one value nor one per channel of the images.
         """
-        found = self.regions.cameras_of(model_gt_sample, type(self).__name__)
+        found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
         if found is None:
             return model_gt_sample
         group, cameras = found
@@ -277,6 +308,12 @@ class MaskEgoVehicle(BaseTransform):
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
         images = camera_image_data.images.clone()
+        num_channels = images.shape[1]
+        if self.fill_value.numel() not in (1, num_channels):
+            raise ValueError(
+                f"fill_value has {self.fill_value.numel()} values, but the images have "
+                f"{num_channels} channels: give one value, or one per channel."
+            )
         height, width = images.shape[-2:]
         fill_value = self.fill_value.to(images.dtype).reshape(-1, 1)
         for index, name in cameras:
@@ -310,17 +347,18 @@ class BBoxesEgoVehicleFilter(BaseTransform):
     Required keys:
         - camera_image_data: the loaded images of every camera and their calibration.
         - detection3d_gt_bboxes_3d: the 3D ground-truth boxes, in the lidar frame.
+        - frame_meta: the scene token, which names the database of the frame.
     """
 
-    _required_keys = ["camera_image_data", "detection3d_gt_bboxes_3d"]
+    _required_keys = ["camera_image_data", "detection3d_gt_bboxes_3d", "frame_meta"]
 
-    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[float]]]) -> None:
+    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]]) -> None:
         """Initialize the BBoxesEgoVehicleFilter transform.
 
         Args:
-            polygons: For every database group, the polygon of every camera, a flat
-                ``[x0, y0, x1, y1, ...]`` list of normalized raw-image coordinates. Pass the
-                polygons :class:`MaskEgoVehicle` paints.
+            polygons: For every database group, the polygon of every camera, a
+                ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized raw-image
+                coordinates. Pass the polygons :class:`MaskEgoVehicle` paints.
 
         Raises:
             ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
@@ -392,11 +430,11 @@ class BBoxesEgoVehicleFilter(BaseTransform):
         )
         if not len(bboxes):
             return model_gt_sample
-        found = self.regions.cameras_of(model_gt_sample, type(self).__name__)
+        found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
         if found is None:
             return model_gt_sample
         group, cameras = found
-        masked_cameras = dict(cameras)
+        camera_names = dict(cameras)
 
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -422,10 +460,10 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             sees = in_front.any(dim=1).squeeze(1) & (low < high).all(dim=1)
             seen |= sees
 
-            if index not in masked_cameras:
+            if index not in camera_names:
                 seen_unhidden |= sees
                 continue
-            mask = self.regions.mask(group, masked_cameras[index], height, width)
+            mask = self.regions.mask(group, camera_names[index], height, width)
             # The four corners of the clipped extent, as pixel indices of the region mask.
             rectangle = torch.stack(
                 [
@@ -443,7 +481,7 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             if hidden.any():
                 polygon = torch.from_numpy(
                     polygon_to_pixels(
-                        self.regions.polygons[group][masked_cameras[index]], height, width
+                        self.regions.polygons[group][camera_names[index]], height, width
                     )
                 )
                 hidden[hidden.clone()] = ~self.edges_cross_rectangles(

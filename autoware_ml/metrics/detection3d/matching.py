@@ -26,9 +26,11 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from math import pi
+from typing import NamedTuple
 
 import numpy as np
 import torch
+from jaxtyping import Bool, Float, Float64, Int, Int64
 
 from autoware_ml.metrics.base import MetricRange
 from autoware_ml.metrics.detection3d.geometry import (
@@ -45,8 +47,20 @@ from autoware_ml.metrics.detection3d.structures import (
 )
 from autoware_ml.types.metrics import MatchCost
 
+# Cost of pairing every prediction with every ground truth box of one frame and class.
+CostFunction = Callable[
+    [
+        Float64[np.ndarray, "num_predictions num_pred_box_params"],
+        Float64[np.ndarray, "num_gt_boxes num_gt_box_params"],
+    ],
+    Float64[np.ndarray, "num_predictions num_gt_boxes"],
+]
 
-def cost_center(pred_boxes: np.ndarray, gt_boxes: np.ndarray) -> np.ndarray:
+
+def cost_center(
+    pred_boxes: Float64[np.ndarray, "num_predictions num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_gt_boxes num_gt_box_params"],
+) -> Float64[np.ndarray, "num_predictions num_gt_boxes"]:
     """BEV center distance for every prediction and ground-truth pair, ``(P, G)``.
 
     Args:
@@ -59,7 +73,10 @@ def cost_center(pred_boxes: np.ndarray, gt_boxes: np.ndarray) -> np.ndarray:
     return np.linalg.norm(pred_boxes[:, None, :2] - gt_boxes[None, :, :2], axis=2)
 
 
-def cost_corner(pred_boxes: np.ndarray, gt_boxes: np.ndarray) -> np.ndarray:
+def cost_corner(
+    pred_boxes: Float64[np.ndarray, "num_predictions num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_gt_boxes num_gt_box_params"],
+) -> Float64[np.ndarray, "num_predictions num_gt_boxes"]:
     """Mean BEV corner distance for every prediction and ground-truth pair, ``(P, G)``.
 
     Args:
@@ -72,7 +89,7 @@ def cost_corner(pred_boxes: np.ndarray, gt_boxes: np.ndarray) -> np.ndarray:
     return corner_displacement_matrix(pred_boxes, gt_boxes)
 
 
-def cost_function(match_cost: MatchCost) -> Callable[[np.ndarray, np.ndarray], np.ndarray]:
+def cost_function(match_cost: MatchCost) -> CostFunction:
     """Return the matching cost function of a cost.
 
     Args:
@@ -89,10 +106,10 @@ def cost_function(match_cost: MatchCost) -> Callable[[np.ndarray, np.ndarray], n
 
 
 def _distance_mask(
-    boxes: torch.Tensor,
+    boxes: Float[torch.Tensor, "num_boxes num_box_params"],
     min_distance: float,
     max_distance: float | None,
-) -> torch.Tensor:
+) -> Bool[torch.Tensor, " num_boxes"]:
     """Boolean mask selecting boxes within a radial distance window (XY norm)."""
     if boxes.numel() == 0:
         return torch.zeros((boxes.shape[0],), dtype=torch.bool, device=boxes.device)
@@ -105,13 +122,12 @@ def _distance_mask(
 
 
 def gt_keep_mask(
-    gt_boxes: torch.Tensor,
-    gt_labels: torch.Tensor,
-    gt_num_points: torch.Tensor | None,
-    class_names: tuple[str, ...],
-    max_distances: dict[str, float] | None,
+    gt_boxes: Float[torch.Tensor, "num_gt_boxes num_gt_box_params"],
+    gt_labels: Int64[torch.Tensor, " num_gt_boxes"],
+    gt_num_points: Int[torch.Tensor, " num_gt_boxes"] | None,
+    max_distances: Float64[torch.Tensor, " num_classes"] | None,
     min_num_points: int,
-) -> torch.Tensor:
+) -> Bool[torch.Tensor, " num_gt_boxes"]:
     """Build the per-frame GT keep mask applied at accumulation time.
 
     Combines per-class distance caps and the minimum LiDAR point count into one
@@ -119,28 +135,34 @@ def gt_keep_mask(
 
     Args:
         gt_boxes: Ground-truth box tensor ``(G, 7+)``.
-        gt_labels: Integer class labels ``(G,)``.
+        gt_labels: Integer class labels ``(G,)``, every one a class of ``max_distances``.
         gt_num_points: Lidar points per box, or ``None`` to skip the point-count filter.
-        class_names: Class names in label order.
-        max_distances: Class name to maximum evaluation distance in meters.
+        max_distances: Maximum evaluation distance of every class in meters, by label, or
+            ``None`` to skip the distance filter.
         min_num_points: Minimum lidar points for a box to count.
 
     Returns:
         Boolean keep mask ``(G,)``.
-    """
-    n = gt_boxes.shape[0]
-    keep = torch.ones(n, dtype=torch.bool, device=gt_boxes.device)
-    if n == 0:
-        return keep
 
-    if max_distances:
+    Raises:
+        ValueError: If a label is negative while ``max_distances`` is set.
+    """
+    keep = torch.ones(gt_boxes.shape[0], dtype=torch.bool, device=gt_boxes.device)
+
+    if max_distances is not None:
+        # A negative label would index the caps from the end and take the cap of another
+        # class without an error. A label beyond the last class raises on its own.
+        if bool((gt_labels < 0).any()):
+            raise ValueError(
+                f"gt_labels must not be negative to read the max distances, got "
+                f"{gt_labels[gt_labels < 0].unique().tolist()}."
+            )
         distances = torch.linalg.vector_norm(gt_boxes[:, :2].to(dtype=torch.float32), dim=1)
-        for box_idx in range(n):
-            label = int(gt_labels[box_idx].item())
-            if 0 <= label < len(class_names):
-                max_dist = max_distances.get(class_names[label])
-                if max_dist is not None and float(distances[box_idx].item()) > max_dist:
-                    keep[box_idx] = False
+        # Compared in float64, so a cap that float32 rounds up (50.2 to 50.2000008) does not
+        # keep a box just beyond it. A box drops only when it is beyond its cap, so a NaN
+        # distance stays in the ground truth instead of vanishing from the counts.
+        caps = max_distances.to(gt_boxes.device)[gt_labels]
+        keep &= ~(distances.to(dtype=torch.float64) > caps)
 
     if min_num_points > 0 and gt_num_points is not None:
         keep &= gt_num_points >= min_num_points
@@ -150,16 +172,23 @@ def gt_keep_mask(
 
 def _slice_sample(
     sample: Detection3DSample,
-    gt_keep: torch.Tensor,
-    pred_keep: torch.Tensor,
+    gt_keep: Bool[torch.Tensor, " num_gt_boxes"],
+    ignored_keep: Bool[torch.Tensor, " num_ignored_boxes"],
+    pred_keep: Bool[torch.Tensor, " num_predictions"],
 ) -> Detection3DSample:
-    """Return a new sample with GT and predictions sliced by boolean masks."""
-    return Detection3DSample(
+    """Return a new sample with GT, ignored GT and predictions sliced by boolean masks.
+
+    The sample is built without validation: masking a valid sample by masks of its own sides
+    keeps every dtype, rank and row count, and this runs per frame of every range bucket.
+    """
+    return Detection3DSample.model_construct(
         pred_boxes=sample.pred_boxes[pred_keep],
         pred_scores=sample.pred_scores[pred_keep],
         pred_labels=sample.pred_labels[pred_keep],
         gt_boxes=sample.gt_boxes[gt_keep],
         gt_labels=sample.gt_labels[gt_keep],
+        ignored_gt_boxes=sample.ignored_gt_boxes[ignored_keep],
+        ignored_gt_labels=sample.ignored_gt_labels[ignored_keep],
         gt_ttc=None if sample.gt_ttc is None else sample.gt_ttc[gt_keep],
         pred_ttc=None if sample.pred_ttc is None else sample.pred_ttc[pred_keep],
         ttc_covered=sample.ttc_covered,
@@ -170,7 +199,7 @@ def clip_to_range(
     samples: list[Detection3DSample],
     metric_range: MetricRange,
 ) -> list[Detection3DSample]:
-    """Clip both GT and predictions to a radial distance window.
+    """Clip the GT, the ignored GT and the predictions to a radial distance window.
 
     Args:
         samples: Accumulated per-frame samples.
@@ -184,6 +213,9 @@ def clip_to_range(
             sample,
             gt_keep=_distance_mask(
                 sample.gt_boxes, metric_range.min_distance, metric_range.max_distance
+            ),
+            ignored_keep=_distance_mask(
+                sample.ignored_gt_boxes, metric_range.min_distance, metric_range.max_distance
             ),
             pred_keep=_distance_mask(
                 sample.pred_boxes, metric_range.min_distance, metric_range.max_distance
@@ -214,6 +246,164 @@ def labels_to_evaluate(
     return [int(label) for label in labels.tolist() if int(label) >= 0]
 
 
+class GreedyMatch(NamedTuple):
+    """Result of one claim pass, aligned to the predictions in the order the matcher got them.
+
+    Attributes:
+        is_tp: Whether the prediction claimed a ground truth box the metrics count.
+        matched_gt_index: Index of the claimed counted box, -1 for a prediction without one. Over
+            several frames the index runs through the counted boxes of the frames in order.
+        ignored: Whether the prediction claimed an ignored ground truth box instead, which
+            leaves it out of the evaluation as neither a true nor a false positive.
+    """
+
+    is_tp: Bool[np.ndarray, " num_predictions"]
+    matched_gt_index: Int64[np.ndarray, " num_predictions"]
+    ignored: Bool[np.ndarray, " num_predictions"]
+
+
+class _ClaimPool:
+    """Ground truth boxes of one kind that the predictions claim, one prediction per box.
+
+    A prediction claims only a box of its own frame. The pool keeps for every prediction its
+    costs to the boxes of its frame, these boxes in ascending cost order and the flat index of
+    the first of them, so a claim walks one short row and returns a flat box index.
+    """
+
+    __slots__ = ("_cost_rows", "_candidate_rows", "_offsets", "_box_is_claimed")
+
+    def __init__(
+        self, frame_costs: Sequence[Float[np.ndarray, "frame_predictions frame_boxes"]]
+    ) -> None:
+        """Order the boxes of every frame by cost, once for every threshold.
+
+        Args:
+            frame_costs: Per frame, the match cost of every prediction and box pair.
+        """
+        self._cost_rows: list[Float[np.ndarray, " frame_boxes"]] = []
+        self._candidate_rows: list[list[int]] = []
+        self._offsets: list[int] = []
+        num_boxes = 0
+        for costs in frame_costs:
+            self._cost_rows.extend(costs)
+            # The stable sort keeps the lowest index first among equal costs, the argmin tie rule
+            self._candidate_rows.extend(np.argsort(costs, axis=1, kind="stable").tolist())
+            self._offsets.extend([num_boxes] * costs.shape[0])
+            num_boxes += costs.shape[1]
+        self._box_is_claimed = np.zeros(num_boxes, dtype=bool)
+
+    def release(self) -> None:
+        """Free every box for the next claim pass."""
+        self._box_is_claimed[:] = False
+
+    def claim(self, pred_index: int, threshold: float) -> int:
+        """Claim the nearest unclaimed box of the frame of a prediction within the threshold.
+
+        Args:
+            pred_index: Index of the prediction.
+            threshold: Largest match cost.
+
+        Returns:
+            Flat index of the claimed box, -1 when no unclaimed box lies within the threshold.
+        """
+        costs = self._cost_rows[pred_index]
+        offset = self._offsets[pred_index]
+        # Past the threshold nothing later in the ascending order can match either
+        for candidate in self._candidate_rows[pred_index]:
+            if costs[candidate] > threshold:
+                return -1
+            flat = offset + candidate
+            if not self._box_is_claimed[flat]:
+                self._box_is_claimed[flat] = True
+                return flat
+        return -1
+
+
+class GreedyMatcher:
+    """Score-ordered greedy matching of predictions to counted and ignored ground truth boxes.
+
+    In score order every prediction claims its nearest unclaimed counted box of its frame
+    within the threshold. A prediction left without one claims its nearest unclaimed ignored
+    box within the threshold instead, one prediction per box, so a duplicate stays a false
+    positive. The costs, the candidate order and the score order are threshold independent, so
+    they are built once here and :meth:`match` runs only the claim pass of its threshold.
+
+    Attributes:
+        score_order: Indices of the predictions by descending score, the order they claim in.
+    """
+
+    __slots__ = ("score_order", "_counted", "_ignored")
+
+    def __init__(
+        self,
+        frame_costs: Sequence[Float[np.ndarray, "frame_predictions frame_gt_boxes"]],
+        frame_ignored_costs: Sequence[Float[np.ndarray, "frame_predictions frame_ignored_boxes"]],
+        pred_scores: Float[np.ndarray, " num_predictions"],
+    ) -> None:
+        """Prepare the claim order of the predictions and of the boxes they can claim.
+
+        Args:
+            frame_costs: Per frame, the match cost of every prediction and counted box pair.
+            frame_ignored_costs: Per frame, the match cost of every prediction and ignored box
+                pair.
+            pred_scores: Confidences of the predictions of all frames, in frame order.
+        """
+        self.score_order: Int64[np.ndarray, " num_predictions"] = np.argsort(
+            -pred_scores, kind="stable"
+        )
+        self._counted = _ClaimPool(frame_costs)
+        self._ignored = _ClaimPool(frame_ignored_costs)
+
+    @classmethod
+    def from_centers(
+        cls,
+        gt_centers: Float[np.ndarray, "num_gt_boxes center_params"],
+        ignored_centers: Float[np.ndarray, "num_ignored_boxes center_params"],
+        pred_centers: Float[np.ndarray, "num_predictions center_params"],
+        pred_scores: Float[np.ndarray, " num_predictions"],
+    ) -> GreedyMatcher:
+        """Build the matcher of one frame by BEV center distance.
+
+        Args:
+            gt_centers: Counted ground truth BEV centers ``(G, 2+)``.
+            ignored_centers: Ignored ground truth BEV centers ``(I, 2+)``.
+            pred_centers: Prediction BEV centers ``(P, 2+)``.
+            pred_scores: Prediction confidences ``(P,)``.
+
+        Returns:
+            The matcher, its thresholds are center distances in meters.
+        """
+        return cls(
+            [cost_center(pred_centers, gt_centers)],
+            [cost_center(pred_centers, ignored_centers)],
+            pred_scores,
+        )
+
+    def match(self, threshold: float) -> GreedyMatch:
+        """Run the claim pass at one threshold.
+
+        Args:
+            threshold: Largest match cost of a claim.
+
+        Returns:
+            The match of every prediction.
+        """
+        num_predictions = self.score_order.shape[0]
+        is_tp = np.zeros(num_predictions, dtype=bool)
+        matched_gt_index = np.full(num_predictions, -1, dtype=np.int64)
+        ignored = np.zeros(num_predictions, dtype=bool)
+        self._counted.release()
+        self._ignored.release()
+        for pred_index in self.score_order.tolist():
+            box = self._counted.claim(pred_index, threshold)
+            if box >= 0:
+                is_tp[pred_index] = True
+                matched_gt_index[pred_index] = box
+                continue
+            ignored[pred_index] = self._ignored.claim(pred_index, threshold) >= 0
+        return GreedyMatch(is_tp, matched_gt_index, ignored)
+
+
 class PreparedLabel:
     """One class's boxes across all frames, flattened in global score order.
 
@@ -222,20 +412,13 @@ class PreparedLabel:
     so :class:`Detection3DState` builds this once per label and matches every
     threshold against it. Per-frame boxes are concatenated in frame order and
     stably sorted by descending score. Greedy claims never cross frames, so
-    the flat order matches per-frame greedy matching exactly.
+    the flat order matches per-frame greedy matching exactly. The ignored ground truth
+    boxes of every frame are costed alongside, see :class:`GreedyMatcher`.
     """
 
-    __slots__ = (
-        "total_gt",
-        "pred_boxes",
-        "scores",
-        "cost_rows",
-        "candidate_rows",
-        "gt_flat",
-        "gt_flat_index",
-    )
+    __slots__ = ("total_gt", "pred_boxes", "scores", "gt_flat", "_matcher")
 
-    def __init__(self, samples: list[Detection3DSample], label: int, cost_fn) -> None:
+    def __init__(self, samples: list[Detection3DSample], label: int, cost_fn: CostFunction) -> None:
         """Mask, convert and cost the label's boxes across all frames, in score order.
 
         Args:
@@ -245,91 +428,63 @@ class PreparedLabel:
         """
         pred_chunks: list[np.ndarray] = []
         score_chunks: list[np.ndarray] = []
-        cost_row_chunks: list[list[np.ndarray]] = []
-        candidate_row_chunks: list[list[np.ndarray]] = []
-        gt_index_chunks: list[np.ndarray] = []
+        cost_frames: list[Float64[np.ndarray, "frame_predictions frame_gt_boxes"]] = []
+        ignored_cost_frames: list[Float64[np.ndarray, "frame_predictions frame_ignored_boxes"]] = []
         gt_frames: list[np.ndarray] = []
         self.total_gt = 0
-        gt_offset = 0
         for sample in samples:
-            _validate_box_tensor(sample.gt_boxes, "gt_boxes")
-            _validate_box_tensor(sample.pred_boxes, "pred_boxes")
             gt_boxes = sample.gt_boxes[sample.gt_labels == label].numpy().astype(np.float64)
+            ignored_boxes = (
+                sample.ignored_gt_boxes[sample.ignored_gt_labels == label]
+                .numpy()
+                .astype(np.float64)
+            )
             self.total_gt += int(gt_boxes.shape[0])
             pred_mask = sample.pred_labels == label
             if not bool(pred_mask.any()):
                 continue
             pred_boxes = sample.pred_boxes[pred_mask].numpy().astype(np.float64)
-            cost = cost_fn(pred_boxes, gt_boxes)  # (P, G)
             pred_chunks.append(pred_boxes)
             score_chunks.append(sample.pred_scores[pred_mask].numpy().astype(np.float64))
-            cost_row_chunks.append(list(cost))
-            # Candidates in ascending cost order, once per row: matching at any
-            # threshold then only walks each row past its claimed entries. The
-            # stable sort keeps the lowest index first among equal costs, the
-            # argmin tie rule.
-            candidate_row_chunks.append(np.argsort(cost, axis=1, kind="stable").tolist())
+            cost_frames.append(cost_fn(pred_boxes, gt_boxes))  # (P, G)
+            ignored_cost_frames.append(cost_fn(pred_boxes, ignored_boxes))  # (P, I)
             gt_frames.append(gt_boxes)
-            gt_index_chunks.append(np.full(pred_boxes.shape[0], gt_offset, dtype=np.int64))
-            gt_offset += gt_boxes.shape[0]
 
         if not pred_chunks:
             self.pred_boxes = np.zeros((0, 7), dtype=np.float64)
             self.scores = np.zeros(0, dtype=np.float64)
-            self.cost_rows: list[np.ndarray] = []
-            self.candidate_rows: list[list[int]] = []
             self.gt_flat = np.zeros((0, 7), dtype=np.float64)
-            self.gt_flat_index = np.zeros(0, dtype=np.int64)
+            self._matcher = GreedyMatcher([], [], self.scores)
             return
 
         scores = np.concatenate(score_chunks)
-        order = np.argsort(-scores, kind="stable")
+        self._matcher = GreedyMatcher(cost_frames, ignored_cost_frames, scores)
+        order = self._matcher.score_order
         self.pred_boxes = np.concatenate(pred_chunks)[order]
         self.scores = scores[order]
-        # Per prediction: its frame's cost row and the flat offset of GT slot 0
-        # in that frame, so a claim index maps straight into gt_flat.
-        cost_rows = [row for chunk in cost_row_chunks for row in chunk]
-        self.cost_rows = [cost_rows[index] for index in order]
-        candidate_rows = [row for chunk in candidate_row_chunks for row in chunk]
-        self.candidate_rows = [candidate_rows[index] for index in order]
-        self.gt_flat = (
-            np.concatenate(gt_frames) if gt_frames else np.zeros((0, 7), dtype=np.float64)
-        )
-        self.gt_flat_index = np.concatenate(gt_index_chunks)[order]
+        # The matcher counts a claimed box through the frames in order, straight into gt_flat
+        self.gt_flat = np.concatenate(gt_frames)
 
     def match(self, threshold: float) -> MatchCurve:
         """Greedy matching at one threshold over the prepared, score-ordered boxes.
 
-        The Python loop does only the inherently sequential part, claiming,
-        against precomputed cost rows. Every error channel is then computed
-        vectorized over all matched pairs at once.
+        The claim pass of :class:`GreedyMatcher` does the inherently sequential part against
+        precomputed cost rows, a prediction that claims an ignored box leaves the curve. Every
+        error channel is then computed vectorized over all matched pairs at once.
 
         Args:
             threshold: Maximum match cost in meters.
 
         Returns:
-            The score-ordered match curve at ``threshold``.
+            The score-ordered match curve at ``threshold``, without the predictions on ignored
+            boxes.
         """
         num_pred = self.scores.shape[0]
-        true_positive = np.zeros(num_pred, dtype=bool)
-        matched_flat_gt = np.full(num_pred, -1, dtype=np.int64)
-        claimed = np.zeros(self.gt_flat.shape[0], dtype=bool)
-        for index in range(num_pred):
-            costs = self.cost_rows[index]
-            offset = int(self.gt_flat_index[index])
-            # The first unclaimed candidate in ascending cost order is the
-            # nearest unclaimed ground truth, past the threshold nothing later
-            # can match either.
-            for candidate_gt in self.candidate_rows[index]:
-                if costs[candidate_gt] > threshold:
-                    break
-                flat = offset + candidate_gt
-                if claimed[flat]:
-                    continue
-                true_positive[index] = True
-                matched_flat_gt[index] = flat
-                claimed[flat] = True
-                break
+        match = self._matcher.match(threshold)
+        order = self._matcher.score_order
+        true_positive = match.is_tp[order]
+        ignored = match.ignored[order]
+        matched_flat_gt = match.matched_gt_index[order]
 
         heading_score = np.zeros(num_pred, dtype=np.float64)
         translation_error = np.full(num_pred, np.nan, dtype=np.float64)
@@ -355,19 +510,20 @@ class PreparedLabel:
                 pred_boxes
             ) - nearest_surface_distances(gt_boxes)
 
+        counted = ~ignored
         return MatchCurve(
             total_gt=self.total_gt,
-            scores=self.scores,
-            true_positive=true_positive,
-            false_positive=~true_positive,
-            heading_score=heading_score,
-            translation_error=translation_error,
-            orientation_error=orientation_error,
-            scale_error=scale_error,
-            velocity_error=velocity_error,
-            attribute_error=attribute_error,
-            corner_error=corner_error,
-            nearest_surface_error=nearest_surface,
+            scores=self.scores[counted],
+            true_positive=true_positive[counted],
+            false_positive=~true_positive[counted],
+            heading_score=heading_score[counted],
+            translation_error=translation_error[counted],
+            orientation_error=orientation_error[counted],
+            scale_error=scale_error[counted],
+            velocity_error=velocity_error[counted],
+            attribute_error=attribute_error[counted],
+            corner_error=corner_error[counted],
+            nearest_surface_error=nearest_surface[counted],
         )
 
 
@@ -375,7 +531,7 @@ def match_by_cost(
     samples: list[Detection3DSample],
     label: int,
     threshold: float,
-    cost_fn,
+    cost_fn: CostFunction,
 ) -> MatchCurve:
     """Greedy score-ordered matching for one class and threshold under ``cost_fn``.
 
@@ -396,11 +552,6 @@ def match_by_cost(
         The score-ordered match curve.
     """
     return PreparedLabel(samples, label, cost_fn).match(threshold)
-
-
-def _validate_box_tensor(boxes: torch.Tensor, name: str) -> None:
-    if boxes.ndim != 2 or boxes.shape[1] < 7:
-        raise ValueError(f"{name} must have shape (N, 7+) but got {tuple(boxes.shape)}.")
 
 
 def curve_metrics(curve: MatchCurve) -> CurveMetrics:
@@ -445,10 +596,13 @@ def curve_metrics(curve: MatchCurve) -> CurveMetrics:
 
 
 def _precision_recall(
-    cumulative_tp: np.ndarray,
-    cumulative_fp: np.ndarray,
+    cumulative_tp: Int[np.ndarray, " num_predictions"] | Float64[np.ndarray, " num_predictions"],
+    cumulative_fp: Int[np.ndarray, " num_predictions"],
     total_gt: int,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[
+    Float64[np.ndarray, " num_predictions"],
+    Float64[np.ndarray, " num_predictions"],
+]:
     denominator = cumulative_tp + cumulative_fp
     precision = np.divide(
         cumulative_tp,
@@ -456,13 +610,17 @@ def _precision_recall(
         out=np.zeros_like(cumulative_tp, dtype=np.float64),
         where=denominator != 0.0,
     )
-    recall = cumulative_tp / float(total_gt) if total_gt > 0 else np.zeros_like(cumulative_tp)
+    recall = (
+        cumulative_tp / float(total_gt)
+        if total_gt > 0
+        else np.zeros_like(cumulative_tp, dtype=np.float64)
+    )
     return precision, recall
 
 
 def _interpolated_ap(
-    precision: np.ndarray,
-    recall: np.ndarray,
+    precision: Float64[np.ndarray, " num_predictions"],
+    recall: Float64[np.ndarray, " num_predictions"],
     total_gt: int,
     min_recall: float = 0.1,
     min_precision: float = 0.1,
@@ -482,7 +640,10 @@ def _interpolated_ap(
     return float(np.mean(filtered_precision)) / (1.0 - min_precision)
 
 
-def _f1_scores(precision: np.ndarray, recall: np.ndarray) -> np.ndarray:
+def _f1_scores(
+    precision: Float64[np.ndarray, " num_predictions"],
+    recall: Float64[np.ndarray, " num_predictions"],
+) -> Float64[np.ndarray, " num_predictions"]:
     denominator = precision + recall
     return np.divide(
         2.0 * precision * recall,
@@ -492,7 +653,7 @@ def _f1_scores(precision: np.ndarray, recall: np.ndarray) -> np.ndarray:
     )
 
 
-def _max_f1_index(f1_scores: np.ndarray) -> int:
+def _max_f1_index(f1_scores: Float64[np.ndarray, " num_predictions"]) -> int:
     if f1_scores.shape[0] == 0 or np.all(np.isnan(f1_scores)):
         return -1
     return int(np.nanargmax(f1_scores))
@@ -531,7 +692,9 @@ def select_optimal_tp_errors(curve: MatchCurve, optimal_index: int) -> SelectedT
     return _selected_error_values(curve, tp_indices)
 
 
-def _selected_error_values(curve: MatchCurve, tp_indices: np.ndarray) -> SelectedTpErrors:
+def _selected_error_values(
+    curve: MatchCurve, tp_indices: Int64[np.ndarray, " num_selected"]
+) -> SelectedTpErrors:
     errors = TpErrorSet(
         ate=_mean_or_one(curve.translation_error[tp_indices]),
         aoe=_mean_or_one(curve.orientation_error[tp_indices]),
@@ -574,17 +737,25 @@ def nds(mean_ap: float, errors: TpErrorSet) -> float:
     return (5.0 * mean_ap + error_score) / 10.0
 
 
-def _orientation_errors(pred_boxes: np.ndarray, gt_boxes: np.ndarray) -> np.ndarray:
+def _orientation_errors(
+    pred_boxes: Float64[np.ndarray, "num_matches num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_matches num_gt_box_params"],
+) -> Float64[np.ndarray, " num_matches"]:
     """Absolute yaw error wrapped to ``[0, pi]``, per matched pair."""
     diff = np.abs(pred_boxes[:, 6] - gt_boxes[:, 6])
     return np.abs((diff + pi) % (2.0 * pi) - pi)
 
 
-def _heading_scores(orientation_errors: np.ndarray) -> np.ndarray:
+def _heading_scores(
+    orientation_errors: Float64[np.ndarray, " num_matches"],
+) -> Float64[np.ndarray, " num_matches"]:
     return np.round(np.clip(1.0 - orientation_errors / pi, 0.0, 1.0), 10)
 
 
-def _scale_errors(pred_boxes: np.ndarray, gt_boxes: np.ndarray) -> np.ndarray:
+def _scale_errors(
+    pred_boxes: Float64[np.ndarray, "num_matches num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_matches num_gt_box_params"],
+) -> Float64[np.ndarray, " num_matches"]:
     """``1 - IoU`` of the aligned (center- and yaw-matched) 3D dimensions."""
     pred_dims = np.maximum(pred_boxes[:, 3:6], 0.0)
     gt_dims = np.maximum(gt_boxes[:, 3:6], 0.0)
@@ -596,13 +767,16 @@ def _scale_errors(pred_boxes: np.ndarray, gt_boxes: np.ndarray) -> np.ndarray:
     return errors
 
 
-def _velocity_errors(pred_boxes: np.ndarray, gt_boxes: np.ndarray) -> np.ndarray:
+def _velocity_errors(
+    pred_boxes: Float64[np.ndarray, "num_matches num_pred_box_params"],
+    gt_boxes: Float64[np.ndarray, "num_matches num_gt_box_params"],
+) -> Float64[np.ndarray, " num_matches"]:
     if pred_boxes.shape[1] < 9 or gt_boxes.shape[1] < 9:
         return np.ones(pred_boxes.shape[0], dtype=np.float64)
     return np.linalg.norm(pred_boxes[:, 7:9] - gt_boxes[:, 7:9], axis=1)
 
 
-def _mean_or_one(values: np.ndarray) -> float:
+def _mean_or_one(values: Float64[np.ndarray, " num_selected"]) -> float:
     valid = values[~np.isnan(values)]
     if valid.shape[0] == 0:
         return 1.0

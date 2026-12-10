@@ -21,14 +21,14 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import typer.main
 from click.shell_completion import get_completion_class
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 from typer.testing import CliRunner
 
 import __main__
@@ -36,6 +36,7 @@ import autoware_ml.cli.cli as cli
 import autoware_ml.cli.runtime as cli_runtime
 import autoware_ml.utils.cli.helpers as helpers
 from autoware_ml.cli.cli import app
+from autoware_ml.loggers.experiment_logger import ExperimentLogger
 from autoware_ml.utils.config.settings import CONFIGS_ROOT, Settings
 from autoware_ml.utils.cli.helpers import (
     adjust_argv,
@@ -47,7 +48,6 @@ from autoware_ml.utils.cli.helpers import (
     parse_extra_args,
     resolve_config_reference,
 )
-from autoware_ml.utils.mlflow_store import compose_config_reference
 from autoware_ml.utils.session import SessionCommandError
 
 SAMPLE_CONFIG_NAME = "detection3d/centerpoint/nuscenes/voxel020_second_secfpn_b16_30e_nuscenes_51m"
@@ -56,6 +56,7 @@ SAMPLE_SESSION_NAME = "centerpoint-train"
 SAMPLE_EXPERIMENT_GROUP_NAME = "ptv3_det3d_seg3d/T4Dataset-base-v1.0.0/t4dataset"
 SAMPLE_EXPERIMENT_NAME = f"{SAMPLE_EXPERIMENT_GROUP_NAME}/voxel012"
 SAMPLE_EXPERIMENT_UID = "2026.10.15.12.00.00"
+SAMPLE_WORKING_DIR = "/work"
 
 
 @pytest.fixture(autouse=True)
@@ -72,6 +73,14 @@ def _write_external_root(tmp_path: Path, monkeypatch, config_name: str, content:
     config_file.write_text(content, encoding="utf-8")
     monkeypatch.setattr(helpers, "SETTINGS", Settings(configs_path=root))
     return root
+
+
+def _compose_task_config(config_value: str) -> DictConfig:
+    """Compose the task config a CLI config reference points at."""
+    config_path, config_name, overrides = resolve_config_reference(config_value, "tasks")
+    GlobalHydra.instance().clear()
+    with initialize_config_dir(version_base=None, config_dir=config_path):
+        return compose(config_name=config_name, overrides=overrides)
 
 
 class TestParseExtraArgs:
@@ -185,7 +194,7 @@ class TestResolveConfigReference:
             resolve_config_reference(SAMPLE_CONFIG_NAME, "tasks")
 
     def test_compose_external_config_on_bundled_defaults(self, tmp_path: Path, monkeypatch) -> None:
-        bundled_cfg = compose_config_reference(SAMPLE_CONFIG_NAME, "tasks")
+        bundled_cfg = _compose_task_config(SAMPLE_CONFIG_NAME)
         _write_external_root(
             tmp_path,
             monkeypatch,
@@ -199,7 +208,7 @@ class TestResolveConfigReference:
             "  max_epochs: 3\n",
         )
 
-        cfg = compose_config_reference("detection3d/centerpoint/nuscenes/custom_nuscenes", "tasks")
+        cfg = _compose_task_config("detection3d/centerpoint/nuscenes/custom_nuscenes")
 
         assert cfg.trainer.max_epochs == 3
         assert cfg.model == bundled_cfg.model
@@ -386,6 +395,56 @@ class TestCliCommands:
         assert result.exit_code == 0
         resume_kwarg = run_lazy_script_mock.call_args.kwargs["resume_checkpoint"]
         assert resume_kwarg == str(checkpoint_path.resolve())
+
+    def test_train_resume_latest_starts_fresh_without_a_directory(self, tmp_path: Path) -> None:
+        """
+        Test that --resume-latest starts a fresh run when its directory does not exist yet.
+
+        Input: --resume-latest naming a directory that does not exist, and --weights.
+        Expected: A fresh run initialized with the weights.
+        Check: The resume checkpoint and the weights override passed to the entrypoint.
+        """
+        weights_path = tmp_path / "init.ckpt"
+        weights_path.touch()
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            result = self.runner.invoke(
+                app,
+                [
+                    "train",
+                    "--config-name",
+                    SAMPLE_CONFIG_NAME,
+                    "--weights",
+                    str(weights_path),
+                    "--resume-latest",
+                    str(tmp_path / "missing"),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        kwargs = run_lazy_script_mock.call_args.kwargs
+        assert kwargs["resume_checkpoint"] is None
+        assert any("weights" in override for override in kwargs["hydra_overrides"])
+
+    def test_train_resume_latest_rejects_a_directory_where_nothing_loads(
+        self, tmp_path: Path
+    ) -> None:
+        """
+        Test that --resume-latest fails when the directory holds checkpoint files and none loads.
+
+        Input: --resume-latest naming a directory whose only checkpoint file is truncated.
+        Expected: The command fails naming the directory instead of starting a fresh run.
+        Check: The exit code, the output and that the entrypoint is not run.
+        """
+        (tmp_path / "last.ckpt").write_bytes(b"truncated by a kill")
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            result = self.runner.invoke(
+                app,
+                ["train", "--config-name", SAMPLE_CONFIG_NAME, "--resume-latest", str(tmp_path)],
+            )
+
+        assert result.exit_code != 0
+        assert "none of them loads" in result.output
+        run_lazy_script_mock.assert_not_called()
 
     def test_train_rejects_missing_resume_checkpoint(self) -> None:
         result = self.runner.invoke(
@@ -667,23 +726,6 @@ class TestCliCommands:
             db_path="mlruns/mlflow.db",
         )
 
-    def test_mlflow_export_runs_script(self) -> None:
-        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
-            result = self.runner.invoke(
-                app, ["mlflow", "export", "--config-name", SAMPLE_CONFIG_NAME]
-            )
-
-        assert result.exit_code == 0
-        run_lazy_script_mock.assert_called_once_with(
-            "autoware_ml.scripts.cli.mlflow_wrapper",
-            "export_experiment_from_db",
-            db_path="mlruns/mlflow.db",
-            experiment_name=None,
-            config_name=SAMPLE_CONFIG_NAME,
-            export_dir=None,
-            override=False,
-        )
-
     def test_session_start_runs_script(self) -> None:
         with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
             result = self.runner.invoke(
@@ -735,11 +777,10 @@ class TestCliRuntime:
 
         with (
             patch(
-                "autoware_ml.cli.runtime.prepare_runtime_environment",
-                return_value={
-                    "AUTOWARE_ML_RUN_ID": "run-1",
-                    "AUTOWARE_ML_HYDRA_RUN_DIR": "/tmp/hydra",
-                },
+                "autoware_ml.cli.runtime.runtime_environment",
+                return_value=nullcontext(
+                    {"AUTOWARE_ML_RUN_ID": "run-1", "AUTOWARE_ML_HYDRA_RUN_DIR": "/tmp/hydra"}
+                ),
             ),
             patch(
                 "autoware_ml.cli.runtime.run_lazy_script",
@@ -757,59 +798,22 @@ class TestCliRuntime:
         assert "+trainer.strategy=ddp" in cli_runtime.sys.argv
         assert "trainer.devices=2" in cli_runtime.sys.argv
 
-    def test_prepare_runtime_environment_uses_deploy_config_experiment_for_multi_checkpoint(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        config_name = "multi/ptv3/voxel012"
-
-        with (
-            self._patched_logger_config(config_name),
-            patch(
-                "autoware_ml.cli.runtime.resolve_deploy_lineage",
-                return_value=(None, [{"run_id": "seg-run"}, {"run_id": "det-run"}]),
-            ) as resolve_deploy_lineage_mock,
-            patch(
-                "autoware_ml.cli.runtime.prepare_run_context",
-                return_value=SimpleNamespace(run_id="deploy-run", hydra_dir=tmp_path / "hydra"),
-            ) as prepare_run_context_mock,
-        ):
-            env_updates = cli_runtime.prepare_runtime_environment(
-                config_name,
-                "tasks",
-                "deploy",
-                checkpoints=["seg3d.ckpt", "det3d.ckpt"],
-            )
-
-        resolve_deploy_lineage_mock.assert_called_once_with(
-            [Path("seg3d.ckpt"), Path("det3d.ckpt")]
-        )
-        prepare_run_context_mock.assert_called_once()
-        assert prepare_run_context_mock.call_args.kwargs["experiment_name"] == (
-            SAMPLE_EXPERIMENT_NAME
-        )
-        assert prepare_run_context_mock.call_args.kwargs["run_name"] == (
-            f"deploy_voxel012_{SAMPLE_EXPERIMENT_UID}"
-        )
-        assert prepare_run_context_mock.call_args.kwargs["parent_run_id"] is None
-        assert prepare_run_context_mock.call_args.kwargs["extra_tags"]["source_run_ids"] == (
-            "seg-run,det-run"
-        )
-        assert env_updates["AUTOWARE_ML_RUN_ID"] == "deploy-run"
-
     @contextmanager
     def _patched_logger_config(self, config_name: str, logger_enabled: bool = True):
-        """Compose to the experiment bookkeeping of ``default_task.yaml`` plus the logger."""
+        """Compose to the experiment bookkeeping of ``default_task.yaml`` and stub the logger.
+
+        Yields:
+            The experiment logger the CLI builds, or ``None`` without a logger node.
+        """
         cfg = OmegaConf.create(
             {
                 "experiment_group_name": SAMPLE_EXPERIMENT_GROUP_NAME,
                 "experiment_name": "voxel012",
                 "experiment_uid": SAMPLE_EXPERIMENT_UID,
-                "logger": (
-                    {"tracking_uri": "sqlite:///mlruns/mlflow.db"} if logger_enabled else None
-                ),
+                "working_dir": SAMPLE_WORKING_DIR,
             }
         )
+        experiment_logger = MagicMock(spec=ExperimentLogger) if logger_enabled else None
         with (
             patch(
                 "autoware_ml.cli.runtime.resolve_config_reference",
@@ -817,10 +821,47 @@ class TestCliRuntime:
             ),
             patch("autoware_ml.cli.runtime.initialize_config_dir", return_value=nullcontext()),
             patch("autoware_ml.cli.runtime.compose", return_value=cfg),
+            patch(
+                "autoware_ml.cli.runtime.build_experiment_logger", return_value=experiment_logger
+            ),
         ):
-            yield
+            yield experiment_logger
 
-    def test_prepare_runtime_environment_names_the_run_like_the_entrypoint_builder(
+    def test_runtime_environment_uses_deploy_config_experiment_for_multi_checkpoint(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        config_name = "multi/ptv3/voxel012"
+
+        with (
+            self._patched_logger_config(config_name) as experiment_logger,
+            patch(
+                "autoware_ml.cli.runtime.resolve_deploy_lineage",
+                return_value=(None, [{"run_id": "seg-run"}, {"run_id": "det-run"}]),
+            ) as resolve_deploy_lineage_mock,
+        ):
+            experiment_logger.create_run.return_value = SimpleNamespace(
+                run_id="deploy-run", hydra_dir=tmp_path / "hydra", reopened=False
+            )
+            with cli_runtime.runtime_environment(
+                config_name,
+                "tasks",
+                "deploy",
+                checkpoints=["seg3d.ckpt", "det3d.ckpt"],
+            ) as env_updates:
+                pass
+
+        resolve_deploy_lineage_mock.assert_called_once_with(
+            [Path("seg3d.ckpt"), Path("det3d.ckpt")]
+        )
+        spec = experiment_logger.create_run.call_args.args[0]
+        assert spec.experiment_name == SAMPLE_EXPERIMENT_NAME
+        assert spec.run_name == f"deploy_voxel012_{SAMPLE_EXPERIMENT_UID}"
+        assert spec.parent_run_id is None
+        assert spec.extra_tags["source_run_ids"] == "seg-run,det-run"
+        assert env_updates["AUTOWARE_ML_RUN_ID"] == "deploy-run"
+
+    def test_runtime_environment_names_the_run_like_the_entrypoint_builder(
         self, tmp_path: Path
     ) -> None:
         """
@@ -829,106 +870,113 @@ class TestCliRuntime:
         and ``python -m autoware_ml.scripts.cli.train`` would name their runs differently.
         """
         config_name = "multi/ptv3/voxel012"
-        with (
-            self._patched_logger_config(config_name),
-            patch(
-                "autoware_ml.cli.runtime.prepare_run_context",
-                return_value=SimpleNamespace(run_id="train-run", hydra_dir=tmp_path / "hydra"),
-            ) as prepare_run_context_mock,
-        ):
-            env_updates = cli_runtime.prepare_runtime_environment(config_name, "tasks", "train")
+        with self._patched_logger_config(config_name) as experiment_logger:
+            experiment_logger.create_run.return_value = SimpleNamespace(
+                run_id="train-run", hydra_dir=tmp_path / "hydra", reopened=False
+            )
+            with cli_runtime.runtime_environment(config_name, "tasks", "train") as env_updates:
+                pass
 
-        kwargs = prepare_run_context_mock.call_args.kwargs
-        assert prepare_run_context_mock.call_args.args[1] == config_name
-        assert kwargs["experiment_name"] == SAMPLE_EXPERIMENT_NAME
-        assert kwargs["run_name"] == f"train_voxel012_{SAMPLE_EXPERIMENT_UID}"
-        assert kwargs["parent_run_id"] is None
-        assert env_updates["AUTOWARE_ML_RUN_ID"] == "train-run"
+        spec = experiment_logger.create_run.call_args.args[0]
+        assert spec.config_name == config_name
+        assert spec.experiment_name == SAMPLE_EXPERIMENT_NAME
+        assert spec.run_name == f"train_voxel012_{SAMPLE_EXPERIMENT_UID}"
+        assert spec.parent_run_id is None
+        assert spec.hydra_dir is None
+        experiment_logger.hold.assert_called_once_with(experiment_logger.create_run.return_value)
+        assert env_updates == {
+            "AUTOWARE_ML_RUN_ID": "train-run",
+            "AUTOWARE_ML_RUN_REOPENED": "false",
+            "AUTOWARE_ML_HYDRA_RUN_DIR": str(tmp_path / "hydra"),
+        }
 
-    def test_prepare_runtime_environment_without_logger_keys_hydra_dir_on_the_experiment(
+    def test_runtime_environment_without_logger_keys_hydra_dir_on_the_experiment(
         self,
     ) -> None:
+        """
+        Test that a run without an experiment logger gets a scratch Hydra directory.
+
+        Input: A config without an experiment logger.
+        Expected: No run, and a Hydra directory under the experiment in ``tasks`` of the
+            working directory.
+        Check: The run variables and the Hydra directory without its date and time parts.
+        """
         config_name = "multi/ptv3/voxel012"
         with self._patched_logger_config(config_name, logger_enabled=False):
-            env_updates = cli_runtime.prepare_runtime_environment(config_name, "tasks", "train")
+            with cli_runtime.runtime_environment(config_name, "tasks", "train") as env_updates:
+                pass
 
         assert env_updates["AUTOWARE_ML_RUN_ID"] is None
+        assert env_updates["AUTOWARE_ML_RUN_REOPENED"] is None
         hydra_dir = Path(env_updates["AUTOWARE_ML_HYDRA_RUN_DIR"])
-        assert hydra_dir.parent.parent.parent == (
-            Path(cli_runtime.generate_hydra_run_dir(SAMPLE_EXPERIMENT_NAME)).parent.parent.parent
+        assert hydra_dir.parent.parent == (
+            Path(SAMPLE_WORKING_DIR) / "tasks" / SAMPLE_EXPERIMENT_NAME / "_hydra"
         )
-        assert SAMPLE_EXPERIMENT_NAME in hydra_dir.as_posix()
-        assert "_hydra" in hydra_dir.parts
 
-    def test_prepare_runtime_environment_reuses_source_run_for_resume(self, tmp_path: Path) -> None:
+    def test_runtime_environment_reopens_source_run_for_resume(self, tmp_path: Path) -> None:
         config_name = "multi/ptv3/voxel012"
         with (
-            self._patched_logger_config(config_name),
+            self._patched_logger_config(config_name) as experiment_logger,
             patch(
                 "autoware_ml.cli.runtime.load_run_metadata",
                 return_value={"run_id": "source-run", "config_name": config_name},
             ),
-            patch(
-                "autoware_ml.cli.runtime.load_run_context",
-                return_value=SimpleNamespace(run_id="source-run", hydra_dir=tmp_path / "hydra"),
-            ) as load_run_context_mock,
-            patch("autoware_ml.cli.runtime.mark_run_running") as mark_run_running_mock,
-            patch("autoware_ml.cli.runtime.prepare_run_context") as prepare_run_context_mock,
         ):
-            env_updates = cli_runtime.prepare_runtime_environment(
+            experiment_logger.reopen_run.return_value = SimpleNamespace(
+                run_id="source-run", hydra_dir=tmp_path / "hydra", reopened=True
+            )
+            with cli_runtime.runtime_environment(
                 config_name,
                 "tasks",
                 "train",
                 resume_checkpoint=str(tmp_path / "checkpoints" / "last.ckpt"),
-            )
+            ) as env_updates:
+                pass
 
-        prepare_run_context_mock.assert_not_called()
-        load_run_context_mock.assert_called_once()
-        mark_run_running_mock.assert_called_once_with("sqlite:///mlruns/mlflow.db", "source-run")
-        assert env_updates["AUTOWARE_ML_RUN_ID"] == "source-run"
-        assert env_updates["AUTOWARE_ML_HYDRA_RUN_DIR"] == str(tmp_path / "hydra")
+        experiment_logger.create_run.assert_not_called()
+        experiment_logger.reopen_run.assert_called_once_with(SAMPLE_EXPERIMENT_NAME, "source-run")
+        experiment_logger.hold.assert_called_once_with(experiment_logger.reopen_run.return_value)
+        assert env_updates == {
+            "AUTOWARE_ML_RUN_ID": "source-run",
+            "AUTOWARE_ML_RUN_REOPENED": "true",
+            "AUTOWARE_ML_HYDRA_RUN_DIR": str(tmp_path / "hydra"),
+        }
 
-    def test_prepare_runtime_environment_resume_new_run_creates_fresh_run(
-        self, tmp_path: Path
-    ) -> None:
+    def test_runtime_environment_resume_new_run_creates_fresh_run(self, tmp_path: Path) -> None:
         config_name = "multi/ptv3/voxel012"
-        with (
-            self._patched_logger_config(config_name),
-            patch(
-                "autoware_ml.cli.runtime.prepare_run_context",
-                return_value=SimpleNamespace(run_id="fork-run", hydra_dir=tmp_path / "hydra"),
-            ) as prepare_run_context_mock,
-        ):
-            env_updates = cli_runtime.prepare_runtime_environment(
+        with self._patched_logger_config(config_name) as experiment_logger:
+            experiment_logger.create_run.return_value = SimpleNamespace(
+                run_id="fork-run", hydra_dir=tmp_path / "hydra", reopened=False
+            )
+            with cli_runtime.runtime_environment(
                 config_name,
                 "tasks",
                 "train",
                 resume_checkpoint=str(tmp_path / "last.ckpt"),
                 new_run=True,
-            )
+            ) as env_updates:
+                pass
 
-        prepare_run_context_mock.assert_called_once()
+        experiment_logger.reopen_run.assert_not_called()
         assert env_updates["AUTOWARE_ML_RUN_ID"] == "fork-run"
+        assert env_updates["AUTOWARE_ML_RUN_REOPENED"] == "false"
 
-    def test_prepare_runtime_environment_resume_without_metadata_fails(
-        self, tmp_path: Path
-    ) -> None:
+    def test_runtime_environment_resume_without_metadata_fails(self, tmp_path: Path) -> None:
         config_name = "multi/ptv3/voxel012"
         with (
             self._patched_logger_config(config_name),
             patch("autoware_ml.cli.runtime.load_run_metadata", return_value=None),
             pytest.raises(ValueError, match="--new-run"),
         ):
-            cli_runtime.prepare_runtime_environment(
+            with cli_runtime.runtime_environment(
                 config_name,
                 "tasks",
                 "train",
                 resume_checkpoint=str(tmp_path / "last.ckpt"),
-            )
+            ):
+                pass
 
-    def test_prepare_runtime_environment_resume_rejects_incomplete_metadata(
-        self, tmp_path: Path
-    ) -> None:
+    def test_runtime_environment_resume_rejects_incomplete_metadata(self, tmp_path: Path) -> None:
         config_name = "multi/ptv3/voxel012"
         with (
             self._patched_logger_config(config_name),
@@ -938,16 +986,15 @@ class TestCliRuntime:
             ),
             pytest.raises(ValueError, match="missing.*run_id.*config_name"),
         ):
-            cli_runtime.prepare_runtime_environment(
+            with cli_runtime.runtime_environment(
                 config_name,
                 "tasks",
                 "train",
                 resume_checkpoint=str(tmp_path / "last.ckpt"),
-            )
+            ):
+                pass
 
-    def test_prepare_runtime_environment_resume_rejects_config_mismatch(
-        self, tmp_path: Path
-    ) -> None:
+    def test_runtime_environment_resume_rejects_config_mismatch(self, tmp_path: Path) -> None:
         with (
             self._patched_logger_config("multi/ptv3/voxel012"),
             patch(
@@ -956,12 +1003,13 @@ class TestCliRuntime:
             ),
             pytest.raises(ValueError, match="detection3d/other"),
         ):
-            cli_runtime.prepare_runtime_environment(
+            with cli_runtime.runtime_environment(
                 "multi/ptv3/voxel012",
                 "tasks",
                 "train",
                 resume_checkpoint=str(tmp_path / "last.ckpt"),
-            )
+            ):
+                pass
 
 
 class TestResolveHydraArgv:
