@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import math
+import unittest
 from typing import Any
 
 import numpy as np
@@ -25,7 +26,7 @@ import torch
 
 from autoware_ml.metrics.base import EvalStage, MetricRange
 from autoware_ml.metrics.detection3d.heading_ap import HeadingAP
-from autoware_ml.metrics.detection3d.matching import cost_center, match_by_cost
+from autoware_ml.metrics.detection3d.matching import cost_center, gt_keep_mask, match_by_cost
 from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.nds import Nds
 from autoware_ml.metrics.detection3d.structures import Detection3DSample
@@ -132,8 +133,8 @@ def _update(
 class _DummyDetection3DModel(MetricEvalMixin):
     """Minimal model exercising the metric lifecycle through the mixin."""
 
-    def __init__(self, metrics: list[Detection3DMetricSuite]) -> None:
-        super().__init__(metrics=metrics)
+    def __init__(self, metric_suites: list[Detection3DMetricSuite]) -> None:
+        super().__init__(metric_suites=metric_suites)
         self.logged_metrics: list[dict[str, float]] = []
 
     @property
@@ -370,7 +371,7 @@ def test_non_integer_detection3d_range_suffixes_do_not_collide() -> None:
 
 
 def test_metric_eval_mixin_logs_test_map() -> None:
-    model = _DummyDetection3DModel(metrics=[_suite(thresholds=(0.5,))])
+    model = _DummyDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
     model.on_test_epoch_start()
     model.on_test_batch_end(
         {"model_outputs": [_prediction([(0.0, 0.0)], [0.9], [0])]},
@@ -394,7 +395,7 @@ def test_metric_eval_mixin_clones_empty_suites_that_leave_its_own_alone() -> Non
         its mAP, and the model's suite still holds its own single frame.
     Check: ``frames_seen`` of the clone and of the model's suite, and the clone's mAP.
     """
-    model = _DummyDetection3DModel(metrics=[_suite(thresholds=(0.5,))])
+    model = _DummyDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
     batch = {"gt_boxes": [_boxes([(0.0, 0.0)])], "gt_labels": [torch.tensor([0])]}
     model.on_test_epoch_start()
     model.on_test_batch_end([_prediction([(0.0, 0.0)], [0.9], [0])], batch, batch_idx=0)
@@ -408,7 +409,7 @@ def test_metric_eval_mixin_clones_empty_suites_that_leave_its_own_alone() -> Non
         gt_labels=batch["gt_labels"],
     )
 
-    (own,) = model._stage_metrics(EvalStage.TEST)
+    (own,) = model._stage_suites(EvalStage.TEST)
     assert int(clone.frames_seen) == 1
     assert int(own.frames_seen) == 1
     result = clone.result(EvalStage.TEST)
@@ -416,7 +417,7 @@ def test_metric_eval_mixin_clones_empty_suites_that_leave_its_own_alone() -> Non
 
 
 def test_metric_eval_mixin_logs_val_map() -> None:
-    model = _DummyDetection3DModel(metrics=[_suite(thresholds=(0.5,))])
+    model = _DummyDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
     model.on_validation_epoch_start()
     model.on_validation_batch_end(
         {"model_outputs": [_prediction([(0.0, 0.0)], [0.9], [0])]},
@@ -436,7 +437,7 @@ def test_metric_eval_mixin_rejects_a_missing_eval_output_part() -> None:
         def build_eval_output(self, batch: dict[str, Any], outputs: Any) -> EvalOutput:
             return EvalOutput()  # no detection3d frames for a detection suite
 
-    model = _BadModel(metrics=[_suite(thresholds=(0.5,))])
+    model = _BadModel(metric_suites=[_suite(thresholds=(0.5,))])
     model.on_validation_epoch_start()
     with pytest.raises(ValueError, match="detection3d frames"):
         model.on_validation_batch_end(
@@ -647,3 +648,122 @@ def test_match_by_cost_equals_reference_global_greedy() -> None:
             np.testing.assert_allclose(curve.scores, scores)
             np.testing.assert_array_equal(curve.true_positive, tp)
             np.testing.assert_allclose(curve.translation_error, ate, rtol=1e-9)
+
+
+class TestGtKeepMask(unittest.TestCase):
+    """Tests for the ground truth keep mask of one frame."""
+
+    CLASS_NAMES = ("car", "truck", "bus", "pedestrian")
+
+    @staticmethod
+    def _box_by_box(
+        gt_boxes: torch.Tensor,
+        gt_labels: torch.Tensor,
+        class_names: tuple[str, ...],
+        max_distances: dict[str, float | None],
+    ) -> torch.Tensor:
+        """Apply the distance caps one box at a time, as the rule is stated."""
+        keep = torch.ones(gt_boxes.shape[0], dtype=torch.bool)
+        distances = torch.linalg.vector_norm(gt_boxes[:, :2].to(dtype=torch.float32), dim=1)
+        for index, label in enumerate(gt_labels.tolist()):
+            if not 0 <= label < len(class_names):
+                continue
+            cap = max_distances.get(class_names[label])
+            if cap is not None and float(distances[index]) > cap:
+                keep[index] = False
+        return keep
+
+    def test_distance_caps_match_the_box_by_box_rule(self) -> None:
+        """Test that the caps drop exactly the boxes a box-by-box check drops.
+
+        Input: 0, 1, 7 and 400 boxes with x and y drawn from -120 to 120 m, labels from -1
+        to 5 over four classes, caps for car and truck, a ``None`` cap for pedestrian, and a
+        cap for bicycle, which is not in the class list.
+        Expected: the mask equals ``_box_by_box``, which skips labels outside the class list
+        and classes without a cap.
+        Check: the mask's dtype and values for every box count, and that the boxes drawn
+        include both kept and dropped ones.
+        """
+        generator = torch.Generator().manual_seed(0)
+        # A cap per class but one, one class with an explicit ``None``, and labels on
+        # both sides of the class list, which no cap applies to.
+        max_distances = {"car": 50.2, "truck": 90.0, "pedestrian": None, "bicycle": 10.0}
+        for num_boxes in (0, 1, 7, 400):
+            gt_boxes = torch.zeros((num_boxes, 7), dtype=torch.float32)
+            gt_boxes[:, :2] = (torch.rand((num_boxes, 2), generator=generator) - 0.5) * 240.0
+            gt_labels = torch.randint(-1, 6, (num_boxes,), generator=generator)
+            keep = gt_keep_mask(
+                gt_boxes, gt_labels, None, self.CLASS_NAMES, max_distances, min_num_points=0
+            )
+            expected = self._box_by_box(gt_boxes, gt_labels, self.CLASS_NAMES, max_distances)
+            self.assertEqual(keep.dtype, torch.bool)
+            self.assertEqual(keep.tolist(), expected.tolist())
+        self.assertFalse(bool(expected.all()))
+        self.assertTrue(bool(expected.any()))
+
+    def test_distance_cap_is_not_rounded_to_float32(self) -> None:
+        """Test that a box is compared with the cap itself, not its float32 rounding.
+
+        Input: two car boxes with a 50.2 m cap, one at 50.2 stored as float32, which rounds
+        it up to just beyond the cap, and one at the next float32 below that.
+        Expected: the first box is dropped and the second kept, as a float64 comparison
+        decides. A float32 comparison would keep both.
+        Check: the rounding goes the stated way, and the mask is [False, True].
+        """
+        beyond = torch.tensor(50.2, dtype=torch.float32)
+        within = torch.nextafter(beyond, torch.tensor(0.0))
+        self.assertGreater(float(beyond), 50.2)
+        self.assertLess(float(within), 50.2)
+        gt_boxes = torch.zeros((2, 7), dtype=torch.float32)
+        gt_boxes[0, 0] = beyond
+        gt_boxes[1, 1] = -within
+        gt_labels = torch.zeros(2, dtype=torch.long)
+
+        keep = gt_keep_mask(
+            gt_boxes, gt_labels, None, self.CLASS_NAMES, {"car": 50.2}, min_num_points=0
+        )
+
+        self.assertEqual(keep.tolist(), [False, True])
+
+    def test_box_at_its_cap_and_labels_below_the_class_list_are_kept(self) -> None:
+        """Test that a box exactly at its cap is kept and a negative label gets no cap.
+
+        Input: two car boxes exactly 50 m away, at (50, 0) and (30, 40) m, with a 50 m car
+        cap, and four boxes 100 m away with labels -2 to -5, with a cap below 100 m for
+        every class.
+        Expected: a box at its cap is kept, as the box-by-box rule drops only boxes beyond
+        it; labels outside the class list get no cap, so the boxes at 100 m are kept. Read
+        as indices from the end, labels -2 to -5 would take the caps of the four classes.
+        Check: the mask keeps all six boxes.
+        """
+        gt_boxes = torch.zeros((6, 7), dtype=torch.float32)
+        gt_boxes[:, :2] = torch.tensor(
+            [[50.0, 0.0], [30.0, 40.0], [100.0, 0.0], [100.0, 0.0], [0.0, 100.0], [0.0, 100.0]]
+        )
+        gt_labels = torch.tensor([0, 0, -2, -3, -4, -5])
+        max_distances = {"car": 50.0, "truck": 90.0, "bus": 90.0, "pedestrian": 40.0}
+
+        keep = gt_keep_mask(
+            gt_boxes, gt_labels, None, self.CLASS_NAMES, max_distances, min_num_points=0
+        )
+
+        self.assertEqual(keep.tolist(), [True] * 6)
+
+    def test_distance_caps_combine_with_the_point_count(self) -> None:
+        """Test that a box has to pass both its class's cap and the point count.
+
+        Input: four car boxes, at 10 m and 60 m with 5 and with 1 point each, a 50 m cap
+        and a minimum of 2 points.
+        Expected: only the box within the cap and with enough points is kept.
+        Check: the mask is [True, False, False, False].
+        """
+        gt_boxes = torch.zeros((4, 7), dtype=torch.float32)
+        gt_boxes[:, 0] = torch.tensor([10.0, 10.0, 60.0, 60.0])
+        gt_labels = torch.zeros(4, dtype=torch.long)
+        gt_num_points = torch.tensor([5, 1, 5, 1])
+
+        keep = gt_keep_mask(
+            gt_boxes, gt_labels, gt_num_points, self.CLASS_NAMES, {"car": 50.0}, min_num_points=2
+        )
+
+        self.assertEqual(keep.tolist(), [True, False, False, False])
