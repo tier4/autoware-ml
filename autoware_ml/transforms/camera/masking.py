@@ -146,13 +146,14 @@ def pinhole_polygon(
     pixels: Float32[np.ndarray, "num_vertices 2"],
     camera_matrix: Float32[torch.Tensor, "3 3"],
     coefficients: Float32[torch.Tensor, " num_coefficients"],
-) -> shapely.Polygon:
+) -> shapely.Geometry:
     """Map a polygon of the raw image onto the pinhole image of the camera.
 
-    The boxes are projected with a pinhole model, so a polygon drawn on a raw image with lens
-    distortion is undistorted first: its edges are sampled every few pixels and every sample is
-    moved to where the pinhole model would put it. Without distortion coefficients the polygon is
-    returned as it is.
+    A ring that touches or crosses itself, as a region drawn along the image border can, is made
+    valid first with ``shapely.make_valid``, which keeps the area it encloses. The boxes are projected with a
+    pinhole model, so a polygon drawn on a raw image with lens distortion is then undistorted: its
+    edges are sampled every few pixels and every sample is moved to where the pinhole model would
+    put it. Without distortion coefficients the valid polygon is returned as it is.
 
     Args:
         pixels: Vertices of the polygon on the raw image, in pixels.
@@ -160,24 +161,26 @@ def pinhole_polygon(
         coefficients: OpenCV distortion coefficients of the camera, empty for none.
 
     Returns:
-        The polygon on the pinhole image.
+        The polygon on the pinhole image, a multipolygon when making it valid splits it.
     """
-    polygon = shapely.Polygon(pixels)
+    polygon = shapely.make_valid(shapely.Polygon(pixels))
     if coefficients.numel() == 0 or not torch.any(coefficients):
         return polygon
-    samples = np.asarray(
-        shapely.segmentize(polygon, _UNDISTORT_SEGMENT_LENGTH).exterior.coords, dtype=np.float64
-    )
     camera_matrix_np = camera_matrix.double().numpy()
-    undistorted = cv2.undistortPointsIter(
-        samples.reshape(-1, 1, 2),
-        camera_matrix_np,
-        coefficients.double().numpy(),
-        None,
-        camera_matrix_np,
-        (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 50, 1e-6),
-    )
-    return shapely.Polygon(undistorted.reshape(-1, 2))
+    distortion = coefficients.double().numpy()
+
+    def undistort(samples: np.ndarray) -> np.ndarray:
+        undistorted = cv2.undistortPointsIter(
+            samples.reshape(-1, 1, 2).astype(np.float64),
+            camera_matrix_np,
+            distortion,
+            None,
+            camera_matrix_np,
+            (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 50, 1e-6),
+        )
+        return undistorted.reshape(-1, 2)
+
+    return shapely.transform(shapely.segmentize(polygon, _UNDISTORT_SEGMENT_LENGTH), undistort)
 
 
 def visible_outlines(
