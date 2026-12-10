@@ -274,7 +274,7 @@ class MaskEgoVehicle(BaseTransform):
 
         Raises:
             ValueError: If a polygon is malformed, see :func:`normalize_polygon`, or
-                ``fill_value`` is neither one value nor a flat list of values.
+                ``fill_value`` is neither one value nor a flat, non-empty list of values.
         """
         super().__init__(probability=None)
         self.regions = EgoVehicleRegions(polygons)
@@ -284,6 +284,8 @@ class MaskEgoVehicle(BaseTransform):
                 "fill_value is one value or one value per channel, got a nested list of shape "
                 f"{tuple(self.fill_value.shape)}."
             )
+        if self.fill_value.numel() == 0:
+            raise ValueError("fill_value is one value or one value per channel, got none.")
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Paint the ego vehicle regions of every configured camera of the sample.
