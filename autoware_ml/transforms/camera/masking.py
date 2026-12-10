@@ -168,6 +168,8 @@ def undistort_geometry(
     distortion = coefficients.double().numpy()
 
     def undistort(samples: np.ndarray) -> np.ndarray:
+        if not len(samples):
+            return samples
         undistorted = cv2.undistortPointsIter(
             samples.reshape(-1, 1, 2).astype(np.float64),
             camera_matrix_np,
@@ -206,6 +208,9 @@ def distort_geometries(
     inverse = np.linalg.inv(camera_matrix_np)
 
     def distort(samples: np.ndarray) -> np.ndarray:
+        # OpenCV returns nothing for no points, as when the camera sees no box
+        if not len(samples):
+            return samples
         rays = np.c_[samples, np.ones(len(samples))] @ inverse.T
         distorted, _ = cv2.projectPoints(
             rays.reshape(-1, 1, 3), np.zeros(3), np.zeros(3), camera_matrix_np, distortion
