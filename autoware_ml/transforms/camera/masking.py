@@ -22,6 +22,7 @@ import re
 import cv2
 from jaxtyping import Bool, Float32
 import numpy as np
+import shapely
 import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
@@ -127,6 +128,69 @@ def rasterize_polygon(
     mask = np.zeros((height, width), dtype=np.uint8)
     cv2.fillPoly(mask, [polygon_to_pixels(vertices, height, width).astype(np.int32)], 1)
     return torch.from_numpy(mask.astype(bool))
+
+
+# Depth of the plane the box edges are cut at before the projection. The part of a box closer
+# to the camera than this projects far past the image border, so it does not change the outline.
+_NEAR_PLANE_DEPTH = 1e-2
+
+
+def visible_outlines(
+    corners: Float32[torch.Tensor, "num_bboxes 8 3"],
+    lidar2image: Float32[torch.Tensor, "4 4"],
+    height: int,
+    width: int,
+) -> np.ndarray:
+    """Outline of every box on the image of one camera, clipped to the image.
+
+    A box is convex, so its pinhole projection is the convex hull of the projected corners in
+    front of the camera and of the points where the segments between its corners cross a plane
+    just in front of the camera. These crossings keep the part of a box that reaches behind the
+    camera, which extends to the image border. Every pair of corners is cut, not only the
+    edges: the cut of a diagonal lies inside the cut box, so it leaves the hull as it is and the
+    corner order does not matter.
+
+    Args:
+        corners: Corners of the boxes in the lidar frame.
+        lidar2image: Lidar-to-image projection of the camera.
+        height: Image height in pixels.
+        width: Image width in pixels.
+
+    Returns:
+        One shapely geometry per box, on the pixel-center grid ``[0, width - 1] x
+        [0, height - 1]`` the regions are rasterized on. It is empty, a point or a line when the
+        camera does not see the box, and None when the box is entirely behind the camera.
+    """
+    num_bboxes = corners.shape[0]
+    homogeneous = torch.cat([corners, corners.new_ones(num_bboxes, 8, 1)], dim=2).double()
+    projected = homogeneous @ lidar2image.double().T
+    depth = projected[..., 2]
+
+    first, second = torch.triu_indices(8, 8, offset=1)
+    depth_first, depth_second = depth[:, first], depth[:, second]
+    crosses = (depth_first > _NEAR_PLANE_DEPTH) != (depth_second > _NEAR_PLANE_DEPTH)
+    ratio = (depth_first - _NEAR_PLANE_DEPTH) / torch.where(
+        crosses, depth_first - depth_second, torch.ones_like(depth_first)
+    )
+    crossings = projected[:, first] + ratio.unsqueeze(-1) * (
+        projected[:, second] - projected[:, first]
+    )
+
+    points = torch.cat([projected, crossings], dim=1)
+    valid = torch.cat([depth > _NEAR_PLANE_DEPTH, crosses], dim=1)
+    pixels = points[..., :2] / points[..., 2:3].clamp(min=_NEAR_PLANE_DEPTH)
+    box_indices = torch.arange(num_bboxes).unsqueeze(1).expand_as(valid)
+    if not valid.any():
+        return np.full(num_bboxes, None, dtype=object)
+
+    hulls = shapely.convex_hull(
+        shapely.multipoints(
+            pixels[valid].numpy(),
+            indices=box_indices[valid].numpy(),
+            out=np.empty(num_bboxes, dtype=object),
+        )
+    )
+    return shapely.intersection(hulls, shapely.box(0.0, 0.0, width - 1, height - 1))
 
 
 class EgoVehicleRegions:
@@ -331,20 +395,23 @@ class MaskEgoVehicle(BaseTransform):
 class BBoxesEgoVehicleFilter(BaseTransform):
     """Drop the 3D boxes the ego vehicle hides from every camera that sees them.
 
-    A box is projected onto every camera through its corners in front of the camera, and its
-    extent is clipped to the image. A camera sees the box when the clipped extent has a non-zero
-    area, and the box is hidden in that camera when the clipped extent lies entirely in the ego
-    vehicle region of the camera, see :class:`EgoVehicleRegions`: its four corners are in the
-    region and no edge of the region's polygon crosses it, which holds for concave polygons too.
-    A box that some camera
-    sees and that every camera which sees it hides is dropped: with :class:`MaskEgoVehicle`
-    painting those regions, no pixel of the box is left for the model. A box no camera sees is
-    kept, it is not the ego vehicle that hides it.
+    Every box is projected onto every camera as its outline clipped to the image, see
+    :func:`visible_outlines`, which includes the part of a box that reaches behind the camera. A
+    camera sees the box when the outline has a non-zero area, and hides it when the ego vehicle
+    region of the camera, see :class:`EgoVehicleRegions`, covers the whole outline, concave
+    regions included. A box that some camera sees and that every camera which sees it hides is
+    dropped: with :class:`MaskEgoVehicle` painting those regions, no pixel of the box is left
+    for the model. A box no camera sees is kept, it is not the ego vehicle that hides it.
+
+    This tells whether any pixel of a box is left, so it does not follow the rule of
+    ``LoadAnnotations2DFromBoxes3D``, which gives a camera a 2D target only when the gravity
+    center of the box is in front of it, as an axis-aligned rectangle. Dropping the boxes before
+    that transform keeps them out of the 2D targets too.
 
     The regions are drawn on the raw images, so the transform must run before any image-space
     transform, like :class:`MaskEgoVehicle`, and it raises when a camera with a region already
-    carries an image augmentation. Dropping the boxes before ``LoadAnnotations2DFromBoxes3D``
-    also keeps them out of the 2D targets.
+    carries an image augmentation. The projection is a pinhole one, so it also raises when such a
+    camera has distortion coefficients: its images must be undistorted, as T4 images are stored.
 
     Required keys:
         - camera_image_data: the loaded images of every camera and their calibration.
@@ -368,52 +435,6 @@ class BBoxesEgoVehicleFilter(BaseTransform):
         super().__init__(probability=None)
         self.regions = EgoVehicleRegions(polygons)
 
-    @staticmethod
-    def edges_cross_rectangles(
-        polygon: Float32[torch.Tensor, "num_vertices 2"],
-        low: Float32[torch.Tensor, "num_rectangles 2"],
-        high: Float32[torch.Tensor, "num_rectangles 2"],
-    ) -> Bool[torch.Tensor, " num_rectangles"]:
-        """Whether an edge of a polygon passes through the interior of each rectangle.
-
-        Every edge is clipped to every rectangle (Liang-Barsky); an edge crosses the interior
-        when the midpoint of its clipped part lies strictly inside the rectangle. An edge running
-        along the border of a rectangle therefore does not cross it, and an edge of zero length
-        crosses it when the vertex lies strictly inside.
-
-        Args:
-            polygon: Pixel vertices of the polygon.
-            low: Top-left corner of every rectangle, in pixels.
-            high: Bottom-right corner of every rectangle, in pixels.
-
-        Returns:
-            For every rectangle, whether some edge of the polygon crosses its interior.
-        """
-        start = polygon
-        direction = polygon.roll(-1, dims=0) - polygon
-        # (num_rectangles, num_edges) entry and exit parameters of every edge in every rectangle.
-        enter = torch.zeros(low.shape[0], polygon.shape[0])
-        leave = torch.ones(low.shape[0], polygon.shape[0])
-        inside = torch.ones(low.shape[0], polygon.shape[0], dtype=torch.bool)
-        for axis in range(2):
-            for p, q in (
-                (-direction[:, axis], start[:, axis] - low[:, axis : axis + 1]),
-                (direction[:, axis], high[:, axis : axis + 1] - start[:, axis]),
-            ):
-                p = p.expand_as(q)
-                parallel = p == 0
-                inside &= ~(parallel & (q < 0))
-                ratio = q / torch.where(parallel, torch.ones_like(p), p)
-                enter = torch.where(~parallel & (p < 0), torch.maximum(enter, ratio), enter)
-                leave = torch.where(~parallel & (p > 0), torch.minimum(leave, ratio), leave)
-        inside &= enter <= leave
-        midpoint = start + ((enter + leave) / 2).unsqueeze(-1) * direction
-        eps = 1e-3
-        strictly_inside = (
-            (midpoint > low.unsqueeze(1) + eps) & (midpoint < high.unsqueeze(1) - eps)
-        ).all(dim=-1)
-        return (inside & strictly_inside).any(dim=1)
-
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Drop the boxes hidden by the ego vehicle in every camera that sees them.
 
@@ -424,72 +445,49 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             The sample with the hidden boxes removed, in place.
 
         Raises:
-            ValueError: If a camera with a region already carries an image augmentation.
+            ValueError: If a camera with a region already carries an image augmentation or has
+                distortion coefficients.
         """
-        # This is checked in the _validate_required_keys()
-        bboxes: BaseBBoxes3D = (
-            model_gt_sample.detection3d_gt_bboxes_3d  # type: ignore[reportOptionalMemberAccess]
-        )
-        if not len(bboxes):
-            return model_gt_sample
+        # Checked first, so a misplaced transform raises on a frame without boxes too
         found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
         if found is None:
             return model_gt_sample
         group, cameras = found
         camera_names = dict(cameras)
 
-        # This is checked in the _validate_required_keys()
+        # These are checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
+        bboxes: BaseBBoxes3D = (
+            model_gt_sample.detection3d_gt_bboxes_3d  # type: ignore[reportOptionalMemberAccess]
+        )
+        for index, name in cameras:
+            coefficients = camera_image_data.distortion_coefficients[index]
+            if coefficients.numel() > 0 and torch.any(coefficients):
+                raise ValueError(
+                    f"{type(self).__name__} projects the boxes with a pinhole model, but camera "
+                    f"{name!r} has distortion coefficients. Its images must be undistorted."
+                )
+        if not len(bboxes):
+            return model_gt_sample
+
         height, width = camera_image_data.images.shape[-2:]
-        # Pixel centers run from 0 to size - 1, the grid the regions are rasterized on.
-        last_pixel = torch.tensor([width - 1, height - 1], dtype=torch.float32)
         corners = bboxes.corners.to(torch.float32)
-        num_bboxes = corners.shape[0]
-        homogeneous = torch.cat([corners.reshape(-1, 3), corners.new_ones(num_bboxes * 8, 1)], 1)
-
-        seen = torch.zeros(num_bboxes, dtype=torch.bool)
-        seen_unhidden = torch.zeros(num_bboxes, dtype=torch.bool)
+        seen = np.zeros(len(bboxes), dtype=bool)
+        seen_unhidden = np.zeros(len(bboxes), dtype=bool)
         for index, lidar2image in enumerate(camera_image_data.lidar2images):
-            projected = (homogeneous @ lidar2image.to(torch.float32).T).view(num_bboxes, 8, 4)
-            in_front = projected[..., 2:3] > 0
-            pixels = projected[..., :2] / projected[..., 2:3].clamp(min=1e-6)
-            low = torch.where(in_front, pixels, torch.inf).amin(dim=1)
-            high = torch.where(in_front, pixels, -torch.inf).amax(dim=1)
-            low = torch.minimum(low.clamp(min=0.0), last_pixel)
-            high = torch.minimum(high.clamp(min=0.0), last_pixel)
-            sees = in_front.any(dim=1).squeeze(1) & (low < high).all(dim=1)
+            outlines = visible_outlines(corners, lidar2image, height, width)
+            sees = np.nan_to_num(shapely.area(outlines)) > 0.0
             seen |= sees
-
             if index not in camera_names:
                 seen_unhidden |= sees
                 continue
-            mask = self.regions.mask(group, camera_names[index], height, width)
-            # The four corners of the clipped extent, as pixel indices of the region mask.
-            rectangle = torch.stack(
-                [
-                    torch.stack([low[:, 0], low[:, 1]], dim=1),
-                    torch.stack([high[:, 0], low[:, 1]], dim=1),
-                    torch.stack([high[:, 0], high[:, 1]], dim=1),
-                    torch.stack([low[:, 0], high[:, 1]], dim=1),
-                ],
-                dim=1,
+            region = shapely.Polygon(
+                polygon_to_pixels(self.regions.polygons[group][camera_names[index]], height, width)
             )
-            rectangle = rectangle.round().long()
-            hidden = mask[rectangle[..., 1], rectangle[..., 0]].all(dim=1)
-            # The corners alone do not decide a concave region, whose boundary can pass between
-            # them: such a box is still partly visible.
-            if hidden.any():
-                polygon = torch.from_numpy(
-                    polygon_to_pixels(
-                        self.regions.polygons[group][camera_names[index]], height, width
-                    )
-                )
-                hidden[hidden.clone()] = ~self.edges_cross_rectangles(
-                    polygon, low[hidden], high[hidden]
-                )
+            hidden = shapely.covers(region, outlines)
             seen_unhidden |= sees & ~hidden
 
-        bboxes.remove_bboxes(~seen | seen_unhidden)
+        bboxes.remove_bboxes(torch.from_numpy(~seen | seen_unhidden))
         return model_gt_sample
