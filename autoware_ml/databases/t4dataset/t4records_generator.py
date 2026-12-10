@@ -456,8 +456,6 @@ class T4RecordsGenerator:
         Extract the 2D boxes of the object_ann table on the camera images of a T4 sample and
         process them with the pipeline.
 
-        Every row of the table is read, whether annotators drew it or a model wrote it.
-
         The category of a box is read from its own ``object_ann.category_token``, not through its
         instance: a scene may name instances its instance table does not list, or give a 2D box
         another category than the 3D box of its instance.
