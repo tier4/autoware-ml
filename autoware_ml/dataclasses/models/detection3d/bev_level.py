@@ -29,7 +29,9 @@ class BEVLevel:
 
     Attributes:
         feat: BEV features ``(B, C, H, W)``, row ``y`` and column ``x`` of the cell grid.
-        grid_origin: Metric ``(x, y)`` of the grid corner.
+        grid_origin: Metric ``(x, y)`` of the outer corner of the first cell, the minimum ``x`` and
+            ``y`` of the map, not the center of that cell. Cell ``(row, col)`` has its center at
+            ``grid_origin + (col + 0.5, row + 0.5) * cell_size``.
         cell_size: Metric size of a BEV cell.
     """
 

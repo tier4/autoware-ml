@@ -82,9 +82,15 @@ class LidarSampling(StrEnum):
     """Lidar features the decoder blocks sample at the keypoints.
 
     Attributes:
-        SPARSE: The sparse voxels of the fused stages.
-        SPARSE_BEV: The sparse voxels and dense BEV maps of the stages.
-        BEV: The dense BEV maps alone.
+        SPARSE: The sparse voxels of the fused stages. Every keypoint interpolates the 8 voxels
+            around it trilinearly on every stage. Empty voxels read zeros and the weighted sum is
+            divided by the weight that landed on occupied voxels. Keeps the height of the
+            features, but a keypoint in empty space reads nothing.
+        SPARSE_BEV: Both samples of the same keypoints, each with its own learned weights and
+            projection, the BEV features added to the voxel features.
+        BEV: The dense BEV maps alone. Every keypoint interpolates the 4 cells around its
+            ``(x, y)`` bilinearly on every BEV level, its height is not read. Every keypoint inside
+            the map reads a feature.
     """
 
     SPARSE = "sparse"
