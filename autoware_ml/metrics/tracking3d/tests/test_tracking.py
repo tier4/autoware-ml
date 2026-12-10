@@ -28,7 +28,8 @@ from autoware_ml.metrics.base import EvalStage, MetricRange
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.filters import CorridorFilter
 from autoware_ml.metrics.detection3d.matching import GreedyMatcher
-from autoware_ml.metrics.detection3d.tracking import TrackingMetricSuite, TrackingSummary
+from autoware_ml.metrics.tracking3d.mota import Mota
+from autoware_ml.metrics.tracking3d.suite import TrackingMetricSuite
 from autoware_ml.metrics.eval_output import (
     Detection3DEvalFrame,
     Detection3DEvalOutput,
@@ -82,7 +83,7 @@ def _suite(
 ) -> TrackingMetricSuite:
     """Tracking suite counting the tracked boxes from 0.5 and the objects from one point on."""
     return TrackingMetricSuite(
-        components=[TrackingSummary()],
+        components=[Mota()],
         class_names=class_names,
         score_threshold=0.5,
         sweep_score_thresholds=sweep_score_thresholds,
@@ -514,7 +515,7 @@ class TestRefusals(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValueError, "reports no filtered slices"):
             TrackingMetricSuite(
-                components=[TrackingSummary(filter=CorridorFilter())],
+                components=[Mota(filter=CorridorFilter())],
                 class_names=("car",),
                 score_threshold=0.5,
                 min_observed_points=1,
@@ -527,7 +528,7 @@ class TestRefusals(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValueError, "reports no range windows"):
             TrackingMetricSuite(
-                components=[TrackingSummary()],
+                components=[Mota()],
                 class_names=("car",),
                 score_threshold=0.5,
                 min_observed_points=1,
