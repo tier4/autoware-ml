@@ -24,9 +24,50 @@ where the matching cost needs 0. The overlaps here are tested against torchvisio
 
 from __future__ import annotations
 
-from jaxtyping import Float32
+from jaxtyping import Bool, Float32
 import torch
 from torch import Tensor
+
+from autoware_ml.types.geometry import Box2DFieldIndex
+
+
+def clip_bboxes_2d_to_image(
+    extent_min: Float32[Tensor, "num_boxes 2"],
+    extent_max: Float32[Tensor, "num_boxes 2"],
+    centers: Float32[Tensor, "num_boxes 2"],
+    image_size: Float32[Tensor, " 2"],
+) -> tuple[Float32[Tensor, "num_boxes num_Box2DFieldIndex"], Bool[Tensor, " num_boxes"]]:
+    """Clip boxes on an image plane to the image, as the 2D ground truth of a camera is held.
+
+    The extent is clipped to the image and the center is clamped into it, so a box whose
+    center leaves the image is still a target. A box keeps an area only when its extent
+    overlaps the image; an extent of infinite bounds, from a box with no point to span it,
+    has none.
+
+    Args:
+        extent_min: ``(x, y)`` of the top-left corner of the extent of every box, in pixels.
+        extent_max: ``(x, y)`` of the bottom-right corner of the extent of every box.
+        centers: ``(x, y)`` of the object center of every box.
+        image_size: ``[width, height]`` of the image, in pixels.
+
+    Returns:
+        The clipped boxes, one row per box laid out by Box2DFieldIndex, and whether each one
+        keeps a non-zero area in the image.
+    """
+    image_size = image_size.to(extent_min)
+    clipped_min = torch.minimum(extent_min.clamp(min=0.0), image_size)
+    clipped_max = torch.minimum(extent_max.clamp(min=0.0), image_size)
+    clamped_centers = torch.minimum(centers.clamp(min=0.0), image_size)
+    columns = {
+        Box2DFieldIndex.X_MIN: clipped_min[:, 0],
+        Box2DFieldIndex.Y_MIN: clipped_min[:, 1],
+        Box2DFieldIndex.X_MAX: clipped_max[:, 0],
+        Box2DFieldIndex.Y_MAX: clipped_max[:, 1],
+        Box2DFieldIndex.CENTER_X: clamped_centers[:, 0],
+        Box2DFieldIndex.CENTER_Y: clamped_centers[:, 1],
+    }
+    bboxes = torch.stack([columns[field] for field in Box2DFieldIndex], dim=1)
+    return bboxes, (clipped_min < clipped_max).all(dim=1)
 
 
 class BaseBBoxes2D:
