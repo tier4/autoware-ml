@@ -26,13 +26,14 @@ import itertools
 import operator
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any, ClassVar, NamedTuple
 
 import torch
 import torch.nn as nn
 from jaxtyping import Bool, Float, Shaped
 
-from autoware_ml.deployment.graphs import DeploymentGraph, GraphTensor
+from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
     Sparse4DHeadOutputs,
@@ -76,12 +77,17 @@ from autoware_ml.models.segmentation3d.heads.ptv3 import (
     segmentation3d_predict_outputs,
 )
 from autoware_ml.models.segmentation3d.ptv3_base import (
-    DET3D_HEAD_GRAPH,
     PTv3BaseModel,
     PTv3EncoderExportModule,
     PTv3Seg3DHeadExportModule,
     split_block_parameters,
 )
+
+# Graph names of the SparseDrive export. The encoder and the segmentation head are the PTv3
+# graphs under these names.
+LIDAR_ENCODER_GRAPH = "lidar_encoder"
+SEG3D_HEAD_GRAPH = "seg3d_head"
+DET3D_HEAD_GRAPH = "det3d_head"
 
 SPARSE4D_EXPORT_OUTPUT_NAMES = (
     "classification",
@@ -464,16 +470,22 @@ class SparseDriveModel(AnchoredModelMixin, PTv3BaseModel):
             )
         sparse_shape, serialization_depth = self.compute_export_geometry(torch.device("cpu"))
         return (
-            PTv3EncoderExportModule(
-                self.encoder,
-                self.voxel_encoder,
-                self.EXPORT_ORDER,
-                sparse_shape,
-                serialization_depth,
-            ).build_deployment_graph(),
-            PTv3Seg3DHeadExportModule(
-                self.seg3d_head, self.EXPORT_ORDER, sparse_shape, self.encoder.stride
-            ).build_deployment_graph(),
+            replace(
+                PTv3EncoderExportModule(
+                    self.encoder,
+                    self.voxel_encoder,
+                    self.EXPORT_ORDER,
+                    sparse_shape,
+                    serialization_depth,
+                ).build_deployment_graph(),
+                name=LIDAR_ENCODER_GRAPH,
+            ),
+            replace(
+                PTv3Seg3DHeadExportModule(
+                    self.seg3d_head, self.EXPORT_ORDER, sparse_shape, self.encoder.stride
+                ).build_deployment_graph(),
+                name=SEG3D_HEAD_GRAPH,
+            ),
             Sparse4DHeadExportModule(
                 self.det_fusion,
                 self.bbox_head.prepare_for_export(),
@@ -481,6 +493,31 @@ class SparseDriveModel(AnchoredModelMixin, PTv3BaseModel):
                 len(self.encoder.stride) + 1,
             ).build_deployment_graph(),
         )
+
+    def deployment_forward(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        executors: Mapping[str, GraphExecutor],
+        device: torch.device,
+    ) -> Mapping[str, GraphTensor]:
+        """Serialize the points, run ``lidar_encoder``, then every head graph the model declares.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed single-sample batch, holding the voxels.
+            executors: The executors of this run, one per declared graph, by graph name.
+            device: Device the graphs run on; each executor moves its inputs there.
+
+        Returns:
+            Every head's outputs by name, in the order the heads are declared.
+        """
+        tensors = self.deployment_inputs(multi_task_batch_inputs)
+        encoder = executors[LIDAR_ENCODER_GRAPH]
+        tensors.update(encoder.run(**{name: tensors[name] for name in encoder.input_names}))
+        outputs: dict[str, GraphTensor] = {}
+        for name, head in executors.items():
+            if name != LIDAR_ENCODER_GRAPH:
+                outputs.update(head.run(**{key: tensors[key] for key in head.input_names}))
+        return outputs
 
     def deployment_inputs(
         self, multi_task_batch_inputs: ModelBatchInputs
