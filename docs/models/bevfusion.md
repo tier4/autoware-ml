@@ -93,6 +93,15 @@ Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artif
 
 The T4 lidar base on the 0.17 m grid (`base_lidar_voxel0170_120m.yaml`) carries the TensorRT profile of `bevfusion_lidar`, from one voxel to `eval_max_voxels`. `bevfusion_lidar` uses only the sparse convolutions, so with `libautoware_tensorrt_plugins_spconv.so` built (or the single `libautoware_tensorrt_plugins.so` of the universe package; see [TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)), an experiment on that base builds the engine with `deploy.tensorrt.enabled=true` and `'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins_spconv.so]'`. The nuScenes configs have no TensorRT profile.
 
+The same base sets how the [verification](../user-guide/deployment.md#verifying-the-export) compares the engine with PyTorch. `bevfusion_lidar` selects its proposals with a top-k that each backend returns in its own order, so the base pairs them by `label_pred` and the BEV centre in rows 0 and 1 of `bbox_pred` before they are compared. Values were measured on 50 batches of a T4 checkpoint (TensorRT 10.8):
+
+| Setting | Value | Measured |
+| --- | --- | --- |
+| `max_center_distance` | 0.05 cells (6.8 cm) | the centre of a paired proposal moved by up to 0.014 cells |
+| `min_score` | 0.1, the `min_confidence_scores` of every class in `autoware_bevfusion` | at the border of the top-k, the backends selected other proposals scoring up to 0.065 |
+| `bbox_pred` tolerance | 0.2 | up to 0.061, on the velocity |
+| `score` tolerance | 0.01, the section's | up to 0.0017 |
+
 ## Runtime compatibility
 
 ### Breaking change: camera-LiDAR main body inputs

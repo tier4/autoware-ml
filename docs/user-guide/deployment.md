@@ -508,8 +508,8 @@ deploy:
 
 The PTv3 T4 bases skip the proposal outputs and compare the dense heatmap the
 proposals are selected from (see [PTv3 Deployment](../models/ptv3.md#deployment)).
-The only graph of BEVFusion lidar returns nothing but its selected proposals,
-which leaves nothing to compare without a pairing.
+The BEVFusion T4 lidar base pairs the proposals of its only graph (see
+[BEVFusion Deployment](../models/bevfusion.md#deployment)).
 
 ## Evaluating the Export
 

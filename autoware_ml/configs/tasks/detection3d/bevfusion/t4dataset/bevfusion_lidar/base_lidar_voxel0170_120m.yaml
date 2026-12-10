@@ -19,3 +19,21 @@ deploy:
           # From one voxel to the evaluation voxel budget, the most the preprocessing hands
           # the engine, with half the budget as the optimum.
           voxels_num: [1, 80000, "${eval_max_voxels}"]
+  # The proposals come from a TopK with sorted=False, in the order of each backend: pair them by
+  # label and BEV centre (rows 0 and 1 of bbox_pred, in cells of 1.36 m). On 50 batches of a T4
+  # checkpoint, a proposal's centre moved by up to 0.014 cells, the two backends selected other
+  # proposals scoring up to 0.065 at the border of the top-k, and bbox_pred differed by up to
+  # 0.061 (velocity). 0.1 is the min_confidence_scores of autoware_bevfusion.
+  verification:
+    proposals:
+      bevfusion_lidar:
+        labels: label_pred
+        scores: score
+        centers: bbox_pred
+        center_rows: [0, 1]
+        max_center_distance: 0.05
+        min_score: 0.1
+    outputs:
+      bevfusion_lidar:
+        bbox_pred:
+          tolerance: 0.2
