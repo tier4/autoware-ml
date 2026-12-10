@@ -35,6 +35,7 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
+from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
 from autoware_ml.deployment.graphs import (
     DeploymentDeclaration,
@@ -139,18 +140,36 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         every scene in time order to each batch position. The plain DataModule and fitting on
         bare dataloaders give no such order.
 
+        A test run of a model whose losses do not skip the frames between key frames is refused
+        here when a test source serves such frames, before any record is read.
+
         Args:
             stage: Lightning stage being set up.
 
         Raises:
             ValueError: If the model requires streaming and the trainer runs without a
-                datamodule, or with one that is not a StreamingDataModule.
+                datamodule, or with one that is not a StreamingDataModule. Also if the model
+                does not skip the frames between key frames and a source of the test split
+                serves them.
         """
         super().setup(stage)
-        if not self.requires_streaming:
+        checks_test_sources = stage == "test" and not self.skips_unsupervised_frames
+        if not self.requires_streaming and not checks_test_sources:
             return
         datamodule = self.trainer.datamodule
-        if not isinstance(datamodule, StreamingDataModule):
+        if checks_test_sources and isinstance(datamodule, DataModule):
+            streamed = [
+                name
+                for name, source in datamodule.split_sources(SplitType.TEST).items()
+                if source.database.serves_non_key_frames(SplitType.TEST)
+            ]
+            if streamed:
+                raise ValueError(
+                    f"{type(self).__name__} computes its losses on every frame, but sources "
+                    f"{streamed} serve frames between key frames, which carry no annotations, "
+                    "to the test split. Serve key frames only."
+                )
+        if self.requires_streaming and not isinstance(datamodule, StreamingDataModule):
             found = "no datamodule" if datamodule is None else type(datamodule).__name__
             raise ValueError(
                 f"{type(self).__name__} carries temporal memory across batches, so the "

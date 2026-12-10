@@ -147,11 +147,12 @@ between them, so a fully annotated scene can stream at its lidar rate and be sco
 The dataset writes the ignore index on the points of these frames, so a segmentation loss that
 honours it learns nothing from them. `ModelGTBatch.supervised_mask()` flags the key frames that pad
 no lane: it sets the logged batch size (`num_supervised_samples()`) and masks no loss. The metrics
-score the key frames only. Such a database serves the test and predict splits only: models train and
-validate on annotated frames, so the datamodule refuses it on the training and validation splits,
-and no dataset naming its cameras reads it. A model whose losses leave these frames out sets
-`skips_unsupervised_frames`, and every other model refuses a batch that holds one outside of
-prediction.
+score the key frames only. Such a dataset serves the test and predict splits only: models train and
+validate on annotated frames, so the datamodule refuses a training or validation split that holds
+one, and no dataset naming cameras reads a split that holds one. The other datasets of the database
+are not affected. A model whose losses leave these frames out sets `skips_unsupervised_frames`.
+Every other model refuses a test run on such frames when it is set up, and a batch that holds one
+outside of prediction.
 
 ### Dataset
 
