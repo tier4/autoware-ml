@@ -248,8 +248,12 @@ class TestT4DatabaseHash(unittest.TestCase):
         self.assertNotEqual(
             reference, self._build_database(box_annotation_dir="annotation_v2").database_hash
         )
-        self.assertNotEqual(reference, self._build_database(box2d_pipelines="empty").database_hash)
-        self.assertNotEqual(reference, self._build_database(box2d_pipelines="none").database_hash)
+        empty = self._build_database(box2d_pipelines="empty").database_hash
+        none = self._build_database(box2d_pipelines="none").database_hash
+        self.assertNotEqual(reference, empty)
+        self.assertNotEqual(reference, none)
+        # An empty list stores the boxes as they are and None stores none, so they share no cache
+        self.assertNotEqual(empty, none)
 
     def test_hash_tracks_scenario_selection(self) -> None:
         """Test that selecting a different set of scenarios yields a different hash."""
@@ -279,8 +283,17 @@ class TestT4DatabaseHash(unittest.TestCase):
         """
         Test that the database hands its 2D box pipelines to the records generator of every
         scenario, so the records are built with the pipelines its hash names.
+
+        Input: a database with the default resolver pipelines, and one without 2D boxes.
+        Expected: every generator gets the pipelines of its database, and None stays None
+        rather than becoming an empty list, which would make a 3D database read object_ann.
         """
-        database = self._build_database()
+        for box2d_pipelines in ("resolver", "none"):
+            with self.subTest(box2d_pipelines=box2d_pipelines):
+                self._check_hand_off(self._build_database(box2d_pipelines=box2d_pipelines))
+
+    def _check_hand_off(self, database: T4Dataset) -> None:
+        """Check that every records generator of the database gets its 2D box pipelines."""
         received = []
 
         class _Generator:
@@ -300,6 +313,9 @@ class TestT4DatabaseHash(unittest.TestCase):
 
         self.assertGreater(len(received), 0)
         for pipelines in received:
+            if database._box2d_pipelines is None:
+                self.assertIsNone(pipelines)
+                continue
             self.assertEqual(
                 [str(pipeline) for pipeline in pipelines],
                 [str(pipeline) for pipeline in database._box2d_pipelines],

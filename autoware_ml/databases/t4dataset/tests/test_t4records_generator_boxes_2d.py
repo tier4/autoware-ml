@@ -379,7 +379,8 @@ class TestBoxes2DExtraction(unittest.TestCase):
         """Test that a box off its image or on a frame the sample lacks raises with its token.
 
         Input: boxes past each side of the image, a box on a frame that is not a camera frame
-        of the sample time, and a box on a frame without image size.
+        of the sample time, a box of a sample without any camera frame, and a box on a frame
+        without image size.
         Expected: a ValueError naming the annotation, instead of a clipped box or a box served
         over another image.
         Check: the error and its message.
@@ -390,6 +391,7 @@ class TestBoxes2DExtraction(unittest.TestCase):
             ("right", "frame_CAM_FRONT", (0.0, 0.0, 1440.5, 10.0), _FRAMES),
             ("bottom", "frame_CAM_FRONT", (0.0, 0.0, 10.0, 1080.5), _FRAMES),
             ("sweep frame", "frame_sweep", (0.0, 0.0, 10.0, 10.0), _FRAMES),
+            ("no camera frame", "frame_CAM_FRONT", (0.0, 0.0, 10.0, 10.0), []),
             (
                 "no image size",
                 "frame_CAM_FRONT",
