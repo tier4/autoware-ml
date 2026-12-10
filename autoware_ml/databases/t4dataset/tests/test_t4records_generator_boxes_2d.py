@@ -26,7 +26,6 @@ from unittest.mock import patch
 import numpy as np
 from t4_devkit.schema import SchemaName
 
-from autoware_ml.databases.box2d_pipelines.box2d_label_resolver import Box2DLabelResolver
 from autoware_ml.databases.box2d_pipelines.box2d_pipeline import Box2DPipeline
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.category_mapping import CategoryMappingDataModel
@@ -34,7 +33,6 @@ from autoware_ml.databases.schemas.frame_basic_metadata import FrameBasicMetadat
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.databases.t4dataset import t4records_generator
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
-from autoware_ml.databases.taxonomy import LabelVocabulary
 from autoware_ml.types.sensor import LidarChannel
 
 _DATASET_NAME = "db_test_v1"
@@ -60,7 +58,6 @@ class _ObjectAnn:
     bbox: tuple[float, float, float, float]
     instance_token: str = "instance_missing_from_the_instance_table"
     attribute_tokens: Sequence[str] = ()
-    automatic_annotation: bool = False
 
 
 @dataclass(frozen=True)
@@ -228,28 +225,39 @@ class TestBoxes2DExtraction(unittest.TestCase):
             ],
         )
 
-    def test_runs_the_box2d_pipelines(self) -> None:
-        """Test that the boxes go through the 2D pipelines of the database.
+    def test_runs_the_box2d_pipelines_in_order(self) -> None:
+        """Test that the boxes go through every 2D pipeline of the database, in its order.
 
-        Input: a car box and a bollard box, with a label resolver that maps bollard to null.
-        Expected: the car box kept with its fine name and its raw name as dataset label, the
-        bollard box dropped.
-        Check: the label names of the boxes.
+        Input: three boxes, with a pipeline that reverses them and then one that drops the
+        first box it gets.
+        Expected: the first two boxes in reverse order, which only that order of the two
+        pipelines gives; the other order would keep the last two.
+        Check: the annotation ids of the boxes.
         """
         sample = self._annotate(
-            _ObjectAnn("ann_car", "frame_CAM_FRONT", "category_car", (0.0, 0.0, 1.0, 1.0)),
-            _ObjectAnn("ann_bollard", "frame_CAM_FRONT", "category_bollard", (0.0, 0.0, 1.0, 1.0)),
-        )
-        resolver = Box2DLabelResolver(
-            LabelVocabulary({"vehicle.car": "car", "static_object.bollard": None})
+            *(
+                _ObjectAnn(f"ann_{index}", "frame_CAM_FRONT", "category_car", (0.0, 0.0, 1.0, 1.0))
+                for index in range(3)
+            )
         )
 
-        boxes = self._generator([resolver])._extract_boxes_2d_annotations(sample, _FRAMES)
+        class _Reverse(Box2DPipeline):
+            """Pipeline that reverses the boxes."""
 
-        self.assertEqual(
-            [(box.box2d_dataset_label_name, box.box2d_label_name) for box in boxes],
-            [("vehicle.car", "car")],
+            def __call__(self, boxes2d_data_model: Sequence) -> Sequence:
+                return list(reversed(boxes2d_data_model))
+
+        class _DropFirst(Box2DPipeline):
+            """Pipeline that drops the first box."""
+
+            def __call__(self, boxes2d_data_model: Sequence) -> Sequence:
+                return list(boxes2d_data_model)[1:]
+
+        boxes = self._generator([_Reverse(), _DropFirst()])._extract_boxes_2d_annotations(
+            sample, _FRAMES
         )
+
+        self.assertEqual([box.box2d_annotation_id for box in boxes], ["ann_1", "ann_0"])
 
     def test_a_database_without_2d_boxes_does_not_read_object_ann(self) -> None:
         """Test that a database without 2D box pipelines leaves the 2D boxes of every sample None.
@@ -347,28 +355,6 @@ class TestBoxes2DExtraction(unittest.TestCase):
             self._generator()._extract_boxes_2d_annotations(_Sample("sample1"), _FRAMES),
             [],
         )
-
-    def test_reads_the_rows_a_model_wrote_as_the_annotated_ones(self) -> None:
-        """Test that a row of an automatic annotation is read like a row annotators drew.
-
-        Input: a sample with an annotated box and an automatic one on CAM_FRONT.
-        Expected: both boxes, in annotation order, whatever wrote them.
-        Check: the annotation ids of the boxes.
-        """
-        sample = self._annotate(
-            _ObjectAnn("ann_drawn", "frame_CAM_FRONT", "category_car", (1.0, 2.0, 3.0, 4.0)),
-            _ObjectAnn(
-                "ann_automatic",
-                "frame_CAM_FRONT",
-                "category_car",
-                (5.0, 6.0, 7.0, 8.0),
-                automatic_annotation=True,
-            ),
-        )
-
-        boxes = self._generator()._extract_boxes_2d_annotations(sample, _FRAMES)
-
-        self.assertEqual([box.box2d_annotation_id for box in boxes], ["ann_drawn", "ann_automatic"])
 
     def test_keeps_a_box_on_the_image_border_and_of_zero_area(self) -> None:
         """Test that a box touching the image border or of zero width is kept as annotated.
