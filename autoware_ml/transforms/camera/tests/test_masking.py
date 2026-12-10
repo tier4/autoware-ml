@@ -406,15 +406,23 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
     WIDTH = 200
     HEIGHT = 100
 
+    # A camera at the same place looking the other way, along -x.
+    LIDAR2CAM_BACKWARD = PinholeCameraTestCase.LIDAR2CAM_FORWARD @ torch.diag(
+        torch.tensor([-1.0, -1.0, 1.0, 1.0])
+    )
+
     def build_frame(
         self,
         rows: list[list[float]],
         num_cameras: int = 1,
         scene_token: str = "db_j6gen2_v1/uuid/0",
+        lidar2cams: list[torch.Tensor] | None = None,
     ) -> ModelGTSample:
-        """A frame of forward cameras CAM_0, CAM_1... and gravity-center boxes."""
+        """A frame of cameras CAM_0, CAM_1..., forward unless given, and gravity-center boxes."""
         camera_image_data = self.build_pinhole_images(
-            [self.LIDAR2CAM_FORWARD] * num_cameras, width=self.WIDTH, height=self.HEIGHT
+            lidar2cams or [self.LIDAR2CAM_FORWARD] * num_cameras,
+            width=self.WIDTH,
+            height=self.HEIGHT,
         )
         return self.build_sample(camera_image_data)._replace(
             detection3d_gt_bboxes_3d=self.build_boxes(rows, list(range(len(rows)))),
@@ -467,7 +475,7 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
 
         Input: a region over the bottom fifth of the image, down to its last row, and a box
         2 m ahead, 1 m below the camera, whose projection runs past the bottom of the image.
-        Expected: the extent is clipped to the last pixel row, which the region covers, so the
+        Expected: the outline is clipped to the last pixel row, which the region covers, so the
         box is dropped.
         Check: no box is kept.
         """
@@ -479,20 +487,150 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
     def test_keeps_a_box_that_spans_the_notch_of_a_concave_region(self) -> None:
         """Test that a box spanning the notch of a concave region is kept.
 
-        Input: a U-shaped region, a box 2 m ahead whose extent (about pixels 20 to 180, rows 40
-        to 60) has its four corners in the two arms and its middle in the notch, and a box whose
-        extent (about pixels 150 to 190, rows 75 to 90) lies in the right arm.
-        Expected: the corners alone would call both hidden, but the edges of the notch cross the
-        first extent, which is therefore partly visible and kept, while the second is dropped.
+        Input: a U-shaped region, a box 2 m ahead whose outline (about pixels 20 to 180, rows 40
+        to 60) has its four corners in the two arms and its middle in the notch, a box whose
+        outline (about pixels 150 to 190, rows 75 to 90) lies in the right arm, and a box whose
+        outline (pixels 60.4 to 138.6, rows 30.4 to 68.6) fills the notch to within half a pixel.
+        Expected: the corners alone would call the first hidden, but the region does not cover
+        its middle, so it is kept, as is the box in the notch, while the second is dropped.
         Check: the labels of the kept boxes.
         """
         rows = [
             [2.0, 0.0, 0.0, 0.02, 3.2, 0.4, 0.0],
             [2.0, -1.4, -0.65, 0.02, 0.8, 0.3, 0.0],
+            [10.05, 0.05, 0.05, 0.1, 7.82, 3.82, 0.0],
         ]
         transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": U_SHAPE}})
 
-        self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), [0])
+        self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), [0, 2])
+
+    def test_keeps_the_visible_part_of_a_box_behind_the_camera(self) -> None:
+        """Test that the part of a box reaching behind the camera counts as visible.
+
+        Input: a car alongside the camera, from 2 m behind it to 3 m ahead and 1.5 to 3.5 m to
+        the left, whose corners in front of the camera land on pixels 0 to 50, rows 33 to 83.
+        It is tested against a region over pixels 0 to 60, rows 30 to 89, and against one over
+        the left 60 % of the whole image.
+        Expected: the sides running behind the camera reach the top and the bottom of the
+        image, past the first region, so the car is kept there although its front corners are
+        inside; the second region covers it all, so it is dropped there.
+        Check: the labels of the kept boxes for each region.
+        """
+        rows = [[0.5, 2.5, -0.25, 5.0, 2.0, 1.5, 0.0]]
+        regions = (
+            ([[0.0, 30 / 99], [60 / 199, 30 / 99], [60 / 199, 89 / 99], [0.0, 89 / 99]], [0]),
+            ([[0.0, 0.0], [0.6, 0.0], [0.6, 1.0], [0.0, 1.0]], []),
+        )
+        for region, kept in regions:
+            with self.subTest(kept=kept):
+                transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
+                self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), kept)
+
+    def test_ignores_a_camera_with_a_region_that_does_not_see_the_box(self) -> None:
+        """Test that a camera with a region that does not see a box takes no part in it.
+
+        Input: the box inside the region of the forward CAM_0, and a backward CAM_1 with a
+        region over its whole image, which does not see the box.
+        Expected: the only camera that sees the box hides it, so it is dropped.
+        Check: no box is kept.
+        """
+        rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        whole = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+        transform = BBoxesEgoVehicleFilter(
+            polygons={"db_j6gen2": {"CAM_0": CENTER, "CAM_1": whole}}
+        )
+        sample = self.build_frame(
+            rows, lidar2cams=[self.LIDAR2CAM_FORWARD, self.LIDAR2CAM_BACKWARD]
+        )
+
+        self.assertEqual(self.kept_labels(transform(sample)), [])
+
+    def test_reads_the_region_of_every_camera_that_sees_the_box(self) -> None:
+        """Test that a box seen by several cameras with regions is dropped only if all hide it.
+
+        Input: a backward CAM_0 without a region, and the box ahead seen by two forward cameras,
+        CAM_1 with the center region and CAM_2 with the center or the bottom-strip region.
+        Expected: the region of a camera other than the first is read; the box is dropped when
+        both CAM_1 and CAM_2 hide it, and kept when CAM_2 does not.
+        Check: the labels of the kept boxes for each region of CAM_2.
+        """
+        rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        lidar2cams = [self.LIDAR2CAM_BACKWARD, self.LIDAR2CAM_FORWARD, self.LIDAR2CAM_FORWARD]
+        for region, kept in ((CENTER, []), (BOTTOM_STRIP, [0])):
+            with self.subTest(kept=kept):
+                transform = BBoxesEgoVehicleFilter(
+                    polygons={"db_j6gen2": {"CAM_1": CENTER, "CAM_2": region}}
+                )
+                sample = self.build_frame(rows, lidar2cams=lidar2cams)
+                self.assertEqual(self.kept_labels(transform(sample)), kept)
+
+    def test_follows_the_camera_names_rather_than_their_order(self) -> None:
+        """Test that the regions follow the camera names, not the camera order.
+
+        Input: a backward camera served first and a forward one second, named CAM_1 and CAM_0
+        as after ShuffleCameraOrder, a region for CAM_0, and the box ahead inside it.
+        Expected: the region is read for the forward camera at position 1, which hides the box,
+        so it is dropped; read for position 0, it would be kept.
+        Check: no box is kept.
+        """
+        rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        sample = self.build_frame(
+            rows, lidar2cams=[self.LIDAR2CAM_BACKWARD, self.LIDAR2CAM_FORWARD]
+        )
+        sample = sample._replace(
+            camera_image_data=sample.camera_image_data.model_copy(
+                update={"camera_names": ["CAM_1", "CAM_0"]}
+            )
+        )
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": CENTER}})
+
+        self.assertEqual(self.kept_labels(transform(sample)), [])
+
+    def test_checks_the_cameras_of_a_frame_without_boxes(self) -> None:
+        """Test that a frame without boxes is checked like any other.
+
+        Input: a frame without boxes, as it is and with its camera already augmented.
+        Expected: the first is returned as it is; the second raises, so a misplaced transform
+        fails on the first frame rather than on the first frame with boxes.
+        Check: the boxes of the first, ValueError for the second.
+        """
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": CENTER}})
+        self.assertEqual(self.kept_labels(transform(self.build_frame([]))), [])
+
+        sample = self.build_frame([])
+        augmentation_matrices = sample.camera_image_data.image_augmentation_matrices.clone()
+        augmentation_matrices[0, 0, 0] = 0.5
+        sample = sample._replace(
+            camera_image_data=sample.camera_image_data.model_copy(
+                update={"image_augmentation_matrices": augmentation_matrices}
+            )
+        )
+        with self.assertRaises(ValueError):
+            transform(sample)
+
+    def test_rejects_a_camera_with_distortion_coefficients(self) -> None:
+        """Test that a camera with a region and distortion coefficients is rejected.
+
+        Input: a frame whose camera with a region has non-zero distortion coefficients, and one
+        whose coefficients are all zero.
+        Expected: the boxes are projected with a pinhole model, so the first raises instead of
+        testing them against shifted pixels; the second is a pinhole camera and is filtered.
+        Check: ValueError for the first, the kept boxes of the second.
+        """
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": CENTER}})
+        for coefficients, raises in ((0.1, True), (0.0, False)):
+            with self.subTest(coefficients=coefficients):
+                sample = self.build_frame([[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
+                sample = sample._replace(
+                    camera_image_data=sample.camera_image_data.model_copy(
+                        update={"distortion_coefficients": [torch.full((5,), coefficients)]}
+                    )
+                )
+                if raises:
+                    with self.assertRaisesRegex(ValueError, "distortion"):
+                        transform(sample)
+                else:
+                    self.assertEqual(self.kept_labels(transform(sample)), [])
 
     def test_leaves_the_boxes_of_other_groups(self) -> None:
         """Test that the boxes of a frame without polygons are left as they are.
