@@ -32,6 +32,7 @@ from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 import autoware_ml.utils.deploy as deploy
 from autoware_ml.utils.deploy import (
     ExportSpec,
+    apply_onnx_transforms,
     dynamic_shapes_from_spec,
     export_to_onnx,
     merge_module_onnx_cfg,
@@ -184,6 +185,37 @@ def test_normalize_dynamic_shapes_wraps_varargs_forward() -> None:
     dynamic_shapes = ({0: "dim0"}, {0: "dim1"})
 
     assert normalize_dynamic_shapes_for_model(_VarArgsModel(), dynamic_shapes) == (dynamic_shapes,)
+
+
+def test_apply_onnx_transforms_runs_in_order_and_follows_returned_paths(tmp_path: Path) -> None:
+    """Test that the transforms run in order, each on the path the one before returned.
+
+    Input: a transform returning its path, then one returning ``rewritten.onnx``, then a third.
+    Expected: the first two are given the start path, the third ``rewritten.onnx``, which is
+        also the result; without transforms the path comes back unchanged.
+    Check: the recorded calls and both returned paths.
+    """
+    calls: list[tuple[str, Path]] = []
+
+    def fuse(path: Path) -> Path:
+        calls.append(("fuse", path))
+        return path
+
+    def rewrite_elsewhere(path: Path) -> Path:
+        calls.append(("rewrite", path))
+        return path.with_name("rewritten.onnx")
+
+    def annotate(path: Path) -> Path:
+        calls.append(("annotate", path))
+        return path
+
+    start = tmp_path / "module.onnx"
+    result = apply_onnx_transforms(start, (fuse, rewrite_elsewhere, annotate))
+
+    rewritten = tmp_path / "rewritten.onnx"
+    assert calls == [("fuse", start), ("rewrite", start), ("annotate", rewritten)]
+    assert result == rewritten
+    assert apply_onnx_transforms(start, ()) == start
 
 
 def test_should_modify_graph_handles_none_and_config() -> None:

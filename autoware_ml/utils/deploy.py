@@ -21,7 +21,7 @@ mapping from module names to :class:`ExportSpec` objects.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 
 from dataclasses import dataclass
 import inspect
@@ -62,6 +62,9 @@ class ExportSpec:
             the input and output names. The model declares them here, not in its config.
             The TorchScript exporter (``dynamo=False``) takes them as its ``dynamic_axes``;
             ``torch.export`` (``dynamo=True``) gets one ``Dim`` per name over the inputs.
+        onnx_transforms: Rewrites of the exported ``.onnx``, run in order before any
+            config-driven graph modifier or precision cast; each takes the path and
+            returns the path it wrote.
     """
 
     module: torch.nn.Module
@@ -69,6 +72,7 @@ class ExportSpec:
     input_names: list[str]
     output_names: list[str]
     dynamic_axes: dict[str, dict[int, str]] | None = None
+    onnx_transforms: tuple[Callable[[Path], Path], ...] = ()
 
     def __post_init__(self) -> None:
         """Refuse a spec that leaves an input or every output unnamed, or an axis of no tensor.
@@ -96,6 +100,27 @@ class ExportSpec:
                 f"The export spec declares dynamic_axes for {unknown}, which are not among its "
                 f"inputs {self.input_names} or outputs {self.output_names}."
             )
+
+
+def apply_onnx_transforms(onnx_path: Path, transforms: Sequence[Callable[[Path], Path]]) -> Path:
+    """Run the transforms of an export over its ONNX file, in order.
+
+    Args:
+        onnx_path: The exported ``.onnx`` file.
+        transforms: The rewrites, each taking the path of the file and returning the path it
+            wrote, which the next one takes.
+
+    Returns:
+        The path the last transform returned, or ``onnx_path`` without transforms.
+    """
+    for transform in transforms:
+        logger.info(
+            "Applying ONNX transform %s to %s",
+            getattr(transform, "__name__", transform),
+            onnx_path.name,
+        )
+        onnx_path = Path(transform(onnx_path))
+    return onnx_path
 
 
 def validate_cuda_available() -> None:
