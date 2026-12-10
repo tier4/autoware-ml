@@ -470,13 +470,23 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
             f"{type(self).__name__} declares deployment_graphs() but not deployment_forward()."
         )
 
+    def reset_deployment_state(self) -> None:
+        """Forget what :meth:`deployment_forward` keeps from run to run.
+
+        A model whose deployed inference continues the previous run, as a streaming model
+        does with its memory, overrides this to drop that state, so the next run starts a
+        sequence. The default does nothing.
+        """
+
     @final
     def deployment_declaration(self) -> DeploymentDeclaration | None:
         """Return the model's deployment, or ``None`` when it declares no graphs."""
         graphs = self.deployment_graphs()
         if graphs is None:
             return None
-        return DeploymentDeclaration(tuple(graphs), self.deployment_forward)
+        return DeploymentDeclaration(
+            tuple(graphs), self.deployment_forward, self.reset_deployment_state
+        )
 
     def build_export_specs(
         self, multi_task_batch_inputs: ModelBatchInputs
@@ -484,9 +494,10 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         """Build per-module deployment export specifications.
 
         A model that declares :meth:`deployment_graphs` gets one spec per ``DeploymentGraph``, keyed
-        by graph name. Otherwise the default implementation wraps :meth:`build_export_spec`
-        as a single ``end_to_end`` module. Models with separate exportable sub-graphs
-        override this to return one spec per architectural component.
+        by graph name, traced on one run of its deployment between two calls of
+        :meth:`reset_deployment_state`. Otherwise the default implementation wraps
+        :meth:`build_export_spec` as a single ``end_to_end`` module. Models with separate
+        exportable sub-graphs override this to return one spec per architectural component.
 
         Args:
             multi_task_batch_inputs: Example preprocessed batch used for export.
