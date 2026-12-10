@@ -174,7 +174,7 @@ class TestT4DatabaseHash(unittest.TestCase):
         lidar_channel: str = "LIDAR_CONCAT",
         lidar_pointcloud_num_features: int = 5,
         box_annotation_dir: str = "annotation",
-        resolve_box2d_labels: bool = True,
+        box2d_pipelines: str = "resolver",
     ) -> T4Dataset:
         """Build a T4Dataset whose location and content settings can be varied independently."""
         scenarios = T4Scenarios(
@@ -195,7 +195,11 @@ class TestT4DatabaseHash(unittest.TestCase):
             vocabulary=_build_vocabulary(raw_names),
             box3d_pipelines=[Box3DLabelResolver(_build_vocabulary(raw_names))],
             box2d_pipelines=(
-                [Box2DLabelResolver(_build_vocabulary(raw_names))] if resolve_box2d_labels else []
+                {
+                    "resolver": [Box2DLabelResolver(_build_vocabulary(raw_names))],
+                    "empty": [],
+                    "none": None,
+                }[box2d_pipelines]
             ),
             lidar_intensity_scale=255.0,
             box_annotation_dir=box_annotation_dir,
@@ -244,9 +248,8 @@ class TestT4DatabaseHash(unittest.TestCase):
         self.assertNotEqual(
             reference, self._build_database(box_annotation_dir="annotation_v2").database_hash
         )
-        self.assertNotEqual(
-            reference, self._build_database(resolve_box2d_labels=False).database_hash
-        )
+        self.assertNotEqual(reference, self._build_database(box2d_pipelines="empty").database_hash)
+        self.assertNotEqual(reference, self._build_database(box2d_pipelines="none").database_hash)
 
     def test_hash_tracks_scenario_selection(self) -> None:
         """Test that selecting a different set of scenarios yields a different hash."""
@@ -271,6 +274,36 @@ class TestT4DatabaseHash(unittest.TestCase):
         )
 
         self.assertNotEqual(reference, self._build_database().database_hash)
+
+    def test_hands_its_2d_box_pipelines_to_every_records_generator(self) -> None:
+        """
+        Test that the database hands its 2D box pipelines to the records generator of every
+        scenario, so the records are built with the pipelines its hash names.
+        """
+        database = self._build_database()
+        received = []
+
+        class _Generator:
+            """Records generator that keeps the pipelines it is given and builds no record."""
+
+            def __init__(self, **kwargs: object) -> None:
+                received.append(kwargs["box2d_pipelines"])
+
+            def generate_dataset_records(self) -> list:
+                return []
+
+            def mask_category_names(self) -> frozenset[str]:
+                return frozenset()
+
+        with patch.object(t4dataset, "T4RecordsGenerator", _Generator):
+            database._run_t4records_generator(database.get_unique_scenario_data())
+
+        self.assertGreater(len(received), 0)
+        for pipelines in received:
+            self.assertEqual(
+                [str(pipeline) for pipeline in pipelines],
+                [str(pipeline) for pipeline in database._box2d_pipelines],
+            )
 
     def test_hash_tracks_the_generator_sweep_window(self) -> None:
         """

@@ -32,34 +32,46 @@ VOCABULARY = LabelVocabulary(
 )
 
 
-def _box(label_name: str) -> Box2DDataModel:
-    """Build a 2D box of the given raw label name."""
+def _box(label_name: str, index: int = 0) -> Box2DDataModel:
+    """Build a 2D box of the given raw label name, its other fields set apart by ``index``."""
     return Box2DDataModel(
-        box2d_params=np.asarray([0.0, 0.0, 1.0, 1.0], dtype=np.float64),
-        box2d_image_frame_id="frame",
-        box2d_annotation_id=f"annotation_{label_name}",
-        box2d_instance_id="instance",
+        box2d_params=np.asarray([index, index, index + 1.0, index + 2.0], dtype=np.float64),
+        box2d_image_frame_id=f"frame_{index}",
+        box2d_annotation_id=f"annotation_{index}",
+        box2d_instance_id=f"instance_{index}",
         box2d_dataset_label_name=label_name,
         box2d_label_name=label_name,
-        box2d_attributes=set(),
+        box2d_attributes={f"attribute_{index}", "occlusion_state.none"},
     )
 
 
 class TestBox2DLabelResolver(unittest.TestCase):
     """Unit tests for Box2DLabelResolver."""
 
-    def test_turns_raw_names_into_fine_names(self) -> None:
-        """Test that the raw name of a box is replaced by its fine name.
+    def test_turns_raw_names_into_fine_names_and_keeps_the_rest(self) -> None:
+        """Test that only the label name of a kept box changes, in the order of the input.
 
-        Input: a box of a listed raw name and one of a name the vocabulary maps to null.
-        Expected: only the first kept, with the fine name as its label and the raw name kept as
-        its dataset label, so a box still traces back to the dataset.
-        Check: the label and dataset label names of the kept boxes.
+        Input: three boxes with distinct extents, frames, ids and attributes, the middle one of
+        a name the vocabulary maps to null.
+        Expected: the first and the last kept in that order, each equal to its input but for
+        the fine name as its label, so the raw name, the extent and the frame survive.
+        Check: every field of the kept boxes against their inputs.
         """
-        boxes = Box2DLabelResolver(VOCABULARY)([_box("vehicle.car"), _box("static_object.bollard")])
+        inputs = [_box("vehicle.car", 0), _box("static_object.bollard", 1), _box("vehicle.car", 2)]
 
-        self.assertEqual([box.box2d_label_name for box in boxes], ["car"])
-        self.assertEqual([box.box2d_dataset_label_name for box in boxes], ["vehicle.car"])
+        boxes = Box2DLabelResolver(VOCABULARY)(inputs)
+
+        self.assertEqual(len(boxes), 2)
+        for box, expected in zip(boxes, (inputs[0], inputs[2]), strict=True):
+            with self.subTest(box=expected.box2d_annotation_id):
+                np.testing.assert_array_equal(box.box2d_params, expected.box2d_params)
+                self.assertEqual(
+                    box.model_dump(exclude={"box2d_params"}),
+                    {
+                        **expected.model_dump(exclude={"box2d_params"}),
+                        "box2d_label_name": "car",
+                    },
+                )
 
     def test_rejects_a_raw_name_the_vocabulary_does_not_list(self) -> None:
         """Test that a raw name outside the vocabulary raises instead of dropping the box.
