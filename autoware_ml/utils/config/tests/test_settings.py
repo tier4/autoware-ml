@@ -18,7 +18,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from autoware_ml.utils.config.settings import CONFIGS_ROOT, PROJECT_ROOT, SETTINGS_FILE, Settings
+from autoware_ml.utils.config.settings import (
+    CONFIGS_ROOT,
+    PROJECT_ROOT,
+    SETTINGS_TEMPLATE,
+    Settings,
+)
 
 UNSET_SETTINGS = (
     "AUTOWARE_ML_DATA_PATH=\n"
@@ -41,8 +46,12 @@ class TestSettingsRead(unittest.TestCase):
         self.settings_file.write_text(content, encoding="utf-8")
         return Settings.read(self.settings_file)
 
-    def test_the_checkout_settings_file_is_valid(self) -> None:
-        Settings.read(SETTINGS_FILE)
+    def test_the_template_leaves_every_setting_unset(self) -> None:
+        self.assertEqual(Settings.read(SETTINGS_TEMPLATE), Settings())
+
+    def test_rejects_a_missing_file(self) -> None:
+        with self.assertRaisesRegex(FileNotFoundError, "Copy .*\\.env\\.example"):
+            Settings.read(self.settings_file)
 
     def test_reads_every_setting(self) -> None:
         settings = self.read(

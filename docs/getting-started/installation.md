@@ -360,8 +360,14 @@ We assume all datasets are stored in the same directory. You can organize paths 
 ## Settings
 
 The settings of a checkout live in `.env` at the repository root. Docker and `pixi` runs read
-the same file, and it is the only place autoware-ml reads them from. Set the dataset root
-there:
+the same file, and it is the only place autoware-ml reads them from. Git ignores it, so every
+checkout and worktree holds its own copy. Create it from the template:
+
+```bash
+cp .env.example .env
+```
+
+Then set the dataset root there:
 
 ```bash
 # Required, read only.
