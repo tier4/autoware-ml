@@ -16,12 +16,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 import tempfile
 import unittest
 
+from jaxtyping import Float32, Int64
 import torch
+from torch import nn
 
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
@@ -32,6 +34,7 @@ from autoware_ml.deployment.graphs import (
     GraphExecutor,
     GraphTensor,
     run_deployment_in_torch,
+    run_graph_module,
 )
 from autoware_ml.deployment.tests.deployment_fixtures import (
     ScaleWithDropout,
@@ -48,73 +51,80 @@ REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs C
 _LOGGER = "autoware_ml.deployment.verification.tensorrt_verification"
 
 
-def _toy_forward_with_labels(
+class _Threshold(nn.Module):
+    """The second toy graph: labels, 1 where the input exceeds 4, and the input plus one."""
+
+    def forward(
+        self, y: Float32[torch.Tensor, " n"]
+    ) -> tuple[Int64[torch.Tensor, " n"], Float32[torch.Tensor, " n"]]:
+        """Threshold and shift the input.
+
+        Args:
+            y: The output of the ``scale`` graph.
+
+        Returns:
+            The labels and ``y + 1``.
+        """
+        return (y > 4).long(), y + 1
+
+
+def _two_graph_forward(
     batch: ToyBatch, executors: Mapping[str, GraphExecutor], device: torch.device
 ) -> Mapping[str, GraphTensor]:
-    """The toy deployed function with an integer output: the graph's ``y`` and its labels.
+    """The toy deployed function of two graphs: ``threshold`` on the output of ``scale``.
 
     Args:
         batch: The batch, with ``x``.
-        executors: The ``scale`` executor.
-        device: The run device, unused: the function has no code around its graph.
+        executors: The ``scale`` and ``threshold`` executors.
+        device: The run device, unused: the function has no code around its graphs.
 
     Returns:
-        The graph's ``y`` and ``labels``, 1 where ``y`` exceeds 4 and 0 elsewhere.
+        The outputs of ``threshold``.
     """
     y = executors["scale"].run(x=batch["x"])["y"]
-    return {"y": y, "labels": (y > 4).long()}
-
-
-def _no_output_forward(
-    batch: ToyBatch, executors: Mapping[str, GraphExecutor], device: torch.device
-) -> Mapping[str, GraphTensor]:
-    """A deployed function that runs its graph and returns no output.
-
-    Args:
-        batch: The batch, with ``x``.
-        executors: The ``scale`` executor.
-        device: The run device, unused.
-
-    Returns:
-        No output.
-    """
-    executors["scale"].run(x=batch["x"])
-    return {}
+    return executors["threshold"].run(y=y)
 
 
 class _PerturbedTorchRunner:
-    """Stands in for the TensorRT runner on the CPU: the deployed function in PyTorch, its
-    float outputs shifted by an offset and the first element of its integer outputs flipped.
+    """Stands in for the TensorRT runner on the CPU: each graph's module, its float outputs
+    shifted by the graph's offset and, if asked, the first element of its integer outputs
+    flipped.
     """
 
     def __init__(
-        self, deployment: DeploymentDeclaration, offset: float, flip_first_label: bool
+        self,
+        deployment: DeploymentDeclaration,
+        offsets: Mapping[str, float],
+        flip_first_label: bool,
     ) -> None:
         """Hold the deployment and the perturbation.
 
         Args:
             deployment: The deployment to run.
-            offset: Added to every float output.
+            offsets: Added to every float output of a graph, by graph name.
             flip_first_label: Whether to change the first element of every integer output.
         """
         self.deployment = deployment
         self.device = torch.device("cpu")
-        self.offset = offset
+        self.offsets = offsets
         self.flip_first_label = flip_first_label
 
-    def run(self, batch: ToyBatch) -> dict[str, GraphTensor]:
-        """Run the deployed function in PyTorch and perturb its outputs.
+    def run_graph(
+        self, graph: DeploymentGraph, args: Sequence[GraphTensor]
+    ) -> dict[str, GraphTensor]:
+        """Run one graph's module and perturb its outputs.
 
         Args:
-            batch: The batch, with ``x``.
+            graph: The graph.
+            args: Its inputs.
 
         Returns:
             The perturbed outputs, by name.
         """
-        outputs = run_deployment_in_torch(self.deployment, batch, self.device)
+        outputs = run_graph_module(graph, tuple(args))
         for name, output in outputs.items():
             if output.is_floating_point():
-                outputs[name] = output + self.offset
+                outputs[name] = output + self.offsets[graph.name]
             elif self.flip_first_label:
                 outputs[name] = output.clone()
                 outputs[name][0] = 1 - output[0]
@@ -150,108 +160,122 @@ class _RunningSum:
 
 
 class TestVerifyStatefulDeploymentOnCPU(unittest.TestCase):
-    """A deployment that keeps a state is verified as one sequence per backend."""
+    """A deployment that keeps a state is verified as one sequence, from a reset."""
 
-    def setUp(self) -> None:
-        """Declare the running-sum deployment, an exact stand-in runner and three batches."""
-        self.state = _RunningSum()
+    def test_the_reference_runs_the_batches_as_one_sequence_from_a_reset(self) -> None:
+        """Test that the verification resets the deployment, then runs the batches in order.
+
+        Input: a deployment that sums its ``y``, a run of the first batch before the
+            verification, then three batches against an exact stand-in.
+        Expected: the earlier run is forgotten and each batch adds to the ones before it.
+        Check: the verification passes and leaves the sum of the three batches, 20.
+        """
+        state = _RunningSum()
         graph = DeploymentGraph(
-            "scale", module=ScaleWithDropout(), input_names=("x",), output_names=("y",)
+            "scale", module=ScaleWithDropout().eval(), input_names=("x",), output_names=("y",)
         )
-        deployment = DeploymentDeclaration((graph,), self.state.forward, self.state.reset)
-        self.runner = _PerturbedTorchRunner(deployment, offset=0.0, flip_first_label=False)
-        self.batches = [
+        deployment = DeploymentDeclaration((graph,), state.forward, state.reset)
+        runner = _PerturbedTorchRunner(deployment, {"scale": 0.0}, flip_first_label=False)
+        batches = [
             {"x": torch.tensor([1.0, 2.0])},
             {"x": torch.tensor([3.0])},
             {"x": torch.tensor([4.0])},
         ]
+        run_deployment_in_torch(deployment, batches[0], runner.device)
 
-    def test_each_backend_runs_the_batches_as_a_sequence_of_its_own(self) -> None:
-        """Test that neither backend continues the sequence of the other.
-
-        Input: the three batches, an exact stand-in, both tolerances 0.
-        Expected: both backends sum only their own runs, so every batch matches.
-        Check: the verification passes.
-        """
-        self.assertTrue(verify_tensorrt_deployment(self.runner, self.batches, 0.0, 0.0))
-
-    def test_a_state_left_before_the_verification_reaches_neither_backend(self) -> None:
-        """Test that the verification resets the deployment before its first run.
-
-        Input: a run of the first batch before the verification, then the three batches.
-        Expected: the earlier run is forgotten, so the first reference total is its own sum.
-        Check: the verification passes and logs a total that starts from nothing.
-        """
-        self.runner.run(self.batches[0])
-
-        with self.assertLogs(_LOGGER, level="INFO") as logs:
-            passed = verify_tensorrt_deployment(self.runner, self.batches, 0.0, 0.0)
+        passed = verify_tensorrt_deployment(runner, batches, 0.0, 0.0)
 
         self.assertTrue(passed)
-        self.assertEqual(len(logs.output), 3)
-        self.assertEqual(self.state.total.item(), 20.0)
+        self.assertEqual(state.total.item(), 20.0)
 
 
 class TestVerifyDeploymentOnCPU(unittest.TestCase):
     """The verification's gate and its log, with a PyTorch stand-in for the engines."""
 
     def setUp(self) -> None:
-        """Declare the toy deployment with an integer output and two batches."""
+        """Declare the toy deployment of two graphs and two batches."""
         self.module = ScaleWithDropout()
-        graph = DeploymentGraph(
+        scale = DeploymentGraph(
             "scale", module=self.module, input_names=("x",), output_names=("y",)
         )
-        self.deployment = DeploymentDeclaration((graph,), _toy_forward_with_labels)
+        threshold = DeploymentGraph(
+            "threshold", module=_Threshold(), input_names=("y",), output_names=("labels", "z")
+        )
+        self.deployment = DeploymentDeclaration((scale, threshold), _two_graph_forward)
         self.batches = [{"x": torch.tensor([1.0, 2.0, 3.0])}, {"x": torch.tensor([4.0, 5.0])}]
+
+    def _runner(
+        self, scale_offset: float, threshold_offset: float, flip_first_label: bool
+    ) -> _PerturbedTorchRunner:
+        """Build the stand-in with an offset per graph.
+
+        Args:
+            scale_offset: Added to the outputs of ``scale``.
+            threshold_offset: Added to the float outputs of ``threshold``.
+            flip_first_label: Whether to flip the first label.
+
+        Returns:
+            The stand-in runner.
+        """
+        offsets = {"scale": scale_offset, "threshold": threshold_offset}
+        return _PerturbedTorchRunner(self.deployment, offsets, flip_first_label)
 
     def test_outputs_within_the_tolerances_pass_and_are_logged(self) -> None:
         """Test that a run within both tolerances passes, in eval mode, one line per output.
 
-        Input: the toy module in training mode, a stand-in that shifts the floats by 0.05
-            and flips no label, tolerance 0.1.
+        Input: the toy module in training mode, a stand-in that shifts the floats of both
+            graphs by 0.05 and flips no label, tolerance 0.1.
         Expected: the verification passes, switches the module to eval mode and logs each
-            output of each batch.
+            output of each graph of each batch.
         Check: the return value, the module's mode and the logged lines.
         """
         self.module.train()
-        runner = _PerturbedTorchRunner(self.deployment, offset=0.05, flip_first_label=False)
+        runner = self._runner(0.05, 0.05, flip_first_label=False)
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
                 runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0
             )
         self.assertTrue(passed)
         self.assertFalse(self.module.training)
-        self.assertEqual(
-            logs.output,
-            [
-                f"INFO:{_LOGGER}:batch 0: y shape=(3,) max_diff=0.050000 mean_diff=0.050000",
-                f"INFO:{_LOGGER}:batch 0: labels shape=(3,) max_diff=0.000000 mean_diff=0.000000",
-                f"INFO:{_LOGGER}:batch 1: y shape=(2,) max_diff=0.050000 mean_diff=0.050000",
-                f"INFO:{_LOGGER}:batch 1: labels shape=(2,) max_diff=0.000000 mean_diff=0.000000",
-            ],
-        )
+        expected = []
+        for index, size in enumerate((3, 2)):
+            expected += [
+                f"INFO:{_LOGGER}:batch {index}: scale/y shape=({size},) max_diff=0.050000 "
+                "mean_diff=0.050000",
+                f"INFO:{_LOGGER}:batch {index}: threshold/labels shape=({size},) "
+                "max_diff=0.000000 mean_diff=0.000000",
+                f"INFO:{_LOGGER}:batch {index}: threshold/z shape=({size},) max_diff=0.050000 "
+                "mean_diff=0.050000",
+            ]
+        self.assertEqual(logs.output, expected)
 
-    def test_a_float_output_beyond_the_tolerance_fails_every_batch(self) -> None:
-        """Test that a float output beyond the tolerance fails the verification.
+    def test_each_graph_runs_on_the_inputs_its_module_was_passed(self) -> None:
+        """Test that a difference stays with the graph that makes it.
 
-        Input: a stand-in that shifts the floats by 0.5, tolerance 0.1.
-        Expected: the verification fails with one error per batch naming ``y``.
-        Check: the return value and the logged errors.
+        Input: a stand-in that shifts the output of ``scale`` by 0.5 and leaves ``threshold``
+            exact, tolerance 0.1. Fed the shifted ``y``, ``threshold`` would differ too.
+        Expected: the verification fails on ``scale/y`` only; ``threshold`` matches exactly.
+        Check: the logged errors and the logged differences of ``threshold``.
         """
-        runner = _PerturbedTorchRunner(self.deployment, offset=0.5, flip_first_label=False)
-        with self.assertLogs(_LOGGER, level="ERROR") as logs:
+        runner = self._runner(0.5, 0.0, flip_first_label=False)
+        with self.assertLogs(_LOGGER, level="INFO") as logs:
             passed = verify_tensorrt_deployment(
                 runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0
             )
         self.assertFalse(passed)
+        errors = [line for line in logs.output if line.startswith("ERROR")]
         self.assertEqual(
-            logs.output,
+            errors,
             [
-                f"ERROR:{_LOGGER}:batch {index} failed: "
+                f"ERROR:{_LOGGER}:batch {index} failed in scale: "
                 "y: max_diff=0.500000 exceeds the tolerance 0.100000"
                 for index in range(2)
             ],
         )
+        threshold_lines = [line for line in logs.output if "threshold/" in line]
+        self.assertEqual(len(threshold_lines), 4)
+        for line in threshold_lines:
+            self.assertIn("max_diff=0.000000", line)
 
     def test_a_flipped_label_fails_only_beyond_the_mismatch_tolerance(self) -> None:
         """Test that the mismatch tolerance reaches the comparison of the integer outputs.
@@ -261,7 +285,7 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
         Expected: the verification fails at 0 and passes at 0.5.
         Check: the return value for each tolerance.
         """
-        runner = _PerturbedTorchRunner(self.deployment, offset=0.0, flip_first_label=True)
+        runner = self._runner(0.0, 0.0, flip_first_label=True)
         with self.assertLogs(_LOGGER, level="ERROR"):
             self.assertFalse(
                 verify_tensorrt_deployment(
@@ -275,20 +299,13 @@ class TestVerifyDeploymentOnCPU(unittest.TestCase):
     def test_a_verification_that_compares_nothing_is_refused(self) -> None:
         """Test that the verification refuses to pass when it compared no output.
 
-        Input: no batch, and a deployed function that returns no output on two batches.
-        Expected: ValueError naming the number of batches, in both cases.
-        Check: the error message of each case.
+        Input: no batch.
+        Expected: ValueError naming the number of batches.
+        Check: the error message.
         """
-        runner = _PerturbedTorchRunner(self.deployment, offset=0.0, flip_first_label=False)
+        runner = self._runner(0.0, 0.0, flip_first_label=False)
         with self.assertRaisesRegex(ValueError, "compared no output on its 0 batches"):
             verify_tensorrt_deployment(runner, [], tolerance=0.1, mismatch_tolerance=0.0)
-        graph = DeploymentGraph(
-            "scale", module=self.module, input_names=("x",), output_names=("y",)
-        )
-        empty = DeploymentDeclaration((graph,), _no_output_forward)
-        runner = _PerturbedTorchRunner(empty, offset=0.0, flip_first_label=False)
-        with self.assertRaisesRegex(ValueError, "compared no output on its 2 batches"):
-            verify_tensorrt_deployment(runner, self.batches, tolerance=0.1, mismatch_tolerance=0.0)
 
 
 @REQUIRES_CUDA
@@ -327,8 +344,8 @@ class TestVerifyTensorRTDeployment(unittest.TestCase):
         self.assertEqual(
             logs.output,
             [
-                f"INFO:{_LOGGER}:batch 0: y shape=(3,) max_diff=0.000000 mean_diff=0.000000",
-                f"INFO:{_LOGGER}:batch 1: y shape=(2,) max_diff=0.000000 mean_diff=0.000000",
+                f"INFO:{_LOGGER}:batch 0: scale/y shape=(3,) max_diff=0.000000 mean_diff=0.000000",
+                f"INFO:{_LOGGER}:batch 1: scale/y shape=(2,) max_diff=0.000000 mean_diff=0.000000",
             ],
         )
 
@@ -349,9 +366,9 @@ class TestVerifyTensorRTDeployment(unittest.TestCase):
         self.assertEqual(
             logs.output,
             [
-                f"ERROR:{_LOGGER}:batch 0 failed: "
+                f"ERROR:{_LOGGER}:batch 0 failed in scale: "
                 "y: max_diff=3.000000 exceeds the tolerance 0.000010",
-                f"ERROR:{_LOGGER}:batch 1 failed: "
+                f"ERROR:{_LOGGER}:batch 1 failed in scale: "
                 "y: max_diff=5.000000 exceeds the tolerance 0.000010",
             ],
         )
