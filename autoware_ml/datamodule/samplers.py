@@ -311,14 +311,6 @@ class DistributedWeightedRandomSampler(DistributedSampler):
         return iter(indices)
 
 
-def split_scene(group: Sequence[int], num_parts: int) -> list[Sequence[int]]:
-    """Cut a scene into ``num_parts`` consecutive parts whose lengths differ by at most one."""
-    # Every part ends at the rounded up share of its index, a scene shorter than the number of
-    # parts gives single frames
-    bounds = [-(-len(group) * part // num_parts) for part in range(num_parts + 1)]
-    return [group[begin:end] for begin, end in zip(bounds[:-1], bounds[1:]) if end > begin]
-
-
 class GroupStreamingSampler(DistributedSampler):
     """Feed every batch position the frames of one scene after another, in time order.
 
@@ -406,7 +398,7 @@ class GroupStreamingSampler(DistributedSampler):
         parts = [
             (scene, part)
             for scene, group in enumerate(dataset.scene_index_groups())
-            for part in split_scene(group, scene_split_num)
+            for part in self._split_scene(group, scene_split_num)
         ]
         self.scene_groups: list[Sequence[int]] = [part for _, part in parts]
         # The scene of every part seeds its augmentation, so parts that continue one stream in
@@ -428,6 +420,14 @@ class GroupStreamingSampler(DistributedSampler):
     def rounds_per_epoch(self) -> int:
         """Rounds every rank serves per epoch in every split, the longest lane's length."""
         return math.ceil(self.total_frames / self.num_lanes)
+
+    @staticmethod
+    def _split_scene(group: Sequence[int], num_parts: int) -> list[Sequence[int]]:
+        """Cut a scene into ``num_parts`` consecutive parts whose lengths differ by at most one."""
+        # Every part ends at the rounded up share of its index, a scene shorter than the number
+        # of parts gives single frames
+        bounds = [-(-len(group) * part // num_parts) for part in range(num_parts + 1)]
+        return [group[begin:end] for begin, end in zip(bounds[:-1], bounds[1:]) if end > begin]
 
     def _validate_lanes(self) -> None:
         """Reject a split with fewer frames than lanes, which would leave a lane empty."""
