@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import MappingProxyType
+import unittest
 from unittest.mock import patch
 
 import numpy as np
@@ -478,36 +479,39 @@ class _TracksTask(BaseDatasetTask):
         return _empty_sample()._replace(motion_gt_sample=_TRACKS)
 
 
-def test_the_motion_task_serves_the_tracks_next_to_the_boxes(tmp_path: Path) -> None:
-    """
-    Input: a dataset over one record with a detection and a motion task.
-    Expected: the sample of the record carries the boxes of the detection task and the agent
-        tracks of the motion task.
-    """
-    records = pl.DataFrame(
-        {
-            DatasetTableSchema.LIDAR_FRAMES.name: [[_lidar_frame(_SCENE)]],
-            DatasetTableSchema.IMAGE_FRAMES.name: [[]],
-            DatasetTableSchema.TIMESTAMP_SECONDS.name: [12.5],
-        },
-        schema={
-            DatasetTableSchema.LIDAR_FRAMES.name: DatasetTableSchema.LIDAR_FRAMES.dtype,
-            DatasetTableSchema.IMAGE_FRAMES.name: DatasetTableSchema.IMAGE_FRAMES.dtype,
-            DatasetTableSchema.TIMESTAMP_SECONDS.name: DatasetTableSchema.TIMESTAMP_SECONDS.dtype,
-        },
-    )
-    dataset = T4Dataset(
-        lidar_intensity_scale=255.0,
-        database_root_path=str(tmp_path),
-        max_num_3d_gt_bboxes=4,
-        dataset_records_dataframe=records,
-        transforms=None,
-        dataset_tasks=MappingProxyType({"detection3d": _BoxesTask, "motion": _TracksTask}),
-        det3d_supervised=True,
-        seg3d_supervised=True,
-    )
+class TestMotionTaskBinding(unittest.TestCase):
+    def test_the_motion_task_serves_the_tracks_next_to_the_boxes(self) -> None:
+        """
+        Input: a dataset over one record with a detection and a motion task.
+        Expected: the sample of the record carries the boxes of the detection task and the
+            agent tracks of the motion task.
+        """
+        records = pl.DataFrame(
+            {
+                DatasetTableSchema.LIDAR_FRAMES.name: [[_lidar_frame(_SCENE)]],
+                DatasetTableSchema.IMAGE_FRAMES.name: [[]],
+                DatasetTableSchema.TIMESTAMP_SECONDS.name: [12.5],
+            },
+            schema={
+                DatasetTableSchema.LIDAR_FRAMES.name: DatasetTableSchema.LIDAR_FRAMES.dtype,
+                DatasetTableSchema.IMAGE_FRAMES.name: DatasetTableSchema.IMAGE_FRAMES.dtype,
+                DatasetTableSchema.TIMESTAMP_SECONDS.name: (
+                    DatasetTableSchema.TIMESTAMP_SECONDS.dtype
+                ),
+            },
+        )
+        dataset = T4Dataset(
+            lidar_intensity_scale=255.0,
+            database_root_path=_ROOT,
+            max_num_3d_gt_bboxes=4,
+            dataset_records_dataframe=records,
+            transforms=None,
+            dataset_tasks=MappingProxyType({"detection3d": _BoxesTask, "motion": _TracksTask}),
+            det3d_supervised=True,
+            seg3d_supervised=True,
+        )
 
-    sample = dataset.get_data_sample(0)
+        sample = dataset.get_data_sample(0)
 
-    assert sample.detection3d_gt_bboxes_3d is _BOXES
-    assert sample.motion_gt_sample is _TRACKS
+        self.assertIs(sample.detection3d_gt_bboxes_3d, _BOXES)
+        self.assertIs(sample.motion_gt_sample, _TRACKS)

@@ -28,11 +28,54 @@ import torch
 from jaxtyping import Bool, Float, Float32, Int64, Shaped
 from torch import Tensor
 
-from autoware_ml.geometry.utils import transform_points
+from autoware_ml.geometry.utils import transform_points, uniform_scale
 from autoware_ml.types.dataset import DatasetFormat
 
 # Role of a padded agent slot and type of a padded polyline slot, outside every enum value
 PADDED_INDEX = -1
+
+
+class AgentStates(NamedTuple):
+    """
+    Named tuple to represent the states of agents, the center, the heading and the planar
+    velocity, over any leading dimensions such as the agents and the steps.
+    """
+
+    # (..., 3), (x, y, z) center of every state in meters
+    positions: Float[Tensor, "*batch 3"]
+    # (..., ), heading of every state in radians
+    headings: Float[Tensor, "*batch"]
+    # (..., 2), planar (vx, vy) velocity of every state in meters per second
+    velocities: Float[Tensor, "*batch 2"]
+
+    def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> AgentStates:
+        """
+        Express the states in another frame.
+
+        The positions take the whole transform, the headings and the velocities its planar
+        part, so a flip mirrors them and a scale scales the velocities.
+
+        Args:
+          transformation_matrix: Transform from the frame of the states to the new one, a
+            rotation, a flip, a uniform scale and a translation.
+
+        Returns:
+          AgentStates: The states in the new frame.
+
+        Raises:
+          ValueError: If the transform is not a rotation, a flip, a uniform scale and a
+            translation.
+        """
+
+        matrix = transformation_matrix.to(self.positions)
+        uniform_scale(matrix)
+        planar = matrix[:2, :2]
+        directions = torch.stack([self.headings.cos(), self.headings.sin()], dim=-1) @ planar.T
+        return AgentStates(
+            positions=transform_points(self.positions, matrix),
+            headings=torch.atan2(directions[..., 1], directions[..., 0]),
+            velocities=self.velocities @ planar.T,
+        )
 
 
 class AgentTracksSample(NamedTuple):
@@ -86,13 +129,17 @@ class AgentTracksSample(NamedTuple):
         """Number of steps in the window."""
         return self.positions.shape[1]
 
-    def transformed(self, transformation_matrix: Float[Tensor, "4 4"]) -> AgentTracksSample:
+    @property
+    def states(self) -> AgentStates:
+        """States of every agent at every step."""
+        return AgentStates(self.positions, self.headings, self.velocities)
+
+    def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> AgentTracksSample:
         """
         Move the tracks into another frame, such as the frame of a lidar augmentation.
 
-        The positions take the whole transform, the headings and the velocities its planar
-        part, so a flip mirrors them. The sizes take its scale. Unobserved steps keep their
-        zeros.
+        The states move as AgentStates.transform moves them, the sizes take the scale.
+        Unobserved steps keep their zeros.
 
         Args:
           transformation_matrix: Transform from the frame of the tracks to the new one, a
@@ -100,24 +147,20 @@ class AgentTracksSample(NamedTuple):
 
         Returns:
           AgentTracksSample: The tracks in the new frame.
+
+        Raises:
+          ValueError: If the transform is not a rotation, a flip, a uniform scale and a
+            translation.
         """
 
         matrix = transformation_matrix.to(self.positions)
-        planar = matrix[:2, :2]
-        directions = torch.stack([self.headings.cos(), self.headings.sin()], dim=-1) @ planar.T
-        positions = transform_points(self.positions, matrix)
-        headings = torch.atan2(directions[..., 1], directions[..., 0])
-        velocities = self.velocities @ planar.T
+        states = self.states.transform(matrix)
         observed = self.valid[..., None]
         return self._replace(
-            positions=torch.where(observed, positions, 0.0),
-            headings=torch.where(self.valid, headings, 0.0),
-            velocities=torch.where(observed, velocities, 0.0),
-            sizes=(
-                self.sizes * torch.linalg.det(matrix[:3, :3]).abs().pow(1.0 / 3.0)
-                if self.sizes is not None
-                else None
-            ),
+            positions=torch.where(observed, states.positions, 0.0),
+            headings=torch.where(self.valid, states.headings, 0.0),
+            velocities=torch.where(observed, states.velocities, 0.0),
+            sizes=self.sizes * uniform_scale(matrix) if self.sizes is not None else None,
         )
 
 
@@ -143,7 +186,7 @@ class MapPolylinesSample(NamedTuple):
         """Number of polylines in the map."""
         return self.points.shape[0]
 
-    def transformed(self, transformation_matrix: Float[Tensor, "4 4"]) -> MapPolylinesSample:
+    def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> MapPolylinesSample:
         """
         Move the polylines into another frame.
 
@@ -200,22 +243,22 @@ class MotionGTSample(NamedTuple):
     # The vector map of the scenario, None when it was not loaded or the scenario has none
     map_polylines: MapPolylinesSample | None = None
 
-    def transformed(self, transformation_matrix: Float[Tensor, "4 4"]) -> MotionGTSample:
+    def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> MotionGTSample:
         """
         Move the agent tracks and the vector map into another frame.
 
         Args:
           transformation_matrix: Transform from the frame of the scenario to the new one, see
-            AgentTracksSample.transformed.
+            AgentTracksSample.transform.
 
         Returns:
           MotionGTSample: The ground truth in the new frame.
         """
 
         return MotionGTSample(
-            agents=self.agents.transformed(transformation_matrix),
+            agents=self.agents.transform(transformation_matrix),
             map_polylines=(
-                self.map_polylines.transformed(transformation_matrix)
+                self.map_polylines.transform(transformation_matrix)
                 if self.map_polylines is not None
                 else None
             ),

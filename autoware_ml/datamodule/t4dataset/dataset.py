@@ -34,7 +34,6 @@ from autoware_ml.databases.schemas.image_frames import (
 from autoware_ml.databases.schemas.lidar_frames import (
     LidarFrameDataModel,
     LidarFrameDatasetSchema,
-    points_to_global_matrix,
 )
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.lidar_sources import (
@@ -406,7 +405,7 @@ class T4Dataset(BaseDataset):
         scene_token = self.scene_token(idx, lidar_frame)
         return FrameMetaSample(
             ego2global=torch.tensor(
-                points_to_global_matrix(
+                LidarFrameDatasetSchema.points_to_global_matrix(
                     lidar_frame.lidar_frame_ego_pose_to_global_matrix.astype(np.float64),
                     sensor_to_ego.astype(np.float64),
                 ),

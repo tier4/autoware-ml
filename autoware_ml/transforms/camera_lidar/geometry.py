@@ -108,7 +108,7 @@ def apply_lidar_transformation(
         )
     motion_gt_sample = model_gt_sample.motion_gt_sample
     if motion_gt_sample is not None:
-        motion_gt_sample = motion_gt_sample.transformed(
+        motion_gt_sample = motion_gt_sample.transform(
             lidar_transformation_sample.transformation_matrix
         )
     if model_gt_sample.lidar_transformation_sample is not None:

@@ -3,8 +3,14 @@ _convert_: all
 _partial_: true
 
 taxonomy: ${taxonomy.detection3d}
+# 12 future steps of 0.5 s, a 6 s horizon
 agent_steps: 12
 step_seconds: 0.5
+# Largest gap in seconds between a step time and the key frame serving it, a third of a 10 Hz
+# frame period, so a step never lands on the frame before or after its own
 time_tolerance_seconds: 0.03
+# Largest plausible agent speed in m/s. A farther jump ends the track as an instance id switch,
+# a fast agent below the bound keeps its track
 max_speed: 50.0
+# Refuse scenarios whose key frames come less often than the steps
 sparse_key_frames: false

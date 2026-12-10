@@ -16,20 +16,18 @@
 
 import logging
 from collections.abc import Sequence
+from typing import NamedTuple
 
 import numpy as np
-from jaxtyping import Bool, Float, Float32, Float64, Int64
+from jaxtyping import Bool, Float, Float64, Int64
 import polars as pl
 import torch
+from torch import Tensor
 
 from autoware_ml.databases.schemas.box3d_schemas import Box3DDatasetSchema
-from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema, key_frame_flags
-from autoware_ml.databases.schemas.lidar_frames import (
-    LidarFrameDatasetSchema,
-    points_to_global_matrix,
-)
+from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy
-from autoware_ml.dataclasses.batch.motion import AgentTracksSample, MotionGTSample
+from autoware_ml.dataclasses.batch.motion import AgentStates, AgentTracksSample, MotionGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
 from autoware_ml.datamodule.common.detection3d import box_instance_ids, flatten_box_fields
@@ -39,28 +37,287 @@ from autoware_ml.types.motion import AgentRole
 
 logger = logging.getLogger(__name__)
 
-# Box fields of an agent state: center, heading and planar velocity
-_STATE_FIELDS = [
-    Box3DFieldIndex.X,
-    Box3DFieldIndex.Y,
-    Box3DFieldIndex.Z,
-    Box3DFieldIndex.YAW,
-    Box3DFieldIndex.VELOCITY_X,
-    Box3DFieldIndex.VELOCITY_Y,
-]
-# Columns of an agent state
-_STATE_CENTER, _STATE_YAW, _STATE_VELOCITY = slice(0, 3), 3, slice(4, 6)
+
+class SceneTimeline:
+    """
+    Time line of the records of every scenario: the frame of every record and the key frame
+    serving every future step of it.
+
+    The record at a future step is the key frame of the same scenario closest to the step time,
+    within the tolerance. Only key frames carry boxes, so a lidar frame between them never serves
+    a step.
+    """
+
+    def __init__(
+        self,
+        records: pl.DataFrame,
+        *,
+        agent_steps: int,
+        step_seconds: float,
+        time_tolerance_seconds: float,
+        sparse_key_frames: bool,
+    ) -> None:
+        """
+        Index the poses and the future key frames of the records.
+
+        Args:
+          records: Records with their scenario, timestamp and lidar frames.
+          agent_steps: Number of future steps.
+          step_seconds: Time between two steps.
+          time_tolerance_seconds: Largest gap between a step time and the record serving it.
+          sparse_key_frames: Accept scenarios whose key frames come less often than the steps.
+
+        Raises:
+          ValueError: If a setting is out of range, no scenario holds two key frames, or the key
+            frames of a scenario come less often than the steps and ``sparse_key_frames`` is off.
+        """
+        if agent_steps < 1 or step_seconds <= 0:
+            raise ValueError(
+                f"Futures need positive horizons and steps, got agent_steps={agent_steps}, "
+                f"step_seconds={step_seconds}."
+            )
+        if not 0 < time_tolerance_seconds < step_seconds / 2:
+            raise ValueError(
+                f"time_tolerance_seconds={time_tolerance_seconds} must be positive and below "
+                "half a step, so one record never serves two steps."
+            )
+        intervals = self._key_frame_intervals(records)
+        if len(records) and not intervals:
+            raise ValueError("No scenario of the records holds two key frames to build futures.")
+        sparse = {
+            scenario: interval
+            for scenario, interval in intervals.items()
+            if interval > step_seconds + time_tolerance_seconds
+        }
+        if sparse and not sparse_key_frames:
+            raise ValueError(
+                f"The key frames of scenarios {sorted(sparse)[:5]} come every up to "
+                f"{max(sparse.values()):.2f} s, the futures need one every {step_seconds} s."
+            )
+        self.poses: Float64[np.ndarray, "num_records 4 4"] = DatasetTableSchema.record_poses(
+            records
+        )
+        future_records = self._records_at_offsets(
+            records,
+            [step * step_seconds for step in range(1, agent_steps + 1)],
+            time_tolerance_seconds,
+        )
+        key_frames = DatasetTableSchema.key_frame_flags(records).to_numpy()
+        self._future_records: Int64[np.ndarray, "num_records agent_steps"] = np.where(
+            (future_records >= 0) & key_frames[np.maximum(future_records, 0)], future_records, -1
+        )
+
+    def future_record(self, idx: int, step: int) -> int | None:
+        """
+        Key frame serving a future step of a record.
+
+        Args:
+          idx: Index of the record.
+          step: Future step, from 1 to the number of steps.
+
+        Returns:
+          int | None: Index of the key frame, None when no key frame lies within the tolerance.
+        """
+        record = int(self._future_records[idx, step - 1])
+        return record if record >= 0 else None
+
+    def transform_to(self, idx: int, other: int) -> Float64[np.ndarray, "4 4"]:
+        """
+        Transform from the point cloud frame of another record to the one of a record.
+
+        Args:
+          idx: Index of the record whose frame the result maps into.
+          other: Index of the record whose frame the result maps from.
+
+        Returns:
+          The transform, composed in float64 so the global poses keep their millimeters.
+        """
+        return np.linalg.inv(self.poses[idx]) @ self.poses[other]
+
+    @staticmethod
+    def _key_frame_intervals(records: pl.DataFrame) -> dict[str, float]:
+        """
+        Median time between consecutive key frames of every scenario.
+
+        Args:
+          records: Records with their scenario, timestamp and lidar frames.
+
+        Returns:
+          The median gap in seconds of every scenario holding two key frames.
+        """
+        scenario = DatasetTableSchema.SCENARIO_ID.name
+        time = DatasetTableSchema.TIMESTAMP_SECONDS.name
+        gaps = (
+            records.select(scenario, time)
+            .filter(DatasetTableSchema.key_frame_flags(records))
+            .sort(scenario, time)
+            .with_columns(pl.col(time).diff().over(scenario).alias("gap"))
+            .drop_nulls("gap")
+            .group_by(scenario)
+            .agg(pl.col("gap").median())
+        )
+        return dict(zip(gaps[scenario].to_list(), gaps["gap"].to_list(), strict=True))
+
+    @staticmethod
+    def _records_at_offsets(
+        records: pl.DataFrame, offsets: Sequence[float], tolerance: float
+    ) -> Int64[np.ndarray, "num_records num_offsets"]:
+        """
+        Index of the record of the same scenario closest to every record's time plus each offset.
+
+        Args:
+          records: Records with their scenario and timestamp.
+          offsets: Time offsets in seconds.
+          tolerance: Largest gap between the offset time and the matched record.
+
+        Returns:
+          One record index per record and offset, -1 where no record lies within the tolerance.
+        """
+        scenario = DatasetTableSchema.SCENARIO_ID.name
+        time = DatasetTableSchema.TIMESTAMP_SECONDS.name
+        table = records.select(scenario, time).with_row_index("record")
+        candidates = table.rename({"record": "found"}).sort(time)
+        columns = []
+        for offset in offsets:
+            queries = table.with_columns(pl.col(time) + offset).sort(time)
+            found = queries.join_asof(
+                candidates,
+                on=time,
+                by=scenario,
+                strategy="nearest",
+                tolerance=tolerance,
+                # Both sides are sorted by time above
+                check_sortedness=False,
+            )
+            columns.append(found.sort("record")["found"].fill_null(-1).to_numpy().astype(np.int64))
+        return np.stack(columns, axis=1)
+
+
+class RecordBoxes(NamedTuple):
+    """The boxes of one record, as the agent tracks read them."""
+
+    # (N, ), hashed instance token of every box
+    instance_ids: Int64[np.ndarray, " num_boxes"]
+    # Instance token of every box
+    track_ids: list[str]
+    # Fine label name of every box
+    label_names: list[str]
+    # (N, ...), center, heading and planar velocity of every box, an unannotated velocity zero
+    states: AgentStates
+    # (N, 3), length, width and height of every box in meters
+    sizes: Float[Tensor, "num_boxes 3"]
+
+
+class BoxStateTable:
+    """Identity, label, state and size of every box, flattened over the records."""
+
+    def __init__(self, records: pl.DataFrame) -> None:
+        """
+        Flatten the boxes of the records.
+
+        Args:
+          records: Records with their boxes.
+        """
+        instance_id = Box3DDatasetSchema.BOX3D_INSTANCE_ID.name
+        label_name = Box3DDatasetSchema.BOX3D_LABEL_NAME.name
+        params = Box3DDatasetSchema.BOX3D_PARAMS.name
+        offsets, fields = flatten_box_fields(records, [instance_id, label_name, params])
+        box_params = torch.from_numpy(
+            np.array(fields[params].to_numpy(), dtype=np.float32).reshape(-1, len(Box3DFieldIndex))
+        )
+        zero_unannotated_velocity(box_params)
+        self._offsets: Int64[np.ndarray, " num_offsets"] = offsets
+        self._instance_ids: Int64[np.ndarray, " num_boxes"] = box_instance_ids(fields[instance_id])
+        self._track_ids: pl.Series = fields[instance_id]
+        self._label_names: pl.Series = fields[label_name]
+        self._states: AgentStates = AgentStates(
+            positions=box_params[:, Box3DFieldIndex.X : Box3DFieldIndex.Z + 1].contiguous(),
+            headings=box_params[:, Box3DFieldIndex.YAW].contiguous(),
+            velocities=box_params[
+                :, Box3DFieldIndex.VELOCITY_X : Box3DFieldIndex.VELOCITY_Y + 1
+            ].contiguous(),
+        )
+        self._sizes: Float[Tensor, "num_boxes 3"] = box_params[
+            :, Box3DFieldIndex.LENGTH : Box3DFieldIndex.HEIGHT + 1
+        ].contiguous()
+
+    def boxes_of(self, idx: int) -> RecordBoxes:
+        """
+        The boxes of one record, in the order of the record.
+
+        Args:
+          idx: Index of the record.
+
+        Returns:
+          RecordBoxes: The identity, the label, the state and the size of every box.
+        """
+        begin, end = int(self._offsets[idx]), int(self._offsets[idx + 1])
+        return RecordBoxes(
+            instance_ids=self._instance_ids[begin:end],
+            track_ids=self._track_ids.slice(begin, end - begin).to_list(),
+            label_names=self._label_names.slice(begin, end - begin).to_list(),
+            states=self._states_at(slice(begin, end)),
+            sizes=self._sizes[begin:end],
+        )
+
+    def matched_states(
+        self, idx: int, instance_ids: Int64[np.ndarray, " num_agents"]
+    ) -> tuple[Bool[np.ndarray, " num_agents"], AgentStates]:
+        """
+        States of the boxes of a record that carry the given identities.
+
+        Args:
+          idx: Index of the record.
+          instance_ids: Hashed instance tokens to look up.
+
+        Returns:
+          tuple: Whether every identity has a box in the record, and the state of the box of
+            every found identity, in the order of the identities.
+        """
+        begin, end = int(self._offsets[idx]), int(self._offsets[idx + 1])
+        found, rows = self._match(instance_ids, self._instance_ids[begin:end])
+        return found, self._states_at(torch.from_numpy(begin + rows))
+
+    def _states_at(self, rows: slice | Int64[Tensor, " num_rows"]) -> AgentStates:
+        """States of some flat boxes."""
+        return AgentStates(*(field[rows] for field in self._states))
+
+    @staticmethod
+    def _match(
+        queries: Int64[np.ndarray, " num_queries"],
+        candidates: Int64[np.ndarray, " num_candidates"],
+    ) -> tuple[Bool[np.ndarray, " num_queries"], Int64[np.ndarray, " num_found"]]:
+        """
+        Find every query identity among the candidates.
+
+        Args:
+          queries: Identities to look up.
+          candidates: Identities to search.
+
+        Returns:
+          tuple: Whether every query was found, and the candidate row of every found query.
+        """
+        if len(candidates) == 0:
+            return np.zeros(len(queries), dtype=bool), np.zeros(0, dtype=np.int64)
+        order = np.argsort(candidates)
+        positions = np.clip(np.searchsorted(candidates[order], queries), 0, len(candidates) - 1)
+        found = candidates[order][positions] == queries
+        return found, order[positions[found]]
 
 
 class MotionTask(BaseDatasetTask):
     """Read the tracks of the annotated agents of a record from the later records.
 
-    Every box of the record is an agent, in the order of the boxes. Its track starts at the
-    record (step 0, the current step) and follows it over the future steps. The records of a
-    scene are matched by timestamp: the record at a future step is the key frame of the same
-    scenario closest to the step time, within the tolerance. A step without such a key frame, or
-    an agent missing from it, is invalid. The tracks are expressed in the frame of the current
-    record's point cloud. A T4Dataset scene has no focal agent, so every agent is scored.
+    Every box of the record is an agent. Its track starts at the record (step 0, the current
+    step) and follows it over the future steps, read from the key frames the SceneTimeline
+    picks. A step without such a key frame, or an agent missing from it, is invalid. The tracks
+    are expressed in the frame of the current record's point cloud. A T4Dataset scene has no
+    focal agent, so every agent is scored.
+
+    The agents come in the order of the boxes of the record, so a reader of the records can
+    index them by box. The box filters of a pipeline drop boxes but keep the tracks, so after
+    the pipeline the agents and the boxes match by identity: a track id is the instance token
+    of its box, whose hash is the instance id of the box.
     """
 
     COLUMNS = (
@@ -104,62 +361,31 @@ class MotionTask(BaseDatasetTask):
           ValueError: If a setting is out of range, or the key frames come less often than the
             steps and ``sparse_key_frames`` is off.
         """
-        if agent_steps < 1 or step_seconds <= 0:
-            raise ValueError(
-                f"Futures need positive horizons and steps, got agent_steps={agent_steps}, "
-                f"step_seconds={step_seconds}."
-            )
         if max_speed <= 0:
             raise ValueError(f"max_speed must be positive, got {max_speed}.")
-        if not 0 < time_tolerance_seconds < step_seconds / 2:
-            raise ValueError(
-                f"time_tolerance_seconds={time_tolerance_seconds} must be positive and below "
-                "half a step, so one record never serves two steps."
-            )
         super().__init__(database_root_path, dataset_records_dataframe)
         self.taxonomy: LabelTaxonomy = taxonomy
         self.agent_steps: int = agent_steps
         self.step_seconds: float = step_seconds
-        self.max_speed: float = max_speed
         self.time_tolerance_seconds: float = time_tolerance_seconds
+        self.max_speed: float = max_speed
         self.sparse_key_frames: bool = sparse_key_frames
-        records = self.dataset_records_dataframe
-        # Only key frames carry boxes, so every future step of every scenario needs one
-        intervals = key_frame_intervals(records)
-        if len(records) and not intervals:
-            raise ValueError("No scenario of the records holds two key frames to build futures.")
-        sparse = {
-            scenario: interval
-            for scenario, interval in intervals.items()
-            if interval > step_seconds + time_tolerance_seconds
-        }
-        if sparse and not sparse_key_frames:
-            raise ValueError(
-                f"The key frames of scenarios {sorted(sparse)[:5]} come every up to "
-                f"{max(sparse.values()):.2f} s, the futures need one every {step_seconds} s."
-            )
-        self.poses: Float64[np.ndarray, "num_records 4 4"] = record_poses(records)
-        future_records = records_at_offsets(
-            records,
-            [step * step_seconds for step in range(1, agent_steps + 1)],
-            time_tolerance_seconds,
+        self.timeline: SceneTimeline = SceneTimeline(
+            self.dataset_records_dataframe,
+            agent_steps=agent_steps,
+            step_seconds=step_seconds,
+            time_tolerance_seconds=time_tolerance_seconds,
+            sparse_key_frames=sparse_key_frames,
         )
-        # A lidar frame between the key frames carries no boxes, so it never serves a step
-        key_frames = key_frame_flags(records).to_numpy()
-        self.future_records: Int64[np.ndarray, "num_records agent_steps"] = np.where(
-            (future_records >= 0) & key_frames[np.maximum(future_records, 0)], future_records, -1
-        )
-        box_offsets, box_instance_ids, box_states = flatten_box_states(records)
-        self.box_offsets: Int64[np.ndarray, " num_records_plus_1"] = box_offsets
-        self.box_instance_ids: Int64[np.ndarray, " num_boxes"] = box_instance_ids
-        self.box_states: Float32[np.ndarray, "num_boxes 6"] = box_states
+        self.boxes: BoxStateTable = BoxStateTable(self.dataset_records_dataframe)
 
     def hash_repr(self) -> str:
         """
         Canonical text of the task settings.
 
         Returns:
-          str: The taxonomy, the horizon, the step, the tolerance and the speed bound.
+          str: The taxonomy, the horizon, the step, the tolerance, the speed bound and the
+            sparse key frame policy.
         """
         return (
             f"{type(self).__name__}(taxonomy={self.taxonomy}, agent_steps={self.agent_steps}, "
@@ -198,50 +424,45 @@ class MotionTask(BaseDatasetTask):
         Returns:
           ModelGTSample: Sample holding the agent tracks of the record.
         """
-        begin, end = self.box_offsets[idx], self.box_offsets[idx + 1]
-        agent_ids = self.box_instance_ids[begin:end]
-        num_agents = len(agent_ids)
+        current = self.boxes.boxes_of(idx)
+        num_agents = len(current.track_ids)
         num_steps = self.agent_steps + 1
-        states = np.zeros((num_agents, num_steps, 6), dtype=np.float64)
-        valid = np.zeros((num_agents, num_steps), dtype=bool)
-        states[:, 0] = self.box_states[begin:end]
+        positions = torch.zeros((num_agents, num_steps, 3))
+        headings = torch.zeros((num_agents, num_steps))
+        velocities = torch.zeros((num_agents, num_steps, 2))
+        valid = torch.zeros((num_agents, num_steps), dtype=torch.bool)
+        positions[:, 0], headings[:, 0], velocities[:, 0] = current.states
         valid[:, 0] = True
-        to_current = np.linalg.inv(self.poses[idx])
         for step in range(1, num_steps):
-            future = self.future_records[idx, step - 1]
-            if future < 0:
+            future = self.timeline.future_record(idx, step)
+            if future is None:
                 continue
-            future_begin, future_end = self.box_offsets[future], self.box_offsets[future + 1]
-            found, rows = match_ids(agent_ids, self.box_instance_ids[future_begin:future_end])
-            transform = to_current @ self.poses[future]
-            states[found, step] = move_states(
-                self.box_states[future_begin:future_end][rows].astype(np.float64), transform
-            )
+            found, states = self.boxes.matched_states(future, current.instance_ids)
+            states = states.transform(torch.from_numpy(self.timeline.transform_to(idx, future)))
+            found = torch.from_numpy(found)
+            positions[found, step], headings[found, step], velocities[found, step] = states
             valid[found, step] = True
-        valid[:, 1:] &= plausible_steps(
-            states[:, 0, _STATE_CENTER],
-            states[:, 1:, _STATE_CENTER],
-            valid[:, 1:],
-            self.max_speed * self.step_seconds,
+        valid[:, 1:] &= self._plausible_steps(
+            positions[:, 0], positions[:, 1:], valid[:, 1:], self.max_speed * self.step_seconds
         )
         # An unobserved step carries zeros
-        states[~valid] = 0.0
+        positions[~valid], headings[~valid], velocities[~valid] = 0.0, 0.0, 0.0
 
-        label_names, track_ids, sizes = self.current_boxes(idx)
         agents = AgentTracksSample(
-            positions=torch.from_numpy(states[..., _STATE_CENTER]).float(),
-            headings=torch.from_numpy(states[..., _STATE_YAW]).float(),
-            velocities=torch.from_numpy(states[..., _STATE_VELOCITY]).float(),
-            valid=torch.from_numpy(valid),
+            positions=positions,
+            headings=headings,
+            velocities=velocities,
+            valid=valid,
             agent_types=torch.tensor(
-                [self.taxonomy.class_index(name) for name in label_names], dtype=torch.int64
+                [self.taxonomy.class_index(name) for name in current.label_names],
+                dtype=torch.int64,
             ),
             agent_roles=torch.full((num_agents,), AgentRole.SCORED, dtype=torch.int64),
-            track_ids=track_ids,
+            track_ids=current.track_ids,
             current_step_index=0,
             step_seconds=self.step_seconds,
             ignore_index=self.taxonomy.ignore_index,
-            sizes=torch.from_numpy(sizes),
+            sizes=current.sizes.clone(),
         )
         return ModelGTSample(
             lidar_point_cloud_samples=None,
@@ -253,226 +474,33 @@ class MotionTask(BaseDatasetTask):
             motion_gt_sample=MotionGTSample(agents=agents),
         )
 
-    def current_boxes(
-        self, idx: int
-    ) -> tuple[list[str], list[str], Float32[np.ndarray, "num_agents 3"]]:
+    @staticmethod
+    def _plausible_steps(
+        current: Float[Tensor, "num_agents 3"],
+        positions: Float[Tensor, "num_agents num_steps 3"],
+        valid: Bool[Tensor, "num_agents num_steps"],
+        max_step_distance: float,
+    ) -> Bool[Tensor, "num_agents num_steps"]:
         """
-        Read the label, the instance token and the size of every box of one record.
+        Cut every trajectory at its first jump beyond the distance an agent can cover.
 
         Args:
-          idx: Index of the record.
+          current: Current position of every agent ``(A, 3)``.
+          positions: Future positions ``(A, T, 3)``.
+          valid: Whether a future position is known ``(A, T)``.
+          max_step_distance: Largest BEV distance covered in one step.
 
         Returns:
-          tuple: The fine label name, the instance token and the length, width and height
-            ``(A, 3)`` of every box, in the order of the boxes.
+          The steps before the first implausible jump of every agent ``(A, T)``.
         """
-        if self.box_offsets[idx] == self.box_offsets[idx + 1]:
-            return [], [], np.zeros((0, 3), dtype=np.float32)
-        boxes = self.dataset_records_dataframe.item(idx, DatasetTableSchema.BOXES_3D.name).struct
-        box_params = np.asarray(
-            boxes.field(Box3DDatasetSchema.BOX3D_PARAMS.name).to_numpy(), dtype=np.float32
-        )
-        return (
-            boxes.field(Box3DDatasetSchema.BOX3D_LABEL_NAME.name).to_list(),
-            boxes.field(Box3DDatasetSchema.BOX3D_INSTANCE_ID.name).to_list(),
-            np.ascontiguousarray(
-                box_params[:, Box3DFieldIndex.LENGTH : Box3DFieldIndex.HEIGHT + 1]
-            ),
-        )
-
-
-def move_states(
-    states: Float64[np.ndarray, "num_agents 6"], transform: Float64[np.ndarray, "4 4"]
-) -> Float64[np.ndarray, "num_agents 6"]:
-    """
-    Express agent states of another record in the frame of the current one.
-
-    Args:
-      states: States ``(N, 6)`` of the agents in the frame of their record, see box_states.
-      transform: Transform from the frame of their record to the current one ``(4, 4)``.
-
-    Returns:
-      The states in the current frame ``(N, 6)``: the center moved, the heading and the velocity
-        turned by the rotation.
-    """
-    rotation = transform[:2, :2]
-    moved = states.copy()
-    moved[:, _STATE_CENTER] = states[:, _STATE_CENTER] @ transform[:3, :3].T + transform[:3, 3]
-    yaw = states[:, _STATE_YAW]
-    direction = np.stack([np.cos(yaw), np.sin(yaw)], axis=-1) @ rotation.T
-    moved[:, _STATE_YAW] = np.arctan2(direction[:, 1], direction[:, 0])
-    moved[:, _STATE_VELOCITY] = states[:, _STATE_VELOCITY] @ rotation.T
-    return moved
-
-
-def record_poses(records: pl.DataFrame) -> Float64[np.ndarray, "num_records 4 4"]:
-    """
-    Transform of every record from the frame of its point cloud to the global frame.
-
-    Args:
-      records: Records with their lidar frames.
-
-    Returns:
-      Ego pose composed with the lidar mounting of the first lidar frame of every record.
-    """
-    first_frame = pl.col(DatasetTableSchema.LIDAR_FRAMES.name).list.first().struct
-    poses = records.select(
-        first_frame.field(LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix.name),
-        first_frame.field(LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix.name),
-    )
-    ego_to_global = poses.to_series(0).to_numpy().astype(np.float64)
-    sensor_to_ego = poses.to_series(1).to_numpy().astype(np.float64)
-    return points_to_global_matrix(ego_to_global, sensor_to_ego)
-
-
-def key_frame_intervals(records: pl.DataFrame) -> dict[str, float]:
-    """
-    Median time between consecutive key frames of every scenario.
-
-    Args:
-      records: Records with their scenario, timestamp and lidar frames.
-
-    Returns:
-      The median gap in seconds of every scenario holding two key frames.
-    """
-    scenario = DatasetTableSchema.SCENARIO_ID.name
-    time = DatasetTableSchema.TIMESTAMP_SECONDS.name
-    gaps = (
-        records.select(scenario, time)
-        .filter(key_frame_flags(records))
-        .sort(scenario, time)
-        .with_columns(pl.col(time).diff().over(scenario).alias("gap"))
-        .drop_nulls("gap")
-        .group_by(scenario)
-        .agg(pl.col("gap").median())
-    )
-    return dict(zip(gaps[scenario].to_list(), gaps["gap"].to_list(), strict=True))
-
-
-def records_at_offsets(
-    records: pl.DataFrame, offsets: Sequence[float], tolerance: float
-) -> Int64[np.ndarray, "num_records num_offsets"]:
-    """
-    Index of the record of the same scenario closest to every record's time plus each offset.
-
-    Args:
-      records: Records with their scenario and timestamp.
-      offsets: Time offsets in seconds.
-      tolerance: Largest gap between the offset time and the matched record.
-
-    Returns:
-      One record index per record and offset, -1 where no record lies within the tolerance.
-    """
-    scenario = DatasetTableSchema.SCENARIO_ID.name
-    time = DatasetTableSchema.TIMESTAMP_SECONDS.name
-    table = records.select(scenario, time).with_row_index("record")
-    candidates = table.rename({"record": "found"}).sort(time)
-    columns = []
-    for offset in offsets:
-        queries = table.with_columns(pl.col(time) + offset).sort(time)
-        found = queries.join_asof(
-            candidates,
-            on=time,
-            by=scenario,
-            strategy="nearest",
-            tolerance=tolerance,
-            # Both sides are sorted by time above
-            check_sortedness=False,
-        )
-        columns.append(found.sort("record")["found"].fill_null(-1).to_numpy().astype(np.int64))
-    return np.stack(columns, axis=1)
-
-
-def flatten_box_states(
-    records: pl.DataFrame,
-) -> tuple[
-    Int64[np.ndarray, " num_records_plus_1"],
-    Int64[np.ndarray, " num_boxes"],
-    Float32[np.ndarray, "num_boxes 6"],
-]:
-    """
-    Gather the instance identity and the state of every box of every record.
-
-    Args:
-      records: Records with their boxes.
-
-    Returns:
-      tuple: Offset of every record's boxes (one more than the records), the identity of every
-        box and its state ``(x, y, z, yaw, vx, vy)``, in record order. A velocity the record
-        does not annotate is zero.
-    """
-    instance_id = Box3DDatasetSchema.BOX3D_INSTANCE_ID.name
-    params = Box3DDatasetSchema.BOX3D_PARAMS.name
-    offsets, box_fields = flatten_box_fields(records, [instance_id, params])
-    states = box_states(box_fields[params].to_numpy().reshape(-1, len(Box3DFieldIndex)))
-    return offsets, box_instance_ids(box_fields[instance_id]), states
-
-
-def box_states(
-    box_params: Float[np.ndarray, "num_boxes box_dims"],
-) -> Float32[np.ndarray, "num_boxes 6"]:
-    """
-    State of every box as the agent tracks carry it.
-
-    Args:
-      box_params: Parameters of every box ``(N, 10)``, laid out by Box3DFieldIndex.
-
-    Returns:
-      The center, the heading and the planar velocity of every box ``(N, 6)``, a velocity the
-        record does not annotate set to zero.
-    """
-    params = torch.from_numpy(np.array(box_params, dtype=np.float32))
-    zero_unannotated_velocity(params)
-    return np.ascontiguousarray(params.numpy()[:, _STATE_FIELDS])
-
-
-def plausible_steps(
-    current: Float64[np.ndarray, "num_agents 3"],
-    positions: Float64[np.ndarray, "num_agents num_steps 3"],
-    valid: Bool[np.ndarray, "num_agents num_steps"],
-    max_step_distance: float,
-) -> Bool[np.ndarray, "num_agents num_steps"]:
-    """
-    Cut every trajectory at its first jump beyond the distance an agent can cover.
-
-    Args:
-      current: Current position of every agent ``(A, 3)``.
-      positions: Future positions ``(A, T, 3)``.
-      valid: Whether a future position is known ``(A, T)``.
-      max_step_distance: Largest BEV distance covered in one step.
-
-    Returns:
-      The steps before the first implausible jump of every agent ``(A, T)``.
-    """
-    plausible = np.ones_like(valid)
-    last = current[:, :2].copy()
-    last_step = np.full(len(current), -1)
-    for step in range(valid.shape[1]):
-        distance = np.linalg.norm(positions[:, step, :2] - last, axis=1)
-        jump = valid[:, step] & (distance > max_step_distance * (step - last_step))
-        plausible[:, step:] &= ~jump[:, None]
-        known = valid[:, step] & plausible[:, step]
-        last[known] = positions[known, step, :2]
-        last_step[known] = step
-    return plausible
-
-
-def match_ids(
-    queries: Int64[np.ndarray, " num_queries"], candidates: Int64[np.ndarray, " num_candidates"]
-) -> tuple[Bool[np.ndarray, " num_queries"], Int64[np.ndarray, " num_found"]]:
-    """
-    Find every query identity among the candidates.
-
-    Args:
-      queries: Identities to look up.
-      candidates: Identities to search.
-
-    Returns:
-      tuple: Whether every query was found, and the candidate row of every found query.
-    """
-    if len(candidates) == 0:
-        return np.zeros(len(queries), dtype=bool), np.zeros(0, dtype=np.int64)
-    order = np.argsort(candidates)
-    positions = np.clip(np.searchsorted(candidates[order], queries), 0, len(candidates) - 1)
-    found = candidates[order][positions] == queries
-    return found, order[positions[found]]
+        plausible = torch.ones_like(valid)
+        last = current[:, :2].clone()
+        last_step = torch.full((len(current),), -1)
+        for step in range(valid.shape[1]):
+            distance = torch.linalg.norm(positions[:, step, :2] - last, dim=1)
+            jump = valid[:, step] & (distance > max_step_distance * (step - last_step))
+            plausible[:, step:] &= ~jump[:, None]
+            known = valid[:, step] & plausible[:, step]
+            last[known] = positions[known, step, :2]
+            last_step[known] = step
+        return plausible

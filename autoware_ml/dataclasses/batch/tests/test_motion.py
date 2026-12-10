@@ -103,7 +103,7 @@ class TestAgentTracksSample(unittest.TestCase):
         self.assertIsNone(tracks._replace(sizes=None).sizes)
 
 
-class TestMotionGTSampleTransformed(unittest.TestCase):
+class TestMotionGTSampleTransform(unittest.TestCase):
     """The ground truth of a scenario moves with a transform of its frame."""
 
     @staticmethod
@@ -133,7 +133,7 @@ class TestMotionGTSampleTransformed(unittest.TestCase):
             sizes=torch.tensor([[4.0, 2.0, 1.5]]),
         )
 
-        moved = tracks.transformed(self._matrix(math.pi / 2, 1.1, (5.0, 0.0, 1.0)))
+        moved = tracks.transform(self._matrix(math.pi / 2, 1.1, (5.0, 0.0, 1.0)))
 
         torch.testing.assert_close(moved.positions[0, 0], torch.tensor([5.0, 1.1, 1.0]))
         torch.testing.assert_close(moved.headings[0, 0], torch.tensor(math.pi / 2))
@@ -156,10 +156,20 @@ class TestMotionGTSampleTransformed(unittest.TestCase):
             current_step_index=0,
         )
 
-        moved = tracks.transformed(torch.diag(torch.tensor([1.0, -1.0, 1.0, 1.0])))
+        moved = tracks.transform(torch.diag(torch.tensor([1.0, -1.0, 1.0, 1.0])))
 
         torch.testing.assert_close(moved.headings, torch.tensor([[-math.pi / 6]]))
         torch.testing.assert_close(moved.velocities, torch.tensor([[[1.0, -1.0]]]))
+
+    def test_a_non_uniform_scale_is_rejected(self) -> None:
+        """
+        Input: tracks with sizes, transformed by a matrix scaling x by 2 and y by 1.
+        Expected: ValueError, the sizes and the headings have no single answer under it.
+        """
+        tracks = _tracks(num_agents=1, num_steps=1, sizes=torch.tensor([[4.0, 2.0, 1.5]]))
+
+        with self.assertRaisesRegex(ValueError, "uniform scale"):
+            tracks.transform(torch.diag(torch.tensor([2.0, 1.0, 1.0, 1.0])))
 
     def test_the_tracks_move_without_a_map(self) -> None:
         """
@@ -169,7 +179,7 @@ class TestMotionGTSampleTransformed(unittest.TestCase):
         positions = torch.tensor([[[1.0, -2.0, 0.5]] * 5])
         sample = _sample(num_agents=1, num_polylines=None, positions=positions)
 
-        moved = sample.transformed(self._matrix(0.0, 1.0, (1.0, 2.0, 3.0)))
+        moved = sample.transform(self._matrix(0.0, 1.0, (1.0, 2.0, 3.0)))
 
         offset = torch.tensor([1.0, 2.0, 3.0])
         torch.testing.assert_close(moved.agents.positions, sample.agents.positions + offset)
@@ -185,7 +195,7 @@ class TestMotionGTSampleTransformed(unittest.TestCase):
         valid[-1, -1] = False
         sample = sample._replace(map_polylines=sample.map_polylines._replace(valid=valid))
 
-        moved = sample.transformed(self._matrix(0.0, 1.0, (1.0, 2.0, 3.0)))
+        moved = sample.transform(self._matrix(0.0, 1.0, (1.0, 2.0, 3.0)))
 
         expected = sample.map_polylines.points + torch.tensor([1.0, 2.0, 3.0])
         expected[-1, -1] = 0.0

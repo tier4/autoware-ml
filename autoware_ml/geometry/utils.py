@@ -148,3 +148,35 @@ def transform_points(
         The transformed points ``(..., 3)``.
     """
     return (matrix[..., :3, :3] * points.unsqueeze(-2)).sum(-1) + matrix[..., :3, 3]
+
+
+def uniform_scale(matrix: Float[Tensor, "4 4"], tolerance: float = 1e-4) -> Float[Tensor, ""]:
+    """Scale of a transform made of a rotation, a flip, a uniform scale and a translation.
+
+    Args:
+        matrix: Homogeneous transform ``(4, 4)``.
+        tolerance: Largest deviation of the linear part from a scaled orthogonal matrix,
+            relative to the squared scale.
+
+    Returns:
+        The scale of the transform, a scalar tensor.
+
+    Raises:
+        ValueError: If the matrix is not homogeneous or its linear part shears or scales the
+            axes differently, which would leave sizes, headings and velocities undefined.
+    """
+    linear = matrix[:3, :3]
+    gram = linear @ linear.T
+    squared_scale = gram.diagonal().mean()
+    identity = torch.eye(3, dtype=matrix.dtype, device=matrix.device)
+    bottom = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=matrix.dtype, device=matrix.device)
+    if not (
+        squared_scale > 0
+        and torch.allclose(gram, squared_scale * identity, rtol=0.0, atol=tolerance * squared_scale)
+        and torch.allclose(matrix[3], bottom, rtol=0.0, atol=tolerance)
+    ):
+        raise ValueError(
+            f"The transform must be a rotation, a flip, a uniform scale and a translation, got "
+            f"{matrix.tolist()}."
+        )
+    return squared_scale.sqrt()

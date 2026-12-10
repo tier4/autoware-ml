@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
@@ -27,7 +28,8 @@ from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.lidar_frames import LidarFrameDatasetSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
 from autoware_ml.dataclasses.batch.motion import AgentTracksSample
-from autoware_ml.datamodule.common.motion import MotionTask
+from autoware_ml.datamodule.common.motion import BoxStateTable, MotionTask, SceneTimeline
+from autoware_ml.types.geometry import Box3DFieldIndex
 from autoware_ml.types.motion import AgentRole
 
 FRAMES = 21
@@ -50,20 +52,94 @@ def pose(x: float, yaw: float = 0.0) -> Float64[np.ndarray, "4 4"]:
     return matrix
 
 
-def box(
-    center: np.ndarray, yaw: float, velocity: tuple[float, float], instance: str, label: str
-) -> dict:
-    """Box record with a center, a heading and a velocity in the frame of its record."""
-    params = np.zeros(10, dtype=np.float32)
-    params[:3] = center
-    params[3:6] = (0.5, 0.6, 1.7) if label == "pedestrian" else (4.5, 1.8, 1.5)
-    params[6] = yaw
-    params[7:9] = velocity
+# Length, width and height of the boxes of every label
+SIZES = {"pedestrian": (0.5, 0.6, 1.7), "car": (4.5, 1.8, 1.5)}
+
+
+class GlobalBox(NamedTuple):
+    """An annotated agent at one frame, in the global frame."""
+
+    instance: str
+    label: str
+    center: tuple[float, float, float]
+    yaw: float
+    # NaN for a velocity the record does not annotate
+    velocity: tuple[float, float]
+
+
+def scene_agents(frame: int, jump_frame: int | None, walker_id: str) -> list[GlobalBox]:
+    """The walker and the parked car at a frame of the scene.
+
+    The walker moves 2 m/s along global y from (MAP_X + 20, 0), heading along global y. With
+    ``jump_frame`` its id names an object 100 m farther along x from that frame on. The parked
+    car stays at (MAP_X + 30, 5) heading along global x, with no annotated velocity.
+    """
+    walker_x = MAP_X + 20.0 + (100.0 if jump_frame is not None and frame >= jump_frame else 0.0)
+    return [
+        GlobalBox(walker_id, "pedestrian", (walker_x, 0.2 * frame, 0.0), np.pi / 2, (0.0, 2.0)),
+        GlobalBox("car", "car", (MAP_X + 30.0, 5.0, 0.0), 0.0, (np.nan, np.nan)),
+    ]
+
+
+def box(agent: GlobalBox, ego: Float64[np.ndarray, "4 4"]) -> dict[str, object]:
+    """Box record of an agent in the frame of the record whose ego pose is given."""
+    to_frame = np.linalg.inv(ego)
+    params = np.zeros(len(Box3DFieldIndex), dtype=np.float32)
+    params[Box3DFieldIndex.X : Box3DFieldIndex.Z + 1] = (to_frame @ np.append(agent.center, 1.0))[
+        :3
+    ]
+    params[Box3DFieldIndex.LENGTH : Box3DFieldIndex.HEIGHT + 1] = SIZES[agent.label]
+    params[Box3DFieldIndex.YAW] = agent.yaw - np.arctan2(ego[1, 0], ego[0, 0])
+    params[Box3DFieldIndex.VELOCITY_X : Box3DFieldIndex.VELOCITY_Y + 1] = to_frame[:2, :2] @ (
+        agent.velocity
+    )
     return {
         Box3DDatasetSchema.BOX3D_PARAMS.name: params,
-        Box3DDatasetSchema.BOX3D_INSTANCE_ID.name: instance,
-        Box3DDatasetSchema.BOX3D_LABEL_NAME.name: label,
+        Box3DDatasetSchema.BOX3D_INSTANCE_ID.name: agent.instance,
+        Box3DDatasetSchema.BOX3D_LABEL_NAME.name: agent.label,
     }
+
+
+def record(
+    frame: int, ego: Float64[np.ndarray, "4 4"], boxes: list[dict[str, object]], key_frame: bool
+) -> dict[str, object]:
+    """Record of a 10 Hz frame of the scene, its lidar mounted at the ego origin."""
+    return {
+        DatasetTableSchema.SCENARIO_ID.name: "scene",
+        DatasetTableSchema.TIMESTAMP_SECONDS.name: 100.0 + 0.1 * frame,
+        DatasetTableSchema.BOXES_3D.name: boxes,
+        DatasetTableSchema.LIDAR_FRAMES.name: [
+            {
+                LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix.name: ego.astype(
+                    np.float32
+                ),
+                LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix.name: np.eye(
+                    4, dtype=np.float32
+                ),
+                LidarFrameDatasetSchema.lidar_keyframe.name: key_frame,
+            }
+        ],
+    }
+
+
+def assemble(rows: list[dict[str, object]]) -> pl.DataFrame:
+    """Records with the column types of the database."""
+    ego_pose = LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix
+    mounting = LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix
+    lidar_frame = {
+        ego_pose.name: ego_pose.dtype,
+        mounting.name: mounting.dtype,
+        LidarFrameDatasetSchema.lidar_keyframe.name: pl.Boolean,
+    }
+    box_fields = {
+        Box3DDatasetSchema.BOX3D_PARAMS.name: pl.Array(pl.Float32, shape=(len(Box3DFieldIndex),)),
+        Box3DDatasetSchema.BOX3D_INSTANCE_ID.name: pl.String,
+        Box3DDatasetSchema.BOX3D_LABEL_NAME.name: pl.String,
+    }
+    return pl.DataFrame(rows).with_columns(
+        pl.col(DatasetTableSchema.LIDAR_FRAMES.name).cast(pl.List(pl.Struct(lidar_frame))),
+        pl.col(DatasetTableSchema.BOXES_3D.name).cast(pl.List(pl.Struct(box_fields))),
+    )
 
 
 def records(
@@ -72,83 +148,16 @@ def records(
     key_every: int = 1,
     ego_yaw_rate: float = 0.0,
 ) -> pl.DataFrame:
-    """A 2 s scene at 10 Hz, the ego driving 10 m/s along x from MAP_X and two agents.
+    """A 2 s scene at 10 Hz, the ego driving 10 m/s along x from MAP_X, see scene_agents.
 
-    The walker moves 2 m/s along global y from (MAP_X + 20, 0), heading along global y, the parked
-    car stays at global (MAP_X + 30, 5) heading along global x, with no annotated velocity. With
-    ``jump_frame`` the walker's id names an object 100 m away from that frame on. Every
-    ``key_every``-th frame is a key frame. The ego turns by ``ego_yaw_rate`` per frame.
+    Every ``key_every``-th frame is a key frame. The ego turns by ``ego_yaw_rate`` per frame.
     """
     rows = []
     for frame in range(FRAMES):
-        ego_yaw = ego_yaw_rate * frame
-        ego = pose(MAP_X + 1.0 * frame, ego_yaw)
-        to_frame = np.linalg.inv(ego)
-        walker_global = np.array([MAP_X + 20.0, 0.2 * frame, 0.0])
-        if jump_frame is not None and frame >= jump_frame:
-            walker_global = walker_global + np.array([100.0, 0.0, 0.0])
-        car_global = np.array([MAP_X + 30.0, 5.0, 0.0])
-        walker_velocity = to_frame[:2, :2] @ np.array([0.0, 2.0])
-        boxes = [
-            box(
-                (to_frame @ np.append(walker_global, 1.0))[:3],
-                np.pi / 2 - ego_yaw,
-                tuple(walker_velocity),
-                walker_id,
-                "pedestrian",
-            ),
-            box(
-                (to_frame @ np.append(car_global, 1.0))[:3],
-                -ego_yaw,
-                (np.nan, np.nan),
-                "car",
-                "car",
-            ),
-        ]
-        rows.append(
-            {
-                DatasetTableSchema.SCENARIO_ID.name: "scene",
-                DatasetTableSchema.TIMESTAMP_SECONDS.name: 100.0 + 0.1 * frame,
-                DatasetTableSchema.BOXES_3D.name: boxes,
-                DatasetTableSchema.LIDAR_FRAMES.name: [
-                    {
-                        LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix.name: ego.astype(
-                            np.float32
-                        ),
-                        LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix.name: np.eye(
-                            4, dtype=np.float32
-                        ),
-                        LidarFrameDatasetSchema.lidar_keyframe.name: frame % key_every == 0,
-                    }
-                ],
-            }
-        )
-    ego_pose = LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix
-    mounting = LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix
-    return pl.DataFrame(rows).with_columns(
-        pl.col(DatasetTableSchema.LIDAR_FRAMES.name).cast(
-            pl.List(
-                pl.Struct(
-                    {
-                        ego_pose.name: ego_pose.dtype,
-                        mounting.name: mounting.dtype,
-                        LidarFrameDatasetSchema.lidar_keyframe.name: pl.Boolean,
-                    }
-                )
-            )
-        ),
-        pl.col(DatasetTableSchema.BOXES_3D.name).cast(
-            pl.List(
-                pl.Struct(
-                    {
-                        Box3DDatasetSchema.BOX3D_PARAMS.name: pl.Array(pl.Float32, shape=(10,)),
-                        Box3DDatasetSchema.BOX3D_INSTANCE_ID.name: pl.String,
-                        Box3DDatasetSchema.BOX3D_LABEL_NAME.name: pl.String,
-                    }
-                )
-            )
-        ),
-    )
+        ego = pose(MAP_X + 1.0 * frame, ego_yaw_rate * frame)
+        boxes = [box(agent, ego) for agent in scene_agents(frame, jump_frame, walker_id)]
+        rows.append(record(frame, ego, boxes, frame % key_every == 0))
+    return assemble(rows)
 
 
 def task(dataframe: pl.DataFrame, sparse_key_frames: bool = False) -> MotionTask:
@@ -168,6 +177,55 @@ def task(dataframe: pl.DataFrame, sparse_key_frames: bool = False) -> MotionTask
 def tracks(dataframe: pl.DataFrame, record: int) -> AgentTracksSample:
     """Agent tracks of one record."""
     return task(dataframe).get_data_sample(record).motion_gt_sample.agents
+
+
+class TestSceneTimeline(unittest.TestCase):
+    def test_a_step_between_sparse_key_frames_has_no_record(self) -> None:
+        """
+        Input: a 10 Hz scene with a key frame every 1 s, 0.5 s steps, sparse key frames accepted.
+        Expected: the 0.5 s step of the first frame lands between key frames and has no record,
+          the 1.0 s step is served by frame 10.
+        """
+        timeline = SceneTimeline(
+            records(key_every=10),
+            agent_steps=2,
+            step_seconds=0.5,
+            time_tolerance_seconds=0.03,
+            sparse_key_frames=True,
+        )
+        self.assertIsNone(timeline.future_record(0, 1))
+        self.assertEqual(timeline.future_record(0, 2), 10)
+
+    def test_the_transform_between_records_keeps_millimeters_far_from_the_map_origin(self) -> None:
+        """
+        Input: the ego 65 km from the map origin, frame 5 and the first frame of the scene.
+        Expected: frame 5 lies exactly 5 m ahead of the first frame.
+        """
+        timeline = SceneTimeline(
+            records(),
+            agent_steps=2,
+            step_seconds=0.5,
+            time_tolerance_seconds=0.03,
+            sparse_key_frames=False,
+        )
+        np.testing.assert_allclose(timeline.transform_to(0, 5)[:3, 3], [5.0, 0.0, 0.0], atol=1e-6)
+
+
+class TestBoxStateTable(unittest.TestCase):
+    def test_matched_states_follow_the_order_of_the_identities(self) -> None:
+        """
+        Input: the identities of the first record in reverse order, plus an unknown one, looked
+          up in frame 5.
+        Expected: the car then the walker found, the unknown one not, the states in that order.
+        """
+        table = BoxStateTable(records())
+        walker, car = table.boxes_of(0).instance_ids
+        unknown = walker ^ car
+
+        found, states = table.matched_states(5, np.array([car, walker, unknown]))
+
+        self.assertEqual(found.tolist(), [True, True, False])
+        np.testing.assert_allclose(states.positions[:, :2], [[25.0, 5.0], [15.0, 1.0]], atol=1e-4)
 
 
 class TestMotionTask(unittest.TestCase):
