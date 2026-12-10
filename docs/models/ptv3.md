@@ -125,10 +125,10 @@ libraries that hold them (see
 [TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)).
 
 The T4 bases on the 12 cm grid (`segmentation3d`, `detection3d` and `multi`) carry
-the TensorRT profile of every graph, in
-`encoder_tensorrt_voxel012_122m.yaml`, `seg3d_head_tensorrt_voxel012_122m.yaml`
-and `det3d_head_tensorrt_voxel012_122m.yaml`. With the libraries built, a deploy of
-one of their PTv3 experiments builds the engines as well:
+the TensorRT profile of every graph in `tensorrt_voxel012_122m.yaml`: one table of
+voxel counts, the input first and then the output of each pooling, from which
+`voxel_count_axis_ranges` gives every dynamic axis of the graphs its range. With the
+libraries built, a deploy of one of their experiments builds the engines as well:
 
 ```bash
 autoware-ml deploy \
@@ -138,21 +138,15 @@ autoware-ml deploy \
     'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins.so,/path/to/libautoware_tensorrt_plugins_spconv.so]'
 ```
 
-The voxel counts of the profiles are those of the `autoware_ptv3` node
-(`encoder.voxels_num` and `encoder.pooled_voxels_num_max` of its
-`ptv3.param.yaml`): 16,000 to 354,000 voxels, and at most 214,000, 100,000,
-40,000 and 17,000 on the four pooled levels. The engines accept the frames the
-node's engines accept and nothing beyond. The preprocessing keeps up to
-`max_voxels` (524,288) voxels, so a frame can exceed a range: the engine runner
-then stops with an error naming the input and the range, where the node clips
-the frame. No frame is truncated or skipped here. When the node's parameters
-change, change the profiles with them; `test_tensorrt_profiles.py` derives every
-dynamic axis from the two parameters.
+The counts are those of a single sweep: 16,000 to 202,000 voxels, with 128,000 as
+the optimum. The preprocessing keeps up to `max_voxels` (524,288) voxels, so a
+frame can exceed a range: the engine runner then stops with an error naming the
+input and the range, where the `autoware_ptv3` node clips the frame. No frame is
+truncated or skipped here.
 
-The LitePT configs built on these bases inherit the profiles, but the encoder they
-export has fewer inputs than the encoder profile names (see the export contract in
-[LitePT](litept.md)), and the engine build refuses a profile entry that is not an
-input. They export the ONNX graphs only.
+The LitePT configs built on these bases take the same table. Their encoder exports
+fewer inputs than it declares (see the export contract in [LitePT](litept.md)); the
+ranges go by axis, so the inputs the export keeps get theirs.
 
 The same bases set how the [verification](../user-guide/deployment.md#verifying-the-export)
 compares each graph, in `encoder_verification_voxel012_122m.yaml`,

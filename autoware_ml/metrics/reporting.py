@@ -42,8 +42,7 @@ def check_requirements(
         missing = suite.requirements().check_requirements(eval_output)
         if missing:
             raise ValueError(
-                f"Metric {type(suite).__name__!r} needs {list(missing)}, not produced by "
-                f"{producer}."
+                f"Suite {type(suite).__name__!r} needs {list(missing)}, not produced by {producer}."
             )
 
 
