@@ -150,12 +150,13 @@ class TestBEVFusionLidarTensorRTProfile(unittest.TestCase):
     def test_the_verification_names_the_outputs_of_the_graph(self) -> None:
         """Test that the verification section parses and names outputs ``bevfusion_lidar`` has.
 
-        Input: ``deploy.verification`` of the T4 lidar base merged over the T4 range base.
+        Input: ``deploy.verification`` of the composed T4 lidar experiment.
         Expected: a pairing and output rules for ``bevfusion_lidar`` only; the pairing takes
             ``bbox_pred``, ``score`` and ``label_pred``, and the rules name some of them.
         Check: the graph names, the paired outputs and the names of the rules.
         """
-        section = OmegaConf.to_container(self.cfg.deploy.verification, resolve=True)
+        composed = compose_task(BEVFUSION_T4_LIDAR_CONFIG)
+        section = OmegaConf.to_container(composed.deploy.verification, resolve=True)
         cfg = VerificationConfig.model_validate(section)
         outputs = {"bbox_pred", "score", "label_pred"}
         self.assertEqual(list(cfg.proposals), ["bevfusion_lidar"])
