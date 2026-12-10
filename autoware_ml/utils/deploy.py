@@ -21,7 +21,7 @@ mapping from module names to :class:`ExportSpec` objects.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 
 from dataclasses import dataclass
 import inspect
@@ -433,21 +433,27 @@ def create_optimization_profile(
     network: trt.INetworkDefinition,
     module_name: str,
 ) -> trt.IOptimizationProfile | None:
-    """Create the optimization profile of ``network`` from its module's ``input_shapes``.
+    """Create the optimization profile of ``network`` from the configured shapes and ranges.
 
     The shapes live under ``deploy.tensorrt.modules.<module_name>.input_shapes``, keyed by
     the module's ONNX input names, next to the module's ``deploy.onnx.modules`` entry. A
-    static input needs no entry. A dynamic input without one, or an entry that names no input
-    of the network (a misspelled key), is refused here, naming the config key: TensorRT would
-    refuse the build later with a message that does not, or silently build without the entry.
+    static input needs no entry. A dynamic input without one takes, on each dynamic axis, the
+    ``[min, opt, max]`` that ``axis_ranges`` gives the axis's ONNX name, and its other
+    dimensions from the network. ``axis_ranges`` is the module's
+    (``deploy.tensorrt.modules.<module_name>.axis_ranges``) or, without one, the one all
+    modules share (``deploy.tensorrt.axis_ranges``): a mapping, or the ``_target_`` of a
+    function that returns one. A dynamic input with neither, or an entry that names no
+    input of the network (a misspelled key), is refused here, naming the config key: TensorRT
+    would refuse the build later with a message that does not, or silently build without the
+    entry.
 
     Returns:
-        The profile, or ``None`` when the module has no entry.
+        The profile, or ``None`` when no input of the network gets a range.
 
     Raises:
         ValueError: When the table is at the old place (``deploy.tensorrt.input_shapes``), an
-            entry names no input of the network, a dynamic input has no entry, or an entry
-            lacks one of its three shapes.
+            entry names no input of the network, a dynamic input has neither an entry nor a
+            range for each of its dynamic axes, or an entry lacks one of its three shapes.
     """
     key = f"deploy.tensorrt.modules.{module_name}.input_shapes"
     if "input_shapes" in tensorrt_cfg:
@@ -461,6 +467,9 @@ def create_optimization_profile(
         if "input_shapes" in module_cfg
         else {}
     )
+    axis_ranges = module_cfg.get("axis_ranges") or tensorrt_cfg.get("axis_ranges") or {}
+    if "_target_" in axis_ranges:
+        axis_ranges = hydra.utils.instantiate(axis_ranges)
     inputs = [network.get_input(index) for index in range(network.num_inputs)]
     unknown = sorted(set(input_shapes) - {tensor.name for tensor in inputs})
     if unknown:
@@ -473,6 +482,8 @@ def create_optimization_profile(
     missing = []
     for tensor in inputs:
         shapes = input_shapes.get(tensor.name)
+        if shapes is None and -1 in tuple(tensor.shape) and axis_ranges:
+            shapes = _shapes_from_axis_ranges(tensor, axis_ranges)
         if shapes is None and -1 in tuple(tensor.shape):
             missing.append(tensor.name)
         if shapes is None:
@@ -497,10 +508,34 @@ def create_optimization_profile(
         )
     if missing:
         raise ValueError(
-            f"The dynamic inputs {missing} of the {module_name!r} graph have no {key} entry; "
-            "TensorRT needs a min / opt / max shape for each."
+            f"The dynamic inputs {missing} of the {module_name!r} graph have no {key} entry "
+            "and no deploy.tensorrt.axis_ranges entry for each of their dynamic axes; TensorRT "
+            "needs a min / opt / max shape for each."
         )
     return profile
+
+
+def _shapes_from_axis_ranges(
+    tensor: trt.ITensor, axis_ranges: Mapping[str, Sequence[int]]
+) -> dict[str, list[int]] | None:
+    """Return the three shapes of a dynamic network input from the ranges of its axes.
+
+    Args:
+        tensor: The network input; the ONNX parser names its dynamic axes after the ONNX file.
+        axis_ranges: ``[min, opt, max]`` by axis name.
+
+    Returns:
+        ``min_shape``, ``opt_shape`` and ``max_shape``, or ``None`` when a dynamic axis of the
+        input has no range.
+    """
+    shapes: dict[str, list[int]] = {"min_shape": [], "opt_shape": [], "max_shape": []}
+    for dim, size in enumerate(tuple(tensor.shape)):
+        axis_range = [size] * 3 if size != -1 else axis_ranges.get(tensor.get_dimension_name(dim))
+        if axis_range is None:
+            return None
+        for shape, bound in zip(shapes.values(), axis_range, strict=True):
+            shape.append(int(bound))
+    return shapes
 
 
 def engine_path(artifacts_dir: str | Path, graph_name: str) -> Path:
