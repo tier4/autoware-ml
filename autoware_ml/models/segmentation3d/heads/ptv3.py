@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-from jaxtyping import Bool, Float, Float32, Int64
+from jaxtyping import Bool, Float, Float32, Int, Int64
 
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
@@ -615,7 +615,7 @@ def segmentation3d_point_loss(
 
 
 def segmentation3d_eval_output(
-    seg3d_logits: torch.Tensor, batch_inputs: ModelBatchInputs
+    seg3d_logits: Float[torch.Tensor, "num_voxels num_classes"], batch_inputs: ModelBatchInputs
 ) -> Segmentation3DEvalOutput:
     """Gather the voxel predictions of the current frame points, per frame.
 
@@ -633,17 +633,39 @@ def segmentation3d_eval_output(
     Returns:
         The segmentation frames of the batch.
     """
+    return segmentation3d_eval_output_from_scores(
+        seg3d_logits.argmax(dim=1), torch.softmax(seg3d_logits, dim=1), batch_inputs
+    )
+
+
+def segmentation3d_eval_output_from_scores(
+    pred_labels: Int[torch.Tensor, " num_voxels"],
+    pred_probs: Float[torch.Tensor, "num_voxels num_classes"],
+    batch_inputs: ModelBatchInputs,
+) -> Segmentation3DEvalOutput:
+    """Gather the voxel labels and scores of the current frame points, per frame.
+
+    The frames are those of :func:`segmentation3d_eval_output`, from the label and the softmax
+    scores of every voxel, which is what the deployed segmentation head returns.
+
+    Args:
+        pred_labels: Predicted class of every voxel.
+        pred_probs: Softmax probability of every class per voxel.
+        batch_inputs: Model inputs with the points, the voxels and the point labels.
+
+    Returns:
+        The segmentation frames of the batch.
+    """
     point_batch, voxels_data, label_batch = voxelized_points(batch_inputs)
     points = point_batch.points
-    point_voxel_indices = voxels_data.point_voxel_indices
     current = current_frame_mask(points, point_batch.timestamp_difference_dim)
-    scored = current & assigned_point_mask(point_voxel_indices)
-    point_logits = gather_point_logits(seg3d_logits, point_voxel_indices, scored)
+    scored = current & assigned_point_mask(voxels_data.point_voxel_indices)
+    voxel_rows = voxels_data.point_voxel_indices[scored]
     return segmentation3d_frames_eval_output(
         coord=points[scored, :3],
-        pred_labels=point_logits.argmax(dim=1),
+        pred_labels=pred_labels[voxel_rows],
         target_labels=_point_labels(label_batch).long()[scored],
-        scores=torch.softmax(point_logits, dim=1),
+        scores=pred_probs[voxel_rows],
         frame_ids=point_batch.batch_indices.long()[scored],
         num_frames=point_batch.batch_size,
         batch_inputs=batch_inputs,

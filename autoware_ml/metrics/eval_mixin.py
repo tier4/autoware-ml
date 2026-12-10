@@ -38,7 +38,7 @@ import torch.nn as nn
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.metrics.base import EvalStage, MetricSuite
 from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.report import MetricReport
+from autoware_ml.metrics.reporting import check_requirements, collect_suite_results
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +150,23 @@ class MetricEvalMixin:
     def _stage_suites(self, stage: EvalStage) -> nn.ModuleList:
         return self._suites_by_stage[stage.value]
 
+    def clone_metrics(self, stage: EvalStage) -> list[MetricSuite]:
+        """Give fresh copies of the suites that report at a stage, with empty state.
+
+        An evaluation outside the Lightning loop accumulates into its own copies, so the
+        suites of the loop keep their state.
+
+        Args:
+            stage: The stage whose suites are copied.
+
+        Returns:
+            The copies, bound to ``stage``, on the device of the model's suites.
+        """
+        clones = [self._stage_clone(suite, stage) for suite in self._stage_suites(stage)]
+        for clone in clones:
+            clone.reset()
+        return clones
+
     def on_validation_epoch_start(self) -> None:
         """Reset the validation metric state for a fresh epoch."""
         for suite in self._stage_suites(EvalStage.VAL):
@@ -205,23 +222,14 @@ class MetricEvalMixin:
         )
         eval_output = self.build_eval_output(batch, raw_outputs)
         if batch_idx == 0:
-            self._check_requirements(list(suites), eval_output)
+            check_requirements(
+                suites, eval_output, producer=f"{type(self).__name__}.build_eval_output"
+            )
         for suite in suites:
             suite.update(eval_output)
 
-    def _check_requirements(self, suites: list[MetricSuite], eval_output: EvalOutput) -> None:
-        for suite in suites:
-            missing = suite.requirements().check_requirements(eval_output)
-            if missing:
-                raise ValueError(
-                    f"Suite {type(suite).__name__!r} needs {list(missing)}, not produced by "
-                    f"{type(self).__name__}.build_eval_output."
-                )
-
     def _log_metrics(self, stage: EvalStage) -> None:
-        report = MetricReport()
-        for suite in self._stage_suites(stage):
-            report.merge(suite.result(stage), prefix=suite.prefix)
+        report = collect_suite_results(self._stage_suites(stage), stage)
         if not len(report):
             return
         # Values are already global and identical on every rank after sync, so no sync_dist.

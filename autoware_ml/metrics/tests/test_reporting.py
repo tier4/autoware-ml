@@ -1,0 +1,127 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for the checks and the merged report the users of the metric suites share."""
+
+from __future__ import annotations
+
+import unittest
+
+import torch
+
+from autoware_ml.metrics.base import EvalStage
+from autoware_ml.metrics.detection3d.mean_ap import MeanAP
+from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
+from autoware_ml.metrics.eval_output import EvalOutput, Segmentation3DEvalOutput
+from autoware_ml.metrics.reporting import check_requirements, collect_suite_results
+from autoware_ml.metrics.segmentation3d.iou import IoU
+from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
+from autoware_ml.metrics.tests.eval_output_fixtures import (
+    detection_eval_output,
+    detection_frame,
+    prediction,
+    segmentation_frame,
+)
+
+
+class TestReporting(unittest.TestCase):
+    """A detection and a segmentation suite, checked and reported together."""
+
+    def setUp(self) -> None:
+        """Build the two suites and the eval output of one frame with one matched car."""
+        self.detection = Detection3DMetricSuite(components=[MeanAP()], class_names=("car",))
+        self.segmentation = Segmentation3DConfusionMatrixMetricSuite(
+            components=[IoU()], num_classes=2, class_names=("road", "car")
+        )
+        box = torch.tensor([[10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0]])
+        detection = detection_eval_output(
+            [
+                detection_frame(
+                    prediction(box, torch.tensor([0.9]), torch.tensor([0])),
+                    gt_boxes=box,
+                    gt_labels=torch.tensor([0]),
+                )
+            ]
+        )
+        self.detection_only = detection
+        self.eval_output = EvalOutput(
+            detection3d=detection.detection3d,
+            segmentation3d=Segmentation3DEvalOutput(
+                frames=[
+                    segmentation_frame(
+                        pred=torch.tensor([0, 1]),
+                        target=torch.tensor([0, 1]),
+                        coord=torch.zeros((2, 3)),
+                    )
+                ]
+            ),
+        )
+
+    def test_an_eval_output_with_every_required_part_passes(self) -> None:
+        """Test that an eval output holding what both suites read is accepted.
+
+        Input: the two suites and an eval output with detection and segmentation frames.
+        Expected: no error.
+        Check: the call returns.
+        """
+        check_requirements(
+            [self.detection, self.segmentation], self.eval_output, producer="Model.build"
+        )
+
+    def test_a_missing_part_names_the_suite_the_part_and_the_producer(self) -> None:
+        """Test that a suite whose part is missing is named with what should have built it.
+
+        Input: the two suites and an eval output with detection frames only.
+        Expected: ValueError naming the segmentation suite, its frames and the producer.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(
+            ValueError,
+            r"'Segmentation3DConfusionMatrixMetricSuite' needs \['segmentation3d frames'\], "
+            r"not produced by Model\.build\.",
+        ):
+            check_requirements(
+                [self.detection, self.segmentation], self.detection_only, producer="Model.build"
+            )
+
+    def test_the_results_of_every_suite_are_reported_under_its_prefix(self) -> None:
+        """Test that one report holds the values of both suites, each under its prefix.
+
+        Input: the two suites after one update with the same eval output.
+        Expected: keys under ``det3d/`` and under ``seg3d/``; the matched car gives mAP 1 and
+            the two correct points mIoU 1.
+        Check: the prefixes of the keys and the two values.
+        """
+        for suite in (self.detection, self.segmentation):
+            suite.update(self.eval_output)
+        report = collect_suite_results([self.detection, self.segmentation], EvalStage.TEST)
+        values = {str(key): report.metric_value(key) for key in report.metric_names()}
+        self.assertEqual({name.split("/")[0] for name in values}, {"det3d", "seg3d"})
+        self.assertAlmostEqual(values["det3d/mAP"], 1.0)
+        self.assertAlmostEqual(values["seg3d/mIoU"], 1.0)
+
+    def test_two_suites_under_one_prefix_are_refused(self) -> None:
+        """Test that two suites that would report the same keys are refused.
+
+        Input: the detection suite twice, updated once.
+        Expected: ValueError about the key both emit.
+        Check: the error message.
+        """
+        self.detection.update(self.eval_output)
+        with self.assertRaisesRegex(ValueError, "Two metrics emit the same key"):
+            collect_suite_results([self.detection, self.detection], EvalStage.TEST)
+
+
+if __name__ == "__main__":
+    unittest.main()

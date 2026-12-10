@@ -23,6 +23,7 @@ import unittest
 import torch
 
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
+from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.deployment.graphs import GraphTensor
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
@@ -171,6 +172,39 @@ class TestSeg3dDeployment(unittest.TestCase):
         assert_specs_export_onnx_with_the_declared_io(self.model, self.batch)
 
 
+class TestSeg3dDeployedEvalOutput(unittest.TestCase):
+    """The deployed segmentation outputs are scored as forward()'s logits are."""
+
+    def test_deployed_eval_output_equals_the_eval_output_of_the_logits(self) -> None:
+        """Test that the deployed labels and probabilities give the frames the logits give.
+
+        Input: random voxel logits as forward()'s outputs, and their argmax and softmax under
+            the deployed names.
+        Expected: ``build_deployed_eval_output()`` gives the frame ``build_eval_output()``
+            gives, without the sweep point of the fixture: 7 of its 8 points.
+        Check: the number of frames and points, and the coordinates, labels, targets and
+            scores of the frame, exactly.
+        """
+        torch.manual_seed(0)
+        model = build_seg3d_model().eval()
+        batch = build_inputs()
+        logits = torch.randn(batch.voxels_data.voxels.shape[0], 3)
+        reference = model.build_eval_output(
+            batch,
+            ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits)),
+        )
+        deployed = model.build_deployed_eval_output(
+            batch, {"pred_labels": logits.argmax(dim=1), "pred_probs": logits.softmax(dim=1)}
+        )
+        (frame,) = deployed.segmentation3d.frames
+        (expected,) = reference.segmentation3d.frames
+        self.assertEqual(frame.pred.shape[0], 7)
+        for name in ("coord", "pred", "target", "scores"):
+            torch.testing.assert_close(
+                getattr(frame, name), getattr(expected, name), rtol=0, atol=0, msg=name
+            )
+
+
 @REQUIRES_SPARSE_CUDA
 class TestDet3dDeployment(unittest.TestCase):
     """The detection model's deployment graphs and their specs."""
@@ -261,6 +295,40 @@ class TestDeploymentReproducesForward(unittest.TestCase):
         assert_deployment_reproduces_forward(
             model, self.batch, self.device, self._seg3d_tensors, rtol=1e-5, atol=1e-5
         )
+
+    def test_det3d_deployed_eval_output_equals_the_eval_output_of_forward(self) -> None:
+        """Test that the deployed detection head outputs are scored as forward()'s are.
+
+        Input: forward()'s own head outputs under the det3d head graph's names, so the two
+            decodings start from identical tensors; the head keeps every proposal.
+        Expected: ``build_deployed_eval_output()`` gives the frame ``build_eval_output()``
+            gives: the same boxes, scores, labels and ground truth.
+        Check: the number of frames, that the frame holds boxes, and every tensor of the
+            frame, exactly.
+        """
+        model = build_trans_model().cuda().eval()
+        # The untrained head scores below the fixture's threshold, which would leave no box.
+        model.bbox_head.bbox_coder.class_score_thresholds = None
+        names = model.bbox_head.export_output_names
+        with torch.no_grad():
+            forward_outputs = model(self.batch)
+            reference = model.build_eval_output(self.batch, forward_outputs)
+            deployed = model.build_deployed_eval_output(
+                self.batch, self._det3d_tensors(forward_outputs, names)
+            )
+        (frame,) = deployed.detection3d.frames
+        (expected,) = reference.detection3d.frames
+        self.assertGreater(len(frame.predictions.scores_3d), 0)
+        for name in ("bboxes_3d", "scores_3d", "labels_3d"):
+            torch.testing.assert_close(
+                getattr(frame.predictions, name),
+                getattr(expected.predictions, name),
+                rtol=0,
+                atol=0,
+                msg=name,
+            )
+        torch.testing.assert_close(frame.gt_boxes, expected.gt_boxes, rtol=0, atol=0)
+        torch.testing.assert_close(frame.gt_labels, expected.gt_labels, rtol=0, atol=0)
 
     def test_det3d_deployment_reproduces_forward(self) -> None:
         """Test that the detection deployment reproduces forward().

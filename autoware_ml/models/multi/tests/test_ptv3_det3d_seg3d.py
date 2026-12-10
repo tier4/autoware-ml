@@ -178,7 +178,18 @@ def test_compute_metrics_keeps_det3d_branch_in_graph_without_supervised_frames()
     assert float(metrics["loss"].detach()) == 0.0
 
 
-def _make_eval_model() -> SimpleNamespace:
+class _EvalModel:
+    """The parts of the joint model ``build_eval_output()`` reads, around a given box head."""
+
+    _joint_eval_output = PTv3Det3DSeg3DModel._joint_eval_output
+    _detection3d_gt_batch = staticmethod(PTv3Det3DSeg3DModel._detection3d_gt_batch)
+    _detection3d_frame_mask = staticmethod(PTv3Det3DSeg3DModel._detection3d_frame_mask)
+
+    def __init__(self, bbox_head: SimpleNamespace) -> None:
+        self.bbox_head = bbox_head
+
+
+def _make_eval_model() -> _EvalModel:
     def decode_outputs(outputs):
         det3d_outputs = outputs.transfusion_head_outputs
         batch_size = det3d_outputs.separate_head_outputs.heatmap.shape[0]
@@ -193,10 +204,8 @@ def _make_eval_model() -> SimpleNamespace:
             ]
         )
 
-    return SimpleNamespace(
+    return _EvalModel(
         bbox_head=SimpleNamespace(decode_outputs=decode_outputs),
-        _detection3d_gt_batch=PTv3Det3DSeg3DModel._detection3d_gt_batch,
-        _detection3d_frame_mask=PTv3Det3DSeg3DModel._detection3d_frame_mask,
     )
 
 
