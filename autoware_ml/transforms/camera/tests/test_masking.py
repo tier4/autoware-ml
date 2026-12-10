@@ -608,29 +608,35 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         with self.assertRaises(ValueError):
             transform(sample)
 
-    def test_rejects_a_camera_with_distortion_coefficients(self) -> None:
-        """Test that a camera with a region and distortion coefficients is rejected.
+    def test_maps_the_region_of_a_distorted_camera_onto_the_pinhole_image(self) -> None:
+        """Test that the region of a camera with lens distortion is undistorted first.
 
-        Input: a frame whose camera with a region has non-zero distortion coefficients, and one
-        whose coefficients are all zero.
-        Expected: the boxes are projected with a pinhole model, so the first raises instead of
-        testing them against shifted pixels; the second is a pinhole camera and is filtered.
-        Check: ValueError for the first, the kept boxes of the second.
+        Input: a region over raw pixels 0 to 25, a box 10 m ahead whose pinhole outline spans
+        pixels 21 to 24.5 and one that spans pixels 5 to 10, on a camera without distortion and
+        on one with k1 = -0.1. The barrel distortion moves the first box to raw pixels 26 to 29
+        and the second to 14 to 17.
+        Expected: without distortion both boxes are inside the region and dropped; with it, the
+        first lies past the region on the raw image, so it is kept, and the second is dropped.
+        Check: the labels of the kept boxes for each camera.
         """
-        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": CENTER}})
-        for coefficients, raises in ((0.1, True), (0.0, False)):
-            with self.subTest(coefficients=coefficients):
-                sample = self.build_frame([[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
+        rows = [
+            [10.0, 7.725, 0.0, 0.02, 0.35, 0.4, 0.0],
+            [10.0, 9.25, 0.0, 0.02, 0.5, 0.4, 0.0],
+        ]
+        region = [[0.0, 0.0], [25 / 199, 0.0], [25 / 199, 1.0], [0.0, 1.0]]
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
+        for k1, kept in ((0.0, []), (-0.1, [0])):
+            with self.subTest(k1=k1):
+                sample = self.build_frame(rows)
                 sample = sample._replace(
                     camera_image_data=sample.camera_image_data.model_copy(
-                        update={"distortion_coefficients": [torch.full((5,), coefficients)]}
+                        update={
+                            "distortion_models": ["plumb_bob"],
+                            "distortion_coefficients": [torch.tensor([k1, 0.0, 0.0, 0.0, 0.0])],
+                        }
                     )
                 )
-                if raises:
-                    with self.assertRaisesRegex(ValueError, "distortion"):
-                        transform(sample)
-                else:
-                    self.assertEqual(self.kept_labels(transform(sample)), [])
+                self.assertEqual(self.kept_labels(transform(sample)), kept)
 
     def test_leaves_the_boxes_of_other_groups(self) -> None:
         """Test that the boxes of a frame without polygons are left as they are.
