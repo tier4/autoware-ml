@@ -1,0 +1,10 @@
+defaults:
+  - t4dataset/t4dataset_common@_here_
+  # After t4dataset_common, whose box2d_pipelines: null would override it otherwise
+  - t4dataset/box2d_pipelines@box2d_pipelines: default_box2d_pipelines
+  - t4dataset/scenarios@scenarios.db_default: detection3d_segmentation3d/db_default
+  - override t4dataset/taxonomy/vocabulary@vocabulary: default_detection3d
+  - _self_
+
+version: T4Dataset-detection2d-v1.0.0
+cache_path: ${cache_root_path}/t4dataset/
