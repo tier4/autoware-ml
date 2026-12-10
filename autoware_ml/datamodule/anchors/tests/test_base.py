@@ -25,7 +25,7 @@ from typing import Any
 import numpy as np
 from jaxtyping import Float
 
-from autoware_ml.anchors.base import AnchorRecipe
+from autoware_ml.datamodule.anchors.base import AnchorRecipe
 from autoware_ml.datamodule.training_split import TrainingSplit
 from autoware_ml.types.tasks import TaskType
 

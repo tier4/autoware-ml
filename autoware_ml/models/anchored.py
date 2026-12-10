@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Modules whose anchors come from the training split through the anchor cache."""
+"""Modules whose anchors come from the training split, and the models that hold them."""
 
 from __future__ import annotations
 
@@ -23,10 +23,13 @@ from typing import Any, ClassVar
 
 import numpy as np
 import torch
+import lightning as L
 import torch.nn as nn
 from jaxtyping import Float32
 
-from autoware_ml.anchors.base import AnchorRecipe
+from autoware_ml.datamodule.anchors.base import AnchorRecipe
+from autoware_ml.datamodule.data_module import DataModule
+from autoware_ml.datamodule.training_split import TrainingSplit
 
 
 def anchor_tensor(
@@ -52,7 +55,7 @@ def anchor_tensor(
 
 
 def _load_whole_anchor_state(
-    module: DataAnchored, state_dict: Mapping[str, Any], prefix: str, *_: Any
+    module: AnchoredModule, state_dict: Mapping[str, Any], prefix: str, *_: Any
 ) -> None:
     """Raise when a state dict holds only part of the anchors of a module and their flag.
 
@@ -74,13 +77,15 @@ def _load_whole_anchor_state(
         )
 
 
-class DataAnchored(nn.Module, ABC):
+class AnchoredModule(nn.Module, ABC):
     """Module whose anchors the training split gives, filled once from the anchor cache.
 
-    The anchors are state of the module, so loaded weights carry them and skip the cache. A
-    resumed run reads the cache and the checkpoint restore then overwrites the anchors, see
-    :meth:`ModuleBaseModel.configure_model`. A state dict loads the anchors and their
-    ``anchors_ready`` flag together or none of them.
+    The anchors are state of the module, not settings: a model trained from scratch derives them
+    from its training split, a model loaded from weights takes them from the weights. The
+    ``anchors_ready`` buffer records which of the two filled them, so loaded weights skip the
+    cache and an export or a test needs no training data. A state dict loads the anchors and
+    their flag together or none of them. :class:`AnchoredModelMixin` fills the modules of a
+    model.
     """
 
     # Names of the state tensors that load_anchors fills
@@ -114,3 +119,59 @@ class DataAnchored(nn.Module, ABC):
         """
         self.load_anchors(arrays)
         self.anchors_ready.fill_(True)
+
+
+class AnchoredModelMixin(L.LightningModule):
+    """Lightning hooks of a model with anchored modules, filling them from the anchor cache.
+
+    A model whose modules derive anchors from the training split inherits it ahead of its base
+    model. Lightning calls ``prepare_data`` once per node, after the datamodule built its record
+    tables, and ``configure_model`` on every rank before the strategy wraps the model and the
+    weight averaging copies it.
+    """
+
+    def pending_anchored_modules(self) -> list[AnchoredModule]:
+        """Modules whose anchors are not filled yet, neither from the cache nor from weights."""
+        return [
+            module
+            for module in self.modules()
+            if isinstance(module, AnchoredModule) and not bool(module.anchors_ready)
+        ]
+
+    def training_split(self) -> TrainingSplit:
+        """Training sources of the datamodule the anchor recipes read.
+
+        Raises:
+            ValueError: If the trainer runs without a DataModule.
+        """
+        datamodule = self.trainer.datamodule
+        if not isinstance(datamodule, DataModule):
+            raise ValueError(
+                f"{type(self).__name__} derives anchors from the training split, so the trainer "
+                f"needs a DataModule, got {type(datamodule).__name__}."
+            )
+        return datamodule.training_split()
+
+    def prepare_data(self) -> None:
+        """Build the anchors the modules still lack into the anchor cache, once per node."""
+        super().prepare_data()
+        modules = self.pending_anchored_modules()
+        if not modules:
+            return
+        split = self.training_split()
+        for module in modules:
+            module.anchor_recipe.prepare(split)
+
+    def configure_model(self) -> None:
+        """Fill the modules that still lack anchors from the anchor cache, on every rank.
+
+        Loaded weights carry their anchors, so their modules are skipped. A resumed run fills them
+        from the cache too, the checkpoint restore then overwrites them.
+        """
+        super().configure_model()
+        modules = self.pending_anchored_modules()
+        if not modules:
+            return
+        split = self.training_split()
+        for module in modules:
+            module.initialize_anchors(module.anchor_recipe.load(split))
