@@ -120,9 +120,10 @@ class EgoVehicleRegions:
     cameras without a polygon are not masked, as the vehicle behind a database can change between
     versions.
 
-    The database of a frame is read from its scene token. A frame of a database without polygons,
-    a camera without a polygon and a frame without frame metadata have no region, so a dataset
-    that mixes vehicle platforms only covers the platforms that are configured.
+    The database of a frame is read from its scene token. A frame of a database without polygons
+    and a camera without a polygon have no region, so a dataset that mixes vehicle platforms only
+    covers the platforms that are configured. A misspelled database or camera name therefore looks
+    the same as one left out: nothing is masked and nothing is reported.
     """
 
     def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[float]]]) -> None:
@@ -151,7 +152,8 @@ class EgoVehicleRegions:
         """Find the cameras of a sample to mask, and check that none is augmented yet.
 
         Args:
-            model_gt_sample: Sample holding the loaded camera images.
+            model_gt_sample: Sample holding the loaded camera images and the frame metadata,
+                which the calling transform requires.
             user: Name of the calling transform, for the error message.
 
         Returns:
@@ -165,16 +167,19 @@ class EgoVehicleRegions:
                 leaves the augmentation matrix as it is, so a padded image is not detected: the
                 transform must run before the padding too.
         """
-        if model_gt_sample.frame_meta is None or model_gt_sample.camera_image_data is None:
-            return None
-        scene_token = model_gt_sample.frame_meta.scene_token
+        # Both are checked in the _validate_required_keys() of the calling transform
+        scene_token = (
+            model_gt_sample.frame_meta.scene_token  # type: ignore[reportOptionalMemberAccess]
+        )
+        camera_image_data: BaseImages = (
+            model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
+        )
         database = scene_token.split("/", 1)[0]
         group = database if database in self.polygons else database_group(scene_token)
         camera_polygons = self.polygons.get(group)
         if not camera_polygons:
             return None
 
-        camera_image_data = model_gt_sample.camera_image_data
         cameras = [
             (index, name)
             for index, name in enumerate(camera_image_data.camera_names)
@@ -226,9 +231,10 @@ class MaskEgoVehicle(BaseTransform):
 
     Required keys:
         - camera_image_data: the loaded images of every camera.
+        - frame_meta: the scene token, which names the database of the frame.
     """
 
-    _required_keys = ["camera_image_data"]
+    _required_keys = ["camera_image_data", "frame_meta"]
 
     def __init__(
         self,

@@ -253,8 +253,8 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
         """Test that frames without polygons are left as they are.
 
         Input: polygons for CAM_0 of db_j6gen2, an empty entry for db_j6gen2_v2 and a polygon
-        for CAM_7 of db_largebus, and frames of a group without polygons, without frame
-        metadata, of db_j6gen2_v2 and of db_largebus, whose cameras are CAM_0 and CAM_1.
+        for CAM_7 of db_largebus, and frames of a group without polygons, of db_j6gen2_v2 and of
+        db_largebus, whose cameras are CAM_0 and CAM_1.
         Expected: none is painted, so a dataset that mixes platforms only masks the configured
         ones, an empty versioned entry turns the masking of its version off, and polygons of
         cameras the frame does not have are ignored.
@@ -269,13 +269,24 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
         )
         for scene_token in (
             "db_j6_v1/uuid/0",
-            None,
             "db_j6gen2_v2/uuid/0",
             "db_largebus_v1/uuid/0",
         ):
             with self.subTest(scene_token=scene_token):
                 sample = self.build_frame(scene_token)
                 self.assertIs(transform(sample), sample)
+
+    def test_rejects_a_frame_without_frame_metadata(self) -> None:
+        """Test that a frame without frame metadata is rejected.
+
+        Input: a frame whose frame metadata is missing.
+        Expected: the database of the frame is unknown, so the transform raises instead of
+        leaving the frame unmasked.
+        Check: KeyError.
+        """
+        transform = MaskEgoVehicle(polygons={"db_j6gen2": {"CAM_0": LEFT_HALF}})
+        with self.assertRaises(KeyError):
+            transform(self.build_frame(None))
 
     def test_follows_the_camera_names_rather_than_their_order(self) -> None:
         """Test that the polygons follow the camera names, not the camera order.
