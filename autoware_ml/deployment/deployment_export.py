@@ -22,6 +22,7 @@ from types import MappingProxyType
 from pydantic import BaseModel, ConfigDict
 from omegaconf import DictConfig, OmegaConf
 
+from autoware_ml.deployment.graphs import DeploymentDeclaration
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.utils.deploy import (
     ExportSpec,
@@ -164,3 +165,25 @@ class DeploymentExport:
             onnx_exported_paths=onnx_exported_paths,
             tensorrt_exported_paths=tensorrt_exported_paths,
         )
+
+
+def declared_deployment(model: ModuleBaseModel, section: str) -> DeploymentDeclaration:
+    """Give the deployment a model declares, which the steps after its export run.
+
+    Args:
+        model: The exported model.
+        section: The config section of the step that runs the deployment, named in the error.
+
+    Returns:
+        The model's graphs and deployed function.
+
+    Raises:
+        ValueError: When the model declares no deployment graphs.
+    """
+    deployment = model.deployment_declaration()
+    if deployment is None:
+        raise ValueError(
+            f"{section} needs the deployment graphs of {type(model).__name__}, which declares "
+            f"none. Implement deployment_graphs() and deployment_forward(), or disable {section}."
+        )
+    return deployment
