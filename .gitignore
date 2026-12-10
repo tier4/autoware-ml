@@ -1,6 +1,7 @@
 # Large data directories
 data/
 mlruns/
+/tasks/
 outputs/
 
 # Model files and artifacts

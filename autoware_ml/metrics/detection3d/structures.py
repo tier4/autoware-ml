@@ -52,6 +52,10 @@ class Detection3DSample(BaseModel):
       pred_labels: Class index of every predicted box.
       gt_boxes: Ground truth boxes kept by the ground truth filters, laid out as the predictions.
       gt_labels: Class index of every ground truth box.
+      ignored_gt_boxes: Ground truth boxes the evaluation leaves out, the boxes below the
+        point filter of the suite. A prediction that claims one counts neither as a true nor
+        as a false positive.
+      ignored_gt_labels: Class index of every ignored ground truth box.
       gt_ttc: Reachability time-to-collision to ego of every ground truth box in seconds,
         ``inf`` when unreachable. Present only when the suite is built with a collision
         provider, and read by the criticality metrics.
@@ -69,6 +73,8 @@ class Detection3DSample(BaseModel):
     pred_labels: Int64[torch.Tensor, " num_predictions"]
     gt_boxes: Float32[torch.Tensor, "num_gt_boxes num_gt_box_params"]
     gt_labels: Int64[torch.Tensor, " num_gt_boxes"]
+    ignored_gt_boxes: Float32[torch.Tensor, "num_ignored_boxes num_ignored_box_params"]
+    ignored_gt_labels: Int64[torch.Tensor, " num_ignored_boxes"]
     gt_ttc: Float32[torch.Tensor, " num_gt_boxes"] | None = None
     pred_ttc: Float32[torch.Tensor, " num_predictions"] | None = None
     ttc_covered: bool = True
@@ -87,6 +93,11 @@ class Detection3DSample(BaseModel):
                 ),
             ),
             ("gt", self.gt_boxes, (("gt_labels", self.gt_labels), ("gt_ttc", self.gt_ttc))),
+            (
+                "ignored_gt",
+                self.ignored_gt_boxes,
+                (("ignored_gt_labels", self.ignored_gt_labels),),
+            ),
         ):
             if boxes.shape[1] < MIN_BOX_PARAMS:
                 raise ValueError(

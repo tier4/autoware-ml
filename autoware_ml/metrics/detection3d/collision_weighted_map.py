@@ -36,11 +36,12 @@ from math import isfinite
 import numpy as np
 
 from autoware_ml.metrics.base import EvalStage, Metric
-from autoware_ml.metrics.detection3d.criticality import (
-    greedy_match_thresholds,
-    weighted_average_precision,
+from autoware_ml.metrics.detection3d.criticality import weighted_average_precision
+from autoware_ml.metrics.detection3d.matching import (
+    Detection3DState,
+    GreedyMatcher,
+    mean_valid,
 )
-from autoware_ml.metrics.detection3d.matching import Detection3DState, mean_valid
 from autoware_ml.metrics.detection3d.naming import label_metric_name
 from autoware_ml.metrics.detection3d.structures import DEFAULT_MATCH_THRESHOLDS
 from autoware_ml.metrics.geometry.reachability import collision_weights
@@ -109,6 +110,8 @@ class CollisionWeightedMeanAP(Metric[Detection3DState]):
             gt_labels = sample.gt_labels.numpy()
             gt_centers = sample.gt_boxes.numpy().astype(np.float64)[:, :2]
             gt_weight_all = collision_weights(sample.gt_ttc.numpy(), self.decay)
+            ignored_labels = sample.ignored_gt_labels.numpy()
+            ignored_centers = sample.ignored_gt_boxes.numpy().astype(np.float64)[:, :2]
             pred_labels = sample.pred_labels.numpy()
             pred_centers = sample.pred_boxes.numpy().astype(np.float64)[:, :2]
             pred_scores_all = sample.pred_scores.numpy().astype(np.float64)
@@ -122,17 +125,21 @@ class CollisionWeightedMeanAP(Metric[Detection3DState]):
                 pred_scores = pred_scores_all[pred_mask]
                 if pred_scores.shape[0] == 0:
                     continue
-                matches = greedy_match_thresholds(
-                    gt_centers[gt_mask], pred_centers[pred_mask], pred_scores, self.thresholds
+                matcher = GreedyMatcher.from_centers(
+                    gt_centers[gt_mask],
+                    ignored_centers[ignored_labels == label],
+                    pred_centers[pred_mask],
+                    pred_scores,
                 )
-                for threshold, (tp, matched) in matches.items():
+                for threshold in self.thresholds:
+                    tp, matched, ignored = matcher.match(threshold)
                     # A true positive inherits its matched GT's weight, a false
-                    # positive keeps its own.
+                    # positive keeps its own, a claim on an ignored box counts neither way.
                     weight = pred_weight_all[pred_mask].copy()
                     weight[tp] = gt_weight[matched[tp]]
-                    scores[(label, threshold)].append(pred_scores)
-                    weights[(label, threshold)].append(weight)
-                    is_tp[(label, threshold)].append(tp)
+                    scores[(label, threshold)].append(pred_scores[~ignored])
+                    weights[(label, threshold)].append(weight[~ignored])
+                    is_tp[(label, threshold)].append(tp[~ignored])
 
         per_class: dict[int, float] = {}
         for label in labels:

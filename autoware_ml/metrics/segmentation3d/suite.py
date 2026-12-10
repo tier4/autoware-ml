@@ -32,7 +32,8 @@ from typing import Any
 import torch
 
 from autoware_ml.metrics.base import IDENTITY, Metric, MetricFilter, MetricRange, MetricSuite
-from autoware_ml.metrics.class_groups import fold_confusion, resolve_class_groups
+from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
+from autoware_ml.metrics.class_groups import fold_confusion
 from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
 from autoware_ml.metrics.segmentation3d.confusion import ConfusionState
 
@@ -49,7 +50,8 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
         ignore_index: int = -1,
         class_names: tuple[str, ...] | None = None,
         ranges: tuple[MetricRange, ...] = (),
-        class_groups: dict[str, list[str]] | None = None,
+        class_table: Segmentation3DClassTable | None = None,
+        grouped: bool = False,
         **kwargs: Any,
     ) -> None:
         """Register the stacked confusion state for every (filter, range) bucket.
@@ -60,8 +62,9 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
             ignore_index: Target label excluded from the accumulation.
             class_names: Ordered class names of length ``C`` for metric keys, or ``None``.
             ranges: Radial windows every key is also emitted for.
-            class_groups: Group name to member class names. When set, the accumulated matrix
-                is folded onto the behaviour taxonomy at compute.
+            class_table: Behaviour groups of the classes of ``class_names``.
+            grouped: Whether the accumulated matrix is folded onto the behaviour groups of
+                ``class_table`` at compute.
             **kwargs: Forwarded to :class:`MetricSuite`.
         """
         super().__init__(components=components, ranges=ranges, **kwargs)
@@ -74,8 +77,12 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
                 f"class_names names {len(self.class_names)} classes, num_classes is "
                 f"{self.num_classes}."
             )
+        if class_table is not None:
+            class_table.check_class_names(self.class_names)
+        if grouped and class_table is None:
+            raise ValueError("grouped needs a class_table, it carries the behaviour groups.")
         self._group_lut, self._grouped_names = (
-            resolve_class_groups(self.class_names, class_groups) if class_groups else (None, None)
+            (class_table.group_index, class_table.group_names) if grouped else (None, None)
         )
 
         # Distinct evaluation filters used by the components. Bucket 0 is the
