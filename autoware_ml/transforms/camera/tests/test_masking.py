@@ -373,12 +373,21 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
 
 
 # The middle of the image: pixels 80 to 119 of a 200 pixel wide image, 30 to 69 of 100 rows.
-CENTER = [0.4, 0.3, 0.6, 0.3, 0.6, 0.7, 0.4, 0.7]
+CENTER = [[0.4, 0.3], [0.6, 0.3], [0.6, 0.7], [0.4, 0.7]]
 # The bottom fifth of the image, down to its last row.
-BOTTOM_STRIP = [0.0, 0.8, 1.0, 0.8, 1.0, 1.0, 0.0, 1.0]
+BOTTOM_STRIP = [[0.0, 0.8], [1.0, 0.8], [1.0, 1.0], [0.0, 1.0]]
 # A U open at the top: two arms (pixels 0 to 60 and 139 to 199, rows 30 to 99) joined by a band
 # along the bottom (rows 69 to 99), around a notch at pixels 60 to 139, rows 30 to 69.
-U_SHAPE = [0.0, 0.3, 0.3, 0.3, 0.3, 0.7, 0.7, 0.7, 0.7, 0.3, 1.0, 0.3, 1.0, 1.0, 0.0, 1.0]
+U_SHAPE = [
+    [0.0, 0.3],
+    [0.3, 0.3],
+    [0.3, 0.7],
+    [0.7, 0.7],
+    [0.7, 0.3],
+    [1.0, 0.3],
+    [1.0, 1.0],
+    [0.0, 1.0],
+]
 
 
 class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
@@ -491,6 +500,19 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
 
         sample = self.build_frame(rows, scene_token="db_largebus_v1/uuid/0")
         self.assertEqual(self.kept_labels(transform(sample)), [0])
+
+    def test_rejects_a_frame_without_frame_metadata(self) -> None:
+        """Test that a frame without frame metadata is rejected.
+
+        Input: a frame with a box whose frame metadata is missing.
+        Expected: the database of the frame is unknown, so the transform raises instead of
+        keeping every box.
+        Check: KeyError.
+        """
+        sample = self.build_frame([[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])._replace(frame_meta=None)
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": CENTER}})
+        with self.assertRaises(KeyError):
+            transform(sample)
 
     def test_rejects_a_camera_that_was_already_augmented(self) -> None:
         """Test that a camera with a region that already carries an image augmentation is rejected.

@@ -347,17 +347,18 @@ class BBoxesEgoVehicleFilter(BaseTransform):
     Required keys:
         - camera_image_data: the loaded images of every camera and their calibration.
         - detection3d_gt_bboxes_3d: the 3D ground-truth boxes, in the lidar frame.
+        - frame_meta: the scene token, which names the database of the frame.
     """
 
-    _required_keys = ["camera_image_data", "detection3d_gt_bboxes_3d"]
+    _required_keys = ["camera_image_data", "detection3d_gt_bboxes_3d", "frame_meta"]
 
-    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[float]]]) -> None:
+    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]]) -> None:
         """Initialize the BBoxesEgoVehicleFilter transform.
 
         Args:
-            polygons: For every database group, the polygon of every camera, a flat
-                ``[x0, y0, x1, y1, ...]`` list of normalized raw-image coordinates. Pass the
-                polygons :class:`MaskEgoVehicle` paints.
+            polygons: For every database group, the polygon of every camera, a
+                ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized raw-image
+                coordinates. Pass the polygons :class:`MaskEgoVehicle` paints.
 
         Raises:
             ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
@@ -429,11 +430,11 @@ class BBoxesEgoVehicleFilter(BaseTransform):
         )
         if not len(bboxes):
             return model_gt_sample
-        found = self.regions.cameras_of(model_gt_sample, type(self).__name__)
+        found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
         if found is None:
             return model_gt_sample
         group, cameras = found
-        masked_cameras = dict(cameras)
+        camera_names = dict(cameras)
 
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -459,10 +460,10 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             sees = in_front.any(dim=1).squeeze(1) & (low < high).all(dim=1)
             seen |= sees
 
-            if index not in masked_cameras:
+            if index not in camera_names:
                 seen_unhidden |= sees
                 continue
-            mask = self.regions.mask(group, masked_cameras[index], height, width)
+            mask = self.regions.mask(group, camera_names[index], height, width)
             # The four corners of the clipped extent, as pixel indices of the region mask.
             rectangle = torch.stack(
                 [
@@ -480,7 +481,7 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             if hidden.any():
                 polygon = torch.from_numpy(
                     polygon_to_pixels(
-                        self.regions.polygons[group][masked_cameras[index]], height, width
+                        self.regions.polygons[group][camera_names[index]], height, width
                     )
                 )
                 hidden[hidden.clone()] = ~self.edges_cross_rectangles(
