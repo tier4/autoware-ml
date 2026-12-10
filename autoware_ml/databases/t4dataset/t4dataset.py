@@ -52,7 +52,8 @@ class T4RecordsGeneratorWorkerParams:
       lidar_channel: Lidar channel each sample is keyed on.
       lidar_pointcloud_num_features: Number of features in the lidar pointcloud.
       box_annotation_dir: Directory of each scene with the category and instance tables to read
-        box names from.
+        the 3D box names from. The 2D boxes take their names from the annotation/ tables, which
+        the object_ann category tokens point into.
       box3d_pipelines: List of box 3D pipelines to process the box 3D annotations.
       box2d_pipelines: List of box 2D pipelines to process the 2D box annotations of the
         camera images, None for a database without 2D boxes.
@@ -155,8 +156,9 @@ class T4Dataset(BaseDatabase):
             only a 2D detection database, whose scenes are annotated on every camera, reads it.
           lidar_intensity_scale: Intensity value of the strongest return in the stored point
             clouds.
-          box_annotation_dir: Directory of each scene with the category and instance tables to
-            read box names from.
+          box_annotation_dir: Directory of each scene with the category and instance tables to read
+            the 3D box names from. The 2D boxes take their names from the annotation/ tables, which
+            the object_ann category tokens point into.
         """
 
         logger.info("Initializing T4 dataset...")
@@ -206,8 +208,8 @@ class T4Dataset(BaseDatabase):
 
         Extends the base fields with the lidar channel and annotation directory the records
         are built from, the 2D box pipelines, and the sweep window the records generator stores
-        per sample. The
-        root path stays out: the records store paths relative to it and are re-rooted when read.
+        per sample. The root path stays out: the records store paths relative to it and are
+        re-rooted when read.
 
         Returns:
           Mapping[str, str]: Field name to its content representation, in a fixed order.

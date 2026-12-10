@@ -110,8 +110,9 @@ class T4RecordsGenerator:
           scenario_data: Scenario data with the dataset parameters, which set the sampling step.
           lidar_channel: Lidar channel each sample is keyed on.
           lidar_pointcloud_num_features: Number of features of the lidar pointcloud.
-          box_annotation_dir: Directory of each scene with the category and instance tables to
-            read box names from.
+          box_annotation_dir: Directory of each scene with the category and instance tables to read
+            the 3D box names from. The 2D boxes take their names from the annotation/ tables, which
+            the object_ann category tokens point into.
           box3d_pipelines: List of box3d pipelines to process the box3d annotations.
           box2d_pipelines: List of box2d pipelines to process the 2D box annotations of the
             camera images. None for a database without 2D boxes: the object_ann table is not
