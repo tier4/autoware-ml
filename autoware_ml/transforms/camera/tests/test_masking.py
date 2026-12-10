@@ -32,9 +32,9 @@ from autoware_ml.transforms.camera.masking import (
 from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import PinholeCameraTestCase
 
 # The left half of the image: columns 0 to 2 of a 5 pixel wide image, every row.
-LEFT_HALF = [0.0, 0.0, 0.5, 0.0, 0.5, 1.0, 0.0, 1.0]
+LEFT_HALF = [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]
 # The bottom row of the image.
-BOTTOM_ROW = [0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+BOTTOM_ROW = [[0.0, 1.0], [1.0, 1.0], [1.0, 1.0], [0.0, 1.0]]
 
 
 class TestDatabaseGroup(unittest.TestCase):
@@ -78,17 +78,18 @@ class TestPolygons(unittest.TestCase):
     def test_rejects_malformed_polygons(self) -> None:
         """Test that malformed polygons are rejected when the transform is built.
 
-        Input: an odd number of values, two vertices, a coordinate outside [0, 1], a NaN
-        coordinate, and nested pairs instead of a flat list.
+        Input: a flat list instead of [x, y] vertices, a vertex with one coordinate, a vertex
+        with three, two vertices, a coordinate outside [0, 1], and a NaN coordinate.
         Expected: each is rejected at configuration time instead of painting a wrong region.
         Check: normalize_polygon raises ValueError.
         """
         for polygon in (
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, 1.0, 1.0],
-            [0.0, 0.0, 1.5, 0.0, 0.0, 1.0],
-            [0.0, 0.0, float("nan"), 0.0, 0.0, 1.0],
-            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            [0.0, 0.0, 0.5, 0.0, 0.0, 1.0],
+            [[0.0, 0.0], [1.0], [0.0, 1.0]],
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            [[0.0, 0.0], [1.0, 1.0]],
+            [[0.0, 0.0], [1.5, 0.0], [0.0, 1.0]],
+            [[0.0, 0.0], [float("nan"), 0.0], [0.0, 1.0]],
         ):
             with self.subTest(polygon=polygon), self.assertRaises(ValueError):
                 normalize_polygon(polygon)

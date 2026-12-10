@@ -46,24 +46,28 @@ def database_group(scene_token: str) -> str:
     return _DATABASE_VERSION_SUFFIX.sub("", database)
 
 
-def normalize_polygon(polygon: Sequence[float]) -> Float32[np.ndarray, "num_vertices 2"]:
-    """Validate a flat ``[x0, y0, x1, y1, ...]`` polygon in normalized image coordinates.
+def normalize_polygon(
+    polygon: Sequence[Sequence[float]],
+) -> Float32[np.ndarray, "num_vertices 2"]:
+    """Validate a ``[[x0, y0], [x1, y1], ...]`` polygon in normalized image coordinates.
 
     Args:
-        polygon: Vertices as x, y pairs, x along the image width and y along its height, both
-            in ``[0, 1]``.
+        polygon: Vertices as ``[x, y]`` pairs, x along the image width and y along its height,
+            both in ``[0, 1]``.
 
     Returns:
         The vertices as an array of shape ``(num_vertices, 2)``.
 
     Raises:
-        ValueError: If the polygon has an odd number of values, fewer than three vertices or a
-            value outside ``[0, 1]``.
+        ValueError: If a vertex is not an ``[x, y]`` pair, or the polygon has fewer than three
+            vertices or a value outside ``[0, 1]``.
     """
-    values = np.asarray(polygon, dtype=np.float32)
-    if values.ndim != 1 or values.size % 2 != 0:
-        raise ValueError(f"A polygon is a flat list of x, y pairs, got {len(values)} values.")
-    vertices = values.reshape(-1, 2)
+    try:
+        vertices = np.asarray(polygon, dtype=np.float32)
+    except ValueError:
+        vertices = None
+    if vertices is None or vertices.ndim != 2 or vertices.shape[1] != 2:
+        raise ValueError(f"A polygon is a list of [x, y] vertices, got {polygon!r}.")
     if vertices.shape[0] < 3:
         raise ValueError(f"A polygon needs at least three vertices, got {vertices.shape[0]}.")
     if not np.all((vertices >= 0.0) & (vertices <= 1.0)):
@@ -126,12 +130,13 @@ class EgoVehicleRegions:
     the same as one left out: nothing is masked and nothing is reported.
     """
 
-    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[float]]]) -> None:
+    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]]) -> None:
         """Validate the polygons.
 
         Args:
             polygons: For every database, with or without its version, the polygon of every
-                camera, a flat ``[x0, y0, x1, y1, ...]`` list of normalized raw-image coordinates.
+                camera, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized raw-image
+                coordinates.
 
         Raises:
             ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
@@ -238,15 +243,15 @@ class MaskEgoVehicle(BaseTransform):
 
     def __init__(
         self,
-        polygons: Mapping[str, Mapping[str, Sequence[float]]],
+        polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]],
         fill_value: float | Sequence[float] = 0.0,
     ) -> None:
         """Initialize the MaskEgoVehicle transform.
 
         Args:
             polygons: For every database, with or without its version, the polygon of every
-                camera to mask, a flat ``[x0, y0, x1, y1, ...]`` list of normalized raw-image
-                coordinates, see :class:`EgoVehicleRegions`.
+                camera to mask, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized
+                raw-image coordinates, see :class:`EgoVehicleRegions`.
             fill_value: Value of the masked pixels, one for every channel or one per channel,
                 in the range the images are loaded in. Zero, the default, paints them black.
 
