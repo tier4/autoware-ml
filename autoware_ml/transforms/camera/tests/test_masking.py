@@ -608,6 +608,36 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         with self.assertRaises(ValueError):
             transform(sample)
 
+    def test_accepts_a_region_whose_ring_touches_itself(self) -> None:
+        """Test that a region whose ring touches itself on the image border is filtered as drawn.
+
+        Input: a region of two triangles over the bottom of the image that meet at pixel
+        (100, 99), drawn as one ring visiting that vertex twice, as a hand-drawn region along the
+        image border can be; a box inside the left triangle and one in the gap between the two.
+        Both are tested on a camera without distortion and on one with k1 = -0.1.
+        Expected: the ring is made valid instead of failing, so the box in the triangle is
+        dropped and the box in the gap is kept on both cameras.
+        Check: the labels of the kept boxes for each camera.
+        """
+        rows = [
+            [10.0, 5.0, -3.2, 0.02, 1.0, 0.8, 0.0],
+            [10.0, 0.0, -2.0, 0.02, 1.6, 0.8, 0.0],
+        ]
+        region = [[0.0, 1.0], [0.25, 0.5], [0.5, 1.0], [0.75, 0.5], [1.0, 1.0], [0.5, 1.0]]
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
+        for k1 in (0.0, -0.1):
+            with self.subTest(k1=k1):
+                sample = self.build_frame(rows)
+                sample = sample._replace(
+                    camera_image_data=sample.camera_image_data.model_copy(
+                        update={
+                            "distortion_models": ["plumb_bob"],
+                            "distortion_coefficients": [torch.tensor([k1, 0.0, 0.0, 0.0, 0.0])],
+                        }
+                    )
+                )
+                self.assertEqual(self.kept_labels(transform(sample)), [1])
+
     def test_maps_the_region_of_a_distorted_camera_onto_the_pinhole_image(self) -> None:
         """Test that the region of a camera with lens distortion is undistorted first.
 
