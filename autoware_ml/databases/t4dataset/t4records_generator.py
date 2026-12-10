@@ -468,9 +468,10 @@ class T4RecordsGenerator:
 
         Returns:
           Sequence[Box2DDataModel] | None: The boxes, None for a database without 2D boxes, a
-            scene without 2D annotations or a sample without camera frames. They are empty for an annotated scene whose sample
-            has none: every keyframe of the scene counts as annotated on every camera, so a
-            database reads 2D boxes only from scenes annotated that way.
+            scene without 2D annotations or a sample without camera frames and boxes. They are
+            empty for an annotated scene whose sample has none: every keyframe of the scene
+            counts as annotated on every camera, so a database reads 2D boxes only from scenes
+            annotated that way.
 
         Raises:
           ValueError: If a box is on an image frame that is not a camera frame of the sample
