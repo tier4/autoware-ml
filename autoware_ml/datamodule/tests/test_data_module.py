@@ -1111,13 +1111,28 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
 
 
 class _NonKeyFrameDatabase(FakeDatabase):
-    """A fake database whose dataset serves the frames between its key frames."""
+    """A fake database whose streamed dataset serves the frames between its key frames.
+
+    The streamed dataset holds the scenarios of ``streamed_splits``, a dataset keeping the
+    default holds those of the other splits.
+    """
+
+    streamed_splits: tuple[SplitType, ...] = (SplitType.TRAIN, SplitType.VAL, SplitType.TEST)
 
     @property
     def scenarios(self) -> Mapping[str, object]:
-        """One scenario group serving its non-key frames."""
-        params = DatasetParams(dataset_name="streamed", sample_steps=1, non_key_frames=True)
-        return {"group": SimpleNamespace(dataset_params=[params])}
+        """One scenario group, its scenarios split between the two datasets."""
+        streamed = DatasetParams(dataset_name="streamed", sample_steps=1, non_key_frames=True)
+        annotated = DatasetParams(dataset_name="annotated", sample_steps=1)
+        scenario_data = {
+            split: [
+                SimpleNamespace(
+                    dataset_params=streamed if split in self.streamed_splits else annotated
+                )
+            ]
+            for split in (SplitType.TRAIN, SplitType.VAL, SplitType.TEST)
+        }
+        return {"group": SimpleNamespace(scenario_data=scenario_data)}
 
 
 class TestNonKeyFrames(unittest.TestCase):
@@ -1203,6 +1218,48 @@ class TestNonKeyFrames(unittest.TestCase):
         predict_only.setup("predict")
 
         self.assertEqual(len(predict_only.datasets[SplitType.PREDICT]), len(self.records))
+
+    def test_a_streamed_test_split_leaves_the_other_splits_open(self) -> None:
+        """
+        Input: a database whose test split only is a dataset serving its non-key frames, read
+          by a source fitting on it and by a source reading cameras in its training split.
+        Expected: the option is set per dataset, so the training and validation splits of the
+          annotated dataset are built and its cameras are read.
+        Check: fitting sets up both splits and the camera source is accepted.
+        """
+        self.database.streamed_splits = (SplitType.TEST,)
+        datamodule = StreamingDataModule(
+            splitter=SingleSplitSplitter(),
+            sources={"streamed": build_source(self.database)},
+            seed=0,
+            train_dataloader=None,
+            validation_dataloader=None,
+            test_dataloader=None,
+            predict_dataloader=None,
+            train_frame_sampling=None,
+        )
+        datamodule.setup("fit")
+
+        self.assertEqual(set(datamodule.datasets), {SplitType.TRAIN, SplitType.VAL})
+        camera_dataset = T4Dataset(
+            database_root_path=str(self.database.root_path),
+            transforms=None,
+            dataset_tasks={},
+            lidar_intensity_scale=self.database.lidar_intensity_scale,
+            camera_names=["CAM_FRONT"],
+        )
+        StreamingDataModule(
+            splitter=SingleSplitSplitter(),
+            sources={
+                "cameras": DatasetSource(database=self.database, train_dataset=camera_dataset)
+            },
+            seed=0,
+            train_dataloader=None,
+            validation_dataloader=None,
+            test_dataloader=None,
+            predict_dataloader=None,
+            train_frame_sampling=None,
+        )
 
     def test_no_source_serves_cameras_from_them(self) -> None:
         """
