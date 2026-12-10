@@ -96,7 +96,7 @@ class TestPolygons(unittest.TestCase):
         Input: a flat list instead of [x, y] vertices, a vertex with one coordinate, a vertex
         with three, two vertices, a coordinate outside [0, 1], and a NaN coordinate.
         Expected: each is rejected at configuration time instead of painting a wrong region.
-        Check: normalize_polygon raises ValueError.
+        Check: building MaskEgoVehicle raises ValueError.
         """
         for polygon in (
             [0.0, 0.0, 0.5, 0.0, 0.0, 1.0],
@@ -107,7 +107,7 @@ class TestPolygons(unittest.TestCase):
             [[0.0, 0.0], [float("nan"), 0.0], [0.0, 1.0]],
         ):
             with self.subTest(polygon=polygon), self.assertRaises(ValueError):
-                normalize_polygon(polygon)
+                MaskEgoVehicle(polygons={"db_j6gen2": {"CAM_0": polygon}})
 
     def test_rasterizes_onto_the_pixel_grid(self) -> None:
         """Test that the normalized coordinates span the pixel centers.
