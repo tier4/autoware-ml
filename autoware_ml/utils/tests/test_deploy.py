@@ -440,10 +440,12 @@ def test_create_optimization_profile_fills_the_dynamic_axes_from_their_ranges() 
 
     Input: ``deploy.tensorrt.axis_ranges`` with one axis, as a mapping and as the target of
         a function; a network with an input on that axis, one with an ``input_shapes``
-        entry, a static one, and then one on an axis without a range.
+        entry, a static one; then the module's own ``axis_ranges``, and an input on an
+        axis without a range.
     Expected: the first input's dynamic axis holds the range and its other dimensions the
         network's; the entry wins for the second; the static input gets no shape; the
-        input on the unknown axis is refused by name.
+        module's ranges replace the shared ones; the input on the unknown axis is refused
+        by name.
     Check: the recorded shapes and the error message.
     """
     entry = {"min_shape": [1, 3], "opt_shape": [5, 3], "max_shape": [9, 3]}
@@ -472,6 +474,14 @@ def test_create_optimization_profile_fills_the_dynamic_axes_from_their_ranges() 
             "voxels": ([16, 32, 4], [128, 32, 4], [202, 32, 4]),
             "coors": ([1, 3], [5, 3], [9, 3]),
         }
+
+    cfg = OmegaConf.create(
+        {"axis_ranges": ranges, "modules": {"lidar": {"axis_ranges": {"num_voxels": [1, 2, 3]}}}}
+    )
+    profile = deploy.create_optimization_profile(
+        _FakeBuilder(), cfg, _FakeNetwork(inputs[:1]), "lidar"
+    )
+    assert profile.shapes == {"voxels": ([1, 32, 4], [2, 32, 4], [3, 32, 4])}
 
     unknown = _FakeNetwork([_FakeNamedInput("points", (-1, 5), {0: "num_points"})])
     with pytest.raises(

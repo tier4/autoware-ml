@@ -438,9 +438,11 @@ def create_optimization_profile(
     The shapes live under ``deploy.tensorrt.modules.<module_name>.input_shapes``, keyed by
     the module's ONNX input names, next to the module's ``deploy.onnx.modules`` entry. A
     static input needs no entry. A dynamic input without one takes, on each dynamic axis, the
-    ``[min, opt, max]`` that ``deploy.tensorrt.axis_ranges`` gives the axis's ONNX name, and
-    its other dimensions from the network; ``axis_ranges`` is a mapping, or the ``_target_``
-    of a function that returns one. A dynamic input with neither, or an entry that names no
+    ``[min, opt, max]`` that ``axis_ranges`` gives the axis's ONNX name, and its other
+    dimensions from the network. ``axis_ranges`` is the module's
+    (``deploy.tensorrt.modules.<module_name>.axis_ranges``) or, without one, the one all
+    modules share (``deploy.tensorrt.axis_ranges``): a mapping, or the ``_target_`` of a
+    function that returns one. A dynamic input with neither, or an entry that names no
     input of the network (a misspelled key), is refused here, naming the config key: TensorRT
     would refuse the build later with a message that does not, or silently build without the
     entry.
@@ -465,7 +467,7 @@ def create_optimization_profile(
         if "input_shapes" in module_cfg
         else {}
     )
-    axis_ranges = tensorrt_cfg.get("axis_ranges") or {}
+    axis_ranges = module_cfg.get("axis_ranges") or tensorrt_cfg.get("axis_ranges") or {}
     if "_target_" in axis_ranges:
         axis_ranges = hydra.utils.instantiate(axis_ranges)
     inputs = [network.get_input(index) for index in range(network.num_inputs)]
