@@ -78,11 +78,17 @@ class TestPolygons(unittest.TestCase):
     def test_rejects_malformed_polygons(self) -> None:
         """Test that malformed polygons are rejected when the transform is built.
 
-        Input: an odd number of values, two vertices, and a coordinate outside [0, 1].
+        Input: an odd number of values, two vertices, a coordinate outside [0, 1], and
+        nested pairs instead of a flat list.
         Expected: each is rejected at configuration time instead of painting a wrong region.
         Check: normalize_polygon raises ValueError.
         """
-        for polygon in ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.5, 0.0, 0.0, 1.0]):
+        for polygon in (
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.5, 0.0, 0.0, 1.0],
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        ):
             with self.subTest(polygon=polygon), self.assertRaises(ValueError):
                 normalize_polygon(polygon)
 
@@ -107,10 +113,16 @@ class MaskEgoVehicleTestCase(PinholeCameraTestCase):
     HEIGHT = 4
     WIDTH = 5
 
-    def build_frame(self, scene_token: str | None, num_cameras: int = 2) -> ModelGTSample:
+    def build_frame(
+        self,
+        scene_token: str | None,
+        num_cameras: int = 2,
+        height: int = HEIGHT,
+        width: int = WIDTH,
+    ) -> ModelGTSample:
         """A sample of mid-gray cameras CAM_0, CAM_1... recorded in the given scene."""
         camera_image_data = self.build_pinhole_images(
-            [self.LIDAR2CAM_FORWARD] * num_cameras, width=self.WIDTH, height=self.HEIGHT
+            [self.LIDAR2CAM_FORWARD] * num_cameras, width=width, height=height
         )
         camera_image_data = camera_image_data.model_copy(
             update={"images": torch.full_like(camera_image_data.images, 0.5)}
@@ -209,16 +221,58 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
                 self.assertTrue(torch.all(images[painted, :, :, :3] == 0.0))
                 self.assertTrue(torch.all(images[1 - painted] == 0.5))
 
+    def test_keeps_the_masks_of_each_group_and_image_size_apart(self) -> None:
+        """Test that one transform paints every frame with the mask of its own group and size.
+
+        Input: one transform with a left-half polygon for CAM_0 of db_j6gen2 and a bottom-row
+        polygon for CAM_0 of db_largebus, applied in turn to a 4x5 frame of db_j6gen2, a 4x5
+        frame of db_largebus and a 6x9 frame of db_j6gen2.
+        Expected: the masks are cached, but a mask rasterized for one group or one image size
+        is not reused for another, so each frame gets the polygon of its own group at its own
+        size.
+        Check: the painted pixels of CAM_0 of each frame.
+        """
+        transform = MaskEgoVehicle(
+            polygons={"db_j6gen2": {"CAM_0": LEFT_HALF}, "db_largebus": {"CAM_0": BOTTOM_ROW}}
+        )
+        cases = (
+            ("db_j6gen2_v1/uuid/0", 4, 5, (slice(None), slice(0, 3))),
+            ("db_largebus_v1/uuid/0", 4, 5, (slice(-1, None), slice(None))),
+            ("db_j6gen2_v1/uuid/0", 6, 9, (slice(None), slice(0, 5))),
+        )
+        for scene_token, height, width, painted in cases:
+            with self.subTest(scene_token=scene_token, height=height, width=width):
+                images = transform(
+                    self.build_frame(scene_token, height=height, width=width)
+                ).camera_image_data.images
+                expected = torch.full((3, height, width), 0.5)
+                expected[(slice(None), *painted)] = 0.0
+                self.assertTrue(torch.equal(images[0], expected))
+
     def test_leaves_unconfigured_frames_as_they_are(self) -> None:
         """Test that frames without polygons are left as they are.
 
-        Input: a frame of a group without polygons and a frame without frame metadata.
-        Expected: neither is painted, so a dataset that mixes platforms only masks the
-        configured ones.
+        Input: polygons for CAM_0 of db_j6gen2, an empty entry for db_j6gen2_v2 and a polygon
+        for CAM_7 of db_largebus, and frames of a group without polygons, without frame
+        metadata, of db_j6gen2_v2 and of db_largebus, whose cameras are CAM_0 and CAM_1.
+        Expected: none is painted, so a dataset that mixes platforms only masks the configured
+        ones, an empty versioned entry turns the masking of its version off, and polygons of
+        cameras the frame does not have are ignored.
         Check: the transform hands back the input sample.
         """
-        transform = MaskEgoVehicle(polygons={"db_j6gen2": {"CAM_0": LEFT_HALF}})
-        for scene_token in ("db_j6_v1/uuid/0", None):
+        transform = MaskEgoVehicle(
+            polygons={
+                "db_j6gen2": {"CAM_0": LEFT_HALF},
+                "db_j6gen2_v2": {},
+                "db_largebus": {"CAM_7": LEFT_HALF},
+            }
+        )
+        for scene_token in (
+            "db_j6_v1/uuid/0",
+            None,
+            "db_j6gen2_v2/uuid/0",
+            "db_largebus_v1/uuid/0",
+        ):
             with self.subTest(scene_token=scene_token):
                 sample = self.build_frame(scene_token)
                 self.assertIs(transform(sample), sample)
