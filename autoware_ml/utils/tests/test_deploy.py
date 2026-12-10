@@ -276,6 +276,44 @@ def test_resolve_export_specs_forwards_batch_and_preserves_order(monkeypatch) ->
     assert captured["batch"] is sentinel_batch  # batch forwarded to the model
 
 
+def test_get_predict_batches_takes_the_first_batches_in_order() -> None:
+    """Test that the first batches are moved and preprocessed in the dataloader's order.
+
+    Input: a data module with three batches, asked for two and then for five.
+    Expected: the first two batches, then all three, each moved to the device and then
+        preprocessed, after ``prepare_data()`` and ``setup("predict")``.
+    Check: the returned values and the recorded calls.
+    """
+    calls: list[str] = []
+
+    class _Batch:
+        def __init__(self, index: int) -> None:
+            self.index = index
+
+        def to_device(self, device: torch.device) -> str:
+            return f"batch {self.index} on {device}"
+
+    class _Datamodule:
+        def prepare_data(self) -> None:
+            calls.append("prepare_data")
+
+        def setup(self, stage: str) -> None:
+            calls.append(stage)
+
+        def predict_dataloader(self) -> list[_Batch]:
+            return [_Batch(0), _Batch(1), _Batch(2)]
+
+    class _Model:
+        def on_after_batch_transfer(self, batch: str, dataloader_idx: int) -> str:
+            return f"preprocessed {batch}"
+
+    cpu = torch.device("cpu")
+    two = deploy.get_predict_batches(_Datamodule(), _Model(), cpu, num_batches=2)
+    assert two == ["preprocessed batch 0 on cpu", "preprocessed batch 1 on cpu"]
+    assert calls == ["prepare_data", "predict"]
+    assert len(deploy.get_predict_batches(_Datamodule(), _Model(), cpu, num_batches=5)) == 3
+
+
 def test_get_predict_batch_keeps_the_typed_batch_through_the_device_transfer(
     tmp_path: Path,
 ) -> None:

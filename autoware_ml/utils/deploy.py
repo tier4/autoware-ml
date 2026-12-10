@@ -25,6 +25,7 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from dataclasses import dataclass
 import inspect
+from itertools import islice
 import logging
 from pathlib import Path
 from typing import Any
@@ -119,6 +120,31 @@ def get_predict_batch(
     # The typed batch moves its own tensors
     batch = next(iter(predict_dataloader)).to_device(device)
     return model.on_after_batch_transfer(batch, dataloader_idx=0)
+
+
+def get_predict_batches(
+    datamodule: L.LightningDataModule,
+    model: L.LightningModule,
+    device: torch.device,
+    num_batches: int,
+) -> list[ModelBatchInputs]:
+    """Load the first prediction batches and apply transfer-time preprocessing.
+
+    Args:
+        datamodule: Data module the prediction dataloader comes from.
+        model: Model whose ``on_after_batch_transfer()`` preprocesses each batch.
+        device: Device the batches are moved to.
+        num_batches: How many batches to load; the dataloader may hold fewer.
+
+    Returns:
+        The preprocessed batches, in the dataloader's order.
+    """
+    datamodule.prepare_data()
+    datamodule.setup("predict")
+    return [
+        model.on_after_batch_transfer(batch.to_device(device), dataloader_idx=0)
+        for batch in islice(datamodule.predict_dataloader(), num_batches)
+    ]
 
 
 def resolve_export_specs(
