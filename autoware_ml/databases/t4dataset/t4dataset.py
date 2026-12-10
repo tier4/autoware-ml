@@ -55,7 +55,7 @@ class T4RecordsGeneratorWorkerParams:
         box names from.
       box3d_pipelines: List of box 3D pipelines to process the box 3D annotations.
       box2d_pipelines: List of box 2D pipelines to process the 2D box annotations of the
-        camera images.
+        camera images, None for a database without 2D boxes.
     """
 
     database_root_path: str
@@ -64,7 +64,7 @@ class T4RecordsGeneratorWorkerParams:
     lidar_pointcloud_num_features: int
     box_annotation_dir: str
     box3d_pipelines: Sequence[Box3DPipeline]
-    box2d_pipelines: Sequence[Box2DPipeline]
+    box2d_pipelines: Sequence[Box2DPipeline] | None
 
 
 @dataclass(frozen=True)
@@ -131,7 +131,7 @@ class T4Dataset(BaseDatabase):
         lidar_pointcloud_num_features: int,
         vocabulary: LabelVocabulary,
         box3d_pipelines: Sequence[Box3DPipeline],
-        box2d_pipelines: Sequence[Box2DPipeline],
+        box2d_pipelines: Sequence[Box2DPipeline] | None,
         lidar_intensity_scale: float,
         box_annotation_dir: str,
     ) -> None:
@@ -150,7 +150,9 @@ class T4Dataset(BaseDatabase):
           vocabulary: Vocabulary of the raw box labels of the recordings.
           box3d_pipelines: List of box 3D pipelines to process the box 3D annotations.
           box2d_pipelines: List of box 2D pipelines to process the 2D box annotations of the
-            camera images.
+            camera images. None for a database without 2D boxes, the default of the T4
+            databases: a scene's object_ann table may cover only some cameras or classes, so
+            only a 2D detection database, whose scenes are annotated on every camera, reads it.
           lidar_intensity_scale: Intensity value of the strongest return in the stored point
             clouds.
           box_annotation_dir: Directory of each scene with the category and instance tables to
@@ -224,9 +226,11 @@ class T4Dataset(BaseDatabase):
         Render the box 2D pipelines for the string representation and the hash fields.
 
         Returns:
-          str: The pipelines in brackets.
+          str: ``None`` for a database without 2D boxes, else the pipelines in brackets.
         """
 
+        if self._box2d_pipelines is None:
+            return "None"
         return "[" + ", ".join(map(str, self._box2d_pipelines)) + "]"
 
     def __eq__(self, other: DatabaseInterface) -> bool:

@@ -99,7 +99,7 @@ class T4RecordsGenerator:
         lidar_pointcloud_num_features: int,
         box_annotation_dir: str,
         box3d_pipelines: Sequence[Box3DPipeline],
-        box2d_pipelines: Sequence[Box2DPipeline],
+        box2d_pipelines: Sequence[Box2DPipeline] | None,
         recompute_boxes3d_lidar_points_num: bool = False,
     ) -> None:
         """
@@ -114,7 +114,8 @@ class T4RecordsGenerator:
             read box names from.
           box3d_pipelines: List of box3d pipelines to process the box3d annotations.
           box2d_pipelines: List of box2d pipelines to process the 2D box annotations of the
-            camera images.
+            camera images. None for a database without 2D boxes: the object_ann table is not
+            read and every record gets ``boxes_2d = None``.
           recompute_boxes3d_lidar_points_num: Whether to recompute the number of lidar points in
             each box3d annotation. Note that this slows down a lot, so it's not recommended
             to use it unless necessary.
@@ -467,15 +468,16 @@ class T4RecordsGenerator:
             drawn on.
 
         Returns:
-          Sequence[Box2DDataModel] | None: The boxes, None for a scene without 2D annotations.
-            They are empty for an annotated scene whose sample has none: every keyframe of the
-            scene counts as annotated.
+          Sequence[Box2DDataModel] | None: The boxes, None for a database without 2D boxes or
+            a scene without 2D annotations. They are empty for an annotated scene whose sample
+            has none: every keyframe of the scene counts as annotated on every camera, so a
+            database reads 2D boxes only from scenes annotated that way.
 
         Raises:
           ValueError: If a box is on an image frame that is not a camera frame of the sample
             time, or lies outside its image.
         """
-        if not self.t4_devkit_dataset.object_ann:
+        if self.box2d_pipelines is None or not self.t4_devkit_dataset.object_ann:
             return None
 
         frames = {frame.image_frame_id: frame for frame in image_frame_data_models}

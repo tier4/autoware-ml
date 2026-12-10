@@ -137,11 +137,14 @@ class TestBoxes2DExtraction(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _generator(self, box2d_pipelines: Sequence[Box2DPipeline] = ()) -> T4RecordsGenerator:
+    def _generator(
+        self, box2d_pipelines: Sequence[Box2DPipeline] | None = ()
+    ) -> T4RecordsGenerator:
         """Build a generator over the stub scene.
 
         Args:
-            box2d_pipelines: Pipelines the generator runs over the 2D boxes.
+            box2d_pipelines: Pipelines the generator runs over the 2D boxes, None for a
+                database without 2D boxes.
 
         Returns:
             The generator.
@@ -157,7 +160,7 @@ class TestBoxes2DExtraction(unittest.TestCase):
             lidar_pointcloud_num_features=5,
             box_annotation_dir="annotation",
             box3d_pipelines=[],
-            box2d_pipelines=list(box2d_pipelines),
+            box2d_pipelines=None if box2d_pipelines is None else list(box2d_pipelines),
         )
 
     def _annotate(self, *annotations: _ObjectAnn) -> _Sample:
@@ -245,6 +248,20 @@ class TestBoxes2DExtraction(unittest.TestCase):
             [(box.box2d_dataset_label_name, box.box2d_label_name) for box in boxes],
             [("vehicle.car", "car")],
         )
+
+    def test_a_database_without_2d_boxes_does_not_read_object_ann(self) -> None:
+        """Test that a database without 2D box pipelines leaves the 2D boxes of every sample None.
+
+        Input: a sample with a box in object_ann, read with no 2D box pipelines, as the 3D and
+        segmentation databases are.
+        Expected: None, as the table may cover only some cameras or classes of the scene.
+        Check: the boxes of the sample.
+        """
+        sample = self._annotate(
+            _ObjectAnn("ann_front", "frame_CAM_FRONT", "category_car", (1.0, 2.0, 3.0, 4.0))
+        )
+
+        self.assertIsNone(self._generator(None)._extract_boxes_2d_annotations(sample, _FRAMES))
 
     def test_tells_an_unannotated_scene_from_a_sample_without_boxes(self) -> None:
         """Test that a scene without 2D annotations gives None and an annotated sample [].

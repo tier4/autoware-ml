@@ -174,7 +174,7 @@ class TestT4DatabaseHash(unittest.TestCase):
         lidar_channel: str = "LIDAR_CONCAT",
         lidar_pointcloud_num_features: int = 5,
         box_annotation_dir: str = "annotation",
-        resolve_box2d_labels: bool = True,
+        box2d_pipelines: str = "resolver",
     ) -> T4Dataset:
         """Build a T4Dataset whose location and content settings can be varied independently."""
         scenarios = T4Scenarios(
@@ -195,7 +195,11 @@ class TestT4DatabaseHash(unittest.TestCase):
             vocabulary=_build_vocabulary(raw_names),
             box3d_pipelines=[Box3DLabelResolver(_build_vocabulary(raw_names))],
             box2d_pipelines=(
-                [Box2DLabelResolver(_build_vocabulary(raw_names))] if resolve_box2d_labels else []
+                {
+                    "resolver": [Box2DLabelResolver(_build_vocabulary(raw_names))],
+                    "empty": [],
+                    "none": None,
+                }[box2d_pipelines]
             ),
             lidar_intensity_scale=255.0,
             box_annotation_dir=box_annotation_dir,
@@ -244,9 +248,8 @@ class TestT4DatabaseHash(unittest.TestCase):
         self.assertNotEqual(
             reference, self._build_database(box_annotation_dir="annotation_v2").database_hash
         )
-        self.assertNotEqual(
-            reference, self._build_database(resolve_box2d_labels=False).database_hash
-        )
+        self.assertNotEqual(reference, self._build_database(box2d_pipelines="empty").database_hash)
+        self.assertNotEqual(reference, self._build_database(box2d_pipelines="none").database_hash)
 
     def test_hash_tracks_scenario_selection(self) -> None:
         """Test that selecting a different set of scenarios yields a different hash."""
