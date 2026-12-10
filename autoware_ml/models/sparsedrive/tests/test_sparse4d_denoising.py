@@ -257,20 +257,20 @@ class TestSparse4DDenoising(unittest.TestCase):
             int(head.instance_bank.cached_query_index.max()), head.instance_bank.num_anchor
         )
 
-    def test_denoising_masks_unknown_velocity(self) -> None:
+    def test_denoising_refuses_a_non_finite_velocity(self) -> None:
+        """
+        Input: ground truth with an infinite velocity, which would noise into non-finite anchors.
+        Expected: the builder raises and names BBoxesPhysicalFilter.
+        """
         gt_boxes, gt_labels = _build_gt()
-        gt_boxes[1][0, 7:9] = float("nan")
-        denoising = build_sparse4d_denoising_queries(
-            gt_boxes,
-            gt_labels,
-            num_query=8,
-            num_classes=2,
-            query_budget=12,
-            reg_weights=_REG_WEIGHTS,
-            **_NOISE_KWARGS,
-        )
-
-        self.assertTrue(torch.isfinite(denoising.anchor).all())
-        self.assertTrue(torch.isfinite(denoising.box_targets).all())
-        self.assertTrue(torch.all(denoising.box_weights[1, 0, 8:] == 0.0))
-        self.assertTrue(torch.all(denoising.box_weights[1, 0, :8] == _REG_WEIGHTS[:8]))
+        gt_boxes[1][0, 7] = float("inf")
+        with self.assertRaisesRegex(ValueError, "BBoxesPhysicalFilter"):
+            build_sparse4d_denoising_queries(
+                gt_boxes,
+                gt_labels,
+                num_query=8,
+                num_classes=2,
+                query_budget=12,
+                reg_weights=_REG_WEIGHTS,
+                **_NOISE_KWARGS,
+            )

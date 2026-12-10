@@ -36,6 +36,7 @@ from autoware_ml.models.sparsedrive.sparse4d_head import (
     Sparse4DHead,
     Sparse4DTargets,
     SparseBox3DKeyPointsGenerator,
+    SparseBox3DRefinementModule,
     SparseDeformableAggregation,
     SparseLevelGrid,
     TemporalStateInputs,
@@ -127,6 +128,25 @@ def _pose(yaw: float, translation: tuple[float, float, float]) -> torch.Tensor:
     return pose[None]
 
 
+def _roll(angle: float) -> torch.Tensor:
+    """Build a (4, 4) rotation about the x axis."""
+    rotation = torch.eye(4, dtype=torch.float64)
+    rotation[1:3, 1:3] = torch.tensor(
+        [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]],
+        dtype=torch.float64,
+    )
+    return rotation
+
+
+def _pitch(angle: float) -> torch.Tensor:
+    """Build a (4, 4) rotation about the y axis."""
+    rotation = torch.eye(4, dtype=torch.float64)
+    rotation[0, 0] = rotation[2, 2] = math.cos(angle)
+    rotation[0, 2] = math.sin(angle)
+    rotation[2, 0] = -math.sin(angle)
+    return rotation
+
+
 def _cache_frame(
     bank: InstanceBank,
     anchor: torch.Tensor,
@@ -186,35 +206,38 @@ class TestSparse4DHead(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not finite"):
             head._assign_targets(cls_logits, pred_anchor, ground_truth, [torch.tensor([7])], None)
 
-    def test_unknown_velocity_is_masked_out_of_the_regression(self) -> None:
+    def test_a_non_finite_velocity_is_refused(self) -> None:
         """
-        Input: a box without a velocity and a query on it.
-        Expected: the matched query regresses every channel but the velocity, and the loss of a
-          frame with that box stays finite.
+        Input: a box whose velocity is NaN, inf or -inf, the record of an unannotated velocity
+          before BBoxesPhysicalFilter sets it to zero.
+        Expected: the encoding raises and names the filter, instead of training on the value.
+        """
+        for value in (float("nan"), float("inf"), float("-inf")):
+            boxes = CAR.clone()
+            boxes[0, 7] = value
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "BBoxesPhysicalFilter"),
+            ):
+                encode_ground_truth(boxes, torch.tensor([0]), torch.device("cpu"), torch.float32)
+
+    def test_a_matched_query_regresses_every_channel(self) -> None:
+        """
+        Input: a box at rest, the velocity BBoxesPhysicalFilter gives an unannotated one, and a
+          query on it.
+        Expected: the matched query regresses every channel, the velocity included, at the
+          regression weights.
         """
         head = _build_head()
-        boxes = CAR.clone()
-        boxes[0, 7:9] = float("nan")
-        ground_truth = encode_ground_truth(
-            boxes, torch.tensor([0]), torch.device("cpu"), torch.float32
-        )
-        self.assertTrue(torch.isfinite(ground_truth.anchor).all())
-        self.assertEqual(ground_truth.channel_valid[0].tolist(), [True] * 8 + [False] * 2)
-        _, _, pred_anchor = _query_on_box(0)
-        pred_anchor[0, 3] = ground_truth.anchor[0]
-        cls_logits = torch.full((1, NUM_ANCHOR, 3), -6.0)
-        cls_logits[0, 3, 0] = 6.0
+        cls_logits, ground_truth, pred_anchor = _query_on_box(0)
 
         targets = head._assign_targets(
-            cls_logits, pred_anchor, [ground_truth], [torch.tensor([7])], None
+            cls_logits, pred_anchor, ground_truth, [torch.tensor([7])], None
         )
 
         self.assertTrue(targets.matched[0, 3])
-        self.assertEqual(targets.box_weights[0, 3, 8:].tolist(), [0.0, 0.0])
-        self.assertTrue(torch.equal(targets.box_weights[0, 3, :8], head.reg_weights[:8]))
-        gt = gt_batch([boxes], [torch.tensor([0])])
-        losses = head_loss(head, forward_frame(head, _stage(), gt_detections=gt), gt, [0])
-        self.assertTrue(torch.isfinite(losses["loss"]))
+        torch.testing.assert_close(targets.box_targets[0, 3], ground_truth[0].anchor[0])
+        torch.testing.assert_close(targets.box_weights[0, 3], head.reg_weights)
 
     def test_unknown_box_center_is_rejected(self) -> None:
         gt_boxes = torch.tensor([[float("nan"), -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]])
@@ -414,6 +437,74 @@ class TestSparse4DHead(unittest.TestCase):
             torch.allclose(temp_anchor[0, 0, 0], torch.tensor(2.0 + 3.0 * 0.5), atol=1e-5)
         )
 
+    def test_instance_bank_warps_a_turned_moving_object_into_a_tilted_scaled_frame(self) -> None:
+        """
+        Input: an object at height 0.8 m, turned by 0.6 rad and moving at (3, -1) m/s, cached in
+          a frame whose pose turns, lifts and rolls, and read 0.1 s later in a frame whose pose
+          turns the other way, rolls and pitches and folds in a 1.1 scale augmentation.
+        Expected: every channel of the warped anchor is the state of the object in the second
+          frame: the center moved by the velocity and mapped by the frame to frame transform, the
+          heading and the velocity rotated by it, and the sizes grown by the scale.
+        """
+        bank = _make_bank()
+        rigid1 = _pose(yaw=0.3, translation=(5.0, 2.0, 0.4))[0] @ _roll(0.05)
+        rigid2 = _pose(yaw=-0.2, translation=(6.0, 2.5, 0.1))[0] @ _roll(-0.04) @ _pitch(0.03)
+        scale = 1.1
+        pose1 = rigid1[None]
+        pose2 = (rigid2 @ torch.diag(torch.tensor([1 / scale] * 3 + [1.0], dtype=torch.float64)))[
+            None
+        ]
+        center = torch.tensor([12.0, -4.0, 0.8], dtype=torch.float64)
+        yaw = 0.6
+        velocity = torch.tensor([3.0, -1.0], dtype=torch.float64)
+        log_sizes = torch.tensor([4.5, 1.9, 1.7], dtype=torch.float64).log()
+        anchor1 = torch.zeros((1, BANK_ANCHORS, ANCHOR_DIM))
+        anchor1[0, :] = torch.cat(
+            [center, log_sizes, torch.tensor([math.sin(yaw), math.cos(yaw)]), velocity]
+        ).float()
+        _cache_frame(bank, anchor1, torch.tensor([100.0], dtype=torch.float64), pose1, "scene")
+
+        state = bank.get(1, torch.tensor([100.1], dtype=torch.float64), pose2, ["scene"])
+
+        transform = pose2[0].inverse() @ pose1[0]
+        linear = transform[:3, :3]
+        moved = torch.cat([center[:2] + 0.1 * velocity, center[2:]])
+        expected_center = linear @ moved + transform[:3, 3]
+        heading = linear @ torch.tensor([math.cos(yaw), math.sin(yaw), 0.0], dtype=torch.float64)
+        heading = heading[:2] / heading[:2].norm()
+        expected_velocity = (linear @ torch.cat([velocity, velocity.new_zeros(1)]))[:2]
+        expected = torch.cat(
+            [
+                expected_center,
+                log_sizes + math.log(scale),
+                heading.flip(0),
+                expected_velocity,
+            ]
+        ).float()
+        torch.testing.assert_close(state.temp_anchor[0, 0], expected, atol=1e-4, rtol=0.0)
+
+    def test_the_velocity_refinement_divides_the_step_by_the_frame_gap(self) -> None:
+        """
+        Input: a refinement whose regression returns a fixed step, on two samples 0.5 s and 0.1 s
+          after their previous frames.
+        Expected: every channel moves by its step, except the velocity, which moves by the step
+          over the frame gap of its sample.
+        """
+        refine = SparseBox3DRefinementModule(embed_dims=8, num_classes=3)
+        step = torch.tensor([0.1, -0.2, 0.3, 0.05, 0.0, -0.05, 0.02, -0.01, 0.2, -0.1])
+        nn.init.zeros_(refine.refine_layers[-1].weight)
+        with torch.no_grad():
+            refine.refine_layers[-1].bias.copy_(step)
+        anchor = torch.randn(2, 4, ANCHOR_DIM)
+        time_interval = torch.tensor([0.5, 0.1])
+
+        refined = refine(torch.randn(2, 4, 8), anchor, torch.randn(2, 4, 8), time_interval).anchor
+
+        torch.testing.assert_close(refined[..., :8], anchor[..., :8] + step[:8])
+        torch.testing.assert_close(
+            refined[..., 8:], anchor[..., 8:] + step[8:] / time_interval[:, None, None]
+        )
+
     def test_instance_bank_resets_on_scene_change_and_time_gap(self) -> None:
         bank = _make_bank()
         pose = _pose(yaw=0.0, translation=(0.0, 0.0, 0.0))
@@ -525,6 +616,13 @@ class TestSparse4DHead(unittest.TestCase):
                     )
 
     def test_instance_bank_merge_mixes_cached_and_top_fresh(self) -> None:
+        """
+        Input: a lane continuing its stream and a restarted one, fresh queries whose feature is
+          their index and whose confidence falls with it.
+        Expected: the continuing lane leads with the cached features, the restarted one with its
+          least confident fresh queries, and both end with the most confident fresh queries in
+          the order of their confidence.
+        """
         bank = _make_bank()
         pose = _pose(yaw=0.0, translation=(0.0, 0.0, 0.0))
         timestamp1 = torch.tensor([10.0], dtype=torch.float64)
@@ -551,7 +649,32 @@ class TestSparse4DHead(unittest.TestCase):
         self.assertTrue(torch.all(merged.instance_feature[0, :NUM_TEMP] == 7.0))
         self.assertTrue(torch.all(merged.instance_feature[0, NUM_TEMP:] == 1.0))
 
+        fresh_feature = torch.arange(BANK_ANCHORS, dtype=torch.float32)[None, :, None]
+        fresh_feature = fresh_feature.expand(2, -1, 8).contiguous()
+        merged = InstanceBank.merge_temporal(
+            fresh_feature,
+            torch.zeros((2, BANK_ANCHORS, ANCHOR_DIM)),
+            logits.expand(2, -1, -1),
+            state.temp_feature.expand(2, -1, -1),
+            state.temp_anchor.expand(2, -1, -1),
+            torch.tensor([1.0, 0.0]),
+            NUM_TEMP,
+        )
+        num_fresh = BANK_ANCHORS - NUM_TEMP
+        top = list(range(num_fresh))
+        self.assertEqual(merged.instance_feature[0, :, 0].tolist(), [7.0] * NUM_TEMP + top)
+        self.assertEqual(
+            merged.instance_feature[1, :, 0].tolist(), list(range(num_fresh, BANK_ANCHORS)) + top
+        )
+
     def test_instance_bank_cache_applies_confidence_decay(self) -> None:
+        """
+        Input: a frame caching queries of falling confidence, then a frame 0.1 s later whose
+          queries are all unconfident but query 6, whose feature is its index.
+        Expected: the temporal slots keep their confidence decayed by ``confidence_decay ** 0.1``
+          and compete with the fresh confidence, so the state holds query 6, then the three
+          leading slots, in the order of their confidence.
+        """
         bank = _make_bank()
         pose = _pose(yaw=0.0, translation=(0.0, 0.0, 0.0))
         timestamp1 = torch.tensor([10.0], dtype=torch.float64)
@@ -566,6 +689,30 @@ class TestSparse4DHead(unittest.TestCase):
         # Decay is per second: 0.1 s frame gap applies confidence_decay ** 0.1.
         expected = previous_confidence * bank.confidence_decay**0.1
         self.assertTrue(torch.allclose(bank._cached_confidence[0, 0], expected, atol=1e-5))
+
+        bank.reset()
+        bank.get(1, timestamp1, pose, ["scene"])
+        falling = torch.arange(BANK_ANCHORS, 0, -1, dtype=torch.float32) - 4.0
+        bank.cache(
+            torch.zeros((1, BANK_ANCHORS, 8)),
+            anchor,
+            falling[None, :, None].expand(-1, -1, 3),
+            pose,
+        )
+        previous = falling[:NUM_TEMP].sigmoid()
+        bank.get(1, timestamp1 + 0.1, pose, ["scene"])
+        logits = torch.full((1, BANK_ANCHORS, 3), -10.0)
+        logits[0, 6] = 5.0
+        feature = torch.arange(BANK_ANCHORS, dtype=torch.float32)[None, :, None].expand(-1, -1, 8)
+        bank.cache(feature, anchor, logits, pose)
+
+        decayed = previous * bank.confidence_decay**0.1
+        self.assertEqual(bank.cached_query_index.tolist(), [[6, 0, 1, 2]])
+        self.assertEqual(bank._cached_feature[0, :, 0].tolist(), [6.0, 0.0, 1.0, 2.0])
+        torch.testing.assert_close(
+            bank._cached_confidence[0],
+            torch.cat([torch.tensor([5.0]).sigmoid(), decayed[:3]]),
+        )
 
     def test_temporal_head_runs_two_frames_and_backprops(self) -> None:
         head = _build_head()
@@ -841,6 +988,7 @@ class TestSparse4DHead(unittest.TestCase):
 
     def test_the_head_refuses_settings_that_do_not_go_together(self) -> None:
         cases = [
+            ({"num_decoder": 1}, "num_decoder must be at least 2"),
             ({"num_temp_instances": 8}, "num_temp_instances must be in"),
             ({"num_temp_instances": 0}, "num_temp_instances must be in"),
             ({"min_observed_points": -1}, "min_observed_points must be non-negative"),

@@ -109,7 +109,13 @@ def declared_onnx_precisions(module: nn.Module) -> list[DeclaredPrecision]:
 
 
 def validate_module_onnx_precision(module: Any, onnx_cfg: Any) -> None:
-    """Reject export modules whose declared precision requirement is not configured."""
+    """Reject export modules whose declared precision needs another export config.
+
+    Raises:
+      ValueError: If a submodule requires another precision, or an fp16 export of a module that
+        declares fp32 parameters folds constants. Folding renames the parameters it folds, so the
+        conversion could no longer find them and would round them to fp16.
+    """
     actual = resolve_onnx_precision(onnx_cfg)
     for declared in declared_onnx_precisions(module):
         if declared.precision != actual:
@@ -118,6 +124,12 @@ def validate_module_onnx_precision(module: Any, onnx_cfg: Any) -> None:
                 f"but the effective module config uses '{actual}'. Align the model's export "
                 "options with deploy.onnx.precision."
             )
+    parameters = declared_fp32(module, ()).parameters
+    if actual == OnnxPrecision.FP16 and parameters and onnx_cfg.get("do_constant_folding", True):
+        raise ValueError(
+            f"The fp32 parameters {list(parameters)} keep fp32 in an fp16 export only without "
+            "constant folding, which renames them. Export with do_constant_folding: false."
+        )
 
 
 class Fp32Module(nn.Module):
@@ -447,6 +459,11 @@ def _fp32_nodes(model: Any, fp32: Fp32Declaration) -> set[str]:
     These are the nodes of the declared scopes and every node fed by an fp32 value outside the
     matrix products and the custom ops, which follow the precision of the graph.
 
+    The declared parameters a graph does not read are not exported with it, for example those
+    of the heads another graph of the model runs. The export refuses constant folding for a
+    module with fp32 parameters, see :func:`validate_module_onnx_precision`, so a declared
+    parameter is either an initializer of the graph under its name or unused by it.
+
     Raises:
       ValueError: If a declared input is not an input of the graph.
     """
@@ -454,7 +471,6 @@ def _fp32_nodes(model: Any, fp32: Fp32Declaration) -> set[str]:
     missing = sorted(set(fp32.inputs) - {value.name for value in graph.input})
     if missing:
         raise ValueError(f"The declared fp32 inputs {missing} are not inputs of the graph.")
-    initializers = {init.name for init in graph.initializer}
     types = _value_types(model)
     custom_ops = {declared.op_type for declared in fp32.op_inputs}
     consumers: dict[str, list[Any]] = collections.defaultdict(list)
@@ -462,7 +478,7 @@ def _fp32_nodes(model: Any, fp32: Fp32Declaration) -> set[str]:
         for name in node.input:
             consumers[name].append(node)
     nodes = {node.name for node in graph.node if _node_in_scopes(node.name, fp32.scopes)}
-    values = {*fp32.inputs, *(p for p in fp32.parameters if p in initializers)} | {
+    values = {*fp32.inputs, *fp32.parameters} | {
         output
         for node in graph.node
         if node.name in nodes

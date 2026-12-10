@@ -180,8 +180,9 @@ node.
 An fp16 graph keeps the values a model declares in fp32, for example metric
 positions. A submodule of `Fp32Module` computes in fp32, in mixed precision
 training and in the export. A `DeploymentGraph` names fp32 inputs in
-`fp32_inputs`, and a module names fp32 parameters in `fp32_parameters`. Every
-node these values feed stays fp32, except matrix products outside an
+`fp32_inputs`, and a module names fp32 parameters in `fp32_parameters`. Constant
+folding renames the parameters it folds, so the export refuses an fp16 module with
+fp32 parameters unless it sets `do_constant_folding: false`. Every node these values feed stays fp32, except matrix products outside an
 `Fp32Module`, which run in fp16 as under autocast. A module that emits a custom
 op names the inputs its plugin reads in fp32 in `onnx_fp32_op_inputs`. The
 conversion casts at the boundaries and refuses a graph with a node whose inputs

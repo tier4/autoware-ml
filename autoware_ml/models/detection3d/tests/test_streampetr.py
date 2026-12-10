@@ -1101,6 +1101,22 @@ def test_stream_continuity_keeps_the_shortest_gap_and_every_gap() -> None:
         StreamContinuity(max_stream_gap=1.0, min_stream_gap=1.0)
 
 
+def test_stream_continuity_keeps_a_20_hz_stream_of_epoch_timestamps() -> None:
+    """
+    Input: one lane of 20 frames at epoch timestamps ``1700000000 + 0.05 i`` in float64, whose
+    differences land just below and above 0.05 s, with a shortest stream gap of 0.05 s and a
+    longest of 2 s, then a frame 0.04 s later.
+    Expected: every frame after the first continues the stream, the 0.04 s gap starts a new one.
+    Check: compare the ``prev_exists`` flags of every call.
+    """
+    continuity = StreamContinuity(max_stream_gap=2.0, min_stream_gap=0.05)
+    timestamps = 1700000000.0 + 0.05 * torch.arange(20, dtype=torch.float64)
+    flags = [continuity(["a"], timestamp[None]).prev_exists.item() for timestamp in timestamps]
+
+    assert flags == [0.0] + [1.0] * 19
+    assert continuity(["a"], timestamps[-1:] + 0.04).prev_exists.tolist() == [0.0]
+
+
 def test_loss_keys_and_graph_are_uniform_without_ground_truth() -> None:
     """
     Input: a training batch of one sample without any box.

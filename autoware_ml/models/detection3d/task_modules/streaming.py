@@ -30,6 +30,11 @@ import torch
 import torch.nn as nn
 
 
+# Slack of the gap bounds in seconds. A difference of float64 epoch seconds lands a nominal gap on
+# either side of a bound by about 1e-7 s, far below this slack and far below any frame interval.
+STREAM_GAP_TOLERANCE = 1e-3
+
+
 class StreamStep(NamedTuple):
     """Continuity of every batch lane with its previous frame.
 
@@ -47,7 +52,7 @@ class StreamContinuity:
 
     A lane continues when its frame belongs to the scene of the lane's previous frame and
     comes later in time, at least ``min_stream_gap`` and at most ``max_stream_gap`` seconds
-    later when they are set. A lane without a previous frame, one that moved to another scene,
+    later when they are set, each bound with a slack of ``STREAM_GAP_TOLERANCE``. A lane without a previous frame, one that moved to another scene,
     one whose frame is not later than the previous one (the streaming sampler ends a shorter
     lane with a padding slot that repeats its last frame) and one whose gap leaves the bounds
     start a new stream, so a temporal model resets its memory there. Every temporal head that
@@ -106,9 +111,9 @@ class StreamContinuity:
             if self.min_stream_gap is None:
                 continues = same_scene & (gap > 0)
             else:
-                continues = same_scene & (gap >= self.min_stream_gap)
+                continues = same_scene & (gap >= self.min_stream_gap - STREAM_GAP_TOLERANCE)
             if self.max_stream_gap is not None:
-                continues &= gap <= self.max_stream_gap
+                continues &= gap <= self.max_stream_gap + STREAM_GAP_TOLERANCE
             prev_exists = continues.float()
         self.scene_tokens = list(scene_tokens)
         self.timestamps = timestamp.detach().clone()

@@ -226,8 +226,9 @@ class ModelGTBatch(NamedTuple):
         """
         Key frames that pad no lane, the samples the logged batch size counts.
 
-        It masks no loss: a model whose losses must leave out the frames between key frames
-        reads the ignore labels the dataset writes on them, see ``skips_unsupervised_frames``.
+        The PTv3 segmentation loss and the SparseDrive detection loss leave the other samples
+        out with it. Other losses rely on the ignore labels the dataset writes on the frames
+        between key frames, see ``skips_unsupervised_frames``.
 
         Returns:
           Bool[Tensor, " batch_size"]: One flag per collated sample.

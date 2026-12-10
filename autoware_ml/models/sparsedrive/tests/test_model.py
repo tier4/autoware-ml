@@ -19,7 +19,7 @@ from __future__ import annotations
 import itertools
 import tempfile
 import unittest
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -34,6 +34,11 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DH
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
+from autoware_ml.deployment.graphs import GraphTensor
+from autoware_ml.deployment.tests.deployment_assertions import (
+    assert_deployment_reproduces_forward,
+    assert_specs_export_onnx_with_the_declared_io,
+)
 from autoware_ml.models.detection3d.ptv3 import rebuild_point_chain
 from autoware_ml.models.sparsedrive.lidar_stages import PTv3Det3DFeaturePyramid
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
@@ -41,6 +46,7 @@ from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
     build_inputs,
     build_ptv3_encoder,
     build_seg3d_head,
+    whole_level_patch_sizes,
 )
 from autoware_ml.models.sparsedrive.sparse4d_head import (
     ANCHOR_DIM,
@@ -73,13 +79,15 @@ requires_cuda_spconv = unittest.skipUnless(
 
 
 def _build_model(
-    partial_annotations: PartialAnnotations | None = None, **head_overrides: object
+    partial_annotations: PartialAnnotations | None = None,
+    patch_sizes: Sequence[int] | None = None,
+    **head_overrides: object,
 ) -> SparseDriveModel:
     """Build a small temporal model whose head samples the stage the deepest stage fuses into."""
     return SparseDriveModel(
-        encoder=build_ptv3_encoder(),
+        encoder=build_ptv3_encoder(patch_sizes=patch_sizes),
         voxel_encoder=SweepSplitVoxelFeatureEncoder(),
-        seg3d_head=build_seg3d_head(),
+        seg3d_head=build_seg3d_head(patch_sizes=patch_sizes),
         det_fusion=PTv3Det3DFeaturePyramid(stage_channels=(8, 16), out_channels=32),
         bbox_head=build_sparse4d_head(
             make_anchor_recipe(), **{"num_temp_instances": 4, **head_overrides}
@@ -141,6 +149,35 @@ def frame_inputs(device: torch.device, timestamp: float) -> ModelBatchInputs:
         ),
     )
     return batch.replace(multi_task_gt_batch=gt_batch)
+
+
+def _deployed_tensors(model: SparseDriveModel) -> Callable[[ModelOutputs], dict[str, GraphTensor]]:
+    """Map forward()'s outputs and the bank state it caches to the deployed output names.
+
+    Args:
+        model: The model whose forward() the outputs come from.
+
+    Returns:
+        A function giving the seg3d head graph's outputs, then the det3d head graph's, by name.
+    """
+
+    def tensors(outputs: ModelOutputs) -> dict[str, GraphTensor]:
+        probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
+        head = outputs.detection3d().sparse4d_head()
+        bank = model.bbox_head.instance_bank
+        return {
+            "pred_labels": probs.argmax(dim=1),
+            "pred_probs": probs,
+            "classification": head.classification[:, -1],
+            "prediction": head.prediction[:, -1],
+            "quality": head.quality[:, -1],
+            "temp_instance_feature_out": bank._cached_feature,
+            "temp_anchor_out": bank._cached_anchor,
+            "temp_confidence_out": bank._cached_confidence,
+            "temp_query_index_out": bank.cached_query_index,
+        }
+
+    return tensors
 
 
 def _three_frame_step(
@@ -231,11 +268,20 @@ class TestSparseDriveModel(unittest.TestCase):
                 losses.metrics["loss"].backward()
 
     def test_the_model_refuses_a_head_sampling_other_strides_than_the_pyramid(self) -> None:
+        """
+        Input: a head sampling stride 2 over a pyramid that returns stride 1 only.
+        Expected: the model raises and names both.
+        """
         with self.assertRaisesRegex(ValueError, r"returns the strides \[1\] but the head samples"):
             _build_model(feature_strides=(2,))
 
     @requires_cuda_spconv
     def test_temporal_model_trains_on_a_stream_and_reaches_every_parameter(self) -> None:
+        """
+        Input: two frames of one scene 0.1 s apart, trained with denoising.
+        Expected: every step gives a finite loss with denoising outputs and a gradient for every
+          trainable parameter, and the second frame continues the stream of the first.
+        """
         device = torch.device("cuda")
         model = _build_model(dn_query_budget=8).to(device)
 
@@ -296,6 +342,11 @@ class TestSparseDriveModel(unittest.TestCase):
 
     @requires_cuda_spconv
     def test_model_eval_output_and_predictions(self) -> None:
+        """
+        Input: one frame, the model in eval mode.
+        Expected: the eval output carries the scene of the frame, the predictions hold 9 value
+          boxes and point labels.
+        """
         device = torch.device("cuda")
         model = _build_model().to(device).eval()
         batch = frame_inputs(device, 100.0)
@@ -314,6 +365,13 @@ class TestSparseDriveModel(unittest.TestCase):
 
     @requires_cuda_spconv
     def test_temporal_model_eval_output_carries_the_tracks_of_one_stream(self) -> None:
+        """
+        Input: two frames of one scene 0.1 s apart, the model in eval mode, every query starting
+          a track.
+        Expected: both frames belong to the scene, the second frame carries a ground truth id
+          per box, and the queries the bank carried into the second frame keep their track ids,
+          so as many track ids recur as the bank has temporal slots.
+        """
         device = torch.device("cuda")
         model = _build_model().to(device).eval()
 
@@ -327,8 +385,13 @@ class TestSparseDriveModel(unittest.TestCase):
         first, second = (output.detection3d.frames[0] for output in eval_outputs)
         assert first.gt_instance_ids is not None and second.gt_instance_ids is not None
         self.assertEqual(first.frame_meta.scene_token, second.frame_meta.scene_token)
-        self.assertIsNotNone(second.predictions.instance_ids)
         self.assertEqual(len(second.gt_instance_ids), len(second.gt_boxes))
+        assert first.predictions.instance_ids is not None
+        assert second.predictions.instance_ids is not None
+        carried = set(first.predictions.instance_ids.tolist()) & set(
+            second.predictions.instance_ids.tolist()
+        )
+        self.assertEqual(len(carried), model.bbox_head.instance_bank.num_temp_instances)
 
     @requires_cuda_spconv
     def test_the_model_predicts_without_detection_ground_truth(self) -> None:
@@ -349,6 +412,10 @@ class TestSparseDriveModel(unittest.TestCase):
         self.assertEqual(predictions.detection3d_predictions[0].bboxes_3d.shape[1], 9)
 
     def test_forward_needs_frame_metadata(self) -> None:
+        """
+        Input: a batch without frame metadata.
+        Expected: forward raises, the bank needs the scene, the time and the pose of every frame.
+        """
         model = _build_model()
         with self.assertRaisesRegex(ValueError, "frame metadata"):
             model(build_inputs())
@@ -396,7 +463,32 @@ class TestSparseDriveModel(unittest.TestCase):
         self.assertEqual(frames[0]["temp_query_index_out"].shape, (1, 4))
         self.assertFalse(torch.equal(frames[1]["classification"], frames[0]["classification"]))
 
+    @requires_cuda_spconv
+    def test_the_deployment_reproduces_forward(self) -> None:
+        """
+        Input: a model whose window at every level is that level's voxel count, in eval mode,
+          and the first frame of a stream.
+        Expected: the three graphs, chained from deployment_inputs() with the empty bank state,
+          return the segmentation outputs, the last decoder layer and the bank state forward()
+          gives, to 1e-5, and every spec exports the names and dynamic axes of its graph.
+        Check: assert_deployment_reproduces_forward() and
+          assert_specs_export_onnx_with_the_declared_io().
+        """
+        device = torch.device("cuda")
+        batch = frame_inputs(device, 100.0)
+        model = _build_model(patch_sizes=whole_level_patch_sizes(batch)).to(device).eval()
+
+        assert_deployment_reproduces_forward(
+            model, batch, device, _deployed_tensors(model), rtol=1e-5, atol=1e-5
+        )
+        model.reset_streams()
+        assert_specs_export_onnx_with_the_declared_io(model, batch)
+
     def test_the_head_graph_refuses_outputs_the_head_does_not_return(self) -> None:
+        """
+        Input: a det head graph asked for an output named scores.
+        Expected: the graph raises and names it.
+        """
         det_fusion = PTv3Det3DFeaturePyramid(stage_channels=(8, 16), out_channels=32)
         head = build_sparse4d_head(make_anchor_recipe(), num_temp_instances=4)
         with self.assertRaisesRegex(ValueError, r"has no outputs \['scores'\]"):
@@ -410,8 +502,9 @@ class TestSparseDriveModel(unittest.TestCase):
         Expected: the deploy export traces the sparse lookup with dynamic voxel counts, which needs a
         constant empty row, reads the voxel coordinates of every stage but the deepest and samples
         every decoder layer with one aggregation node.
-        Check: the ONNX file passes the checker, declares the spec inputs and holds one aggregation
-        node per layer with no sampling chain around it, reading int32 voxel lookups.
+        Check: the ONNX file passes the checker, has the spec inputs in order with a dim_param on
+        every dynamic axis of the spec and holds one aggregation node per layer with no sampling
+        chain around it, reading int32 voxel lookups.
         """
         for enc_channels, feature_strides in [((8, 16), (1,)), ((8, 16, 32), (1, 2))]:
             with (
@@ -519,8 +612,12 @@ class TestSparseDriveModel(unittest.TestCase):
 
         graph = onnx.load(str(path)).graph
         onnx.checker.check_model(onnx.load(str(path)))
-        declared = {value.name for value in graph.input}
-        self.assertLessEqual(declared, set(spec.input_names))
+        self.assertEqual([value.name for value in graph.input], spec.input_names)
+        tensors = {value.name: value for value in (*graph.input, *graph.output)}
+        assert spec.dynamic_axes is not None
+        for name, axes in spec.dynamic_axes.items():
+            dims = tensors[name].type.tensor_type.shape.dim
+            self.assertEqual({axis: dims[axis].dim_param for axis in axes}, axes, name)
         self.assertNotIn(f"point_grid_coord_{len(enc_channels) - 1}", spec.input_names)
         aggregations = [
             node for node in graph.node if node.op_type == "SparseDeformableAggregation"

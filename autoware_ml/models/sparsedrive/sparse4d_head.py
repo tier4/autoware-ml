@@ -148,14 +148,12 @@ class EncodedGroundTruth:
     """Ground truth of one sample in anchor space.
 
     Attributes:
-        anchor: Anchor state targets, unknown velocities set to zero.
+        anchor: Anchor state targets.
         labels: Class indices.
-        channel_valid: Whether every anchor state channel of every box is known.
     """
 
     anchor: Float[torch.Tensor, "num_gt_boxes anchor_dim"]
     labels: Int64[torch.Tensor, " num_gt_boxes"]
-    channel_valid: Bool[torch.Tensor, "num_gt_boxes anchor_dim"]
 
 
 def encode_ground_truth(
@@ -166,7 +164,9 @@ def encode_ground_truth(
 ) -> EncodedGroundTruth:
     """Encode the ground truth of one sample into anchor space.
 
-    A missing velocity masks its channels out of the regression.
+    Every channel is regressed, so every box needs a finite state. The records store a
+    non-finite velocity for a box whose velocity is not annotated, which means it stands still,
+    and ``BBoxesPhysicalFilter`` sets it to zero before the batch reaches the head.
 
     Args:
         boxes: Ground truth boxes ``(M, >=9)`` in the repository layout.
@@ -178,18 +178,17 @@ def encode_ground_truth(
         The encoded ground truth.
 
     Raises:
-        ValueError: If a box has an unknown center, size or yaw.
+        ValueError: If a box has a non-finite center, size, yaw or velocity.
     """
     boxes = boxes.to(device=device, dtype=dtype)
-    if not bool(torch.isfinite(boxes[:, :7]).all()):
-        raise ValueError("Every ground truth box needs a finite center, size and yaw.")
-    channel_valid = torch.ones((boxes.shape[0], ANCHOR_DIM), dtype=torch.bool, device=device)
-    channel_valid[:, _VX : _VY + 1] = torch.isfinite(boxes[:, 7:9])
-    anchor = torch.nan_to_num(normalize_boxes3d(boxes), nan=0.0)
+    if not bool(torch.isfinite(boxes[:, :9]).all()):
+        raise ValueError(
+            "Every ground truth box needs a finite center, size, yaw and velocity, compose "
+            "BBoxesPhysicalFilter into the pipeline to set an unannotated velocity to zero."
+        )
     return EncodedGroundTruth(
-        anchor=anchor,
+        anchor=normalize_boxes3d(boxes[:, :9]),
         labels=labels.to(device=device, dtype=torch.long),
-        channel_valid=channel_valid,
     )
 
 
@@ -1484,9 +1483,7 @@ def build_sparse4d_denoising_queries(
         anchor[sample_index, neg_index] = negative.reshape(-1, ANCHOR_DIM)
         cls_targets[sample_index, pos_index, ground_truth.labels.repeat(num_groups)] = 1.0
         box_targets[sample_index, pos_index] = ground_truth.anchor.repeat(num_groups, 1)
-        box_weights[sample_index, pos_index] = (
-            reg_weights * ground_truth.channel_valid.to(reg_weights.dtype)
-        ).repeat(num_groups, 1)
+        box_weights[sample_index, pos_index] = reg_weights
         cls_weights[sample_index, pos_index] = 1.0
         cls_weights[sample_index, neg_index] = 1.0
 
@@ -1609,7 +1606,9 @@ class Sparse4DHead(nn.Module):
             min_observed_points: Points an instance needs in one frame of a stream to become a
                 target for the rest of the stream.
             track_birth_score: Score from which a query without a track starts a new one.
-            num_decoder: Number of decoder blocks.
+            num_decoder: Number of decoder blocks, at least two. The temporal instances join
+                the queries after block 0, which reorders them, and the outputs and the cached
+                state follow the order of the last block.
             num_heads: Attention heads of the instance attention.
             num_groups: Feature groups of the deformable aggregation.
             feedforward_channels: Hidden width of the FFN blocks.
@@ -1647,10 +1646,12 @@ class Sparse4DHead(nn.Module):
                 export precision and the engine an SM80 or newer GPU.
 
         Raises:
-            ValueError: If the weights do not cover the anchor channels or the denoising
-                settings do not go together.
+            ValueError: If there are fewer than two decoder blocks, the weights do not cover the
+                anchor channels or the denoising settings do not go together.
         """
         super().__init__()
+        if num_decoder < 2:
+            raise ValueError(f"num_decoder must be at least 2, got {num_decoder}.")
         if len(reg_weights) != ANCHOR_DIM or len(match_reg_weights) != ANCHOR_DIM:
             raise ValueError(
                 f"reg_weights and match_reg_weights need {ANCHOR_DIM} entries, got "
@@ -2109,9 +2110,7 @@ class Sparse4DHead(nn.Module):
             )[0]
 
             box_delta = pred_anchor[sample_index].float()[:, None] - sample_gt.anchor[None]
-            box_cost = (
-                box_delta.abs() * self.match_reg_weights * sample_gt.channel_valid[None]
-            ).sum(dim=-1)
+            box_cost = (box_delta.abs() * self.match_reg_weights).sum(dim=-1)
 
             cost = cls_cost + self.box_cost_weight * box_cost
             if not bool(torch.isfinite(cost).all()):
@@ -2129,9 +2128,7 @@ class Sparse4DHead(nn.Module):
 
             cls_targets[sample_index, pred_indices, sample_gt.labels[gt_indices]] = 1.0
             box_targets[sample_index, pred_indices] = sample_gt.anchor[gt_indices]
-            box_weights[sample_index, pred_indices] = self.reg_weights * sample_gt.channel_valid[
-                gt_indices
-            ].to(self.reg_weights.dtype)
+            box_weights[sample_index, pred_indices] = self.reg_weights
             matched[sample_index, pred_indices] = True
             assigned_instance[sample_index, pred_indices] = sample_ids[gt_indices]
             num_pos += int(pred_indices.shape[0])
@@ -2288,7 +2285,9 @@ class Sparse4DHead(nn.Module):
             pred_anchor = outputs.prediction[:, layer_index]
             total_pos += layer_targets.num_pos
             avg_factor = float(
-                reduce_mean_count(cls_logits.new_tensor(float(layer_targets.num_pos)))
+                reduce_mean_count(
+                    cls_logits.new_tensor(float(layer_targets.num_pos), dtype=torch.float32)
+                )
             )
 
             # A matched query is vouched for by its box, the others skip the unannotated classes
@@ -2318,7 +2317,7 @@ class Sparse4DHead(nn.Module):
             loss_dict[f"{prefix}_loss_yns"] = self.loss_yns_weight * quality_losses.yawness
 
         loss_dict["num_followed"] = outputs.classification.new_tensor(
-            float((self.tracker.slot_owners(lanes) >= 0).sum())
+            float((self.tracker.slot_owners(lanes) >= 0).sum()), dtype=torch.float32
         )
         loss_dict["num_pos"] = outputs.classification.new_tensor(
             total_pos / max(num_layers, 1), dtype=torch.float32

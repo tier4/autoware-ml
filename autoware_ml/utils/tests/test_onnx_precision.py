@@ -35,6 +35,7 @@ from autoware_ml.utils.onnx_precision import (
     OnnxPrecision,
     OpFp32Inputs,
     convert_onnx_precision,
+    declared_fp32,
     declared_onnx_precisions,
     resolve_onnx_precision,
     should_convert_precision,
@@ -86,11 +87,8 @@ def test_resolve_precision_rejects_unsupported() -> None:
 
 
 def test_validate_module_precision_requirement() -> None:
-    class PrecisionAwareModule:
+    class PrecisionAwareModule(nn.Module):
         required_onnx_precision = "fp16"
-
-        def modules(self):
-            return [self]
 
     module = PrecisionAwareModule()
     validate_module_onnx_precision(module, OmegaConf.create({"precision": "fp16"}))
@@ -284,6 +282,19 @@ def _positions_model() -> onnx.ModelProto:
     )
 
 
+class _AnchorModule(nn.Module):
+    """Broadcasts a metric parameter over the batch, the pattern of the Sparse4D anchors."""
+
+    fp32_parameters = ("anchor",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.anchor = nn.Parameter(torch.full((3, 4), 97.03))
+
+    def forward(self, feat: torch.Tensor) -> torch.Tensor:
+        return self.anchor[None].expand(feat.shape[0], -1, -1) + feat
+
+
 class TestFp32Conversion(unittest.TestCase):
     DECLARATION = Fp32Declaration(
         scopes=("model.enc.pos",),
@@ -336,3 +347,55 @@ class TestFp32Conversion(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValueError, "missing_input"):
             self._convert(Fp32Declaration(inputs=("missing_input",)))
+
+    def test_a_declared_parameter_keeps_its_fp32_value(self) -> None:
+        """
+        Input: a module declaring its parameter ``anchor`` fp32 and reading it through an
+          unsqueeze, exported without constant folding, then converted to fp16 with a
+          declaration that also names a parameter of another graph.
+        Expected: the parameter keeps its name and its fp32 value, the parameter the graph does
+          not read is skipped.
+        """
+        module = _AnchorModule().eval()
+        declaration = declared_fp32(module, ())
+        declaration = declaration._replace(parameters=(*declaration.parameters, "other.anchor"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "anchor.onnx"
+            torch.onnx.export(
+                module,
+                (torch.zeros(2, 3, 4),),
+                path.as_posix(),
+                input_names=["feat"],
+                output_names=["out"],
+                opset_version=17,
+                dynamo=False,
+                do_constant_folding=False,
+            )
+            convert_onnx_precision(path, OnnxPrecision.FP16, declaration)
+            initializers = {
+                init.name: init for init in onnx.load(path.as_posix()).graph.initializer
+            }
+            anchor = initializers["anchor"]
+            self.assertEqual(anchor.data_type, TensorProto.FLOAT)
+            np.testing.assert_array_equal(
+                numpy_helper.to_array(anchor), module.anchor.detach().numpy()
+            )
+
+    def test_an_fp16_export_with_fp32_parameters_refuses_constant_folding(self) -> None:
+        """
+        Input: a module declaring an fp32 parameter, validated for fp16 exports with folding on,
+          by default and off, and for an fp32 export with folding on.
+        Expected: only the fp16 exports that fold constants are refused, naming the parameter
+          and the setting, as folding renames the parameter and the conversion would round it.
+        """
+        module = _AnchorModule()
+        for cfg in ({"precision": "fp16", "do_constant_folding": True}, {"precision": "fp16"}):
+            with self.subTest(cfg=cfg):
+                with self.assertRaisesRegex(ValueError, r"\['anchor'\].*do_constant_folding"):
+                    validate_module_onnx_precision(module, OmegaConf.create(cfg))
+        for cfg in (
+            {"precision": "fp16", "do_constant_folding": False},
+            {"precision": "fp32", "do_constant_folding": True},
+        ):
+            with self.subTest(cfg=cfg):
+                validate_module_onnx_precision(module, OmegaConf.create(cfg))
