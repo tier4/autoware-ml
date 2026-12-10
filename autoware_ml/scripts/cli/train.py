@@ -14,8 +14,8 @@
 
 """Training entrypoint for Autoware-ML models.
 
-This script wires Hydra configuration, Lightning runtime setup, MLflow
-integration, and trainer execution for model training.
+This script wires Hydra configuration, Lightning runtime setup, the experiment
+logger and trainer execution for model training.
 """
 
 import logging
@@ -23,20 +23,22 @@ import logging
 import hydra
 from hydra.core.hydra_config import HydraConfig
 import lightning as L
-from lightning.pytorch.utilities.rank_zero import rank_zero_only
-from mlflow.system_metrics.system_metrics_monitor import SystemMetricsMonitor
-from omegaconf import DictConfig
+from lightning.pytorch.loggers import Logger
+from omegaconf import DictConfig, OmegaConf
 import torch
 
 from autoware_ml.builders.database_builder import build_datamodule
-from autoware_ml.builders.mlflow_builder import build_mlflow_run_context
+from autoware_ml.builders.experiment_logger_builder import (
+    build_experiment_logger,
+    build_run_context,
+)
 from autoware_ml.builders.model_builder import (
     build_model,
     build_data_preprocessor,
     resolve_weights_paths,
 )
-from autoware_ml.builders.logger_builder import build_trainer_logger
 from autoware_ml.datamodule.data_module import DataModule
+from autoware_ml.loggers.run import RunContext, write_run_records
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.utils.runtime import (
     configure_torch_runtime,
@@ -45,10 +47,11 @@ from autoware_ml.utils.runtime import (
     instantiate_callbacks,
     instantiate_trainer,
     log_configuration,
-    log_hyperparameters,
     resolve_work_dir,
+    set_checkpoint_dir,
     set_seed,
 )
+from autoware_ml.resume.checkpoint_locator import RunPointer
 
 logger = logging.getLogger(__name__)
 _CONFIG_PATH = get_config_path()
@@ -98,49 +101,17 @@ def train(
     return float(score)
 
 
-@hydra.main(version_base=None, config_path=_CONFIG_PATH)
-def main(cfg: DictConfig):
-    """Main training function.
+def run_training(cfg: DictConfig, run: RunContext | None, trainer_logger: Logger | None) -> float:
+    """Build the data module, the model and the trainer, then train.
 
     Args:
         cfg: Hydra configuration
+        run: The training run, or ``None`` without an experiment logger
+        trainer_logger: Lightning logger of the run, or ``None`` without an experiment logger
+
+    Returns:
+        The optimized metric.
     """
-    # First, so that every rank after rank zero stays silent from the config dump onwards.
-    restrict_console_logging_to_rank_zero()
-    log_configuration(cfg)
-    config_name = HydraConfig.get().job.config_name
-    if config_name is None:
-        raise ValueError("Hydra config name is not available.")
-
-    logger_enabled = cfg.get("logger") is not None
-    config_name = config_name.removeprefix(CONFIG_NAME_PREFIX)
-
-    run_context = build_mlflow_run_context(
-        cfg,
-        stage="train",
-        config_name=config_name,
-        logger_enabled=logger_enabled,
-    )
-
-    configure_torch_runtime()
-    set_seed(cfg)
-
-    # Build trainer logger
-    trainer_logger = build_trainer_logger(
-        cfg,
-        ml_flow_run_context=run_context,
-        stage="train",
-        config_name=config_name,
-        logger_enabled=logger_enabled,
-    )
-
-    system_metrics_monitor = None
-    if run_context is not None and rank_zero_only.rank == 0:
-        system_metrics_monitor = SystemMetricsMonitor(
-            run_context.run_id, tracking_uri=run_context.tracking_uri
-        )
-        system_metrics_monitor.start()
-
     # Build datamodule
     datamodule = build_datamodule(cfg)
 
@@ -163,31 +134,22 @@ def main(cfg: DictConfig):
     )
 
     logger.info("Instantiating callbacks...")
-    checkpoint_dir = run_context.checkpoints_dir if run_context is not None else None
-    callbacks = instantiate_callbacks(
-        cfg,
-        logger_enabled=logger_enabled,
-        checkpoint_dir=checkpoint_dir,
-    )
+    callbacks = instantiate_callbacks(cfg, logger_enabled=trainer_logger is not None)
 
     logger.info("Instantiating trainer...")
-    trainer_root_dir = (
-        run_context.artifact_dir if run_context is not None else cfg.experiment_run_dir
-    )
+    trainer_root_dir = run.artifact_dir if run is not None else cfg.experiment_run_dir
     trainer: L.Trainer = instantiate_trainer(
         cfg,
         callbacks,
         trainer_logger,
         trainer_root_dir,
     )
-    log_hyperparameters(cfg, trainer_logger)
 
     # Start training
-    if checkpoint_dir is None:
-        # Without a run context ModelCheckpoint keeps its configured ${hydra:run.dir}/checkpoints.
-        checkpoint_dir = resolve_work_dir() / "checkpoints"
+    # Without a run ModelCheckpoint keeps its configured ${hydra:run.dir}/checkpoints.
+    checkpoint_dir = run.checkpoints_dir if run is not None else resolve_work_dir() / "checkpoints"
 
-    score = train(
+    return train(
         trainer=trainer,
         cfg=cfg,
         model=model,
@@ -195,10 +157,43 @@ def main(cfg: DictConfig):
         checkpoint_dir=str(checkpoint_dir),
         resume_checkpoint_path=resume_checkpoint_path,
     )
-    if system_metrics_monitor is not None:
-        system_metrics_monitor.finish()
 
-    return score
+
+@hydra.main(version_base=None, config_path=_CONFIG_PATH)
+def main(cfg: DictConfig):
+    """Main training function.
+
+    Args:
+        cfg: Hydra configuration
+    """
+    # First, so that every rank after rank zero stays silent from the config dump onwards.
+    restrict_console_logging_to_rank_zero()
+    log_configuration(cfg)
+    config_name = HydraConfig.get().job.config_name
+    if config_name is None:
+        raise ValueError("Hydra config name is not available.")
+    config_name = config_name.removeprefix(CONFIG_NAME_PREFIX)
+
+    experiment_logger = build_experiment_logger(cfg)
+    configure_torch_runtime()
+    set_seed(cfg)
+    if experiment_logger is None:
+        return run_training(cfg, run=None, trainer_logger=None)
+
+    run = build_run_context(cfg, experiment_logger, stage="train", config_name=config_name)
+    # Held from its creation, so a config that does not resolve also fails the run.
+    with experiment_logger.hold(run):
+        run_pointer = RunPointer.from_env()
+        if run_pointer is not None:
+            # A relaunch of a preempted job finds its own run through this pointer, see
+            # `autoware-ml train --resume-latest`.
+            run_pointer.write(run.checkpoints_dir)
+        set_checkpoint_dir(cfg, run.checkpoints_dir)
+        with experiment_logger.session(
+            run, OmegaConf.to_container(cfg, resolve=True)
+        ) as trainer_logger:
+            write_run_records(cfg, run, config_name, stage="train")
+            return run_training(cfg, run, trainer_logger)
 
 
 if __name__ == "__main__":
