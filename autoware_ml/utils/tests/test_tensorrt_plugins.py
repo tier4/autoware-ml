@@ -313,7 +313,7 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
         _load_plugin_library(self.library("core.so"))
         _load_plugin_library(self.library("sparse.so"))
         other = re.escape(self.library("other_sparse.so"))
-        earlier = re.escape(f"({self.library('core.so')}, {self.library('sparse.so')})")
+        earlier = re.escape(f"loaded: {self.library('core.so')}, {self.library('sparse.so')})")
 
         with self.assertRaisesRegex(
             ValueError,
@@ -340,7 +340,7 @@ class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
 
         with self.assertRaisesRegex(
             ValueError,
-            r"provides 2 plugin creators but registered 0 \(none\).*earlier list \(none\)",
+            r"provides 2 plugin creators but registered 0 \(none\).*libraries loaded: none\)",
         ):
             _load_plugin_library(self.library("sparse.so"))
 
@@ -429,7 +429,7 @@ class TestRegisterTensorrtPlugins(_PluginLibrariesTestCase):
         Input: a call with ``core.so`` and ``sparse.so``, then a call with ``core.so`` and
             ``other_sparse.so``.
         Expected: the second call raises ValueError naming ``other_sparse.so`` and, among the
-            libraries of an earlier list, ``sparse.so``; it does not register the built-ins.
+            libraries loaded, ``sparse.so``; it does not register the built-ins.
         Check: the error message and the recorded order.
         """
         register_tensorrt_plugins([self.library("core.so"), self.library("sparse.so")])
@@ -437,7 +437,7 @@ class TestRegisterTensorrtPlugins(_PluginLibrariesTestCase):
         with self.assertRaisesRegex(
             ValueError,
             rf"{re.escape(self.library('other_sparse.so'))} provides 3 .*"
-            rf"this or an earlier list \(.*{re.escape(self.library('sparse.so'))}\)",
+            rf"libraries loaded: .*{re.escape(self.library('sparse.so'))}\)",
         ):
             register_tensorrt_plugins([self.library("core.so"), self.library("other_sparse.so")])
 

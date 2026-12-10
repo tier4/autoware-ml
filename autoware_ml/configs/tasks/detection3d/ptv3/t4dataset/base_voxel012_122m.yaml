@@ -1,8 +1,7 @@
 # @package _global_
 defaults:
   - base_122m
-  - /tasks/segmentation3d/ptv3/t4dataset/encoder_tensorrt_voxel012_122m
-  - det3d_head_tensorrt_voxel012_122m
+  - /tasks/segmentation3d/ptv3/t4dataset/tensorrt_voxel012_122m
   - _self_
 
 grid_size: 0.12

@@ -424,6 +424,74 @@ def test_create_optimization_profile_refuses_an_entry_of_no_input_and_the_old_ta
         )
 
 
+class _FakeNamedInput(_FakeInput):
+    """A network input whose dynamic axes carry the names the ONNX file gives them."""
+
+    def __init__(self, name: str, shape: tuple[int, ...], axis_names: dict[int, str]) -> None:
+        super().__init__(name, shape)
+        self._axis_names = axis_names
+
+    def get_dimension_name(self, index: int) -> str | None:
+        return self._axis_names.get(index)
+
+
+def test_create_optimization_profile_fills_the_dynamic_axes_from_their_ranges() -> None:
+    """Test that a dynamic input without an entry takes the ranges of its named axes.
+
+    Input: ``deploy.tensorrt.axis_ranges`` with one axis, as a mapping and as the target of
+        a function; a network with an input on that axis, one with an ``input_shapes``
+        entry, a static one; then the module's own ``axis_ranges``, and an input on an
+        axis without a range.
+    Expected: the first input's dynamic axis holds the range and its other dimensions the
+        network's; the entry wins for the second; the static input gets no shape; the
+        module's ranges replace the shared ones; the input on the unknown axis is refused
+        by name.
+    Check: the recorded shapes and the error message.
+    """
+    entry = {"min_shape": [1, 3], "opt_shape": [5, 3], "max_shape": [9, 3]}
+    inputs = [
+        _FakeNamedInput("voxels", (-1, 32, 4), {0: "num_voxels"}),
+        _FakeNamedInput("coors", (-1, 3), {0: "num_voxels"}),
+        _FakeInput("mask", (8,)),
+    ]
+    ranges = {"num_voxels": [16, 128, 202]}
+    for axis_ranges in (
+        ranges,
+        {"_target_": "builtins.dict", "num_voxels": [16, 128, 202]},
+    ):
+        cfg = OmegaConf.create(
+            {
+                "axis_ranges": axis_ranges,
+                "modules": {"lidar": {"input_shapes": {"coors": entry}}},
+            }
+        )
+
+        profile = deploy.create_optimization_profile(
+            _FakeBuilder(), cfg, _FakeNetwork(inputs), "lidar"
+        )
+
+        assert profile.shapes == {
+            "voxels": ([16, 32, 4], [128, 32, 4], [202, 32, 4]),
+            "coors": ([1, 3], [5, 3], [9, 3]),
+        }
+
+    cfg = OmegaConf.create(
+        {"axis_ranges": ranges, "modules": {"lidar": {"axis_ranges": {"num_voxels": [1, 2, 3]}}}}
+    )
+    profile = deploy.create_optimization_profile(
+        _FakeBuilder(), cfg, _FakeNetwork(inputs[:1]), "lidar"
+    )
+    assert profile.shapes == {"voxels": ([1, 32, 4], [2, 32, 4], [3, 32, 4])}
+
+    unknown = _FakeNetwork([_FakeNamedInput("points", (-1, 5), {0: "num_points"})])
+    with pytest.raises(
+        ValueError, match=r"\['points'\] of the 'lidar' graph have no .*axis_ranges"
+    ):
+        deploy.create_optimization_profile(
+            _FakeBuilder(), OmegaConf.create({"axis_ranges": ranges}), unknown, "lidar"
+        )
+
+
 def test_engine_path_names_the_engine_after_the_graph() -> None:
     """Test that the engine of a graph is ``<artifacts_dir>/<graph name>.engine``.
 
