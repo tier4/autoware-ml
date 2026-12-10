@@ -145,10 +145,10 @@ class EgoVehicleRegions:
         # rasterized once, keyed by database, camera and image size.
         self._masks: dict[tuple[str, str, int, int], Bool[torch.Tensor, "height width"]] = {}
 
-    def cameras_of(
+    def masked_cameras(
         self, model_gt_sample: ModelGTSample, user: str
     ) -> tuple[str, list[tuple[int, str]]] | None:
-        """Find the cameras of a sample that have a region.
+        """Find the cameras of a sample to mask, and check that none is augmented yet.
 
         Args:
             model_gt_sample: Sample holding the loaded camera images.
@@ -183,12 +183,9 @@ class EgoVehicleRegions:
         if not cameras:
             return None
 
-        augmentation_matrices = camera_image_data.image_augmentation_matrices
-        identity = torch.eye(
-            4, dtype=augmentation_matrices.dtype, device=augmentation_matrices.device
-        )
+        is_augmented = camera_image_data.is_camera_augmented()
         for index, name in cameras:
-            if not torch.allclose(augmentation_matrices[index], identity):
+            if is_augmented[index]:
                 raise ValueError(
                     f"{user} must run before any image-space transform, but camera {name!r} "
                     "already carries an image augmentation. Its ego vehicle polygon is drawn on "
@@ -203,7 +200,7 @@ class EgoVehicleRegions:
         """Return the rasterized polygon of one camera of one group.
 
         Args:
-            group: Key of the polygons of the frame, see :meth:`cameras_of`.
+            group: Key of the polygons of the frame, see :meth:`masked_cameras`.
             camera: Camera name.
             height: Image height in pixels.
             width: Image width in pixels.
@@ -266,7 +263,7 @@ class MaskEgoVehicle(BaseTransform):
         Raises:
             ValueError: If a camera to mask already carries an image augmentation.
         """
-        found = self.regions.cameras_of(model_gt_sample, type(self).__name__)
+        found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
         if found is None:
             return model_gt_sample
         group, cameras = found

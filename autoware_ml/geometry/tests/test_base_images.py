@@ -121,3 +121,11 @@ def test_model_validate_recheck_catches_inconsistent_model_copy() -> None:
     )
     with pytest.raises(ValidationError, match="timestamps=4"):
         BaseImages.model_validate(broken)
+
+
+def test_is_camera_augmented_off_the_identity() -> None:
+    fields = _valid_fields()
+    fields["image_augmentation_matrices"][1, 0, 0] = 0.5
+    fields["image_augmentation_matrices"][2, 0, 3] = 1e-9
+    images = BaseImages(**fields)
+    assert images.is_camera_augmented().tolist() == [False, True, False]
