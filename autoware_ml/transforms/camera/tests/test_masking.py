@@ -646,8 +646,9 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         on one with k1 = -0.1. The barrel distortion moves the first box to raw pixels 26 to 29
         and the second to 14 to 17.
         Expected: without distortion both boxes are inside the region and dropped; with it, the
-        first lies past the region on the raw image, so it is kept, and the second is dropped.
-        Check: the labels of the kept boxes for each camera.
+        first lies past the region on the raw image, so it is kept, and the second is dropped. A
+        frame with only a box behind the distorted camera keeps it, as no camera sees it.
+        Check: the labels of the kept boxes for each camera and frame.
         """
         rows = [
             [10.0, 7.725, 0.0, 0.02, 0.35, 0.4, 0.0],
@@ -655,9 +656,10 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         ]
         region = [[0.0, 0.0], [25 / 199, 0.0], [25 / 199, 1.0], [0.0, 1.0]]
         transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
-        for k1, kept in ((0.0, []), (-0.1, [0])):
-            with self.subTest(k1=k1):
-                sample = self.build_frame(rows)
+        behind = [[-10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        for k1, frame_rows, kept in ((0.0, rows, []), (-0.1, rows, [0]), (-0.1, behind, [0])):
+            with self.subTest(k1=k1, num_boxes=len(frame_rows)):
+                sample = self.build_frame(frame_rows)
                 sample = sample._replace(
                     camera_image_data=sample.camera_image_data.model_copy(
                         update={
