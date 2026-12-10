@@ -195,7 +195,7 @@ set_settings_mounts() {
     local settings_file="${WORKSPACE_ROOT}/.env"
 
     if [ ! -f "$settings_file" ]; then
-        echo -e "${RED}Error: ${settings_file} is missing. Copy .env.example to it and set the paths.${NC}"
+        echo -e "${RED}Error: ${settings_file} is missing. Copy ${WORKSPACE_ROOT}/.env.example to it and set the paths.${NC}"
         exit 1
     fi
     # shellcheck disable=SC1090
