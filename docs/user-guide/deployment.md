@@ -444,16 +444,22 @@ deploy:
         pred_labels:
           mismatch_tolerance: 0.001
       ptv3_det3d_head:
+        dense_heatmap:
+          activation: sigmoid
+          tolerance: 0.03
         query_labels:
           skip: true
 ```
 
 - `tolerance` and `mismatch_tolerance` replace the section's for this output.
+- `activation: sigmoid` compares a float output after the sigmoid, for logits
+  whose scores are what the model uses: an fp16 error grows with the size of a
+  logit, and is largest where the score is near 0 anyway.
 - `skip: true` leaves the output out, for one whose elements two backends may
   give in another order.
 
-A rule must name a declared graph and one of its outputs; anything else stops
-the step before it compares.
+A rule must name a declared graph and one of its outputs, and an activation a
+float output; anything else stops the step before it compares.
 
 What cannot work stops the deploy before the MLflow run exists: an unknown key
 under `deploy.verification`, an infinite tolerance and the step enabled with
