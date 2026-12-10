@@ -49,7 +49,7 @@ class MyModel(ModuleBaseModel):
         num_classes: int,
         ignore_index: int,
         log_dict_configs: LogDictConfigs,
-        **kwargs: Any,  # data_preprocessor, optimizer, scheduler, metrics
+        **kwargs: Any,  # data_preprocessor, optimizer, scheduler, metric_suites
     ):
         super().__init__(log_dict_configs=log_dict_configs, **kwargs)
         self.encoder = encoder
@@ -194,7 +194,7 @@ model:
   _target_: autoware_ml.models.my_task.my_model.MyModel
   num_classes: ${class_count:${taxonomy.segmentation3d.class_names}}
   ignore_index: ${taxonomy.segmentation3d.ignore_index}
-  metrics: ${metrics}
+  metric_suites: ${metric_suites}
   log_dict_configs:
     _target_: autoware_ml.models.module_base_model.LogDictConfigs
     _convert_: all
@@ -229,7 +229,7 @@ data_preprocessor:
 The dataset base declares the classes the model trains under `taxonomy` and the metric suites
 from the `metrics` group of the evaluated database. Every model family writes its own optimizer
 in its base, as above. The experiment
-root declares `metrics`, `metric_ranges`, `database` and the experiment name as mandatory, so a
+root declares `metric_suites`, `metric_ranges`, `database` and the experiment name as mandatory, so a
 leaf cannot run until it names them.
 
 Create a range base per database that composes its metric suites and datamodule, declares the
@@ -241,7 +241,7 @@ and writes the pipelines under `datasets.train` and `datasets.test`:
 defaults:
   - ../base
   - /metrics/t4dataset/segmentation3d/default_segmentation3d_metrics
-  - /metrics/t4dataset/segmentation3d@metrics: default_segmentation3d_metric_suites
+  - /metrics/t4dataset/segmentation3d@metric_suites: default_segmentation3d_metric_suites
   - /metrics/t4dataset/segmentation3d@metric_ranges: default_segmentation3d_120m_metric_ranges
   - /datamodule@datamodule: t4dataset/default_segmentation3d_datamodule
   # The experiment selects the taxonomy that folds the labels of its database onto the classes
