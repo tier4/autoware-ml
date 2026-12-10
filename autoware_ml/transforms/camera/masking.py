@@ -133,39 +133,37 @@ def rasterize_polygon(
 # Depth of the plane the box edges are cut at before the projection. The part of a box closer
 # to the camera than this projects far past the image border, so it does not change the outline.
 _NEAR_PLANE_DEPTH = 1e-2
-# Longest edge, in pixels, a raw-image polygon keeps before it is mapped onto the pinhole image:
-# the distortion bends its straight edges there, so they are followed point by point.
-_UNDISTORT_SEGMENT_LENGTH = 2.0
-# Area, in square pixels, of an outline a region may leave uncovered and still hide it. The
-# image border and a region edge along it are sampled at different points when they are mapped
-# onto the pinhole image, so the two do not coincide exactly.
-_HIDDEN_TOLERANCE = 1.0
+# Longest edge, in pixels, a geometry keeps before it is moved between the raw image and the
+# pinhole image of a camera with lens distortion: the distortion bends straight edges, so they
+# are followed point by point.
+_DISTORTION_SEGMENT_LENGTH = 2.0
 
 
-def pinhole_polygon(
-    pixels: Float32[np.ndarray, "num_vertices 2"],
+def _has_distortion(coefficients: Float32[torch.Tensor, " num_coefficients"]) -> bool:
+    """Whether OpenCV distortion coefficients describe any distortion."""
+    return coefficients.numel() > 0 and bool(torch.any(coefficients))
+
+
+def undistort_geometry(
+    geometry: shapely.Geometry,
     camera_matrix: Float32[torch.Tensor, "3 3"],
     coefficients: Float32[torch.Tensor, " num_coefficients"],
 ) -> shapely.Geometry:
-    """Map a polygon of the raw image onto the pinhole image of the camera.
+    """Map a geometry of the raw image onto the pinhole image of the camera.
 
-    A ring that touches or crosses itself, as a region drawn along the image border can, is made
-    valid first with ``shapely.make_valid``, which keeps the area it encloses. The boxes are projected with a
-    pinhole model, so a polygon drawn on a raw image with lens distortion is then undistorted: its
-    edges are sampled every few pixels and every sample is moved to where the pinhole model would
-    put it. Without distortion coefficients the valid polygon is returned as it is.
+    Its edges are sampled every few pixels and every sample is moved to where the pinhole model
+    puts it. Without distortion the geometry is returned as it is.
 
     Args:
-        pixels: Vertices of the polygon on the raw image, in pixels.
+        geometry: Geometry on the raw image, in pixels.
         camera_matrix: Intrinsics of the raw image.
         coefficients: OpenCV distortion coefficients of the camera, empty for none.
 
     Returns:
-        The polygon on the pinhole image, a multipolygon when making it valid splits it.
+        The geometry on the pinhole image.
     """
-    polygon = shapely.make_valid(shapely.Polygon(pixels))
-    if coefficients.numel() == 0 or not torch.any(coefficients):
-        return polygon
+    if not _has_distortion(coefficients):
+        return geometry
     camera_matrix_np = camera_matrix.double().numpy()
     distortion = coefficients.double().numpy()
 
@@ -180,7 +178,41 @@ def pinhole_polygon(
         )
         return undistorted.reshape(-1, 2)
 
-    return shapely.transform(shapely.segmentize(polygon, _UNDISTORT_SEGMENT_LENGTH), undistort)
+    return shapely.transform(shapely.segmentize(geometry, _DISTORTION_SEGMENT_LENGTH), undistort)
+
+
+def distort_geometries(
+    geometries: np.ndarray,
+    camera_matrix: Float32[torch.Tensor, "3 3"],
+    coefficients: Float32[torch.Tensor, " num_coefficients"],
+) -> np.ndarray:
+    """Map geometries of the pinhole image of the camera onto its raw image.
+
+    The inverse of :func:`undistort_geometry`. Without distortion the geometries are returned as
+    they are.
+
+    Args:
+        geometries: Shapely geometries on the pinhole image, in pixels; None entries stay None.
+        camera_matrix: Intrinsics of the raw image.
+        coefficients: OpenCV distortion coefficients of the camera, empty for none.
+
+    Returns:
+        The geometries on the raw image.
+    """
+    if not _has_distortion(coefficients):
+        return geometries
+    camera_matrix_np = camera_matrix.double().numpy()
+    distortion = coefficients.double().numpy()
+    inverse = np.linalg.inv(camera_matrix_np)
+
+    def distort(samples: np.ndarray) -> np.ndarray:
+        rays = np.c_[samples, np.ones(len(samples))] @ inverse.T
+        distorted, _ = cv2.projectPoints(
+            rays.reshape(-1, 1, 3), np.zeros(3), np.zeros(3), camera_matrix_np, distortion
+        )
+        return distorted.reshape(-1, 2)
+
+    return shapely.transform(shapely.segmentize(geometries, _DISTORTION_SEGMENT_LENGTH), distort)
 
 
 def visible_outlines(
@@ -200,7 +232,7 @@ def visible_outlines(
     Args:
         corners: Corners of the boxes in the lidar frame.
         lidar2image: Lidar-to-image projection of the camera.
-        image: The image on the pinhole image plane, see :func:`pinhole_polygon`.
+        image: The image on the pinhole image plane, see :func:`undistort_geometry`.
 
     Returns:
         One shapely geometry per box. It is empty, a point or a line when the camera does not
@@ -444,9 +476,9 @@ class BBoxesEgoVehicleFilter(BaseTransform):
     :func:`visible_outlines`, which includes the part of a box that reaches behind the camera. A
     camera sees the box when the outline has a non-zero area, and hides it when the ego vehicle
     region of the camera, see :class:`EgoVehicleRegions`, covers the whole outline, concave
-    regions included. The outlines are pinhole projections, so the region and the image border
-    are mapped onto the pinhole image first, see :func:`pinhole_polygon`: on a camera with lens
-    distortion the region drawn on the raw image covers other pinhole pixels. A box that some camera sees and that every camera which sees it hides is
+    regions included. The outlines are pinhole projections: on a camera with lens distortion they
+    are clipped to the image border mapped onto the pinhole image, then mapped back onto the raw
+    image, where the region is drawn, to be tested against it, see :func:`undistort_geometry`. A box that some camera sees and that every camera which sees it hides is
     dropped: with :class:`MaskEgoVehicle` painting those regions, no pixel of the box is left
     for the model. A box no camera sees is kept, it is not the ego vehicle that hides it.
 
@@ -515,27 +547,31 @@ class BBoxesEgoVehicleFilter(BaseTransform):
         seen = np.zeros(len(bboxes), dtype=bool)
         seen_unhidden = np.zeros(len(bboxes), dtype=bool)
         # Pixel centers run from 0 to size - 1, the grid the regions are rasterized on.
-        border = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+        raw_image = shapely.box(0.0, 0.0, width - 1, height - 1)
         for index, lidar2image in enumerate(camera_image_data.lidar2images):
             # Before any image-space transform, these are the intrinsics of the raw image
             camera_matrix = camera_image_data.camera_intrinsics[index]
             coefficients = camera_image_data.distortion_coefficients[index]
-            image = pinhole_polygon(border, camera_matrix, coefficients)
+            image = undistort_geometry(raw_image, camera_matrix, coefficients)
             outlines = visible_outlines(corners, lidar2image, image)
             sees = np.nan_to_num(shapely.area(outlines)) > 0.0
             seen |= sees
             if index not in camera_names:
                 seen_unhidden |= sees
                 continue
-            region = pinhole_polygon(
-                polygon_to_pixels(self.regions.polygons[group][camera_names[index]], height, width),
-                camera_matrix,
-                coefficients,
+            # A ring drawn along the image border can touch itself; make_valid keeps its area
+            region = shapely.make_valid(
+                shapely.Polygon(
+                    polygon_to_pixels(
+                        self.regions.polygons[group][camera_names[index]], height, width
+                    )
+                )
             )
-            uncovered = np.nan_to_num(
-                shapely.area(shapely.difference(outlines, region)), nan=np.inf
+            raw_outlines = shapely.intersection(
+                distort_geometries(outlines, camera_matrix, coefficients), raw_image
             )
-            seen_unhidden |= sees & (uncovered >= _HIDDEN_TOLERANCE)
+            hidden = shapely.covers(region, raw_outlines)
+            seen_unhidden |= sees & ~hidden
 
         bboxes.remove_bboxes(torch.from_numpy(~seen | seen_unhidden))
         return model_gt_sample

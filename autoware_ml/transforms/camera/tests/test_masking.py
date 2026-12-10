@@ -638,8 +638,8 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
                 )
                 self.assertEqual(self.kept_labels(transform(sample)), [1])
 
-    def test_maps_the_region_of_a_distorted_camera_onto_the_pinhole_image(self) -> None:
-        """Test that the region of a camera with lens distortion is undistorted first.
+    def test_tests_the_boxes_of_a_distorted_camera_on_its_raw_image(self) -> None:
+        """Test that the outlines on a camera with lens distortion are distorted before the test.
 
         Input: a region over raw pixels 0 to 25, a box 10 m ahead whose pinhole outline spans
         pixels 21 to 24.5 and one that spans pixels 5 to 10, on a camera without distortion and
