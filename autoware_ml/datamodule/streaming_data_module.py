@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 from collections.abc import Mapping
 
 from torch.utils.data import DataLoader
@@ -26,6 +28,8 @@ from autoware_ml.datamodule.sources import DatasetSource
 from autoware_ml.datamodule.splitters.splitter_interface import SplitterInterface
 from autoware_ml.resume.data_loader import ResumableDataLoader
 from autoware_ml.types.dataset import SplitType
+
+logger = logging.getLogger(__name__)
 
 
 class StreamingDataModule(DataModule):
@@ -75,7 +79,10 @@ class StreamingDataModule(DataModule):
             is saved in the checkpoint, so a resumed run continues every lane mid-epoch (see
             ``autoware_ml/resume/data_loader.py``). The temporal memory restarts empty there.
           allow_resume_layout_change: Must be false: another number of ranks or batch size
-            lays out other lanes, so a saved position names no frame of the new layout.
+            lays out other lanes, so a saved position inside an epoch names no frame of the new
+            layout. A position at the end of an epoch carries no lane state and is accepted in
+            any layout (the next epoch lays out its lanes afresh), so a run can move to more or
+            fewer nodes at an epoch boundary.
 
         Raises:
           ValueError: If frame sampling is set, which would draw the frames of a scene apart.
@@ -157,6 +164,44 @@ class StreamingDataModule(DataModule):
             sampler=sampler,
             **config.to_dataloader_kwargs(),
         )
+
+    def _attach_train_loader(self, loader: ResumableDataLoader) -> ResumableDataLoader:
+        """Track the training loader; drop a saved position that ends an epoch in another layout.
+
+        Args:
+          loader: Freshly built training loader.
+
+        Returns:
+          The same loader.
+
+        Raises:
+          ValueError: If the saved position lies inside an epoch and the layout changed.
+        """
+        state = self._train_loader_state
+        sampler = loader.resumable_sampler
+        if state is not None and not state.has_layout(
+            loader.samples_per_batch, int(sampler.num_replicas)
+        ):
+            saved_rounds = math.ceil(sampler.total_frames / (state.batch_size * state.num_replicas))
+            if state.batches_yielded < saved_rounds:
+                raise ValueError(
+                    f"The checkpoint stopped at batch {state.batches_yielded} of {saved_rounds} of "
+                    f"epoch {state.epoch} with {state.num_replicas} rank(s) x {state.batch_size} "
+                    f"lane(s); streamed lanes cannot move to {int(sampler.num_replicas)} x "
+                    f"{loader.samples_per_batch} inside an epoch. Resume from an epoch-end "
+                    "checkpoint to change the layout."
+                )
+            logger.info(
+                "Resuming at the end of epoch %d in another layout (%d x %d lanes instead of "
+                "%d x %d); the next epoch lays out its lanes afresh.",
+                state.epoch,
+                int(sampler.num_replicas),
+                loader.samples_per_batch,
+                state.num_replicas,
+                state.batch_size,
+            )
+            self._train_loader_state = None
+        return super()._attach_train_loader(loader)
 
     def _validate_frame_order(self, split: SplitType) -> None:
         """
