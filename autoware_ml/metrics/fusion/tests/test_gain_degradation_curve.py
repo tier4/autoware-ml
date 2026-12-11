@@ -1,0 +1,165 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for the gain-versus-degradation curve."""
+
+import math
+import unittest
+
+from autoware_ml.metrics.fusion.gain_degradation_curve import gain_degradation_curve
+from autoware_ml.metrics.fusion.run_scores import NotCompared
+
+# Three levels of LiDAR point dropout. Every value is a multiple of 1/8, exact in binary
+# floating point, so the gains can be compared with assertEqual.
+FUSED = {
+    "dropout 0.0": {"mAP": 0.75, "mAP_car": 0.875},
+    "dropout 0.5": {"mAP": 0.625, "mAP_car": 0.75},
+    "dropout 0.9": {"mAP": 0.5, "mAP_car": 0.625},
+}
+LIDAR = {
+    "dropout 0.0": {"mAP": 0.625, "mAP_car": 0.875},
+    "dropout 0.5": {"mAP": 0.375, "mAP_car": 0.625},
+    "dropout 0.9": {"mAP": 0.125, "mAP_car": 0.25},
+}
+
+
+class TestGainDegradationCurve(unittest.TestCase):
+    """Unit tests for gain_degradation_curve."""
+
+    def test_gain_is_fused_minus_single_sensor_at_every_level(self) -> None:
+        """Test that every point of a curve holds both values and their difference.
+
+        Input: a fused and a LiDAR-only model at three dropout levels, two metrics each.
+        Expected: for ``mAP`` the gains 0.125, 0.25 and 0.375, for ``mAP_car`` 0.0, 0.125
+        and 0.375, with the levels in the given order and the values of both models kept.
+        Check: the levels, the metric names, and the fused value, the single-sensor value
+        and the gain of every point.
+        """
+        result = gain_degradation_curve(FUSED, LIDAR)
+
+        self.assertEqual(result.levels, ("dropout 0.0", "dropout 0.5", "dropout 0.9"))
+        self.assertEqual([curve.name for curve in result.curves], ["mAP", "mAP_car"])
+        expected_gains = {"mAP": [0.125, 0.25, 0.375], "mAP_car": [0.0, 0.125, 0.375]}
+        for curve in result.curves:
+            self.assertEqual([point.level for point in curve.points], list(result.levels))
+            self.assertEqual([point.gain for point in curve.points], expected_gains[curve.name])
+            for point in curve.points:
+                self.assertEqual(point.fused, FUSED[point.level][curve.name])
+                self.assertEqual(point.single_sensor, LIDAR[point.level][curve.name])
+        self.assertEqual(result.not_compared, ())
+
+    def test_gain_change_is_last_level_minus_first_level(self) -> None:
+        """Test that the change of a curve is its last gain minus its first gain.
+
+        Input: the three-level curves, whose ``mAP`` gains run from 0.125 to 0.375 and
+        whose ``mAP_car`` gains run from 0.0 to 0.375.
+        Expected: changes of 0.25 and 0.375.
+        Check: ``gain_change`` of both curves.
+        """
+        result = gain_degradation_curve(FUSED, LIDAR)
+
+        self.assertEqual([curve.gain_change for curve in result.curves], [0.25, 0.375])
+
+    def test_names_select_the_compared_metrics(self) -> None:
+        """Test that only the metrics a pattern matches get a curve.
+
+        Input: the three-level runs and the pattern ``mAP_*``.
+        Expected: one curve, for ``mAP_car``.
+        Check: the names of the curves.
+        """
+        result = gain_degradation_curve(FUSED, LIDAR, names=["mAP_*"])
+
+        self.assertEqual([curve.name for curve in result.curves], ["mAP_car"])
+
+    def test_metric_without_a_value_at_every_level_is_left_out(self) -> None:
+        """Test that a metric missing or NaN at one level of one model gets no curve.
+
+        Input: two levels. The single-sensor model lacks ``missing`` at the second level
+        and the fused model holds a NaN for ``nan`` at the second level.
+        Expected: a curve for ``complete`` only, and the two others listed with the model
+        and the level that has no usable value.
+        Check: the curve names and the ``not_compared`` entries.
+        """
+        fused = {
+            "clean": {"complete": 0.5, "missing": 0.5, "nan": 0.5},
+            "degraded": {"complete": 0.25, "missing": 0.25, "nan": math.nan},
+        }
+        single_sensor = {
+            "clean": {"complete": 0.5, "missing": 0.5, "nan": 0.5},
+            "degraded": {"complete": 0.125, "nan": 0.125},
+        }
+
+        result = gain_degradation_curve(fused, single_sensor)
+
+        self.assertEqual([curve.name for curve in result.curves], ["complete"])
+        self.assertEqual(
+            result.not_compared,
+            (
+                NotCompared(
+                    name="missing", reason="not reported by the single-sensor model at degraded"
+                ),
+                NotCompared(name="nan", reason="not finite in the fused model at degraded"),
+            ),
+        )
+
+    def test_mismatched_levels_raise(self) -> None:
+        """Test that the two models have to list the same levels in the same order.
+
+        Input: a single-sensor model with a level the fused model lacks, and one with the
+        same levels in another order.
+        Expected: a ValueError for each.
+        Check: the exception and its message.
+        """
+        other_level = {**LIDAR, "dropout 0.99": {"mAP": 0.0, "mAP_car": 0.0}}
+        other_order = dict(reversed(list(LIDAR.items())))
+        for single_sensor in (other_level, other_order):
+            with self.subTest(levels=list(single_sensor)):
+                with self.assertRaisesRegex(ValueError, "same degradation levels"):
+                    gain_degradation_curve(FUSED, single_sensor)
+
+    def test_fewer_than_two_levels_raise(self) -> None:
+        """Test that a curve needs the clean level and one degraded level.
+
+        Input: no level, and the clean level alone.
+        Expected: a ValueError for each.
+        Check: the exception and its message.
+        """
+        one_level = {"dropout 0.0": FUSED["dropout 0.0"]}
+        for levels in ({}, one_level):
+            with self.subTest(levels=list(levels)):
+                with self.assertRaisesRegex(ValueError, "at least one degraded level"):
+                    gain_degradation_curve(levels, levels)
+
+    def test_markdown_table_has_one_column_per_level(self) -> None:
+        """Test that the Markdown table holds the gain at every level and the change.
+
+        Input: the three-level curves.
+        Expected: a header naming the three levels and the change, an alignment row, and
+        one row per metric with signed gains to four decimals.
+        Check: the rendered lines.
+        """
+        lines = gain_degradation_curve(FUSED, LIDAR).to_markdown().splitlines()
+
+        self.assertEqual(
+            lines[0],
+            "| Metric | Gain at dropout 0.0 | Gain at dropout 0.5 | Gain at dropout 0.9 | Change |",
+        )
+        self.assertEqual(lines[1], "| --- | ---: | ---: | ---: | ---: |")
+        self.assertEqual(lines[2], "| mAP | +0.1250 | +0.2500 | +0.3750 | +0.2500 |")
+        self.assertEqual(lines[3], "| mAP_car | +0.0000 | +0.1250 | +0.3750 | +0.3750 |")
+        self.assertEqual(len(lines), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
