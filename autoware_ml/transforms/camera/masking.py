@@ -472,7 +472,8 @@ class BBoxesEgoVehicleFilter(BaseTransform):
         seen_unhidden = np.zeros(len(bboxes), dtype=bool)
         for index, lidar2image in enumerate(camera_image_data.lidar2images):
             outlines = visible_outlines(corners, lidar2image, height, width)
-            sees = np.nan_to_num(shapely.area(outlines)) > 0.0
+            # A box entirely behind the camera has no outline, whose NaN area is not above zero
+            sees = shapely.area(outlines) > 0.0
             seen |= sees
             if index not in camera_names:
                 seen_unhidden |= sees
