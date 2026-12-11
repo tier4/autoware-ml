@@ -1350,6 +1350,115 @@ confident error is what hides an obstacle.
       </svg>
 </div>
 
+## Fusion metrics
+
+A fusion metric compares the results of several evaluation runs, so it is not a component of a
+suite: no single run holds what it needs. Each run enters as its logged metrics, a mapping from
+log name to value such as `test/det3d/region_road/mAP_0m_50m`, the names
+`MetricReport.to_log_dict` renders and the experiment tracker stores. A log name carries its
+filter slice, range window and class, so every comparison runs slice by slice over whatever the
+attached suites report. The functions live in `autoware_ml/metrics/fusion/`.
+
+A metric enters a comparison only when every run reports a finite value for it. The others are
+listed in the `not_compared` of the result with the run that lacks the value, never dropped
+silently: a run that does not report a metric would otherwise change the outcome unseen.
+
+### Delta over the best single sensor
+
+`delta_over_best_single_sensor` measures what fusion adds: the score of the fused model minus
+the score of the best model that reads one sensor alone. The best single-sensor model is chosen
+per metric, so per slice, since the LiDAR model may lead in one slice and the camera model in
+another.
+
+```text
+delta(slice) = score_fused(slice) - best over single-sensor models m of score_m(slice)
+```
+
+```python
+from autoware_ml.metrics.fusion.delta_over_best_single_sensor import delta_over_best_single_sensor
+
+result = delta_over_best_single_sensor(
+    fused=fused_scores,
+    single_sensor={"lidar": lidar_scores, "camera": camera_scores},
+    names=["test/det3d/mAP*", "test/det3d/ece"],
+    lower_is_better=["test/det3d/ece"],
+    noise_floor=0.002,
+)
+print(result.to_markdown())
+```
+
+| Argument          | Meaning                                                                                |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `fused`           | logged metrics of the fused model                                                      |
+| `single_sensor`   | model name to the logged metrics of each single-sensor model                           |
+| `names`           | shell-style patterns selecting the metrics to compare, every metric by default         |
+| `lower_is_better` | patterns of the metrics where lower is better, their best single sensor is the lowest  |
+| `noise_floor`     | size a delta has to exceed to count, see below                                         |
+
+Each compared metric reports both values, the name of the best single-sensor model, the signed
+`delta`, `fused_is_better` (a positive delta, or a negative one where lower is better) and
+`above_noise_floor`. Applied to a calibration error it answers whether fusion also improves
+the calibration of the scores.
+
+The delta is about the modality only when the single-sensor models are the fused model with one
+sensor branch removed, trained on the same data with the same schedule. Otherwise it mixes the
+modality with the architecture. The noise floor is the difference two evaluations of one
+unchanged setup show: measure it by running one setup twice, and read a delta below it as no
+difference.
+
+### Gain-versus-degradation curve
+
+`gain_degradation_curve` degrades one sensor in steps and reports, at every step, the score of
+the fused model minus the score of the single-sensor model that reads this sensor. Both models
+are evaluated on the same degraded input.
+
+```text
+gain(level) = score_fused(level) - score_single_sensor(level)
+```
+
+The first level of the curve shows how much fusion adds to a healthy sensor, the last one how
+much the other sensor makes up for when this one fails. `gain_change` is the difference of the
+two.
+
+```python
+from autoware_ml.metrics.fusion.gain_degradation_curve import gain_degradation_curve
+
+result = gain_degradation_curve(
+    fused={"dropout 0.0": fused_clean, "dropout 0.5": fused_half, "dropout 0.9": fused_tenth},
+    single_sensor={"dropout 0.0": lidar_clean, "dropout 0.5": lidar_half, "dropout 0.9": lidar_tenth},
+    names=["test/det3d/mAP*"],
+)
+print(result.to_markdown())
+```
+
+Both mappings list the same levels in the same order, from the clean input to the most
+degraded one. The gain is the plain difference, so for a metric where lower is better a negative
+gain favours the fused model.
+
+A level is one evaluation run with the degradation in the test pipeline. The degradation reads
+its strength from a config variable, since Hydra replaces a list wholesale and a pipeline cannot
+be extended from the command line:
+
+```yaml
+lidar_dropout_ratio: 0.0
+
+datasets:
+  test:
+    transforms:
+      pipeline:
+        # ... the loading transforms
+        - _target_: autoware_ml.transforms.point_cloud.sampling.RandomDropout
+          dropout_ratio: ${lidar_dropout_ratio}
+```
+
+```bash
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> lidar_dropout_ratio=0.5
+```
+
+`RandomDropout` thins out the points and `PointsRangeFilter` with a shrinking range cuts the
+reach of the LiDAR. A degradation has to sit before every transform that derives data from the
+sensor, such as the LiDAR depth maps of the cameras.
+
 ## Attaching metrics
 
 `model.metric_suites` is a list of metric suites, so a joint segmentation and detection model lists several.
