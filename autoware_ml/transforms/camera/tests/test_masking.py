@@ -608,22 +608,52 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         with self.assertRaises(ValueError):
             transform(sample)
 
-    def test_accepts_a_region_whose_ring_touches_itself(self) -> None:
-        """Test that a region whose ring touches itself on the image border is filtered as drawn.
+    def test_keeps_the_regions_of_each_group_and_image_size_apart(self) -> None:
+        """Test that one filter tests every frame against the region of its own group and size.
 
-        Input: a region of two triangles over the bottom of the image that meet at pixel
-        (100, 99), drawn as one ring visiting that vertex twice, as a hand-drawn region along the
-        image border can be; a box inside the left triangle and one in the gap between the two.
-        Expected: the ring is made valid instead of failing, so the box in the triangle is
-        dropped and the box in the gap is kept.
+        Input: one filter with the center region on CAM_0 of db_j6gen2 and the bottom strip on
+        CAM_0 of db_largebus, and the box 10 m ahead in a 200x100 frame of db_j6gen2, a 200x100
+        frame of db_largebus and a 400x200 frame of db_j6gen2, in that order.
+        Expected: the regions are cached, but one built for a group or an image size is not
+        reused for another, so the box is dropped in both db_j6gen2 frames, where the center
+        region covers it, and kept in the db_largebus frame.
+        Check: the labels of the kept boxes of each frame.
+        """
+        rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        transform = BBoxesEgoVehicleFilter(
+            polygons={"db_j6gen2": {"CAM_0": CENTER}, "db_largebus": {"CAM_0": BOTTOM_STRIP}}
+        )
+        cases = (
+            ("db_j6gen2_v1/uuid/0", (200, 100), []),
+            ("db_largebus_v1/uuid/0", (200, 100), [0]),
+            ("db_j6gen2_v1/uuid/0", (400, 200), []),
+        )
+        for scene_token, (width, height), kept in cases:
+            with self.subTest(scene_token=scene_token, width=width):
+                sample = self.build_frame(rows, scene_token=scene_token)
+                sample = sample._replace(
+                    camera_image_data=self.build_pinhole_images(
+                        [self.LIDAR2CAM_FORWARD], width=width, height=height
+                    )
+                )
+                self.assertEqual(self.kept_labels(transform(sample)), kept)
+
+    def test_reads_a_self_crossing_region_as_painted(self) -> None:
+        """Test that a region whose ring crosses itself hides what MaskEgoVehicle paints.
+
+        Input: a bowtie region, its ring crossing itself at the middle of the image, which
+        cv2.fillPoly paints as its left and right parts; a box in the right part (pixels 192 to
+        199, rows 12 to 26) and one in the gap above the crossing (pixels 92 to 108, rows 5 to 15).
+        Expected: the ring has no area as drawn, so it is made valid into its two parts; the box
+        in the right part is hidden and dropped, and the box in the gap is kept.
         Check: the labels of the kept boxes.
         """
         rows = [
-            [10.0, 5.0, -3.2, 0.02, 1.0, 0.8, 0.0],
-            [10.0, 0.0, -2.0, 0.02, 1.6, 0.8, 0.0],
+            [10.0, -9.57, 3.11, 0.02, 0.66, 1.36, 0.0],
+            [10.0, 0.0, 4.0, 0.02, 1.6, 1.0, 0.0],
         ]
-        region = [[0.0, 1.0], [0.25, 0.5], [0.5, 1.0], [0.75, 0.5], [1.0, 1.0], [0.5, 1.0]]
-        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
+        bowtie = [[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": bowtie}})
 
         self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), [1])
 
