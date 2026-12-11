@@ -1459,6 +1459,46 @@ autoware-ml test --config-name <task>/<model>/<config> --weights <path> lidar_dr
 reach of the LiDAR. A degradation has to sit before every transform that derives data from the
 sensor, such as the LiDAR depth maps of the cameras.
 
+### Missing-modality table
+
+`missing_modality_table` evaluates one set of weights with both sensors, with the LiDAR alone and
+with the cameras alone. The input of the absent sensor is masked at test time and nothing is
+retrained.
+
+| Column                | Reads as                                                              |
+| --------------------- | --------------------------------------------------------------------- |
+| both sensors          | the score of the model as deployed                                    |
+| LiDAR only            | what is left without the cameras, the rest is the camera contribution |
+| cameras only          | whether the model survives a LiDAR outage                             |
+| a variant             | part of a sensor missing, for example one camera masked               |
+| mean of sensor states | one number that rewards a model that works in every sensor state      |
+
+```python
+from autoware_ml.metrics.fusion.missing_modality_table import missing_modality_table
+
+table = missing_modality_table(
+    both=both_scores,
+    lidar_only=scores_with_cameras_masked,
+    camera_only=scores_with_lidar_masked,
+    trained_with_modality_dropout=False,
+    variants={"front camera off": scores_with_front_camera_masked},
+    names=["test/det3d/mAP*", "test/det3d/map_based_nds"],
+)
+print(table.to_markdown())
+```
+
+Every missing-sensor state reports its `score`, its `drop` against the score with both sensors
+and the share `retained`, the score divided by the one with both sensors. A row also gives the
+`camera_contribution` (both sensors minus LiDAR only), the `lidar_contribution` (both sensors
+minus cameras only) and the `sensor_state_mean` of the three fixed states.
+
+`trained_with_modality_dropout` has no default. A model that never saw a missing sensor in
+training usually collapses without its LiDAR, one trained with sensors masked at random keeps a
+usable score, so a table means little without it and prints it above its rows.
+
+A small drop without the cameras is ambiguous: the model may be robust, or it may barely use the
+cameras. Read it next to the delta over the best single sensor.
+
 ## Attaching metrics
 
 `model.metric_suites` is a list of metric suites, so a joint segmentation and detection model lists several.
