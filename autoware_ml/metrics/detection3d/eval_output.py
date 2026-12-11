@@ -64,6 +64,7 @@ def detection3d_eval_output(
     # A sample padding a streaming lane keeps its frame, since the metrics gather the frames
     # across the GPUs entry by entry; the suite leaves it out.
     padding = gt_batch.padding_mask.tolist()
+    gt_instance_ids = gt_detections.valid_bboxes_instance_ids()
     return Detection3DEvalOutput(
         frames=tuple(
             Detection3DEvalFrame(
@@ -71,6 +72,7 @@ def detection3d_eval_output(
                 gt_boxes=gt_boxes[index],
                 gt_labels=gt_labels[index],
                 gt_num_points=gt_num_points[index],
+                gt_instance_ids=gt_instance_ids[index],
                 is_padding=bool(padding[index]),
                 frame_meta=None if frame_meta_batch is None else frame_meta_batch.sample(index),
             )
