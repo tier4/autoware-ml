@@ -614,10 +614,9 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         Input: a region of two triangles over the bottom of the image that meet at pixel
         (100, 99), drawn as one ring visiting that vertex twice, as a hand-drawn region along the
         image border can be; a box inside the left triangle and one in the gap between the two.
-        Both are tested on a camera without distortion and on one with k1 = -0.1.
         Expected: the ring is made valid instead of failing, so the box in the triangle is
-        dropped and the box in the gap is kept on both cameras.
-        Check: the labels of the kept boxes for each camera.
+        dropped and the box in the gap is kept.
+        Check: the labels of the kept boxes.
         """
         rows = [
             [10.0, 5.0, -3.2, 0.02, 1.0, 0.8, 0.0],
@@ -625,50 +624,8 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         ]
         region = [[0.0, 1.0], [0.25, 0.5], [0.5, 1.0], [0.75, 0.5], [1.0, 1.0], [0.5, 1.0]]
         transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
-        for k1 in (0.0, -0.1):
-            with self.subTest(k1=k1):
-                sample = self.build_frame(rows)
-                sample = sample._replace(
-                    camera_image_data=sample.camera_image_data.model_copy(
-                        update={
-                            "distortion_models": ["plumb_bob"],
-                            "distortion_coefficients": [torch.tensor([k1, 0.0, 0.0, 0.0, 0.0])],
-                        }
-                    )
-                )
-                self.assertEqual(self.kept_labels(transform(sample)), [1])
 
-    def test_tests_the_boxes_of_a_distorted_camera_on_its_raw_image(self) -> None:
-        """Test that the outlines on a camera with lens distortion are distorted before the test.
-
-        Input: a region over raw pixels 0 to 25, a box 10 m ahead whose pinhole outline spans
-        pixels 21 to 24.5 and one that spans pixels 5 to 10, on a camera without distortion and
-        on one with k1 = -0.1. The barrel distortion moves the first box to raw pixels 26 to 29
-        and the second to 14 to 17.
-        Expected: without distortion both boxes are inside the region and dropped; with it, the
-        first lies past the region on the raw image, so it is kept, and the second is dropped. A
-        frame with only a box behind the distorted camera keeps it, as no camera sees it.
-        Check: the labels of the kept boxes for each camera and frame.
-        """
-        rows = [
-            [10.0, 7.725, 0.0, 0.02, 0.35, 0.4, 0.0],
-            [10.0, 9.25, 0.0, 0.02, 0.5, 0.4, 0.0],
-        ]
-        region = [[0.0, 0.0], [25 / 199, 0.0], [25 / 199, 1.0], [0.0, 1.0]]
-        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
-        behind = [[-10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
-        for k1, frame_rows, kept in ((0.0, rows, []), (-0.1, rows, [0]), (-0.1, behind, [0])):
-            with self.subTest(k1=k1, num_boxes=len(frame_rows)):
-                sample = self.build_frame(frame_rows)
-                sample = sample._replace(
-                    camera_image_data=sample.camera_image_data.model_copy(
-                        update={
-                            "distortion_models": ["plumb_bob"],
-                            "distortion_coefficients": [torch.tensor([k1, 0.0, 0.0, 0.0, 0.0])],
-                        }
-                    )
-                )
-                self.assertEqual(self.kept_labels(transform(sample)), kept)
+        self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), [1])
 
     def test_leaves_the_boxes_of_other_groups(self) -> None:
         """Test that the boxes of a frame without polygons are left as they are.
