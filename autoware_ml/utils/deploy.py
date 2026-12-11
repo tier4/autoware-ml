@@ -382,7 +382,8 @@ def modify_onnx_graph(onnx_path: Path, modify_graph_cfg: DictConfig) -> Path:
     )
     modified_path = onnx_path
     for modifier_cfg in modifier_cfgs:
-        modified_path = apply_modifier(instantiate_modifier(modifier_cfg), modified_path)
+        modifier = instantiate_modifier(modifier_cfg)
+        modified_path = apply_modifier(modifier, modified_path)
     logger.info("Successfully modified ONNX graph: %s", modified_path)
     return modified_path
 
