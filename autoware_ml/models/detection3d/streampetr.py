@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any, ClassVar
 
-from jaxtyping import Bool
+from jaxtyping import Bool, Float32, Int32, Int64
 import torch
 import torch.nn as nn
 from torch.optim import Optimizer
@@ -66,20 +66,32 @@ def _homogeneous_intrinsics(camera_intrinsics: torch.Tensor) -> torch.Tensor:
 def _ground_truth(
     gt_detections: Detection3DGTBatch,
     padding_mask: Bool[torch.Tensor, " batch_size"],
-) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
-    """Unpad the boxes and labels of every sample into the head's box layout.
+) -> tuple[
+    Float32[torch.Tensor, "batch_size max_num_boxes 9"],
+    Int64[torch.Tensor, "batch_size max_num_boxes"],
+    Int32[torch.Tensor, " batch_size"],
+]:
+    """Bring the collated boxes and labels into the head's box layout.
 
     The head regresses ``[cx, cy, cz, l, w, h, yaw, vx, vy]``; the vertical
     velocity of the collated boxes is not a target. A padding sample of a streaming
     batch (``ModelGTBatch.padding_mask``) repeats a frame only to keep the ranks in step,
     so it gets no box: none of its boxes seeds a denoising query or becomes a target.
+
+    Args:
+        gt_detections: Collated 3D ground truth of the batch.
+        padding_mask: True for the padding samples of the batch.
+
+    Returns:
+        The padded boxes and labels, cut to the largest box count of the batch, and the
+        number of boxes of every sample.
     """
-    gt_boxes = [boxes[:, : Box3DFieldIndex.VELOCITY_Z] for boxes in gt_detections.valid_bboxes_3d()]
-    gt_labels = gt_detections.valid_labels_3d()
-    padded = padding_mask.tolist()
+    gt_valid_bboxes = gt_detections.gt_valid_bboxes.masked_fill(padding_mask, 0)
+    max_num_boxes = int(gt_valid_bboxes.max())
     return (
-        [boxes[:0] if is_padding else boxes for boxes, is_padding in zip(gt_boxes, padded)],
-        [labels[:0] if is_padding else labels for labels, is_padding in zip(gt_labels, padded)],
+        gt_detections.gt_bboxes_3d[:, :max_num_boxes, : Box3DFieldIndex.VELOCITY_Z],
+        gt_detections.gt_labels_3d[:, :max_num_boxes].long(),
+        gt_valid_bboxes,
     )
 
 
@@ -192,7 +204,7 @@ class _StreamPETRHeadMemoryExportWrapper(nn.Module):
         )
 
         memory, pos_embed = head.embed_tokens(x, pos_embed, cone)
-        reference_points, _, _ = head.prepare_for_dn(x.shape[0], None, None)
+        reference_points, _, _ = head.prepare_for_dn(x.shape[0], None, None, None)
         all_cls_scores, all_bbox_preds, decoder_outputs = head.decode(
             memory, pos_embed, reference_points, None, bank, sanitize=False
         )
@@ -353,10 +365,10 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         frame_meta = multi_task_batch_inputs.multi_task_gt_batch.frame_meta_batch
         if image_data is None or frame_meta is None:
             raise ValueError("StreamPETR needs the images and the frame metadata of the batch.")
-        gt_boxes = gt_labels = None
+        gt_boxes = gt_labels = gt_valid_bboxes = None
         gt_detections = multi_task_batch_inputs.multi_task_gt_batch.detection3d_gt_batch
         if gt_detections is not None:
-            gt_boxes, gt_labels = _ground_truth(
+            gt_boxes, gt_labels, gt_valid_bboxes = _ground_truth(
                 gt_detections, multi_task_batch_inputs.multi_task_gt_batch.padding_mask
             )
 
@@ -380,6 +392,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             ego_pose_inv=torch.linalg.inv(frame_meta.ego2globals.double()).float(),
             gt_boxes=gt_boxes,
             gt_labels=gt_labels,
+            gt_valid_bboxes=gt_valid_bboxes,
         )
         if self.auxiliary_2d_head is not None and self.training:
             head_outputs = StreamPETRHeadOutputs(
@@ -424,7 +437,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         gt_detections = gt_batch.detection3d_gt_batch
         if gt_detections is None:
             raise ValueError("StreamPETR losses need the 3D detection ground truth of the batch.")
-        gt_boxes, gt_labels = _ground_truth(gt_detections, gt_batch.padding_mask)
+        gt_boxes, gt_labels, gt_valid_bboxes = _ground_truth(gt_detections, gt_batch.padding_mask)
         gt_annotated_class_masks = (
             self.partial_annotations.build_annotated_class_masks(
                 gt_detections.gt_traffic_cone_barrier_bbox_status
@@ -437,6 +450,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             head_outputs,
             gt_boxes,
             gt_labels,
+            gt_valid_bboxes,
             gt_annotated_class_masks=gt_annotated_class_masks,
             padding_mask=gt_batch.padding_mask,
         )
