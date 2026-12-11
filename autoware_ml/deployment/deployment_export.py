@@ -37,6 +37,7 @@ from autoware_ml.loggers.run import get_git_sha
 from autoware_ml.utils.onnx_meta import stamp_onnx_meta
 from autoware_ml.utils.onnx_precision import (
     convert_onnx_precision,
+    declared_fp32,
     resolve_onnx_precision,
     should_convert_precision,
     validate_module_onnx_precision,
@@ -119,7 +120,9 @@ class DeploymentExport:
                 # on the fp32 export they were written against.
                 if should_convert_precision(module_onnx_cfg):
                     module_onnx_path = convert_onnx_precision(
-                        module_onnx_path, resolve_onnx_precision(module_onnx_cfg)
+                        module_onnx_path,
+                        resolve_onnx_precision(module_onnx_cfg),
+                        declared_fp32(export_spec.module, export_spec.fp32_inputs),
                     )
 
                 # Stamp the final ONNX so the shipped file carries its own provenance.
