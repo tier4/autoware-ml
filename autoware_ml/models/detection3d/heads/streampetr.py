@@ -84,10 +84,10 @@ class StreamPETRDenoisingQueries(NamedTuple):
         pad_size: Number of denoising slots leading the query set of every sample.
     """
 
-    known_labels: Int[torch.Tensor, " num_noised_queries"]
-    known_boxes: Float[torch.Tensor, "num_noised_queries 9"]
-    batch_indices: Int[torch.Tensor, " num_noised_queries"]
-    slot_indices: Int[torch.Tensor, " num_noised_queries"]
+    known_labels: Int[torch.Tensor, " num_known"]
+    known_boxes: Float[torch.Tensor, "num_known 9"]
+    batch_indices: Int[torch.Tensor, " num_known"]
+    slot_indices: Int[torch.Tensor, " num_known"]
     pad_size: int
 
 
@@ -813,8 +813,8 @@ class StreamPETRHead(nn.Module):
         gt_boxes: list[Float[torch.Tensor, "num_boxes 9"]] | None,
         gt_labels: list[Int[torch.Tensor, " num_boxes"]] | None,
     ) -> tuple[
-        Float[torch.Tensor, "batch_size num_reference_points 3"],
-        Bool[torch.Tensor, "num_attending_queries num_attended_queries"] | None,
+        Float[torch.Tensor, "batch_size num_slots 3"],
+        Bool[torch.Tensor, "num_slots+num_propagated num_slots+num_entries"] | None,
         StreamPETRDenoisingQueries | None,
     ]:
         """Lead the learnable reference points with denoising queries in training.
