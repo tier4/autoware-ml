@@ -247,14 +247,14 @@ class TestNonKeyFrameParams(unittest.TestCase):
     def test_the_setting_enters_the_cache_hash(self) -> None:
         """
         Input: the parameters with and without the non-key frames.
-        Expected: the hash representation names the setting either way.
+        Expected: the hash representation names the setting only when it is on, so the record
+            tables of the datasets at the default keep their hash.
         Check: the representations.
         """
         plain = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1)
         streamed = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1, non_key_frames=True)
 
         self.assertEqual(
-            plain.hash_repr,
-            f"DatasetParams(dataset_name={_DATASET_NAME!r}, sample_steps=1, non_key_frames=False)",
+            plain.hash_repr, f"DatasetParams(dataset_name={_DATASET_NAME!r}, sample_steps=1)"
         )
         self.assertTrue(streamed.hash_repr.endswith(", non_key_frames=True)"))

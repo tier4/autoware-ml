@@ -141,15 +141,17 @@ class TestModelGTBatchDetection3DCollation(unittest.TestCase):
         self.assertIsNone(detection3d_gt_batch.gt_traffic_cone_barrier_bbox_status)
         self.assertEqual(detection3d_gt_batch.gt_valid_bboxes.tolist(), [1, 2])
 
-    def test_collate_rejects_partially_known_status(self) -> None:
-        """Test that a batch mixing known and unknown flags is rejected."""
+    def test_collate_counts_unknown_status_as_unannotated(self) -> None:
+        """Test that a batch mixing known and unknown flags collates, unknown counting as False."""
         samples = [
             self._build_sample(num_bboxes=1, traffic_cone_barrier_bbox_status=True),
             self._build_sample(num_bboxes=1, traffic_cone_barrier_bbox_status=None),
         ]
 
-        with self.assertRaisesRegex(ValueError, "detection3d_traffic_cone_barrier_bbox_status"):
-            self._collate(samples)
+        status = self._collate(samples).gt_traffic_cone_barrier_bbox_status
+
+        assert status is not None
+        self.assertEqual(status.tolist(), [True, False])
 
     def test_collate_gt_samples_rejects_misaligned_status(self) -> None:
         """Test that the batch collation rejects a flag list not matching the sample count."""

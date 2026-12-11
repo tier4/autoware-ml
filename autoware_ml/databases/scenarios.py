@@ -50,9 +50,23 @@ class DatasetParams(BaseModel):
     Parameters for a dataset, for example, sampling steps
     when preprocessing it.
 
+    The last two fields are dataset options: settings that change which records are built
+    from the dataset and what they hold. Only an option that differs from its default enters
+    the cache hash (see :meth:`_options_hash_repr`), so a dataset that keeps the defaults keeps
+    its record table.
+
     Attributes:
       dataset_name: Name of the dataset.
       sample_steps: Number of steps to sample.
+      require_semantic_mask: Keep only the samples whose lidar frame has a semantic
+        segmentation mask. For a dataset that is labelled at a lower rate than it was
+        recorded, such as one labelled frame in ten, so the records hold the labelled samples
+        only.
+      category_aliases: Rename raw mask categories before the vocabulary resolves them, raw
+        name to the name to resolve instead. For a dataset whose category names mean
+        something else than the same names elsewhere, for example an older annotation
+        specification whose ``sidewalk`` still contains the curbs. The records carry the
+        renamed categories.
       non_key_frames: Also serve the lidar frames between the key frames, without annotations,
         so a temporal model can run on the full stream of a key frame annotated scene.
     """
@@ -61,6 +75,8 @@ class DatasetParams(BaseModel):
 
     dataset_name: str
     sample_steps: int = Field(ge=1)
+    require_semantic_mask: bool = False
+    category_aliases: dict[str, str] = Field(default_factory=dict)
     non_key_frames: bool = False
 
     @model_validator(mode="after")
@@ -91,8 +107,8 @@ class DatasetParams(BaseModel):
         """
 
         return (
-            f"DatasetParams(dataset_name={self.dataset_name!r}, sample_steps={self.sample_steps}, "
-            f"non_key_frames={self.non_key_frames})"
+            f"DatasetParams(dataset_name={self.dataset_name!r}, sample_steps={self.sample_steps}"
+            f"{self._options_hash_repr()})"
         )
 
     def __eq__(self, other: DatasetParams) -> bool:
@@ -100,12 +116,32 @@ class DatasetParams(BaseModel):
         return (
             self.dataset_name == other.dataset_name
             and self.sample_steps == other.sample_steps
-            and self.non_key_frames == other.non_key_frames
+            and self._options_hash_repr() == other._options_hash_repr()
         )
 
     def __hash__(self) -> int:
         """Hash the database version by its version and settings."""
         return hash(str(self))
+
+    def _options_hash_repr(self) -> str:
+        """
+        Part of :attr:`hash_repr` for the dataset options that differ from their defaults.
+
+        An option at its default is left out, so adding an option does not change the hash of
+        the datasets that do not use it.
+
+        Returns:
+          str: The options as ``, name=value`` items, empty when all are at their default.
+        """
+
+        options = []
+        if self.require_semantic_mask:
+            options.append(f", require_semantic_mask={self.require_semantic_mask}")
+        if self.category_aliases:
+            options.append(f", category_aliases={sorted(self.category_aliases.items())}")
+        if self.non_key_frames:
+            options.append(", non_key_frames=True")
+        return "".join(options)
 
 
 class ScenarioData(BaseModel):

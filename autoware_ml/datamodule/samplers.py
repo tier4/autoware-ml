@@ -417,7 +417,19 @@ class GroupStreamingSampler(DistributedSampler):
         self.batch_size = batch_size
         self.consistent_augmentation: bool = consistent_augmentation
         self.total_frames = sum(len(group) for group in self.scene_groups)
+        self._skip_samples = 0
         self._validate_lanes()
+
+    def skip_samples(self, count: int) -> None:
+        """Skip the first samples of this rank's share on the next iteration only.
+
+        A rank serves its lanes round by round, so skipping ``k * batch_size`` samples resumes
+        every lane after its ``k``-th frame, as a resumed training loader needs.
+
+        Args:
+            count: Number of samples to skip.
+        """
+        self._skip_samples = max(0, int(count))
 
     @property
     def num_lanes(self) -> int:
@@ -503,7 +515,8 @@ class GroupStreamingSampler(DistributedSampler):
             for lane in lanes[first_lane : first_lane + self.batch_size]
         ]
         self._log_epoch(self.epoch)
-        return iter([index for round_frames in zip(*rank_lanes) for index in round_frames])
+        skip, self._skip_samples = self._skip_samples, 0
+        return iter([index for round_frames in zip(*rank_lanes) for index in round_frames][skip:])
 
     def __len__(self) -> int:
         """Return the per-rank sample count, the same in every epoch and every split."""

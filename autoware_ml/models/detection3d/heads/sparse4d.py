@@ -1336,15 +1336,65 @@ class Refinement(NamedTuple):
     quality: Float[torch.Tensor, "batch_size num_queries 2"]
 
 
+def _anchor_state_bounds(
+    point_cloud_range: Sequence[float], min_box_size: float, max_box_size: float, max_speed: float
+) -> tuple[list[float], list[float]]:
+    """Lower and upper bound of every anchor channel for physically plausible boxes.
+
+    Args:
+        point_cloud_range: Metric range of the voxel grid.
+        min_box_size: Smallest box edge in metres.
+        max_box_size: Largest box edge in metres, also the margin of the centres around the range.
+        max_speed: Largest velocity component in m/s.
+
+    Returns:
+        The lower and the upper bounds in the anchor layout.
+
+    Raises:
+        ValueError: If the sizes or the speed are not positive and ordered.
+    """
+    if not 0.0 < min_box_size < max_box_size or max_speed <= 0.0:
+        raise ValueError(
+            f"Need 0 < min_box_size < max_box_size and max_speed > 0, got {min_box_size}, "
+            f"{max_box_size}, {max_speed}."
+        )
+    low, high = math.log(min_box_size), math.log(max_box_size)
+    lower = [0.0] * ANCHOR_DIM
+    upper = [0.0] * ANCHOR_DIM
+    for axis, channel in enumerate((_X, _Y, _Z)):
+        lower[channel] = float(point_cloud_range[axis]) - max_box_size
+        upper[channel] = float(point_cloud_range[axis + 3]) + max_box_size
+    for channel in (_LN_L, _LN_W, _LN_H):
+        lower[channel], upper[channel] = low, high
+    for channel in (_SIN_YAW, _COS_YAW):
+        lower[channel], upper[channel] = -1.5, 1.5
+    for channel in (_VX, _VY):
+        lower[channel], upper[channel] = -max_speed, max_speed
+    return lower, upper
+
+
 class SparseBox3DRefinementModule(nn.Module):
     """Refine anchor states, classify instances and estimate the box quality."""
 
-    def __init__(self, *, embed_dims: int, num_classes: int) -> None:
+    def __init__(
+        self,
+        *,
+        embed_dims: int,
+        num_classes: int,
+        zero_init: bool = False,
+        state_bounds: tuple[Sequence[float], Sequence[float]] | None = None,
+    ) -> None:
         """Initialize the refinement module.
 
         Args:
             embed_dims: Instance feature dimension.
             num_classes: Number of detection classes.
+            zero_init: Start the refinement at no change (zero weights and bias of its last
+                layer), so an untrained head does not move the anchors, and the instances it
+                carries across frames do not drift from the first step on.
+            state_bounds: Lower and upper bound of every anchor channel; the refined states are
+                clamped into them, so a carried instance cannot leave the physical range (sizes,
+                speeds, positions) and blow up the key points. None leaves them unbounded.
         """
         super().__init__()
         self.refine_layers = nn.Sequential(
@@ -1361,6 +1411,25 @@ class SparseBox3DRefinementModule(nn.Module):
         )
         cls_bias = -math.log((1.0 - 0.01) / 0.01)
         nn.init.constant_(self.cls_layers[-1].bias, cls_bias)
+        if zero_init:
+            nn.init.zeros_(self.refine_layers[-1].weight)
+            nn.init.zeros_(self.refine_layers[-1].bias)
+        if state_bounds is None:
+            self.state_lower: torch.Tensor | None = None
+            self.state_upper: torch.Tensor | None = None
+        else:
+            lower, upper = (torch.as_tensor(b, dtype=torch.float32) for b in state_bounds)
+            if (
+                lower.shape != (ANCHOR_DIM,)
+                or upper.shape != (ANCHOR_DIM,)
+                or bool((lower > upper).any())
+            ):
+                raise ValueError(
+                    f"state_bounds must be two ordered sequences of {ANCHOR_DIM} values, got "
+                    f"{state_bounds}."
+                )
+            self.register_buffer("state_lower", lower, persistent=False)
+            self.register_buffer("state_upper", upper, persistent=False)
 
     def forward(
         self,
@@ -1386,8 +1455,11 @@ class SparseBox3DRefinementModule(nn.Module):
         velocity = (
             delta[..., _VX : _VY + 1] / time_interval[:, None, None] + anchor[..., _VX : _VY + 1]
         )
+        anchor = torch.cat([refined[..., :_VX], velocity], dim=-1)
+        if self.state_lower is not None:
+            anchor = torch.maximum(torch.minimum(anchor, self.state_upper), self.state_lower)
         return Refinement(
-            anchor=torch.cat([refined[..., :_VX], velocity], dim=-1),
+            anchor=anchor,
             cls_logits=self.cls_layers(instance_feature),
             quality=self.quality_layers(feature),
         )
@@ -1712,6 +1784,11 @@ class Sparse4DHead(nn.Module):
         dn_noise_velocity: float = 1.0,
         lidar_sampling: LidarSampling | str = LidarSampling.SPARSE,
         bev: PTv3StageBEVPyramid | None = None,
+        zero_init_refinement: bool = False,
+        bound_anchor_states: bool = False,
+        max_box_size: float = 40.0,
+        min_box_size: float = 0.05,
+        max_speed: float = 50.0,
     ) -> None:
         """Initialize the Sparse4D head.
 
@@ -1765,6 +1842,14 @@ class Sparse4DHead(nn.Module):
             lidar_sampling: Lidar features the decoder blocks sample, a ``LidarSampling`` or its
                 string value.
             bev: Builds the BEV levels of a frame from the stages, exactly for BEV sampling.
+            zero_init_refinement: Start every refinement at no change, see
+                :class:`SparseBox3DRefinementModule`.
+            bound_anchor_states: Clamp the refined anchors into the physical range: centres
+                within the point cloud range plus ``max_box_size``, box sizes between
+                ``min_box_size`` and ``max_box_size`` metres, velocities within ``max_speed``.
+            max_box_size: Largest box edge in metres, with ``bound_anchor_states``.
+            min_box_size: Smallest box edge in metres, with ``bound_anchor_states``.
+            max_speed: Largest velocity component in m/s, with ``bound_anchor_states``.
 
         Raises:
             ValueError: If the lidar sampling is unknown, the weights do not cover the anchor
@@ -1895,7 +1980,18 @@ class Sparse4DHead(nn.Module):
         self.ffn_norm = nn.ModuleList([nn.LayerNorm(embed_dims) for _ in range(num_decoder)])
         self.refine = nn.ModuleList(
             [
-                SparseBox3DRefinementModule(embed_dims=embed_dims, num_classes=num_classes)
+                SparseBox3DRefinementModule(
+                    embed_dims=embed_dims,
+                    num_classes=num_classes,
+                    zero_init=zero_init_refinement,
+                    state_bounds=(
+                        _anchor_state_bounds(
+                            point_cloud_range, min_box_size, max_box_size, max_speed
+                        )
+                        if bound_anchor_states
+                        else None
+                    ),
+                )
                 for _ in range(num_decoder)
             ]
         )

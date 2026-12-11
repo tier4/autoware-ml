@@ -215,6 +215,19 @@ class DynamicValidation(Callback):
                     "`save_on_train_epoch_end=False` on it."
                 )
 
+    def on_train_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        """Apply the interval of the current epoch when training starts or resumes.
+
+        A run resumed from a mid-epoch checkpoint continues that epoch without calling
+        ``on_train_epoch_start``, so without this the epoch would keep the configured interval
+        and skip its validation.
+
+        Args:
+            trainer: The trainer whose ``check_val_every_n_epoch`` is updated.
+            pl_module: The module being trained. Unused.
+        """
+        self.on_train_epoch_start(trainer, pl_module)
+
     def on_train_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Apply the interval scheduled for the epoch that is about to run.
 

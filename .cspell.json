@@ -1,5 +1,7 @@
 {
-  "ignoreWords": ["Tier4"],
+  "ignoreWords": [
+    "Tier4"
+  ],
   "ignorePaths": [
     "**/*.caffemodel",
     "**/*.clang-tidy",
@@ -151,6 +153,7 @@
     "getent",
     "gethostname",
     "getitem",
+    "getpid",
     "getsockname",
     "gloo",
     "gradout",
@@ -251,6 +254,7 @@
     "polylines",
     "posemb",
     "pread",
+    "preemptible",
     "prefilter",
     "pretraining",
     "pullable",
@@ -283,16 +287,20 @@
     "SHOWSTASHSTATE",
     "SHOWUNTRACKEDFILES",
     "SHOWUPSTREAM",
+    "scancel",
     "searchpath",
     "seqlen",
     "seqlens",
     "setsid",
     "sincos",
     "siou",
+    "slurm",
     "sparseconv",
     "sparsify",
     "spops",
     "stackable",
+    "sublayer",
+    "sublayers",
     "subm",
     "submconv",
     "sxyz",
@@ -349,6 +357,13 @@
     "yzhang",
     "zbound",
     "zensical",
-    "zstandard"
+    "zstandard",
+    "backpropagated",
+    "keypoint",
+    "keypoints",
+    "supertypes",
+    "trilinearly",
+    "unskipped",
+    "yawness"
   ]
 }

@@ -373,6 +373,27 @@ def test_lanes_stay_scene_contiguous_across_batches() -> None:
     assert list(sampler) == expected
 
 
+def test_skip_resumes_every_lane_after_the_skipped_rounds_once() -> None:
+    """
+    Input: a shuffling streaming sampler over uneven scenes at epoch 3, told to skip three
+    rounds of its two lanes, then iterated twice.
+    Expected: the first iteration is the epoch without its first three rounds, so every lane
+    continues after its third frame; the skip is used up, the second iteration is whole.
+    Check: both iterations against the unskipped epoch.
+    """
+    dataset = _FakeScenesDataset([9, 2, 7, 3, 8])
+    sampler = GroupStreamingSampler(
+        dataset, batch_size=2, shuffle=True, seed=5, consistent_augmentation=False
+    )
+    sampler.set_epoch(3)
+    whole = list(sampler)
+
+    sampler.skip_samples(3 * 2)
+
+    assert list(sampler) == whole[6:]
+    assert list(sampler) == whole
+
+
 def test_set_epoch_reshuffles_deterministically() -> None:
     """
     Input: a shuffling sampler over eight scenes, built anew for epochs 0, 0 and 1.

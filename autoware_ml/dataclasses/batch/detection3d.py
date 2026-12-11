@@ -78,26 +78,23 @@ class Detection3DGTBatch(NamedTuple):
         Collate per-sample traffic cone/barrier annotation flags into one boolean tensor.
 
         Args:
-          detection3d_traffic_cone_barrier_bbox_status: Flag of every sample in the batch. Either all
-            samples carry the flag or none of them does.
+          detection3d_traffic_cone_barrier_bbox_status: Flag of every sample in the batch, None
+            where the sample's scenario states no status.
           device: Device of the returned tensor.
 
         Returns:
           Bool[Tensor, " batch_size"] | None: One flag per sample, or None when no sample carries
-            the flag.
-
-        Raises:
-          ValueError: If only some samples carry the flag.
+            the flag. In a batch that mixes the two, which a multi-source loader produces when
+            only some databases state the status, a sample without a flag counts as False: its
+            cones and barriers are not known to be annotated, so a partial-annotation loss skips
+            those classes for it instead of teaching that they are absent.
         """
         if all(status is None for status in detection3d_traffic_cone_barrier_bbox_status):
             return None
-        if any(status is None for status in detection3d_traffic_cone_barrier_bbox_status):
-            raise ValueError(
-                "All samples must have detection3d_traffic_cone_barrier_bbox_status for collating, "
-                f"got {detection3d_traffic_cone_barrier_bbox_status}."
-            )
         return torch.tensor(
-            detection3d_traffic_cone_barrier_bbox_status, dtype=torch.bool, device=device
+            [bool(status) for status in detection3d_traffic_cone_barrier_bbox_status],
+            dtype=torch.bool,
+            device=device,
         )
 
     @staticmethod
