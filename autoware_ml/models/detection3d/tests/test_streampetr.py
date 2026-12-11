@@ -991,7 +991,6 @@ def test_position_embedding_and_export_see_the_intrinsics_of_the_augmented_image
     head.position_embedding = original
     torch.testing.assert_close(seen["intrinsics"], expected)
 
-    # The deployed graphs take one frame, so the export traces the first sample alone.
     first_sample = build_batch_inputs(
         images=_build_images(
             images[:1],
