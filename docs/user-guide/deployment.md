@@ -375,6 +375,18 @@ deploy:
           # modifier-specific parameters
 ```
 
+Several modifiers go under names of your choice and run in the order written,
+each on the file the one before it returned:
+
+```yaml
+modify_graph:
+  <name>:
+    _target_: my_module.OnnxGraphModifier
+  <other_name>:
+    _target_: other_package.rewrite_onnx_file
+    _partial_: true
+```
+
 Use for operator replacement, shape inference fixes, or custom plugin insertion.
 Modifiers run before the precision conversion and the metadata stamp, so the
 shipped file reflects them.

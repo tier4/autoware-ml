@@ -27,6 +27,7 @@ dependencies = [
     "nvidia-ml-py==13.610.43",
     "onnx==1.23.2",
     "onnxconverter-common==1.16.0",
+    "onnxkata @ git+https://github.com/tier4/onnxkata.git@v0.1.0",
     "onnxruntime-gpu==1.24.4",
     "onnxscript==0.6.2",
     "opencv-python-headless==4.11.0.86",
