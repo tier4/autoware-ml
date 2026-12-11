@@ -19,7 +19,7 @@ from __future__ import annotations
 import unittest
 
 import hydra
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.utils.config.tests.config_roots import compose_task
@@ -30,6 +30,10 @@ T4_PTV3_CONFIGS = (
     "tasks/multi/ptv3/t4dataset/voxel012_b8_100e_t4dataset_122m",
     "tasks/segmentation3d/litept/t4dataset/voxel012_b16_50e_t4dataset_122m",
     "tasks/multi/litept/t4dataset/voxel012_b8_100e_t4dataset_122m",
+)
+BEVFUSION_T4_LIDAR_CONFIG = (
+    "tasks/detection3d/bevfusion/t4dataset/bevfusion_lidar/"
+    "lidar_voxel0170_second_secfpn_b16_30e_t4dataset_120m"
 )
 
 
@@ -90,6 +94,36 @@ class TestPTv3TensorRTProfiles(unittest.TestCase):
                     self.assertLessEqual(counts.opt[level], counts.opt[level - 1])
                     self.assertLessEqual(counts.max[level], counts.max[level - 1])
                     self.assertGreaterEqual(counts.min[level] * 8, counts.min[level - 1])
+
+
+class TestBEVFusionLidarTensorRTProfile(unittest.TestCase):
+    """The ``bevfusion_lidar`` profile of the T4 lidar base on the 0.17 m grid."""
+
+    def test_every_dynamic_axis_spans_one_voxel_to_the_evaluation_budget(self) -> None:
+        """Test that every dynamic axis of the graph has a range, up to the voxel budget.
+
+        Input: the composed config and the declared graphs of the T4 lidar experiment.
+        Expected: each graph's ``axis_ranges`` names exactly the dynamic axes of its inputs,
+            from 1 with half of ``eval_max_voxels`` as the optimum to ``eval_max_voxels``.
+        Check: the axis names against ``onnx_dynamic_axes`` and the resolved ranges.
+        """
+        cfg = compose_task(BEVFUSION_T4_LIDAR_CONFIG)
+        data_preprocessor = hydra.utils.instantiate(cfg.data_preprocessor)
+        model = hydra.utils.instantiate(cfg.model, data_preprocessor=data_preprocessor)
+        budget = cfg.eval_max_voxels
+
+        for graph in model.deployment_graphs():
+            with self.subTest(graph=graph.name):
+                declared = {
+                    axis
+                    for name in graph.input_names
+                    for axis in graph.onnx_dynamic_axes.get(name, {}).values()
+                }
+                ranges = OmegaConf.to_container(
+                    cfg.deploy.tensorrt.modules[graph.name].axis_ranges, resolve=True
+                )
+
+                self.assertEqual(ranges, dict.fromkeys(declared, [1, budget // 2, budget]))
 
 
 if __name__ == "__main__":
