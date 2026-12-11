@@ -510,8 +510,9 @@ def create_optimization_profile(
     if missing:
         raise ValueError(
             f"The dynamic inputs {missing} of the {module_name!r} graph have no {key} entry "
-            "and no deploy.tensorrt.axis_ranges entry for each of their dynamic axes; TensorRT "
-            "needs a min / opt / max shape for each."
+            f"and no axis_ranges entry (deploy.tensorrt.modules.{module_name}.axis_ranges or "
+            "deploy.tensorrt.axis_ranges) for each of their dynamic axes; TensorRT needs a "
+            "min / opt / max shape for each."
         )
     return profile
 
