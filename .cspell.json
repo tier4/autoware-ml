@@ -303,6 +303,7 @@
     "silu",
     "scancel",
     "searchpath",
+    "segmentize",
     "seqlen",
     "seqlens",
     "setsid",
