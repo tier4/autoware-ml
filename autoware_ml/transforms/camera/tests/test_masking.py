@@ -641,7 +641,7 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
     def test_reads_a_self_crossing_region_as_painted(self) -> None:
         """Test that a region whose ring crosses itself hides what MaskEgoVehicle paints.
 
-        Input: a bowtie region, its ring crossing itself at the middle of the image, which
+        Input: a bow tie region, its ring crossing itself at the middle of the image, which
         cv2.fillPoly paints as its left and right parts; a box in the right part (pixels 192 to
         199, rows 12 to 26) and one in the gap above the crossing (pixels 92 to 108, rows 5 to 15).
         Expected: the ring has no area as drawn, so it is made valid into its two parts; the box
@@ -652,8 +652,8 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
             [10.0, -9.57, 3.11, 0.02, 0.66, 1.36, 0.0],
             [10.0, 0.0, 4.0, 0.02, 1.6, 1.0, 0.0],
         ]
-        bowtie = [[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]
-        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": bowtie}})
+        bow_tie = [[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": bow_tie}})
 
         self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), [1])
 
