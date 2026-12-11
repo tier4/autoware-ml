@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Masking of the image regions the ego vehicle occludes."""
+"""Masking of the image regions the ego vehicle occludes and of the boxes it hides."""
 
 from __future__ import annotations
 
@@ -20,11 +20,13 @@ from collections.abc import Mapping, Sequence
 import re
 
 import cv2
-from jaxtyping import Bool, Float32
+from jaxtyping import Bool, Float32, Shaped
 import numpy as np
+import shapely
 import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
+from autoware_ml.geometry.bbox_3d.base_bbox3d import BaseBBoxes3D
 from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.transforms.base import BaseTransform
 
@@ -128,6 +130,69 @@ def rasterize_polygon(
     return torch.from_numpy(mask.astype(bool))
 
 
+# Depth of the plane the box edges are cut at before the projection. The part of a box closer
+# to the camera than this projects far past the image border, so it does not change the outline.
+_NEAR_PLANE_DEPTH = 1e-2
+
+
+def visible_outlines(
+    corners: Float32[torch.Tensor, "num_bboxes 8 3"],
+    lidar2image: Float32[torch.Tensor, "4 4"],
+    height: int,
+    width: int,
+) -> Shaped[np.ndarray, " num_bboxes"]:
+    """Outline of every box on the image of one camera, clipped to the image.
+
+    A box is convex, so its pinhole projection is the convex hull of the projected corners in
+    front of the camera and of the points where the segments between its corners cross a plane
+    just in front of the camera. These crossings keep the part of a box that reaches behind the
+    camera, which extends to the image border. Every pair of corners is cut, not only the
+    edges: the cut of a diagonal lies inside the cut box, so it leaves the hull as it is and the
+    corner order does not matter.
+
+    Args:
+        corners: Corners of the boxes in the lidar frame.
+        lidar2image: Lidar-to-image projection of the camera.
+        height: Image height in pixels.
+        width: Image width in pixels.
+
+    Returns:
+        One shapely geometry per box, on the pixel-center grid ``[0, width - 1] x
+        [0, height - 1]`` the regions are rasterized on. It is empty, a point or a line when the
+        camera does not see the box, and None when the box is entirely behind the camera.
+    """
+    num_bboxes = corners.shape[0]
+    homogeneous = torch.cat([corners, corners.new_ones(num_bboxes, 8, 1)], dim=2).double()
+    projected = homogeneous @ lidar2image.double().T
+    depth = projected[..., 2]
+
+    first, second = torch.triu_indices(8, 8, offset=1)
+    depth_first, depth_second = depth[:, first], depth[:, second]
+    crosses = (depth_first > _NEAR_PLANE_DEPTH) != (depth_second > _NEAR_PLANE_DEPTH)
+    ratio = (depth_first - _NEAR_PLANE_DEPTH) / torch.where(
+        crosses, depth_first - depth_second, torch.ones_like(depth_first)
+    )
+    crossings = projected[:, first] + ratio.unsqueeze(-1) * (
+        projected[:, second] - projected[:, first]
+    )
+
+    points = torch.cat([projected, crossings], dim=1)
+    valid = torch.cat([depth > _NEAR_PLANE_DEPTH, crosses], dim=1)
+    pixels = points[..., :2] / points[..., 2:3].clamp(min=_NEAR_PLANE_DEPTH)
+    box_indices = torch.arange(num_bboxes).unsqueeze(1).expand_as(valid)
+    if not valid.any():
+        return np.full(num_bboxes, None, dtype=object)
+
+    hulls = shapely.convex_hull(
+        shapely.multipoints(
+            pixels[valid].numpy(),
+            indices=box_indices[valid].numpy(),
+            out=np.empty(num_bboxes, dtype=object),
+        )
+    )
+    return shapely.intersection(hulls, shapely.box(0.0, 0.0, width - 1, height - 1))
+
+
 class EgoVehicleRegions:
     """Regions of the raw camera images where the ego vehicle occludes the view.
 
@@ -163,9 +228,10 @@ class EgoVehicleRegions:
             }
             for group, cameras in polygons.items()
         }
-        # The polygons and the raw image size are fixed for a camera, so every mask is
-        # rasterized once, keyed by database, camera and image size.
+        # The polygons and the raw image size are fixed for a camera, so every mask and outline
+        # is built once, keyed by database, camera and image size.
         self._masks: dict[tuple[str, str, int, int], Bool[torch.Tensor, "height width"]] = {}
+        self._outlines: dict[tuple[str, str, int, int], shapely.Geometry] = {}
 
     def masked_cameras(
         self, model_gt_sample: ModelGTSample, user: str
@@ -238,6 +304,27 @@ class EgoVehicleRegions:
         if key not in self._masks:
             self._masks[key] = rasterize_polygon(self.polygons[group][camera], height, width)
         return self._masks[key]
+
+    def outline(self, group: str, camera: str, height: int, width: int) -> shapely.Geometry:
+        """Return the polygon of one camera of one group on the pixel grid of its image.
+
+        A hand-drawn region can cross itself, as a bow tie does. ``cv2.fillPoly`` paints each of
+        its parts, so the polygon is made valid into the same parts.
+
+        Args:
+            group: Key of the polygons of the frame, see :meth:`masked_cameras`.
+            camera: Camera name.
+            height: Image height in pixels.
+            width: Image width in pixels.
+
+        Returns:
+            The region :meth:`mask` rasterizes, as a valid polygon or multipolygon in pixels.
+        """
+        key = (group, camera, height, width)
+        if key not in self._outlines:
+            pixels = polygon_to_pixels(self.polygons[group][camera], height, width)
+            self._outlines[key] = shapely.make_valid(shapely.Polygon(pixels))
+        return self._outlines[key]
 
 
 class MaskEgoVehicle(BaseTransform):
@@ -325,3 +412,97 @@ class MaskEgoVehicle(BaseTransform):
             camera_image_data.model_copy(update={"images": images})
         )
         return model_gt_sample._replace(camera_image_data=masked_camera_image_data)
+
+
+class BBoxesEgoVehicleFilter(BaseTransform):
+    """Drop the 3D boxes the ego vehicle hides from every camera that sees them.
+
+    Every box is projected onto every camera as its outline clipped to the image, see
+    :func:`visible_outlines`, which includes the part of a box that reaches behind the camera. A
+    camera sees the box when the outline has a non-zero area, and hides it when the ego vehicle
+    region of the camera, see :class:`EgoVehicleRegions`, covers the whole outline, concave
+    regions included. The projection is a pinhole one through ``lidar2images``, as T4 images are
+    stored undistorted; the distortion coefficients some older databases still carry are not used,
+    as ``LoadAnnotations2DFromBoxes3D`` does not use them either. A box that some camera sees and
+    that every camera which sees it hides is dropped: with :class:`MaskEgoVehicle` painting those
+    regions, no pixel of the box is left for the model. A box no camera sees is kept, it is not
+    the ego vehicle that hides it.
+
+    This tells whether any pixel of a box is left, so it does not follow the rule of
+    ``LoadAnnotations2DFromBoxes3D``, which gives a camera a 2D target only when the gravity
+    center of the box is in front of it, as an axis-aligned rectangle. Dropping the boxes before
+    that transform keeps them out of the 2D targets too.
+
+    The regions are drawn on the raw images, so the transform must run before any image-space
+    transform, like :class:`MaskEgoVehicle`, and it raises when a camera with a region already
+    carries an image augmentation.
+
+    Required keys:
+        - camera_image_data: the loaded images of every camera and their calibration.
+        - detection3d_gt_bboxes_3d: the 3D ground-truth boxes, in the lidar frame.
+        - frame_meta: the scene token, which names the database of the frame.
+    """
+
+    _required_keys = ["camera_image_data", "detection3d_gt_bboxes_3d", "frame_meta"]
+
+    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]]) -> None:
+        """Initialize the BBoxesEgoVehicleFilter transform.
+
+        Args:
+            polygons: For every database group, the polygon of every camera, a
+                ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized raw-image
+                coordinates. Pass the polygons :class:`MaskEgoVehicle` paints.
+
+        Raises:
+            ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
+        """
+        super().__init__(probability=None)
+        self.regions = EgoVehicleRegions(polygons)
+
+    def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
+        """Drop the boxes hidden by the ego vehicle in every camera that sees them.
+
+        Args:
+            model_gt_sample: Sample holding the loaded images and the 3D boxes.
+
+        Returns:
+            The sample with the hidden boxes removed, in place.
+
+        Raises:
+            ValueError: If a camera with a region already carries an image augmentation.
+        """
+        # Checked first, so a misplaced transform raises on a frame without boxes too
+        found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
+        if found is None:
+            return model_gt_sample
+        group, cameras = found
+        camera_names = dict(cameras)
+
+        # These are checked in the _validate_required_keys()
+        camera_image_data: BaseImages = (
+            model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
+        )
+        bboxes: BaseBBoxes3D = (
+            model_gt_sample.detection3d_gt_bboxes_3d  # type: ignore[reportOptionalMemberAccess]
+        )
+        if not len(bboxes):
+            return model_gt_sample
+
+        height, width = camera_image_data.images.shape[-2:]
+        corners = bboxes.corners.to(torch.float32)
+        seen = np.zeros(len(bboxes), dtype=bool)
+        seen_unhidden = np.zeros(len(bboxes), dtype=bool)
+        for index, lidar2image in enumerate(camera_image_data.lidar2images):
+            outlines = visible_outlines(corners, lidar2image, height, width)
+            # A box entirely behind the camera has no outline, whose NaN area is not above zero
+            sees = shapely.area(outlines) > 0.0
+            seen |= sees
+            if index not in camera_names:
+                seen_unhidden |= sees
+                continue
+            region = self.regions.outline(group, camera_names[index], height, width)
+            hidden = shapely.covers(region, outlines)
+            seen_unhidden |= sees & ~hidden
+
+        bboxes.remove_bboxes(torch.from_numpy(~seen | seen_unhidden))
+        return model_gt_sample
