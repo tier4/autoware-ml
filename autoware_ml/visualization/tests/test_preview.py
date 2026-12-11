@@ -182,7 +182,12 @@ def _sample(
             else None
         ),
         frame_meta=(
-            FrameMetaSample(ego2global=torch.eye(4), scene_token=scene_token, timestamp=timestamp)
+            FrameMetaSample(
+                ego2global=torch.eye(4),
+                scene_token=scene_token,
+                timestamp=timestamp,
+                key_frame=True,
+            )
             if scene_token is not None
             else None
         ),
@@ -756,10 +761,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         self.assertIsNone(intermediate.image_samples)
         self.assertEqual(intermediate.frame_meta.scene_token, "scene-a")
         self.assertAlmostEqual(intermediate.frame_meta.timestamp, 1.1)
+        self.assertFalse(intermediate.frame_meta.key_frame)
         self.assertEqual(len(intermediate.detection3d_gt_bboxes_3d), 0)
         # The record itself keeps its annotations.
         self.assertEqual(len(dataset.samples[0].detection3d_gt_bboxes_3d), 2)
-
-
-if __name__ == "__main__":
-    unittest.main()

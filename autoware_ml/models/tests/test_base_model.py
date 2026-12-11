@@ -18,11 +18,13 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any, ClassVar
+import unittest
 
 import lightning as L
 import pytest
 import torch
 
+from autoware_ml.dataclasses.batch.frame_meta import FrameMetaBatch
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
@@ -30,6 +32,7 @@ from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+from autoware_ml.types.dataset import SplitType
 
 
 class _PointSumModel(ModuleBaseModel):
@@ -62,6 +65,12 @@ class _StreamingModel(_PointSumModel):
     """A model whose memory needs scene-contiguous batches."""
 
     requires_streaming: ClassVar[bool] = True
+
+
+class _KeyFrameStreamingModel(_StreamingModel):
+    """A streaming model whose losses skip the frames without annotations."""
+
+    skips_unsupervised_frames: ClassVar[bool] = True
 
 
 class _ForeignDataModule(L.LightningDataModule):
@@ -168,6 +177,85 @@ def test_setup_rejects_a_streaming_model_without_a_streaming_datamodule(
 
     with pytest.raises(ValueError, match=f"use a StreamingDataModule, got {found}"):
         model.setup("fit")
+
+
+def _with_key_frames(*key_frames: bool) -> ModelBatchInputs:
+    """The two-sample batch whose frames carry the given key frame flags."""
+    gt_batch = _batch_inputs().multi_task_gt_batch._replace(
+        frame_meta_batch=FrameMetaBatch(
+            ego2globals=torch.eye(4).repeat(2, 1, 1),
+            scene_tokens=["scene", "scene"],
+            timestamps=torch.tensor([0.0, 0.1], dtype=torch.float64),
+            lanelet_map_paths=[None, None],
+            key_frames=list(key_frames),
+        )
+    )
+    return ModelBatchInputs.from_gt_batch(gt_batch)
+
+
+class TestUnsupervisedFrames(unittest.TestCase):
+    """A step over frames between key frames, which carry no annotations."""
+
+    def test_a_step_takes_them_only_for_a_model_that_skips_them(self) -> None:
+        """
+        Input: a batch holding a frame between key frames, stepped by a model computing its
+        losses on every frame and by one whose losses skip the unannotated frames.
+        Expected: the frame carries no annotations, so only the second model takes it.
+        Check: a ValueError for the first model, a loss for the second.
+        """
+        batch = _with_key_frames(True, False)
+        model = _StreamingModel()
+        model.log_dict = lambda values, batch_size, **kwargs: None
+        with self.assertRaisesRegex(ValueError, "computes its losses on every frame"):
+            model.validation_step(batch, batch_idx=0)
+
+        model = _KeyFrameStreamingModel()
+        model.log_dict = lambda values, batch_size, **kwargs: None
+        model.validation_step(batch, batch_idx=0)
+        model.validation_step(_with_key_frames(True, True), batch_idx=0)
+
+    def test_a_test_run_on_them_is_refused_at_setup(self) -> None:
+        """
+        Input: a datamodule whose test source serves frames between key frames, set up for a
+          test by a model computing its losses on every frame and by one whose losses skip the
+          unannotated frames, and for fitting by the first model.
+        Expected: the first model cannot test on such frames, so its test setup is refused
+          before any record is read, the other setups pass.
+        Check: a ValueError naming the source for the first test setup only.
+        """
+        datamodule = _without_sources(StreamingDataModule)
+        datamodule.sources = {
+            "streamed": SimpleNamespace(
+                dataset=lambda split: object(),
+                database=SimpleNamespace(
+                    serves_non_key_frames=lambda split: split == SplitType.TEST
+                ),
+            )
+        }
+        model = _PointSumModel()
+        _attach_trainer(model, datamodule)
+        with self.assertRaisesRegex(ValueError, r"sources \['streamed'\] serve frames between"):
+            model.setup("test")
+        model.setup("fit")
+
+        model = _KeyFrameStreamingModel()
+        _attach_trainer(model, datamodule)
+        model.setup("test")
+
+    def test_the_logged_batch_size_counts_the_key_frames_only(self) -> None:
+        """
+        Input: batches of one key frame and one frame between key frames, of frames between key
+        frames only, and of key frames only.
+        Expected: the logged batch size counts the key frames, zero when there are none.
+        Check: the supervised mask and the count of each batch.
+        """
+        cases = (((True, False), [True, False]), ((False, False), [False, False]))
+        cases += (((True, True), [True, True]),)
+        for key_frames, expected in cases:
+            with self.subTest(key_frames=key_frames):
+                gt_batch = _with_key_frames(*key_frames).multi_task_gt_batch
+                self.assertEqual(gt_batch.supervised_mask().tolist(), expected)
+                self.assertEqual(gt_batch.num_supervised_samples(), sum(expected))
 
 
 def test_setup_ignores_the_datamodule_for_a_model_without_memory() -> None:

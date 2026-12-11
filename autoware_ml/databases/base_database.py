@@ -28,6 +28,7 @@ from autoware_ml.databases.box3d_pipelines.box3d_pipeline import Box3DPipeline
 from autoware_ml.databases.taxonomy import LabelVocabulary
 from autoware_ml.databases.scenarios import Scenarios, ScenarioData
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord, DatasetTableSchema
+from autoware_ml.types.dataset import SplitType
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +179,22 @@ class BaseDatabase:
         """
 
         return self._version
+
+    def serves_non_key_frames(self, split: SplitType) -> bool:
+        """
+        Whether a dataset of one split serves the frames between its key frames.
+
+        Args:
+          split: Split of the scenario lists, train, val or test.
+
+        Returns:
+          bool: True if a scenario of the split belongs to a dataset with ``non_key_frames``.
+        """
+        return any(
+            scenario.dataset_params.non_key_frames
+            for scenarios in self.scenarios.values()
+            for scenario in scenarios.scenario_data.get(split, ())
+        )
 
     @property
     def scenarios(self) -> MappingProxyType[str, Scenarios]:

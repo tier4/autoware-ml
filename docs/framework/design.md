@@ -129,14 +129,30 @@ frames, each scene in time order, into one lane per batch position of every rank
 by at most one frame, and a shorter lane ends with a padding slot that repeats its last frame, so
 every rank runs the same number of batches and every split serves every frame exactly once as a real
 sample. The batch flags the padding slots in `ModelGTBatch.padding_mask`: a model leaves them out of
-its loss, and the logged batch size (`num_real_samples()`) and the detection metrics leave them
-out; the detection eval output still lists them, flagged, so every GPU gathers as many frames. A
-prediction writer drops them by the mask it gets with the batch. Anything that would reorder the
-frames is refused: frame sampling, a shuffling dataloader and `trainer.overfit_batches` (shorten a
-run with `limit_train_batches` / `limit_val_batches` instead). A model config switches to it by
-composing `/datamodule/streaming@datamodule: default_streaming_datamodule` after its database
-datamodule. A dataloader of it can augment every frame of a scene alike, see
-[Stream-consistent augmentation](#stream-consistent-augmentation).
+its loss, and the logged batch size (`num_supervised_samples()`) and every metric suite leave them
+out. Their frames stay in the eval output, flagged by `is_padding`, so every GPU gathers as many
+frames. A prediction writer drops them by the mask it gets with the batch. Anything that would
+reorder the frames is refused: frame sampling, a shuffling dataloader and `trainer.overfit_batches`
+(shorten a run with `limit_train_batches` / `limit_val_batches` instead). A model config switches to
+it by composing `/datamodule/streaming@datamodule: default_streaming_datamodule` after its database
+datamodule. A dataloader of it can augment every frame of a scene alike, see [Stream-consistent
+augmentation](#stream-consistent-augmentation).
+
+A scene annotated only at its key frames streams at the full lidar rate when its dataset sets
+`non_key_frames: true`, which only T4Dataset serves. The records then also hold the frames between
+the key frames, with their sweeps but no camera frames, no boxes and no masks, and
+`FrameMetaSample.key_frame` tells them apart. With `sample_steps` above 1 only every
+`sample_steps`-th key frame keeps its annotations, the other key frames stream like the frames
+between them, so a fully annotated scene can stream at its lidar rate and be scored at a lower one.
+The dataset writes the ignore index on the points of these frames, so a segmentation loss that
+honours it learns nothing from them. `ModelGTBatch.supervised_mask()` flags the key frames that pad
+no lane: it sets the logged batch size (`num_supervised_samples()`) and masks no loss. The metrics
+score the key frames only. Such a dataset serves the test and predict splits only: models train and
+validate on annotated frames, so the datamodule refuses a training or validation split that holds
+one, and no dataset naming cameras reads a split that holds one. The other datasets of the database
+are not affected. A model whose losses leave these frames out sets `skips_unsupervised_frames`.
+Every other model refuses a test run on such frames when it is set up, and a batch that holds one
+outside of prediction.
 
 ### Dataset
 
