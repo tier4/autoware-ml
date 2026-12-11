@@ -396,28 +396,20 @@ class PTv3Det3DSeg3DTransFusionSparse4DModel(PTv3Det3DSeg3DModel):
         det3d_mask = detection3d_frame_mask(detection3d_gt_batch(batch))
         segmentation = segmentation3d_eval_output(outputs.segmentation3d().logits, batch)
         if self.evaluated_detection_head is EvaluatedDetectionHead.TRANSFUSION:
-            predictions = empty_unsupervised_predictions(
-                self.bbox_head.decode_outputs(outputs=outputs.detection3d()).detection3d_predictions,
-                det3d_mask,
-            )
-            detection = detection3d_eval_output(
-                ModelPredictions(detection3d_predictions=predictions), batch
-            )
+            decoded = self.bbox_head.decode_outputs(outputs=outputs.detection3d())
         else:
-            predictions = empty_unsupervised_predictions(
-                self.sparse4d_head.decode_outputs(
-                    outputs.sparse4d_head_outputs
-                ).detection3d_predictions,
-                det3d_mask,
-            )
-            tracker = self.sparse4d_head.tracker
-            detection = detection3d_eval_output(
-                ModelPredictions(detection3d_predictions=predictions),
-                batch,
-                StreamObservations(
-                    gt_observed=tracker.observed_masks(), stream_ids=tracker.stream_ids.tolist()
-                ),
-            )
+            decoded = self.sparse4d_head.decode_outputs(outputs.sparse4d_head_outputs)
+        predictions = empty_unsupervised_predictions(decoded.detection3d_predictions, det3d_mask)
+        # The tracker of the Sparse4D head runs whichever head is scored; the observed-box
+        # suites read its observations for either head.
+        tracker = self.sparse4d_head.tracker
+        detection = detection3d_eval_output(
+            ModelPredictions(detection3d_predictions=predictions),
+            batch,
+            StreamObservations(
+                gt_observed=tracker.observed_masks(), stream_ids=tracker.stream_ids.tolist()
+            ),
+        )
         return EvalOutput(detection3d=detection, segmentation3d=segmentation)
 
     def decode_outputs(
