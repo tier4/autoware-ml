@@ -313,6 +313,35 @@ def _dataset_over(root: Path, records: pl.DataFrame, map_provider: object | None
     )
 
 
+@pytest.mark.parametrize("frame_index", [None, 3])
+def test_the_frame_index_of_a_channel_file_reaches_the_samples(
+    tmp_path: Path, frame_index: int | None
+) -> None:
+    # A T4dataset 1.0 record names the file of the channel and the index of the frame in it; the
+    # loading transforms read the frame the sample carries.
+    scene = "db_test_v1/scene-0/1"
+    image_frame = {**camera_frame("CAM_FRONT"), "image_frame_index": frame_index}
+    records = pl.DataFrame(
+        {
+            DatasetTableSchema.LIDAR_FRAMES.name: [
+                [{**_lidar_frame(scene), "lidar_pointcloud_frame_index": frame_index}]
+            ],
+            DatasetTableSchema.IMAGE_FRAMES.name: [[[image_frame]]],
+        },
+        schema={
+            DatasetTableSchema.LIDAR_FRAMES.name: DatasetTableSchema.LIDAR_FRAMES.dtype,
+            DatasetTableSchema.IMAGE_FRAMES.name: DatasetTableSchema.IMAGE_FRAMES.dtype,
+        },
+    )
+    dataset = _dataset_over(tmp_path, records, map_provider=None)
+
+    (lidar_sample,) = dataset.get_lidar_pointcloud_data_samples(0, None)
+    (image_sample,) = dataset.get_image_data_samples(0, 0)
+
+    assert lidar_sample.frame_index == frame_index
+    assert image_sample.frame_index == frame_index
+
+
 def test_frame_meta_carries_the_map_resolved_against_the_datasets_own_root(tmp_path: Path) -> None:
     """
     Input: a source over a corpus under the dataset root ``other_data/t4dataset`` whose record

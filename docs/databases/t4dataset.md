@@ -19,12 +19,13 @@ This module implements the database layer for the **T4** annotation format, buil
 
 ## Module relationships
 
-| Module                   | Role                                                                                              | Depends on                                                                              |
-| ------------------------ | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `t4scenarios.py`         | `T4Scenarios` extends `Scenarios`: reads scenario YAML files and builds per-split scenario data   | `scenarios`                                                                             |
-| `t4records_generator.py` | `T4RecordsGenerator` reads T4 annotations via `t4-devkit` and builds `T4SampleRecord` per sample  | `scenarios`, `schemas`, `t4-devkit`                                                     |
-| `t4sample_records.py`    | `T4SampleRecord` holds intermediate per-sample data and converts to the unified dataset row model | `schemas`                                                                               |
-| `t4dataset.py`           | `T4Dataset` extends `BaseDatabase`: orchestrates parallel record generation across scenarios      | `base_database`, `t4scenarios`, `t4records_generator`, `scenarios`, `schemas`, `polars` |
+| Module                      | Role                                                                                                                                           | Depends on                                                                              |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `t4scenarios.py`            | `T4Scenarios` extends `Scenarios`: reads scenario YAML files and builds per-split scenario data                                                | `scenarios`                                                                             |
+| `t4records_generator.py`    | `T4RecordsGenerator` reads T4 annotations via `t4-devkit` and builds `T4SampleRecord` per sample                                               | `scenarios`, `schemas`, `t4-devkit`                                                     |
+| `t4v1_records_generator.py` | `T4V1RecordsGenerator` does the same through a `t4-devkit` that reads T4dataset 1.0, see [T4dataset 1.0 scenes](design.md#t4dataset-10-scenes) | `t4records_generator`, `t4channel`                                                      |
+| `t4sample_records.py`       | `T4SampleRecord` holds intermediate per-sample data and converts to the unified dataset row model                                              | `schemas`                                                                               |
+| `t4dataset.py`              | `T4Dataset` extends `BaseDatabase`: orchestrates parallel record generation across scenarios                                                   | `base_database`, `t4scenarios`, `t4records_generator`, `scenarios`, `schemas`, `polars` |
 
 ```mermaid
 classDiagram
@@ -120,12 +121,14 @@ Each row corresponds to one `DatasetRecord` (a frozen Pydantic model). The Parqu
 
 ## Implementation
 
-| Path                                                     | Description                                                      |
-| -------------------------------------------------------- | -----------------------------------------------------------------|
-| `autoware_ml/databases/t4dataset/t4scenarios.py`         | T4 scenario YAML parsing and split construction                  |
-| `autoware_ml/databases/t4dataset/t4records_generator.py` | T4 annotation reading and per-sample extraction                  |
-| `autoware_ml/databases/t4dataset/t4sample_records.py`    | Intermediate `T4SampleRecord` to unified dataset row conversion  |
-| `autoware_ml/databases/t4dataset/t4dataset.py`           | T4 database orchestration with parallel processing               |
+| Path                                                        | Description                                                     |
+| ----------------------------------------------------------- | --------------------------------------------------------------- |
+| `autoware_ml/databases/t4dataset/t4scenarios.py`            | T4 scenario YAML parsing and split construction                 |
+| `autoware_ml/databases/t4dataset/t4records_generator.py`    | T4 annotation reading and per-sample extraction                 |
+| `autoware_ml/databases/t4dataset/t4v1_records_generator.py` | The same through a t4-devkit that reads T4dataset 1.0           |
+| `autoware_ml/databases/t4channel/channel_files.py`          | Readers of the T4dataset 1.0 LiDAR and camera channel files     |
+| `autoware_ml/databases/t4dataset/t4sample_records.py`       | Intermediate `T4SampleRecord` to unified dataset row conversion |
+| `autoware_ml/databases/t4dataset/t4dataset.py`              | T4 database orchestration with parallel processing              |
 
 ## Acknowledgment
 

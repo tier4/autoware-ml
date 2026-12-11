@@ -60,6 +60,7 @@ class ImageFrameDatasetSchema(BaseFieldSchema):
     )
     lidar2cam = DatasetTableColumn("lidar2cam", pl.Array(pl.Float32, shape=(4, 4)))
     lidar2img = DatasetTableColumn("lidar2img", pl.Array(pl.Float32, shape=(4, 4)))
+    image_frame_index = DatasetTableColumn("image_frame_index", pl.Int32)
 
 
 def distortion_model_from_coefficients(coefficients: Sequence[float]) -> str:
@@ -131,6 +132,9 @@ class ImageFrameDataModel(BaseModel, DataModelInterface):
       lidar2cam: Transformation matrix from LiDAR frame to camera frame (4, 4). Set to None if
         unavailable.
       lidar2img: Projection matrix from LiDAR frame to image plane (4, 4). Set to None if unavailable.
+      image_frame_index: Index of the frame in the video of its channel, for a T4dataset 1.0
+        scene, where ``image_relative_path`` names one video holding every frame of the
+        channel. Set to None if the frame is an image file of its own.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
@@ -150,6 +154,7 @@ class ImageFrameDataModel(BaseModel, DataModelInterface):
     image_frame_ego_pose_to_global_matrix: Float64[np.ndarray, "4 4"]
     lidar2cam: Float64[np.ndarray, "4 4"] | None
     lidar2img: Float64[np.ndarray, "4 4"] | None
+    image_frame_index: int | None = None
 
     @field_validator("image_relative_path")
     @classmethod
@@ -251,6 +256,7 @@ class ImageFrameDataModel(BaseModel, DataModelInterface):
             ImageFrameDatasetSchema.image_frame_ego_pose_to_global_matrix.name: self.image_frame_ego_pose_to_global_matrix_fp32,
             ImageFrameDatasetSchema.lidar2cam.name: self.lidar2cam_fp32,
             ImageFrameDatasetSchema.lidar2img.name: self.lidar2img_fp32,
+            ImageFrameDatasetSchema.image_frame_index.name: self.image_frame_index,
         }
 
     @classmethod
@@ -302,4 +308,5 @@ class ImageFrameDataModel(BaseModel, DataModelInterface):
             lidar2img=(
                 np.asarray(raw_lidar2img, dtype=np.float64) if raw_lidar2img is not None else None
             ),
+            image_frame_index=data_model.get(ImageFrameDatasetSchema.image_frame_index.name),
         )

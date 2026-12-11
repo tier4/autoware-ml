@@ -178,3 +178,6 @@ class LiDARPointCloudSample(NamedTuple):
     t4pack_frame: T4PackFrame | None = None
     # Lidar source to serve from a merged cloud, None to serve the whole file
     source_view: LidarSourceView | None = None
+    # Index of the frame in the Parquet file of its channel, None when the frame is a file of
+    # its own
+    frame_index: int | None = None

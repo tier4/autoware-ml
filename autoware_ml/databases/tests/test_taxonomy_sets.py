@@ -314,7 +314,10 @@ class StubDevkit:
             for index in range(num_samples)
         ]
         self.lidarseg = [
-            SimpleNamespace(sample_data_token=f"frame{index}") for index in labelled_samples
+            SimpleNamespace(
+                sample_data_token=f"frame{index}", filename=f"lidarseg/frame{index}.bin"
+            )
+            for index in labelled_samples
         ]
 
 
@@ -348,7 +351,7 @@ class TestRequireSemanticMask(unittest.TestCase):
         )
         with (
             mock.patch.object(t4records_generator, "T4Devkit", return_value=devkit),
-            mock.patch.object(t4records_generator, "load_table", return_value=[]),
+            mock.patch.object(T4RecordsGenerator, "_load_box_table", return_value=[]),
         ):
             generator = T4RecordsGenerator(
                 database_root_path=self._root.name,
