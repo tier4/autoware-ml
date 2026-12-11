@@ -44,6 +44,7 @@ def build_denoising_attention_mask(
     num_groups: int,
     group_size: int,
     device: torch.device,
+    *,
     denoising_first: bool = True,
 ) -> Bool[torch.Tensor, "num_total_queries num_total_queries"]:
     """Build the self-attention mask of a query set that holds groups of denoising queries.
