@@ -24,6 +24,7 @@ import torch
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaBatch, FrameMetaSample
 from autoware_ml.dataclasses.batch.motion import AgentTracksBatch, AgentTracksSample, MotionGTBatch
+from autoware_ml.dataclasses.batch.online_map import OnlineMapGTBatch
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
@@ -35,7 +36,8 @@ from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import POINT
 from autoware_ml.models.sparsedrive.tests.sparse4d_fixtures import gt_batch, random_stage
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.sparsedrive.tests.motion_fixtures import build_motion_head
-from autoware_ml.models.sparsedrive.tests.test_motion_export import build_model
+from autoware_ml.models.sparsedrive.tests.online_map_fixtures import NUM_POINTS as NUM_MAP_POINTS
+from autoware_ml.models.sparsedrive.tests.test_motion_export import CLASSES, build_model
 from autoware_ml.models.sparsedrive.model import SparseDriveModel
 from autoware_ml.models.sparsedrive.motion_head import motion_eval_frames
 from autoware_ml.models.sparsedrive.tests.test_model import frame_inputs
@@ -202,6 +204,27 @@ class TestSparseDriveMotion(unittest.TestCase):
                 point_cloud_range=POINT_CLOUD_RANGE,
             )
 
+    def test_the_model_refuses_a_motion_head_reading_a_map_without_a_map_head(self) -> None:
+        """
+        Input: a motion head with three map keys and no online map head.
+        Expected: ValueError naming the map keys.
+        """
+        model = build_model(self.tmp_path)
+
+        with self.assertRaisesRegex(ValueError, "attends to 3 map queries, no map head"):
+            SparseDriveModel(
+                motion_head=build_motion_head(CLASSES, num_map_keys=3),
+                encoder=model.encoder,
+                voxel_encoder=model.voxel_encoder,
+                seg3d_head=model.seg3d_head,
+                det_fusion=model.det_fusion,
+                bbox_head=model.bbox_head,
+                log_dict_configs=LogDictConfigs(prog_bar=False),
+                data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
+                grid_size=1.0,
+                point_cloud_range=POINT_CLOUD_RANGE,
+            )
+
     def test_the_motion_frames_add_the_query_center_and_pair_the_box_futures(self) -> None:
         """
         Input: two frames, two cars with known futures in the first and no box in the second.
@@ -255,3 +278,80 @@ class TestSparseDriveMotion(unittest.TestCase):
                 if parameter.requires_grad and parameter.grad is None
             ]
             self.assertEqual(missing, [])
+
+    @requires_cuda_spconv
+    def test_an_unsupervised_map_head_feeds_the_motion_head_without_map_elements(self) -> None:
+        """
+        Input: a frame without map elements, run by a model whose online map head is not
+          supervised.
+        Expected: the map head runs and feeds the motion head, the loss and the eval output
+          leave the map out.
+        """
+        device = torch.device("cuda")
+        model = build_model(self.tmp_path, with_map=True, online_map_supervised=False).to(device)
+        batch = _frame_with_tracks(device, 100.0)
+        outputs = model(batch)
+
+        metrics = model.compute_metrics(batch, outputs)
+        eval_output = model.build_eval_output(batch, outputs)
+
+        self.assertTrue(torch.isfinite(outputs.online_map().prediction).all())
+        self.assertTrue(torch.isfinite(metrics["loss"]))
+        self.assertIn("weighted_motion_loss", metrics)
+        self.assertFalse(
+            any(name.startswith(("online_map_", "weighted_online_map")) for name in metrics)
+        )
+        self.assertIsNotNone(eval_output.motion)
+        self.assertIsNone(eval_output.online_map)
+
+    @requires_cuda_spconv
+    def test_a_supervised_map_head_needs_the_map_elements(self) -> None:
+        """
+        Input: a frame without map elements, run by a model whose online map head is supervised.
+        Expected: the loss and the eval output raise.
+        """
+        device = torch.device("cuda")
+        model = build_model(self.tmp_path, with_map=True).to(device)
+        batch = _frame_with_tracks(device, 100.0)
+        outputs = model(batch)
+
+        with self.assertRaisesRegex(ValueError, "map elements"):
+            model.compute_metrics(batch, outputs)
+        with self.assertRaisesRegex(ValueError, "map elements"):
+            model.build_eval_output(batch, outputs)
+
+    @requires_cuda_spconv
+    def test_a_map_head_trains_and_evaluates_without_a_motion_head(self) -> None:
+        """
+        Input: a frame with its map elements, run by a model with the online map head and no
+          motion head.
+        Expected: the loss holds the map terms and no motion term, the eval output holds the map
+          frames and no motion frames.
+        """
+        device = torch.device("cuda")
+        model = build_model(self.tmp_path, with_map=True, with_motion=False).to(device)
+        batch = frame_inputs(device, 100.0)
+        batch_size = batch.multi_task_gt_batch.detection3d_gt_batch.gt_bboxes_3d.shape[0]
+        line = torch.stack(
+            [torch.linspace(1.0, 7.0, NUM_MAP_POINTS), torch.full((NUM_MAP_POINTS,), 2.0)], -1
+        )
+        batch = batch.replace(
+            multi_task_gt_batch=batch.multi_task_gt_batch._replace(
+                online_map_gt_batch=OnlineMapGTBatch(
+                    points=line.expand(batch_size, 1, -1, -1).to(device),
+                    labels=torch.zeros(batch_size, 1, dtype=torch.int64, device=device),
+                    closed=torch.zeros(batch_size, 1, dtype=torch.bool, device=device),
+                    has_map=torch.ones(batch_size, dtype=torch.bool, device=device),
+                )
+            )
+        )
+        outputs = model(batch)
+
+        metrics = model.compute_metrics(batch, outputs)
+        eval_output = model.build_eval_output(batch, outputs)
+
+        self.assertIsNone(outputs.motion_head_outputs)
+        self.assertTrue(torch.isfinite(metrics["weighted_online_map_loss"]))
+        self.assertNotIn("weighted_motion_loss", metrics)
+        self.assertIsNone(eval_output.motion)
+        self.assertEqual(len(eval_output.online_map.frames), batch_size)
