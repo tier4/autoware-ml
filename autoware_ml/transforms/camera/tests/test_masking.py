@@ -608,22 +608,22 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         with self.assertRaises(ValueError):
             transform(sample)
 
-    def test_accepts_a_region_whose_ring_touches_itself(self) -> None:
-        """Test that a region whose ring touches itself on the image border is filtered as drawn.
+    def test_reads_a_self_crossing_region_as_painted(self) -> None:
+        """Test that a region whose ring crosses itself hides what MaskEgoVehicle paints.
 
-        Input: a region of two triangles over the bottom of the image that meet at pixel
-        (100, 99), drawn as one ring visiting that vertex twice, as a hand-drawn region along the
-        image border can be; a box inside the left triangle and one in the gap between the two.
-        Expected: the ring is made valid instead of failing, so the box in the triangle is
-        dropped and the box in the gap is kept.
+        Input: a bowtie region, its ring crossing itself at the middle of the image, which
+        cv2.fillPoly paints as its left and right parts; a box in the right part (pixels 192 to
+        199, rows 12 to 26) and one in the gap above the crossing (pixels 92 to 108, rows 5 to 15).
+        Expected: the ring has no area as drawn, so it is made valid into its two parts; the box
+        in the right part is hidden and dropped, and the box in the gap is kept.
         Check: the labels of the kept boxes.
         """
         rows = [
-            [10.0, 5.0, -3.2, 0.02, 1.0, 0.8, 0.0],
-            [10.0, 0.0, -2.0, 0.02, 1.6, 0.8, 0.0],
+            [10.0, -9.57, 3.11, 0.02, 0.66, 1.36, 0.0],
+            [10.0, 0.0, 4.0, 0.02, 1.6, 1.0, 0.0],
         ]
-        region = [[0.0, 1.0], [0.25, 0.5], [0.5, 1.0], [0.75, 0.5], [1.0, 1.0], [0.5, 1.0]]
-        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
+        bowtie = [[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": bowtie}})
 
         self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), [1])
 
