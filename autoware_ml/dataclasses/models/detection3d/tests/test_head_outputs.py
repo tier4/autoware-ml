@@ -393,6 +393,31 @@ class TestStreamPETRHeadOutputs(unittest.TestCase):
                 denoising=build_streampetr_denoising(num_layers=2),
             )
 
+    def test_denoising_targets_must_cover_the_slots_of_the_predictions(self) -> None:
+        """Test that the labels, the boxes and the valid mask must describe every denoising slot.
+
+        Input: predictions of one sample and four denoising slots, with the labels, the boxes
+        or the valid mask of three slots only.
+        Expected: the loss indexes the predictions with them, so each one is rejected.
+        Check: a ValidationError that names the field.
+        """
+        fields = {
+            "known_labels": torch.zeros(1, 3, dtype=torch.int64),
+            "known_boxes": torch.zeros(1, 3, 9),
+            "valid_masks": torch.ones(1, 3, dtype=torch.bool),
+        }
+        for name, value in fields.items():
+            arguments = {
+                "cls_scores": torch.zeros(2, 1, 4, 3),
+                "bbox_preds": torch.zeros(2, 1, 4, 10),
+                "known_labels": torch.zeros(1, 4, dtype=torch.int64),
+                "known_boxes": torch.zeros(1, 4, 9),
+                "valid_masks": torch.ones(1, 4, dtype=torch.bool),
+            }
+            arguments[name] = value
+            with self.subTest(field=name), self.assertRaisesRegex(ValidationError, name):
+                StreamPETRDenoisingOutputs.model_validate(arguments)
+
 
 class TestDetection3DHeadOutputs(unittest.TestCase):
     """Unit tests for the head-agnostic 3D detection output wrapper."""

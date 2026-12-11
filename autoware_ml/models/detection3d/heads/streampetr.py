@@ -77,10 +77,11 @@ class StreamPETRDenoisingQueries(NamedTuple):
     """Bookkeeping of the denoising queries of one training forward.
 
     Attributes:
-        known_labels: Class of every denoising query, ``num_classes`` for a query noised
+        known_labels: Class of every valid denoising query, ``num_classes`` for a query noised
             beyond the radius that keeps it a positive.
-        known_boxes: Metric box every denoising query was drawn from.
-        valid_masks: Denoising queries that were drawn from a ground truth box.
+        known_boxes: Metric box every valid denoising query was drawn from.
+        valid_masks: Denoising queries that were drawn from a ground truth box; the labels and
+            the boxes of the other queries are not used.
     """
 
     known_labels: Int64[torch.Tensor, "batch_size num_denoising_queries"]
@@ -827,9 +828,10 @@ class StreamPETRHead(nn.Module):
     ]:
         """Lead the learnable reference points with denoising queries in training.
 
-        Every ground-truth box of the batch is replicated ``scalar`` times, its center
-        noised, and the result occupies the first ``pad_size`` slots of its sample's query
-        set; the attention mask keeps the denoising groups and the detection queries from
+        Every sample gets ``scalar`` groups of one query per box slot, up to the largest box
+        count of the batch, in front of its learnable queries. A query of a slot with a box
+        sits at the noised center of the box; a query of an empty slot sits at zero and is not
+        valid. The attention mask keeps the denoising groups and the detection queries from
         seeing each other. Outside training, without denoising or without any box the
         reference points are returned unchanged.
 
@@ -864,7 +866,7 @@ class StreamPETRHead(nn.Module):
             with_negatives=False,
         )
         box_indices = layout.box_indices
-        query_valid_masks = layout.query_valid_masks
+        query_valid_masks = layout.valid_masks[:, box_indices]
         known_labels = gt_labels[:, box_indices]
         known_boxes = gt_boxes[:, box_indices]
         known_bbox_center = known_boxes[..., :3].clone()
