@@ -504,5 +504,17 @@ class TestWithLightningTrainer(unittest.TestCase):
         self.assertEqual(recorder.epochs, [2, 5, 6, 7])
 
 
+class TestResumeMidEpoch(DynamicValidationTestCase):
+    def test_train_start_applies_the_interval_of_a_resumed_epoch(self) -> None:
+        """
+        Input: a trainer resumed inside epoch 22 with the configured interval 5, where Lightning
+            calls on_train_start but not on_train_epoch_start.
+        Expected: the scheduled interval of epoch 22 (1) is in place, so the epoch validates.
+        """
+        trainer = self.make_trainer(current_epoch=22, check_val_every_n_epoch=5)
+        self.callback.on_train_start(trainer, self.module)
+        self.assertEqual(trainer.check_val_every_n_epoch, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
