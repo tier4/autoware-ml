@@ -102,6 +102,8 @@ class PTv3Det3DSeg3DTransFusionSparse4DModel(PTv3Det3DSeg3DModel):
         det_fusion: PTv3Det3DFeaturePyramid,
         sparse4d_head: Sparse4DHead,
         sparse4d_loss_weight: float = 1.0,
+        sparse4d_encoder_gradient_scale: float = 1.0,
+        sparse4d_encoder_gradient_max_norm: float | None = None,
         evaluated_detection_head: EvaluatedDetectionHead | str = EvaluatedDetectionHead.SPARSE4D,
         **kwargs: Any,
     ) -> None:
@@ -112,6 +114,15 @@ class PTv3Det3DSeg3DTransFusionSparse4DModel(PTv3Det3DSeg3DModel):
                 whose sparse voxels the Sparse4D head samples.
             sparse4d_head: Temporal Sparse4D query head.
             sparse4d_loss_weight: Weight of the Sparse4D loss term.
+            sparse4d_encoder_gradient_scale: Factor on the gradient the Sparse4D branch sends
+                back from the fused stages, into the pyramid and the shared encoder. The head
+                trains on its full gradient, and the pyramid's Adam updates do not change under a
+                constant factor, so below 1 a fresh head on a pretrained encoder learns without
+                its large early gradients dominating the encoder's update.
+            sparse4d_encoder_gradient_max_norm: Largest norm of that gradient per fused stage
+                and step, after the scale; a larger one is scaled down to it. Bounds the spikes
+                of a fresh head, which vary by orders of magnitude between steps. None leaves
+                it unbounded.
             evaluated_detection_head: Detection head the validation and test metrics score,
                 an :class:`EvaluatedDetectionHead` or its name.
             **kwargs: Arguments of :class:`PTv3Det3DSeg3DModel`: the encoder, the segmentation
@@ -140,6 +151,18 @@ class PTv3Det3DSeg3DTransFusionSparse4DModel(PTv3Det3DSeg3DModel):
         self.det_fusion = det_fusion
         self.sparse4d_head = sparse4d_head
         self.sparse4d_loss_weight = float(sparse4d_loss_weight)
+        if sparse4d_encoder_gradient_scale < 0.0:
+            raise ValueError(
+                "sparse4d_encoder_gradient_scale must not be negative, got "
+                f"{sparse4d_encoder_gradient_scale}."
+            )
+        self.sparse4d_encoder_gradient_scale = float(sparse4d_encoder_gradient_scale)
+        if sparse4d_encoder_gradient_max_norm is not None and sparse4d_encoder_gradient_max_norm <= 0:
+            raise ValueError(
+                "sparse4d_encoder_gradient_max_norm must be positive or None, got "
+                f"{sparse4d_encoder_gradient_max_norm}."
+            )
+        self.sparse4d_encoder_gradient_max_norm = sparse4d_encoder_gradient_max_norm
         self.evaluated_detection_head = (
             evaluated_detection_head
             if isinstance(evaluated_detection_head, EvaluatedDetectionHead)
@@ -206,7 +229,16 @@ class PTv3Det3DSeg3DTransFusionSparse4DModel(PTv3Det3DSeg3DModel):
         # Both detection branches read the encoder chain before the segmentation decoder,
         # SerializedUnpooling pops the chain and overwrites parent features in place.
         bev_features = self.bev_neck(point)
-        det3d_stages = self.det_fusion(point)
+        det3d_stages = [
+            stage._replace(
+                feat=_scale_gradient(
+                    stage.feat,
+                    self.sparse4d_encoder_gradient_scale,
+                    self.sparse4d_encoder_gradient_max_norm,
+                )
+            )
+            for stage in self.det_fusion(point)
+        ]
         seg3d_logits = self.seg3d_head(point)
         transfusion_outputs = self.bbox_head(bev_features)
         with torch.autocast(device_type=seg3d_logits.device.type, enabled=False):
@@ -419,6 +451,34 @@ class PTv3Det3DSeg3DTransFusionSparse4DModel(PTv3Det3DSeg3DModel):
     def build_export_specs(self, batch_inputs: ModelBatchInputs) -> dict[str, ExportSpec]:
         """Refuse the export: this offline teacher model is not deployed."""
         raise NotImplementedError(f"{type(self).__name__} has no ONNX export.")
+
+
+class _GradientScale(torch.autograd.Function):
+    """Identity in the forward pass; in the backward pass the gradient times a factor, its norm
+    bounded."""
+
+    @staticmethod
+    def forward(
+        ctx: Any, tensor: torch.Tensor, scale: float, max_norm: float | None
+    ) -> torch.Tensor:
+        ctx.scale = scale
+        ctx.max_norm = max_norm
+        return tensor.view_as(tensor)
+
+    @staticmethod
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:
+        grad = grad * ctx.scale
+        if ctx.max_norm is not None:
+            norm = grad.float().norm()
+            grad = grad * torch.clamp(ctx.max_norm / (norm + 1e-12), max=1.0).to(grad.dtype)
+        return grad, None, None
+
+
+def _scale_gradient(tensor: torch.Tensor, scale: float, max_norm: float | None) -> torch.Tensor:
+    """Scale and bound the gradient flowing back through ``tensor``; the identity by default."""
+    if scale == 1.0 and max_norm is None:
+        return tensor
+    return _GradientScale.apply(tensor, scale, max_norm)
 
 
 def _float_stage(stage: SparseStage) -> SparseStage:

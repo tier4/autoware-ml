@@ -48,6 +48,7 @@ from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 
 def _build_model(
     evaluated_detection_head: EvaluatedDetectionHead = EvaluatedDetectionHead.SPARSE4D,
+    sparse4d_encoder_gradient_scale: float = 1.0,
     **head_overrides: object,
 ) -> PTv3Det3DSeg3DTransFusionSparse4DModel:
     """Build a small three-head model on the shared test encoder."""
@@ -62,6 +63,7 @@ def _build_model(
             make_anchor_recipe(), **{"num_temp_instances": 4, **head_overrides}
         ),
         evaluated_detection_head=evaluated_detection_head,
+        sparse4d_encoder_gradient_scale=sparse4d_encoder_gradient_scale,
         log_dict_configs=LogDictConfigs(prog_bar=False),
         data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
         grid_size=1.0,
@@ -160,6 +162,42 @@ class TestPTv3Det3DSeg3DTransFusionSparse4D(unittest.TestCase):
             self.assertEqual(missing, [])
 
         self.assertEqual(model.sparse4d_head.instance_bank._slot_valid.tolist(), [True])
+
+    def test_a_negative_encoder_gradient_scale_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "must not be negative"):
+            _build_model(sparse4d_encoder_gradient_scale=-1.0)
+
+    @requires_cuda_spconv
+    def test_the_encoder_gradient_scale_scales_only_what_reaches_the_encoder(self) -> None:
+        """
+        Input: the Sparse4D loss of one frame backpropagated with encoder gradient scales 1
+            and 0.25, from the same weights.
+        Expected: the encoder gradient shrinks by the scale, the Sparse4D head gradient stays.
+        Check: gradient norms of an encoder parameter and of the head.
+        """
+        device = torch.device("cuda")
+        torch.manual_seed(0)
+        reference = _build_model(dn_query_budget=8).to(device)
+        norms = {}
+        for scale in (1.0, 0.25):
+            torch.manual_seed(0)
+            model = _build_model(dn_query_budget=8, sparse4d_encoder_gradient_scale=scale)
+            model = model.to(device)
+            model.load_state_dict(reference.state_dict())
+            batch = frame_inputs(device, 100.0)
+            outputs = model(batch)
+            model.compute_metrics(batch, outputs)["weighted_sparse4d_loss"].backward()
+            encoder = torch.cat(
+                [p.grad.flatten() for p in model.encoder.parameters() if p.grad is not None]
+            )
+            head = torch.cat(
+                [p.grad.flatten() for p in model.sparse4d_head.parameters() if p.grad is not None]
+            )
+            norms[scale] = (float(encoder.norm()), float(head.norm()))
+
+        self.assertGreater(norms[1.0][0], 0.0)
+        self.assertAlmostEqual(norms[0.25][0] / norms[1.0][0], 0.25, places=3)
+        self.assertAlmostEqual(norms[0.25][1] / norms[1.0][1], 1.0, places=3)
 
     @requires_cuda_spconv
     def test_eval_output_scores_the_chosen_head(self) -> None:

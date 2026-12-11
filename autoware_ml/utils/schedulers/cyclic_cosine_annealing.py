@@ -128,6 +128,8 @@ class StepCyclicCosineAnnealingLR(CyclicCosineAnnealingLR):
         total_steps: Optimizer steps of the whole run.
         max_epochs: Epochs of the run, bind it to ``${trainer.max_epochs}``.
         warmup_epochs: Epochs of the warmup phase, the decay takes the remaining ones.
+        decay_epochs: Epochs of the decay phase, only to check a config that names it (one
+            composed over an epoch-stepped base): it must be ``max_epochs - warmup_epochs``.
         max_lr_factor: Peak learning rate as a multiple of the base learning rate.
         min_lr_factor: Final learning rate as a multiple of the base learning rate.
         last_epoch: The index of the last step.
@@ -142,13 +144,20 @@ class StepCyclicCosineAnnealingLR(CyclicCosineAnnealingLR):
         max_lr_factor: float = 10.0,
         min_lr_factor: float = 1e-4,
         last_epoch: int = -1,
+        decay_epochs: float | None = None,
     ) -> None:
         """Initialize the per-step cyclic cosine annealing scheduler.
 
         Raises:
             ValueError: If the warmup does not leave a decay inside the run, if the run has
-                fewer steps than epochs, or if the decay gets no step.
+                fewer steps than epochs, if the decay gets no step, or if a given
+                ``decay_epochs`` is not the epochs after the warmup.
         """
+        if decay_epochs is not None and decay_epochs != max_epochs - warmup_epochs:
+            raise ValueError(
+                f"decay_epochs ({decay_epochs}) must be max_epochs - warmup_epochs "
+                f"({max_epochs} - {warmup_epochs})."
+            )
         if not 0 <= warmup_epochs < max_epochs:
             raise ValueError(
                 f"warmup_epochs must be in [0, max_epochs), got {warmup_epochs} with "
