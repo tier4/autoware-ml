@@ -141,17 +141,17 @@ Each list entry is a `LidarSourceDataModel` describing one LiDAR sensor in the s
 
 Each list entry is a `Box3DDataModel` with the following struct fields:
 
-| Field                         | Polars type             | Description                                                                      |
-| ----------------------------- | ----------------------- | -------------------------------------------------------------------------------- |
-| `box3d_params`                | `Array(Float32, 10)`    | 3D box vector in `Box3DFieldIndex` order: `(x, y, z, l, w, h, yaw, vx, vy, vz)`  |
-| `box3d_instance_id`           | `String`                | Instance identifier for the box                                                  |
-| `box3d_dataset_label_name`    | `String`                | Original dataset label name                                                      |
-| `box3d_label_name`            | `String`                | Fine label name, resolved to the class of the model when a sample loads          |
-| `box3d_num_lidar_points`      | `Int32`                 | Number of LiDAR points in the box                                                |
-| `box3d_num_radar_points`      | `Int32`                 | Number of radar points in the box                                                |
-| `box3d_valid`                 | `Boolean`               | Validity flag for this annotation                                                |
-| `box3d_attributes`            | `List(String)`          | Attribute tags associated with this box                                          |
-| `box3d_coordinate`            | `String`                | Coordinate frame identifier for the box representation                           |
+| Field                      | Polars type          | Description                                                                                                                                                                                                    |
+| -------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `box3d_params`             | `Array(Float32, 10)` | 3D box vector in `Box3DFieldIndex` order: `(x, y, z, l, w, h, yaw, vx, vy, vz)`                                                                                                                                |
+| `box3d_instance_id`        | `String`             | Instance token of the box's object, equal in every frame of a scene and unique within a frame. Loading hashes it into the integer id of the box (`gt_bboxes_instance_ids` of the batch, -1 for a padding slot) |
+| `box3d_dataset_label_name` | `String`             | Original dataset label name                                                                                                                                                                                    |
+| `box3d_label_name`         | `String`             | Fine label name, resolved to the class of the model when a sample loads                                                                                                                                        |
+| `box3d_num_lidar_points`   | `Int32`              | Number of LiDAR points in the box                                                                                                                                                                              |
+| `box3d_num_radar_points`   | `Int32`              | Number of radar points in the box                                                                                                                                                                              |
+| `box3d_valid`              | `Boolean`            | Validity flag for this annotation                                                                                                                                                                              |
+| `box3d_attributes`         | `List(String)`       | Attribute tags associated with this box                                                                                                                                                                        |
+| `box3d_coordinate`         | `String`             | Coordinate frame identifier for the box representation                                                                                                                                                         |
 
 ### `motion` struct fields
 

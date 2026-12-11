@@ -47,6 +47,7 @@ def boxes(params: list[list[float]]) -> LidarBBoxes3D:
         bbox_labels=torch.zeros(count, dtype=torch.int32),
         bbox_label_names=["car"] * count,
         bbox_num_lidar_points=torch.zeros(count, dtype=torch.int32),
+        bbox_instance_ids=torch.arange(count),
         bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
     )
 
@@ -117,6 +118,49 @@ class TestComputePointsInBBoxes(unittest.TestCase):
 
         self.assertEqual((without_boxes.shape, without_boxes.dtype), ((0, 3), torch.bool))
         self.assertEqual((without_points.shape, without_points.dtype), ((1, 0), torch.bool))
+
+
+class TestBoxIdentity(unittest.TestCase):
+    """The object identity every box carries."""
+
+    def test_moves_with_the_boxes(self) -> None:
+        """
+        Input: one box moved to another device.
+        Expected: its identity moves with its parameters, labels and point counts.
+        """
+        box = boxes([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
+
+        box.to(torch.device("meta"))
+
+        tensors = (box.bbox_params, box.bbox_labels, box.bbox_num_lidar_points)
+        self.assertEqual({t.device.type for t in (*tensors, box.bbox_instance_ids)}, {"meta"})
+
+    def test_tells_boxes_of_other_objects_apart(self) -> None:
+        """
+        Input: two boxes of equal geometry, the second of another object.
+        Expected: boxes compare equal only when their identities match too.
+        """
+        first = boxes([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
+        second = boxes([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
+        second.bbox_instance_ids.add_(7)
+
+        self.assertEqual(first, boxes([[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]))
+        self.assertNotEqual(first, second)
+
+    def test_rejects_identities_of_another_box_count(self) -> None:
+        """
+        Input: two boxes with three identities.
+        Expected: ValueError naming bbox_instance_ids.
+        """
+        with self.assertRaisesRegex(ValueError, r"bbox_instance_ids must have shape \(2,\)"):
+            LidarBBoxes3D(
+                bbox_params=torch.zeros((2, len(Box3DFieldIndex)), dtype=torch.float32),
+                bbox_labels=torch.zeros(2, dtype=torch.int32),
+                bbox_label_names=["car"] * 2,
+                bbox_num_lidar_points=torch.zeros(2, dtype=torch.int32),
+                bbox_instance_ids=torch.arange(3),
+                bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
+            )
 
 
 if __name__ == "__main__":
