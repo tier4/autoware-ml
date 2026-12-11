@@ -24,6 +24,7 @@ from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
 from autoware_ml.datamodule.samplers import FrameSamplingConfig, GroupStreamingSampler
 from autoware_ml.datamodule.sources import DatasetSource
 from autoware_ml.datamodule.splitters.splitter_interface import SplitterInterface
+from autoware_ml.resume.data_loader import ResumableDataLoader
 from autoware_ml.types.dataset import SplitType
 
 
@@ -53,6 +54,8 @@ class StreamingDataModule(DataModule):
         predict_dataloader: DataLoaderConfig | None,
         train_frame_sampling: FrameSamplingConfig | None,
         seed: int,
+        resumable_train_sampler: bool = False,
+        allow_resume_layout_change: bool = False,
     ) -> None:
         """
         Initialize the datamodule.
@@ -68,10 +71,21 @@ class StreamingDataModule(DataModule):
             same config as ``DataModule``.
           seed: Seed of the per-epoch scene shuffle of the training split; pass the
             experiment seed so every run draws its own order.
+          resumable_train_sampler: Serve the training split through a loader whose position
+            is saved in the checkpoint, so a resumed run continues every lane mid-epoch (see
+            ``autoware_ml/resume/data_loader.py``). The temporal memory restarts empty there.
+          allow_resume_layout_change: Must be false: another number of ranks or batch size
+            lays out other lanes, so a saved position names no frame of the new layout.
 
         Raises:
           ValueError: If frame sampling is set, which would draw the frames of a scene apart.
         """
+        if allow_resume_layout_change:
+            raise ValueError(
+                "Scene streaming cuts the epoch into lanes per rank and batch position, so a "
+                "resume in another layout cannot continue them. Set "
+                "allow_resume_layout_change to false."
+            )
         if train_frame_sampling is not None:
             raise ValueError(
                 "Scene streaming serves the frames of every scene in time order, so it cannot "
@@ -85,6 +99,8 @@ class StreamingDataModule(DataModule):
             test_dataloader=test_dataloader,
             predict_dataloader=predict_dataloader,
             train_frame_sampling=None,
+            resumable_train_sampler=resumable_train_sampler,
+            allow_resume_layout_change=False,
         )
         self.seed = seed
 
@@ -123,6 +139,18 @@ class StreamingDataModule(DataModule):
             consistent_augmentation=config.stream_consistent_augmentation,
             scene_split_num=config.scene_split_num,
         )
+        if split == SplitType.TRAIN and self.resumable_train_sampler:
+            kwargs = config.to_dataloader_kwargs()
+            kwargs.pop("shuffle")
+            return self._attach_train_loader(
+                ResumableDataLoader(
+                    dataset=dataset,
+                    collate_fn=dataset.collate_fn,
+                    sampler=sampler,
+                    allow_layout_change=False,
+                    **kwargs,
+                )
+            )
         return DataLoader(
             dataset=dataset,
             collate_fn=dataset.collate_fn,

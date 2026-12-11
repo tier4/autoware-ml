@@ -86,7 +86,12 @@ class TestStreamingDataModuleConfig(unittest.TestCase):
 
         datamodule = cfg.datamodule
         arguments = set(datamodule) - {"_target_", "_convert_"}
-        parameters = set(inspect.signature(StreamingDataModule.__init__).parameters) - {"self"}
+        # The resume options keep their defaults unless /defaults/preemption sets them
+        parameters = set(inspect.signature(StreamingDataModule.__init__).parameters) - {
+            "self",
+            "resumable_train_sampler",
+            "allow_resume_layout_change",
+        }
         self.assertIs(hydra.utils.get_class(datamodule._target_), StreamingDataModule)
         self.assertEqual(datamodule.seed, cfg.seed)
         self.assertEqual(arguments, parameters)
