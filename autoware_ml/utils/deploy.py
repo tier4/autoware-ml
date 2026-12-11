@@ -21,27 +21,29 @@ mapping from module names to :class:`ExportSpec` objects.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 
 from dataclasses import dataclass
 import inspect
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import hydra
 import lightning as L
 import onnx
 from onnx.external_data_helper import convert_model_from_external_data
 from omegaconf import DictConfig, OmegaConf
+import tensorrt as trt
 import torch
 from torch.export import Dim
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.ops.segment.scatter_reduce import register_scatter_reduce_onnx_symbolic
-
-if TYPE_CHECKING:
-    import tensorrt as trt
+from autoware_ml.utils.tensorrt_plugins import (
+    register_tensorrt_plugins,
+    resolve_tensorrt_plugin_libraries,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +268,7 @@ def validate_onnx_names_not_configured(onnx_cfg: DictConfig) -> None:
 
     The export spec names the tensors and declares the dynamic axes, for both exporters.
 
-    ``run_deploy`` checks it before the MLflow run is created or the model loads.
+    ``run_deploy`` checks it before the deploy run is created or the model loads.
 
     Args:
         onnx_cfg: ``deploy.onnx``, with its optional ``modules`` overrides.
@@ -385,13 +387,24 @@ def modify_onnx_graph(onnx_path: Path, modify_graph_cfg: DictConfig) -> Path:
     return modified_path
 
 
-def create_tensorrt_builder_config(tensorrt_cfg: DictConfig) -> tuple[Any, Any, Any, Any]:
-    """Create TensorRT builder objects for engine generation."""
-    # TODO(JonnaMat): Import tensorrt at the top.
-    import tensorrt as trt  # noqa: PLC0415
+def create_tensorrt_builder_config(
+    tensorrt_cfg: DictConfig,
+) -> tuple[trt.Builder, trt.INetworkDefinition, trt.OnnxParser, trt.IBuilderConfig]:
+    """Create TensorRT builder objects for engine generation.
 
-    trt_logger = trt.Logger(trt.Logger.WARNING)
-    trt.init_libnvinfer_plugins(trt_logger, "")
+    Args:
+        tensorrt_cfg: The ``deploy.tensorrt`` section; the libraries under its
+            ``plugin_libraries`` are loaded before the ONNX parser is created.
+
+    Returns:
+        The builder, the strongly typed network, the ONNX parser and the builder config.
+
+    Raises:
+        ValueError: If ``plugin_libraries`` is not a list of paths.
+        FileNotFoundError: If a plugin library is not a file.
+        OSError: If a plugin library cannot be loaded.
+    """
+    trt_logger = register_tensorrt_plugins(resolve_tensorrt_plugin_libraries(tensorrt_cfg))
     builder = trt.Builder(trt_logger)
     # Always strongly typed: deploy.onnx.precision decides which dtypes the ONNX carries, and the
     # engine has to use them as exported rather than let the builder reassign precisions.
@@ -424,21 +437,27 @@ def create_optimization_profile(
     network: trt.INetworkDefinition,
     module_name: str,
 ) -> trt.IOptimizationProfile | None:
-    """Create the optimization profile of ``network`` from its module's ``input_shapes``.
+    """Create the optimization profile of ``network`` from the configured shapes and ranges.
 
     The shapes live under ``deploy.tensorrt.modules.<module_name>.input_shapes``, keyed by
     the module's ONNX input names, next to the module's ``deploy.onnx.modules`` entry. A
-    static input needs no entry. A dynamic input without one, or an entry that names no input
-    of the network (a misspelled key), is refused here, naming the config key: TensorRT would
-    refuse the build later with a message that does not, or silently build without the entry.
+    static input needs no entry. A dynamic input without one takes, on each dynamic axis, the
+    ``[min, opt, max]`` that ``axis_ranges`` gives the axis's ONNX name, and its other
+    dimensions from the network. ``axis_ranges`` is the module's
+    (``deploy.tensorrt.modules.<module_name>.axis_ranges``) or, without one, the one all
+    modules share (``deploy.tensorrt.axis_ranges``): a mapping, or the ``_target_`` of a
+    function that returns one. A dynamic input with neither, or an entry that names no
+    input of the network (a misspelled key), is refused here, naming the config key: TensorRT
+    would refuse the build later with a message that does not, or silently build without the
+    entry.
 
     Returns:
-        The profile, or ``None`` when the module has no entry.
+        The profile, or ``None`` when no input of the network gets a range.
 
     Raises:
         ValueError: When the table is at the old place (``deploy.tensorrt.input_shapes``), an
-            entry names no input of the network, a dynamic input has no entry, or an entry
-            lacks one of its three shapes.
+            entry names no input of the network, a dynamic input has neither an entry nor a
+            range for each of its dynamic axes, or an entry lacks one of its three shapes.
     """
     key = f"deploy.tensorrt.modules.{module_name}.input_shapes"
     if "input_shapes" in tensorrt_cfg:
@@ -452,6 +471,9 @@ def create_optimization_profile(
         if "input_shapes" in module_cfg
         else {}
     )
+    axis_ranges = module_cfg.get("axis_ranges") or tensorrt_cfg.get("axis_ranges") or {}
+    if "_target_" in axis_ranges:
+        axis_ranges = hydra.utils.instantiate(axis_ranges)
     inputs = [network.get_input(index) for index in range(network.num_inputs)]
     unknown = sorted(set(input_shapes) - {tensor.name for tensor in inputs})
     if unknown:
@@ -464,6 +486,8 @@ def create_optimization_profile(
     missing = []
     for tensor in inputs:
         shapes = input_shapes.get(tensor.name)
+        if shapes is None and -1 in tuple(tensor.shape) and axis_ranges:
+            shapes = _shapes_from_axis_ranges(tensor, axis_ranges)
         if shapes is None and -1 in tuple(tensor.shape):
             missing.append(tensor.name)
         if shapes is None:
@@ -488,10 +512,34 @@ def create_optimization_profile(
         )
     if missing:
         raise ValueError(
-            f"The dynamic inputs {missing} of the {module_name!r} graph have no {key} entry; "
-            "TensorRT needs a min / opt / max shape for each."
+            f"The dynamic inputs {missing} of the {module_name!r} graph have no {key} entry "
+            "and no deploy.tensorrt.axis_ranges entry for each of their dynamic axes; TensorRT "
+            "needs a min / opt / max shape for each."
         )
     return profile
+
+
+def _shapes_from_axis_ranges(
+    tensor: trt.ITensor, axis_ranges: Mapping[str, Sequence[int]]
+) -> dict[str, list[int]] | None:
+    """Return the three shapes of a dynamic network input from the ranges of its axes.
+
+    Args:
+        tensor: The network input; the ONNX parser names its dynamic axes after the ONNX file.
+        axis_ranges: ``[min, opt, max]`` by axis name.
+
+    Returns:
+        ``min_shape``, ``opt_shape`` and ``max_shape``, or ``None`` when a dynamic axis of the
+        input has no range.
+    """
+    shapes: dict[str, list[int]] = {"min_shape": [], "opt_shape": [], "max_shape": []}
+    for dim, size in enumerate(tuple(tensor.shape)):
+        axis_range = [size] * 3 if size != -1 else axis_ranges.get(tensor.get_dimension_name(dim))
+        if axis_range is None:
+            return None
+        for shape, bound in zip(shapes.values(), axis_range, strict=True):
+            shape.append(int(bound))
+    return shapes
 
 
 def engine_path(artifacts_dir: str | Path, graph_name: str) -> Path:
@@ -518,13 +566,17 @@ def build_tensorrt_engine(
     Args:
         onnx_path: The module's ONNX file.
         deploy_cfg: The ``deploy`` section; the module's shapes are read from
-            ``deploy.tensorrt.modules.<module_name>.input_shapes``.
+            ``deploy.tensorrt.modules.<module_name>.input_shapes`` and the plugin libraries
+            to load from ``deploy.tensorrt.plugin_libraries``.
         output_path: Where the ``.engine`` file goes.
         module_name: The exported module, as the export specs name it.
 
     Raises:
+        FileNotFoundError: When a plugin library is not a file.
+        OSError: When a plugin library cannot be loaded.
         ValueError: When the module's ``input_shapes`` entry is wrong or missing for a dynamic
-            input (see :func:`create_optimization_profile`).
+            input (see :func:`create_optimization_profile`), or the plugin libraries are
+            refused (see :func:`create_tensorrt_builder_config`).
         RuntimeError: When the build fails.
     """
     logger.info("Building TensorRT engine...")

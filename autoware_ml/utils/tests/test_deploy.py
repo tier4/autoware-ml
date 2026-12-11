@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf
@@ -441,6 +442,74 @@ def test_create_optimization_profile_refuses_an_entry_of_no_input_and_the_old_ta
         )
 
 
+class _FakeNamedInput(_FakeInput):
+    """A network input whose dynamic axes carry the names the ONNX file gives them."""
+
+    def __init__(self, name: str, shape: tuple[int, ...], axis_names: dict[int, str]) -> None:
+        super().__init__(name, shape)
+        self._axis_names = axis_names
+
+    def get_dimension_name(self, index: int) -> str | None:
+        return self._axis_names.get(index)
+
+
+def test_create_optimization_profile_fills_the_dynamic_axes_from_their_ranges() -> None:
+    """Test that a dynamic input without an entry takes the ranges of its named axes.
+
+    Input: ``deploy.tensorrt.axis_ranges`` with one axis, as a mapping and as the target of
+        a function; a network with an input on that axis, one with an ``input_shapes``
+        entry, a static one; then the module's own ``axis_ranges``, and an input on an
+        axis without a range.
+    Expected: the first input's dynamic axis holds the range and its other dimensions the
+        network's; the entry wins for the second; the static input gets no shape; the
+        module's ranges replace the shared ones; the input on the unknown axis is refused
+        by name.
+    Check: the recorded shapes and the error message.
+    """
+    entry = {"min_shape": [1, 3], "opt_shape": [5, 3], "max_shape": [9, 3]}
+    inputs = [
+        _FakeNamedInput("voxels", (-1, 32, 4), {0: "num_voxels"}),
+        _FakeNamedInput("coors", (-1, 3), {0: "num_voxels"}),
+        _FakeInput("mask", (8,)),
+    ]
+    ranges = {"num_voxels": [16, 128, 202]}
+    for axis_ranges in (
+        ranges,
+        {"_target_": "builtins.dict", "num_voxels": [16, 128, 202]},
+    ):
+        cfg = OmegaConf.create(
+            {
+                "axis_ranges": axis_ranges,
+                "modules": {"lidar": {"input_shapes": {"coors": entry}}},
+            }
+        )
+
+        profile = deploy.create_optimization_profile(
+            _FakeBuilder(), cfg, _FakeNetwork(inputs), "lidar"
+        )
+
+        assert profile.shapes == {
+            "voxels": ([16, 32, 4], [128, 32, 4], [202, 32, 4]),
+            "coors": ([1, 3], [5, 3], [9, 3]),
+        }
+
+    cfg = OmegaConf.create(
+        {"axis_ranges": ranges, "modules": {"lidar": {"axis_ranges": {"num_voxels": [1, 2, 3]}}}}
+    )
+    profile = deploy.create_optimization_profile(
+        _FakeBuilder(), cfg, _FakeNetwork(inputs[:1]), "lidar"
+    )
+    assert profile.shapes == {"voxels": ([1, 32, 4], [2, 32, 4], [3, 32, 4])}
+
+    unknown = _FakeNetwork([_FakeNamedInput("points", (-1, 5), {0: "num_points"})])
+    with pytest.raises(
+        ValueError, match=r"\['points'\] of the 'lidar' graph have no .*axis_ranges"
+    ):
+        deploy.create_optimization_profile(
+            _FakeBuilder(), OmegaConf.create({"axis_ranges": ranges}), unknown, "lidar"
+        )
+
+
 def test_engine_path_names_the_engine_after_the_graph() -> None:
     """Test that the engine of a graph is ``<artifacts_dir>/<graph name>.engine``.
 
@@ -474,6 +543,136 @@ def test_build_tensorrt_engine_names_the_missing_profile_before_building(
             tmp_path / "model.engine",
             "lidar",
         )
+
+
+class _FakeBuilderConfig:
+    """A TensorRT builder config that accepts the workspace limit."""
+
+    def set_memory_pool_limit(self, pool: int, size: int) -> None:
+        del pool, size
+
+
+class _FakeEngineBuilder:
+    """A TensorRT builder that records when it builds the engine of a static network."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def create_network(self, flags: int) -> _FakeNetwork:
+        del flags
+        return _FakeNetwork([])
+
+    def create_builder_config(self) -> _FakeBuilderConfig:
+        return _FakeBuilderConfig()
+
+    def build_serialized_network(self, network: _FakeNetwork, config: _FakeBuilderConfig) -> bytes:
+        del network, config
+        self._events.append("build")
+        return b"engine"
+
+
+class _FakeLogger:
+    """``tensorrt.Logger``: what the builder and the parser are given."""
+
+
+class _FakeCreationFlag:
+    """``tensorrt.NetworkDefinitionCreationFlag``."""
+
+    STRONGLY_TYPED = 0
+
+
+class _FakeMemoryPoolType:
+    """``tensorrt.MemoryPoolType``."""
+
+    WORKSPACE = 0
+
+
+class _FakeTensorRT:
+    """The parts of the ``tensorrt`` module an engine build calls, recording their order."""
+
+    NetworkDefinitionCreationFlag = _FakeCreationFlag
+    MemoryPoolType = _FakeMemoryPoolType
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+        self.loggers: list[_FakeLogger] = []
+
+    def Builder(self, logger: _FakeLogger) -> _FakeEngineBuilder:  # noqa: N802
+        self.loggers.append(logger)
+        return _FakeEngineBuilder(self._events)
+
+    def OnnxParser(self, network: _FakeNetwork, logger: _FakeLogger) -> None:  # noqa: N802
+        del network
+        self.loggers.append(logger)
+        self._events.append("create the parser")
+
+
+class _FakePluginRegistration:
+    """``register_tensorrt_plugins``: records the libraries it is given and returns a logger."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+        self.logger = _FakeLogger()
+
+    def __call__(self, libraries: Sequence[str]) -> _FakeLogger:
+        self._events.append(f"register the plugins of {list(libraries)}")
+        return self.logger
+
+
+class _FakeOnnxFileParse:
+    """``parse_onnx_file``: records that the file was parsed."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def __call__(self, parser: None, onnx_path: Path) -> None:
+        del parser, onnx_path
+        self._events.append("parse")
+
+
+def test_build_tensorrt_engine_registers_the_plugin_libraries_before_the_parser_exists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Test that the configured plugin libraries are registered, in order, before the parser.
+
+    Input: a ``deploy.tensorrt`` listing two library files, then one with an empty list,
+        built with a fake ``tensorrt`` module and plugin registration that record the calls.
+    Expected: the two libraries, in order, are registered before the parser is created and
+        the file parsed; the builder and the parser get the logger the registration returned;
+        an empty list registers no library; the engine file is written.
+    Check: the recorded order of the calls, the recorded loggers and the engine file.
+    """
+    events: list[str] = []
+    first = tmp_path / "first.so"
+    second = tmp_path / "second.so"
+    first.touch()
+    second.touch()
+    tensorrt = _FakeTensorRT(events)
+    registration = _FakePluginRegistration(events)
+    monkeypatch.setattr(deploy, "trt", tensorrt)
+    monkeypatch.setattr(deploy, "register_tensorrt_plugins", registration)
+    monkeypatch.setattr(deploy, "parse_onnx_file", _FakeOnnxFileParse(events))
+    build_steps = ["create the parser", "parse", "build"]
+    engine = tmp_path / "model.engine"
+
+    deploy.build_tensorrt_engine(
+        tmp_path / "model.onnx",
+        OmegaConf.create({"tensorrt": {"plugin_libraries": [str(first), str(second)]}}),
+        engine,
+        "lidar",
+    )
+    assert events == [f"register the plugins of {[str(first), str(second)]}", *build_steps]
+    assert tensorrt.loggers == [registration.logger, registration.logger]
+    assert engine.read_bytes() == b"engine"
+
+    events.clear()
+    deploy.build_tensorrt_engine(
+        tmp_path / "model.onnx",
+        OmegaConf.create({"tensorrt": {"plugin_libraries": []}}),
+        engine,
+        "lidar",
+    )
+    assert events == ["register the plugins of []", *build_steps]
 
 
 def test_create_optimization_profile_applies_the_module_entries_resolved() -> None:

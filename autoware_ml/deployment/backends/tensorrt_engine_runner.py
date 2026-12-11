@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-import ctypes
-import functools
 import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -26,6 +24,7 @@ import tensorrt as trt
 import torch
 
 from autoware_ml.deployment.graphs import GraphTensor
+from autoware_ml.utils.tensorrt_plugins import register_tensorrt_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -40,37 +39,6 @@ _TORCH_DTYPES: Mapping[trt.DataType, torch.dtype] = {
     trt.uint8: torch.uint8,
     trt.bool: torch.bool,
 }
-
-
-#: The one TensorRT logger of the process. TensorRT keeps a raw pointer to its logger, which has
-#: to stay valid for as long as an engine created through it.
-_TENSORRT_LOGGER = trt.Logger(trt.Logger.WARNING)
-
-
-@functools.cache
-def _load_plugin_library(library: str) -> None:
-    """Load one plugin library into the process, once per path; it registers its own plugins.
-
-    The library is loaded by its absolute path: the dynamic loader searches its library
-    directories, not the working directory, for a bare file name.
-
-    Args:
-        library: Path of the shared library.
-
-    Raises:
-        FileNotFoundError: If the library does not exist.
-    """
-    library_path = Path(library)
-    if not library_path.exists():
-        raise FileNotFoundError(f"TensorRT plugin library not found: {library_path}")
-    ctypes.CDLL(str(library_path.resolve()), mode=ctypes.RTLD_GLOBAL)
-    logger.info("Loaded TensorRT plugin library: %s", library_path)
-
-
-@functools.cache
-def _init_plugin_registry() -> None:
-    """Register TensorRT's built-in plugins, once per process."""
-    trt.init_libnvinfer_plugins(_TENSORRT_LOGGER, "")
 
 
 def pinned_cuda_device(device: str | torch.device) -> torch.device:
@@ -117,6 +85,7 @@ class TensorRTEngineRunner:
     Raises:
         ValueError: If ``device`` is not a CUDA device.
         FileNotFoundError: If the engine file or a plugin library does not exist.
+        OSError: If a plugin library cannot be loaded.
         RuntimeError: If deserialization or context creation fails.
         KeyError: If an engine tensor has a dtype torch has no counterpart of (FP8, INT4).
     """
@@ -131,11 +100,9 @@ class TensorRTEngineRunner:
         engine_path = Path(engine_path)
         if not engine_path.exists():
             raise FileNotFoundError(f"TensorRT engine not found: {engine_path}")
-        for library in plugin_libraries:
-            _load_plugin_library(str(library))
-        _init_plugin_registry()
+        trt_logger = register_tensorrt_plugins(plugin_libraries)
         # The runtime has to outlive the engine, so it is kept alongside it.
-        self._runtime = trt.Runtime(_TENSORRT_LOGGER)
+        self._runtime = trt.Runtime(trt_logger)
         # An engine is bound to the device current when it is deserialized.
         with torch.cuda.device(self.device):
             self._engine = self._runtime.deserialize_cuda_engine(engine_path.read_bytes())

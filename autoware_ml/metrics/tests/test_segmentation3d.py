@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import unittest
+
 import torch
 import pytest
 
@@ -201,3 +203,45 @@ def test_autoware_seg3d_frame_count_resets_with_the_suite() -> None:
     metric.update(_eval_out(torch.tensor([0]), torch.tensor([0]), _coord(1)))
 
     assert metric.result(EvalStage.TEST).metric_value(MetricKey(name="num_frames")) == 1.0
+
+
+class TestConfusionSuiteClassNames(unittest.TestCase):
+    """Unit tests for the class names the confusion suite accepts."""
+
+    def test_class_names_of_the_wrong_length_are_rejected(self) -> None:
+        """
+        Input: a suite of three classes built with one name.
+        Expected: one name would emit iou_car next to iou_class_1 and iou_class_2, so the
+        suite fails when it is built.
+        Check: ValueError naming class_names.
+        """
+        with self.assertRaisesRegex(ValueError, "class_names"):
+            Segmentation3DConfusionMatrixMetricSuite(
+                components=[IoU()], num_classes=3, ignore_index=-1, class_names=("car",)
+            )
+
+
+class TestConfusionSuiteState(unittest.TestCase):
+    """Unit tests for the confusion state the suite hands to its metrics."""
+
+    def test_state_does_not_share_memory_with_the_suite(self) -> None:
+        """
+        Input: a two class suite with one range window after one frame, whose whole-scene and
+        range states are overwritten in place.
+        Expected: the states are copies, so the accumulated matrices stay as they were.
+        Check: the suite state and a state built afterwards still hold the counts of the frame.
+        """
+        metric_range = MetricRange("0-50m", 0.0, 50.0)
+        suite = Segmentation3DConfusionMatrixMetricSuite(
+            components=[IoU()], num_classes=2, ignore_index=-1, ranges=(metric_range,)
+        )
+        suite.update(_eval_out(torch.tensor([0, 1, 1]), torch.tensor([0, 1, 0]), _coord(3)))
+        expected = [[1, 1], [0, 1]]
+
+        suite.state_for(None).confusion.fill_(5)
+        suite.state_for(metric_range).confusion.fill_(5)
+
+        self.assertEqual(suite.confusion[0, 0].tolist(), expected)
+        self.assertEqual(suite.confusion[0, 1].tolist(), expected)
+        self.assertEqual(suite.state_for(None).confusion.tolist(), expected)
+        self.assertEqual(suite.state_for(metric_range).confusion.tolist(), expected)
