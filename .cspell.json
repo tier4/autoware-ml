@@ -1,5 +1,7 @@
 {
-  "ignoreWords": ["Tier4"],
+  "ignoreWords": [
+    "Tier4"
+  ],
   "ignorePaths": [
     "**/*.caffemodel",
     "**/*.clang-tidy",
@@ -355,6 +357,13 @@
     "yzhang",
     "zbound",
     "zensical",
-    "zstandard"
+    "zstandard",
+    "backpropagated",
+    "keypoint",
+    "keypoints",
+    "supertypes",
+    "trilinearly",
+    "unskipped",
+    "yawness"
   ]
 }
