@@ -130,17 +130,20 @@ class MyModel(ModuleBaseModel):
    (`on_train_epoch_start`, `on_validation_epoch_start`, `on_test_epoch_start`,
    `on_predict_epoch_start`) call `super()` first; the validation and test hooks of the base
    model reset the metric suites.
-   A head that starts from anchors derived from the training split, such as k-means anchors of
-   the training boxes, keeps them in an `AnchoredModule` (`autoware_ml.models.anchored`):
+   A head that starts from anchors derived from the data, such as k-means anchors of the
+   training boxes, inherits `AnchoredMixin` (`autoware_ml.models.anchored`) ahead of `nn.Module`:
    - An `AnchorRecipe` (`autoware_ml.datamodule.anchors.base`) derives the anchors from the
-     records the dataset tasks read, so it works on every database with those tasks.
+     records the dataset tasks read, so it works on every database with those tasks. It reads
+     the training split unless its `split` argument names another one.
    - The model inherits `AnchoredModelMixin` ahead of its base model. Its `prepare_data()` builds
      the anchors every module lacks into `anchors/` of the cache directory, apart from the record
-     tables, keyed by the recipe, the splitter and the training data. Its `configure_model()`
+     tables, keyed by the recipe, the split, the splitter and the data. Its `configure_model()`
      fills them on every rank.
-   - The anchors are state of the module, so weights and checkpoints carry them and a model loaded
-     from weights reads no cache. The module names them in `anchor_names`, and weights holding
-     only part of them and their `anchors_ready` flag fail to load.
+   - The anchors are state of the module, so weights and checkpoints carry them. Weights load
+     while the model is built, before `configure_model()`, so the `anchors_ready` flag of each
+     module tells whether the weights filled it. A module filled by weights reads no cache. The
+     module names its anchors in `anchor_names`, and weights holding only part of them and their
+     flag fail to load.
 
 ## Step 2: Choose the Data
 

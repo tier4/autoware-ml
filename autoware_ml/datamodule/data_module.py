@@ -23,7 +23,7 @@ import lightning as L
 from torch.utils.data import DataLoader
 
 from autoware_ml.databases.base_database import BaseDatabase
-from autoware_ml.datamodule.base_dataset import ConcatDataset
+from autoware_ml.datamodule.base_dataset import BaseDataset, ConcatDataset
 from autoware_ml.datamodule.samplers import (
     DistributedWeightedRandomSampler,
     FrameSamplingConfig,
@@ -36,7 +36,6 @@ from autoware_ml.resume.data_loader import (
     ResumableDistributedSampler,
     ResumableTrainLoaderMixin,
 )
-from autoware_ml.datamodule.training_split import TrainingSplit
 from autoware_ml.types.dataset import SplitType
 
 logger = logging.getLogger(__name__)
@@ -275,14 +274,25 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
             self.datasets[split] = ConcatDataset(datasets=datasets, repeats=repeats)
             logger.info(f"Split {split} serves {len(self.datasets[split])} samples.")
 
-    def training_split(self) -> TrainingSplit:
+    def split_datasets(self, split: SplitType) -> list[tuple[BaseDatabase, BaseDataset]]:
         """
-        Training sources, the data the anchor recipes of a model read.
+        Database and bound dataset of every source of a split, the data anchor recipes read.
+
+        The split is built like :meth:`setup` builds it, on the first call when setup has not.
+
+        Args:
+          split: Split to read.
 
         Returns:
-          TrainingSplit: The sources and the splitter of their records.
+          list[tuple[BaseDatabase, BaseDataset]]: The pairs in source order, none when no source
+          serves the split.
         """
-        return TrainingSplit(list(self.split_sources(SplitType.TRAIN).values()), self.splitter)
+        if split not in self.datasets:
+            self.setup_splits((split,))
+        if split not in self.datasets:
+            return []
+        databases = [source.database for source in self.split_sources(split).values()]
+        return list(zip(databases, self.datasets[split].datasets, strict=True))
 
     def prepare_data(self) -> None:
         """

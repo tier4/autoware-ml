@@ -30,11 +30,11 @@ from jaxtyping import Float, Float32
 
 from autoware_ml.datamodule.anchors.base import AnchorRecipe
 from autoware_ml.datamodule.data_module import DataModule
-from autoware_ml.models.anchored import AnchoredModelMixin, AnchoredModule, anchor_tensor
+from autoware_ml.models.anchored import AnchoredMixin, AnchoredModelMixin
 from autoware_ml.utils.checkpoints import load_matching_weights
 
 
-class _Offsets(AnchoredModule):
+class _Offsets(AnchoredMixin, torch.nn.Module):
     """Module holding three data-derived offsets."""
 
     anchor_names = ("offsets",)
@@ -44,7 +44,7 @@ class _Offsets(AnchoredModule):
         self.register_buffer("offsets", torch.zeros(3))
 
     def load_anchors(self, arrays: Mapping[str, Float32[np.ndarray, "..."]]) -> None:
-        self.offsets.copy_(anchor_tensor(arrays, "anchors", (3,)))
+        self.offsets.copy_(self.anchor_tensor(arrays, "anchors", (3,)))
 
 
 class _OffsetsRecipe(AnchorRecipe):
@@ -60,13 +60,13 @@ class _OffsetsRecipe(AnchorRecipe):
     def hash_repr(self) -> str:
         return "_OffsetsRecipe()"
 
-    def build(self, split: Any) -> dict[str, Float[np.ndarray, "..."]]:
+    def build(self, datasets: Any) -> dict[str, Float[np.ndarray, "..."]]:
         self.builds += 1
         return {"anchors": np.arange(3.0)}
 
 
 class _AnchoredModel(AnchoredModelMixin, L.LightningModule):
-    """A model with one learned scale and one module whose anchors come from the training split."""
+    """A model with one learned scale and one module whose anchors come from the data."""
 
     def __init__(self, cache_path: Path) -> None:
         super().__init__()
@@ -82,9 +82,8 @@ def _attach_trainer(model: L.LightningModule, datamodule: object | None) -> None
 def _attach_split(model: L.LightningModule) -> None:
     """Attach a stand-in trainer whose DataModule serves a fixed training split."""
     datamodule = DataModule.__new__(DataModule)
-    datamodule.training_split = lambda: SimpleNamespace(
-        splitter="splitter", fingerprint=lambda task_types: "db"
-    )
+    datamodule.splitter = "splitter"
+    datamodule.split_datasets = lambda split: [(SimpleNamespace(database_hash="db"), None)]
     _attach_trainer(model, datamodule)
 
 
@@ -142,16 +141,16 @@ class TestAnchoredModelMixin(unittest.TestCase):
     def test_a_model_without_a_datamodule_cannot_build_its_anchors(self) -> None:
         """
         Input: a model whose module lacks anchors, prepared by a trainer without a DataModule.
-        Expected: ValueError naming the missing DataModule, the anchors need the training split.
+        Expected: ValueError naming the missing DataModule, the anchors need its data.
         """
         model = _AnchoredModel(self.cache_path)
         _attach_trainer(model, None)
 
-        with self.assertRaisesRegex(ValueError, "needs a DataModule, got NoneType"):
+        with self.assertRaisesRegex(ValueError, "the trainer needs a DataModule, got NoneType"):
             model.prepare_data()
 
 
-class TestAnchoredModule(unittest.TestCase):
+class TestAnchoredMixin(unittest.TestCase):
     """The anchors and their ready flag load together, and arrays keep their shape."""
 
     def setUp(self) -> None:
@@ -213,4 +212,4 @@ class TestAnchoredModule(unittest.TestCase):
         with self.assertRaisesRegex(
             ValueError, r"anchors have the shape \(4,\), the module expects \(3,\)"
         ):
-            anchor_tensor({"anchors": np.zeros(4, dtype=np.float32)}, "anchors", (3,))
+            AnchoredMixin.anchor_tensor({"anchors": np.zeros(4, dtype=np.float32)}, "anchors", (3,))
