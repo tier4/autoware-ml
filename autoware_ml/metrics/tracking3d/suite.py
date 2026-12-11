@@ -31,7 +31,7 @@ from jaxtyping import Float
 from autoware_ml.metrics.base import Metric, MetricFilter, MetricRange, MetricSuite
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.detection3d.matching import gt_keep_mask, labels_outside_classes
-from autoware_ml.metrics.detection3d.observation import StreamObserver
+from autoware_ml.metrics.detection3d.observation import StreamObserver, observe_detection_frame
 from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
 from autoware_ml.metrics.tracking3d.structures import TrackingFrame, TrackingState
 
@@ -166,7 +166,7 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
                         f"Frame {index} carries {name} labels outside the {num_classes} classes."
                     )
             in_range = gt_keep_mask(boxes, labels, None, self.max_distances, 0)
-            observed = self.observer.observe(index, frame).to(device) & in_range
+            observed = observe_detection_frame(self.observer, index, frame).to(device) & in_range
             # The observer starts a new stream where the model starts a new memory
             self.stream_ids.append(
                 torch.tensor([self.observer.stream_id(index)], dtype=torch.long, device=device)
