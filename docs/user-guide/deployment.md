@@ -58,7 +58,9 @@ leaves the run marked `FAILED`.
 
 Without MLflow logging (`~logger`), outputs land in the config's `experiment_run_dir`,
 `<working_dir>/tasks/<experiment_group_name>/<experiment_name>/<experiment_uid>/`.
-The output location is not configurable on its own.
+The output location is not configurable on its own. The Hydra directory of such a run, with the
+checkpoints, `logs/` and the `code/hydra` config dump, is
+`<working_dir>/tasks/<experiment_group_name>/<experiment_name>/_hydra/<date>/<time>/`.
 
 ## Export Modules
 
@@ -311,6 +313,14 @@ nothing but a test keeps the two equal: every model that declares graphs runs
 `assert_deployment_reproduces_forward()` (in
 `autoware_ml/deployment/tests/deployment_assertions.py`) on one batch in its
 tests, comparing every model output.
+
+A model whose deployed inference continues the previous run, as a streaming
+model does with its memory, keeps that state itself and overrides
+`reset_deployment_state()` to drop it. The runs of one sequence follow each
+other on one backend; whoever runs a sequence calls
+`deployment_declaration().reset()` before its first run, and
+`build_export_specs()` resets before and after its tracing run. For a model
+that keeps no state the reset does nothing.
 
 A model that declares no graphs keeps the hand-written path: it overrides
 `build_export_spec()` and returns one `end_to_end` export module plus example

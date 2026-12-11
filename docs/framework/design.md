@@ -381,6 +381,9 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     ) -> Mapping[str, Shaped[torch.Tensor, "*shape"]]:
         ...  # the deployed inference: the PyTorch code between the graphs
 
+    def reset_deployment_state(self) -> None:
+        ...  # forget what deployment_forward() keeps, so the next run starts a sequence
+
     def build_export_specs(self, multi_task_batch_inputs: ModelBatchInputs) -> dict[str, ExportSpec]:
         ...  # one spec per declared graph; hand-written specs for the models without graphs
 
