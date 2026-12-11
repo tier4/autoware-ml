@@ -608,6 +608,36 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         with self.assertRaises(ValueError):
             transform(sample)
 
+    def test_keeps_the_regions_of_each_group_and_image_size_apart(self) -> None:
+        """Test that one filter tests every frame against the region of its own group and size.
+
+        Input: one filter with the center region on CAM_0 of db_j6gen2 and the bottom strip on
+        CAM_0 of db_largebus, and the box 10 m ahead in a 200x100 frame of db_j6gen2, a 200x100
+        frame of db_largebus and a 400x200 frame of db_j6gen2, in that order.
+        Expected: the regions are cached, but one built for a group or an image size is not
+        reused for another, so the box is dropped in both db_j6gen2 frames, where the center
+        region covers it, and kept in the db_largebus frame.
+        Check: the labels of the kept boxes of each frame.
+        """
+        rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        transform = BBoxesEgoVehicleFilter(
+            polygons={"db_j6gen2": {"CAM_0": CENTER}, "db_largebus": {"CAM_0": BOTTOM_STRIP}}
+        )
+        cases = (
+            ("db_j6gen2_v1/uuid/0", (200, 100), []),
+            ("db_largebus_v1/uuid/0", (200, 100), [0]),
+            ("db_j6gen2_v1/uuid/0", (400, 200), []),
+        )
+        for scene_token, (width, height), kept in cases:
+            with self.subTest(scene_token=scene_token, width=width):
+                sample = self.build_frame(rows, scene_token=scene_token)
+                sample = sample._replace(
+                    camera_image_data=self.build_pinhole_images(
+                        [self.LIDAR2CAM_FORWARD], width=width, height=height
+                    )
+                )
+                self.assertEqual(self.kept_labels(transform(sample)), kept)
+
     def test_reads_a_self_crossing_region_as_painted(self) -> None:
         """Test that a region whose ring crosses itself hides what MaskEgoVehicle paints.
 
