@@ -47,14 +47,18 @@ class TestStreamingResumeLayout(unittest.TestCase):
             frames), resumed on 16 ranks x 2 lanes.
         Expected: no position is handed to the loader, the next epoch lays out its lanes afresh.
         """
-        datamodule = _datamodule(LoaderPosition(epoch=3, batches_yielded=7, batch_size=2, num_replicas=8))
+        datamodule = _datamodule(
+            LoaderPosition(epoch=3, batches_yielded=7, batch_size=2, num_replicas=8)
+        )
         loader = _loader(num_replicas=16, batch_size=2)
         datamodule._attach_train_loader(loader)
         loader.resume_from.assert_not_called()
         self.assertIs(datamodule._train_loader, loader)
 
     def test_a_mid_epoch_position_in_another_layout_is_refused(self) -> None:
-        datamodule = _datamodule(LoaderPosition(epoch=3, batches_yielded=4, batch_size=2, num_replicas=8))
+        datamodule = _datamodule(
+            LoaderPosition(epoch=3, batches_yielded=4, batch_size=2, num_replicas=8)
+        )
         with self.assertRaisesRegex(ValueError, "inside an epoch"):
             datamodule._attach_train_loader(_loader(num_replicas=16, batch_size=2))
 

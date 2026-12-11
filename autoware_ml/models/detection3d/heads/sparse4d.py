@@ -1419,8 +1419,10 @@ class SparseBox3DRefinementModule(nn.Module):
             self.state_upper: torch.Tensor | None = None
         else:
             lower, upper = (torch.as_tensor(b, dtype=torch.float32) for b in state_bounds)
-            if lower.shape != (ANCHOR_DIM,) or upper.shape != (ANCHOR_DIM,) or bool(
-                (lower > upper).any()
+            if (
+                lower.shape != (ANCHOR_DIM,)
+                or upper.shape != (ANCHOR_DIM,)
+                or bool((lower > upper).any())
             ):
                 raise ValueError(
                     f"state_bounds must be two ordered sequences of {ANCHOR_DIM} values, got "
@@ -1983,7 +1985,9 @@ class Sparse4DHead(nn.Module):
                     num_classes=num_classes,
                     zero_init=zero_init_refinement,
                     state_bounds=(
-                        _anchor_state_bounds(point_cloud_range, min_box_size, max_box_size, max_speed)
+                        _anchor_state_bounds(
+                            point_cloud_range, min_box_size, max_box_size, max_speed
+                        )
                         if bound_anchor_states
                         else None
                     ),

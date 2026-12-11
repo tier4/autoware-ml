@@ -38,7 +38,9 @@ class TestRefinementBounds(unittest.TestCase):
         """
         module = SparseBox3DRefinementModule(embed_dims=16, num_classes=3, zero_init=True)
         anchor = torch.randn(2, 5, ANCHOR_DIM)
-        refined = module(torch.randn(2, 5, 16), anchor, torch.randn(2, 5, 16), torch.full((2,), 0.1))
+        refined = module(
+            torch.randn(2, 5, 16), anchor, torch.randn(2, 5, 16), torch.full((2,), 0.1)
+        )
         torch.testing.assert_close(refined.anchor, anchor)
 
     def test_bounded_states_stay_in_the_physical_range(self) -> None:

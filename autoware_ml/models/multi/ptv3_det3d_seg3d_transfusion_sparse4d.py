@@ -157,7 +157,10 @@ class PTv3Det3DSeg3DTransFusionSparse4DModel(PTv3Det3DSeg3DModel):
                 f"{sparse4d_encoder_gradient_scale}."
             )
         self.sparse4d_encoder_gradient_scale = float(sparse4d_encoder_gradient_scale)
-        if sparse4d_encoder_gradient_max_norm is not None and sparse4d_encoder_gradient_max_norm <= 0:
+        if (
+            sparse4d_encoder_gradient_max_norm is not None
+            and sparse4d_encoder_gradient_max_norm <= 0
+        ):
             raise ValueError(
                 "sparse4d_encoder_gradient_max_norm must be positive or None, got "
                 f"{sparse4d_encoder_gradient_max_norm}."
