@@ -308,7 +308,7 @@ class EgoVehicleRegions:
     def outline(self, group: str, camera: str, height: int, width: int) -> shapely.Geometry:
         """Return the polygon of one camera of one group on the pixel grid of its image.
 
-        A hand-drawn region can cross itself, as a bowtie does. ``cv2.fillPoly`` paints each of
+        A hand-drawn region can cross itself, as a bow tie does. ``cv2.fillPoly`` paints each of
         its parts, so the polygon is made valid into the same parts.
 
         Args:
