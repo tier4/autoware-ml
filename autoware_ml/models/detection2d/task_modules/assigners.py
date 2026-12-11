@@ -54,22 +54,26 @@ class HungarianAssigner2D:
     The costs of every image of a batch are computed in one call, as in
     :class:`HungarianAssigner3D`; only the Hungarian solver runs per image. The default cost
     weights are the reference Focal-PETR recipe (2 / 5 / 2 / 10), the same values the auxiliary
-    2D head uses as its loss weights.
+    2D head uses as its loss weights. With ``centers2d_cost=None`` the projected centers take
+    no part, which gives the class, L1 and GIoU matching of DETR-style detectors such as
+    RT-DETR; the centers passed to :meth:`assign` may then be None.
     """
 
     cls_cost: ClassificationCost = field(default_factory=lambda: ClassificationCost(weight=2.0))
     reg_cost: BBoxL1Cost2D = field(default_factory=lambda: BBoxL1Cost2D(weight=5.0))
     iou_cost: IoUCost2D = field(default_factory=lambda: IoUCost2D(weight=2.0))
-    centers2d_cost: Center2DL1Cost = field(default_factory=lambda: Center2DL1Cost(weight=10.0))
+    centers2d_cost: Center2DL1Cost | None = field(
+        default_factory=lambda: Center2DL1Cost(weight=10.0)
+    )
 
     def assign(
         self,
         bbox_pred: Float32[torch.Tensor, "batch_size num_queries 4"],
         cls_pred: Float32[torch.Tensor, "batch_size num_queries num_classes"],
-        pred_centers2d: Float32[torch.Tensor, "batch_size num_queries 2"],
+        pred_centers2d: Float32[torch.Tensor, "batch_size num_queries 2"] | None,
         gt_bboxes: Float32[torch.Tensor, "batch_size max_num_gts 4"],
         gt_labels: Int64[torch.Tensor, "batch_size max_num_gts"],
-        gt_centers2d: Float32[torch.Tensor, "batch_size max_num_gts 2"],
+        gt_centers2d: Float32[torch.Tensor, "batch_size max_num_gts 2"] | None,
         valid_masks: Bool[torch.Tensor, "batch_size max_num_gts"],
         image_height: int,
         image_width: int,
@@ -79,12 +83,13 @@ class HungarianAssigner2D:
         Args:
             bbox_pred: Proposal boxes of every image as normalized ``(cx, cy, w, h)``.
             cls_pred: Proposal classification logits of every image.
-            pred_centers2d: Normalized proposal centers of every image.
+            pred_centers2d: Normalized proposal centers of every image; None when
+                ``centers2d_cost`` is None.
             gt_bboxes: Ground-truth boxes of every image in unnormalized ``(x1, y1, x2, y2)``
                 pixels, padded to the same count.
             gt_labels: Ground-truth class indices of every image, -1 on the padding.
             gt_centers2d: Ground-truth projected centers of every image in unnormalized
-                pixels, padded to the same count.
+                pixels, padded to the same count; None when ``centers2d_cost`` is None.
             valid_masks: True on the real boxes of every image, False on the padding.
             image_height: Image height in pixels.
             image_width: Image width in pixels.
@@ -106,7 +111,9 @@ class HungarianAssigner2D:
             "gt_centers2d": gt_centers2d,
         }
         not_float32 = {
-            name: tensor.dtype for name, tensor in inputs.items() if tensor.dtype != torch.float32
+            name: tensor.dtype
+            for name, tensor in inputs.items()
+            if tensor is not None and tensor.dtype != torch.float32
         }
         if not_float32:
             raise ValueError(f"HungarianAssigner2D matches in float32, got {not_float32}.")
@@ -130,8 +137,9 @@ class HungarianAssigner2D:
             self.cls_cost(cls_pred, gt_labels, valid_masks)
             + self.reg_cost(bbox_pred, gt_bboxes / factor)
             + self.iou_cost(pred_xyxy * factor, gt_bboxes)
-            + self.centers2d_cost(pred_centers2d, gt_centers2d / factor[:2])
         )
+        if self.centers2d_cost is not None:
+            cost = cost + self.centers2d_cost(pred_centers2d, gt_centers2d / factor[:2])
         # The classification cost puts the float32 maximum on the padded columns, which the sum
         # turns infinite; the solver needs finite values.
         cost = torch.nan_to_num(cost, nan=1e6, posinf=1e6, neginf=-1e6).detach().cpu()
