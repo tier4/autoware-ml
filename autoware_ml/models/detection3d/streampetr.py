@@ -435,10 +435,9 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         on every module rather than calling ``train()``, so the phase hooks are the
         place to reset, not a ``train()`` override. After a validation inside a training
         epoch, the training lanes find another scene in the memory and so start new
-        streams as well. The deployed inference starts anew with them.
+        streams as well.
         """
         self.bbox_head.reset_memory()
-        self.deployment_reset()
 
     def on_train_epoch_start(self) -> None:
         """Start new streams for the shuffled scenes of the epoch."""

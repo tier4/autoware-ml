@@ -461,20 +461,6 @@ class TestStreamPETRDeployment(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "frame metadata"):
             self._run(no_frame_meta)
 
-    def test_phase_hooks_start_a_new_deployed_stream(self) -> None:
-        """Test that the start of a Lightning phase starts a new deployed stream.
-
-        Input: a model whose deployed function ran one frame, then the start of a test epoch.
-        Expected: the hook that starts the streams of ``forward()`` starts the deployed one.
-        Check: the model keeps no deployed frame.
-        """
-        self._run(self.frames[0])
-        self.assertIsNotNone(self.model._deployed_frame)
-
-        self.model.on_test_epoch_start()
-
-        self.assertIsNone(self.model._deployed_frame)
-
 
 class _OnnxRuntimeGraphs:
     """The exported graphs of a model in ONNX Runtime, as the backend of ``run_deployment``."""
