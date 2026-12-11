@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 import re
 
 import cv2
-from jaxtyping import Bool, Float32
+from jaxtyping import Bool, Float32, Shaped
 import numpy as np
 import shapely
 import torch
@@ -140,7 +140,7 @@ def visible_outlines(
     lidar2image: Float32[torch.Tensor, "4 4"],
     height: int,
     width: int,
-) -> np.ndarray:
+) -> Shaped[np.ndarray, " num_bboxes"]:
     """Outline of every box on the image of one camera, clipped to the image.
 
     A box is convex, so its pinhole projection is the convex hull of the projected corners in
