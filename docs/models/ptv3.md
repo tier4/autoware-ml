@@ -117,11 +117,39 @@ autoware-ml test \
 ## Deployment
 
 PointTransformerV3 ONNX export is available. The PTv3 configs keep
-`deploy.tensorrt.enabled=false`: the engines need the sparse convolution and
-`SegmentCSR` plugins (`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`,
-`SegmentCSR`), which a deploy loads from `deploy.tensorrt.plugin_libraries` (see
-[TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)), and the
-configs do not set the TensorRT shapes of the graphs' dynamic inputs yet.
+`deploy.tensorrt.enabled=false`: the `ptv3_encoder` and `ptv3_seg3d_head` engines
+need the sparse convolution and `SegmentCSR` plugins
+(`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`, `SegmentCSR`) of
+`autoware_tensorrt_plugins`, which the image does not include. A deploy lists the
+libraries that hold them (see
+[TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)).
+
+The T4 bases on the 12 cm grid (`segmentation3d`, `detection3d` and `multi`) carry
+the TensorRT profile of every graph in `tensorrt_voxel012_122m.yaml`: one table of
+voxel counts, the input first and then the output of each pooling, from which
+`voxel_count_axis_ranges` gives every dynamic axis of the graphs its range. With the
+libraries built, a deploy of one of their experiments builds the engines as well:
+
+```bash
+autoware-ml deploy \
+    --config-name <T4 experiment on a base_voxel012_122m> \
+    --weights <checkpoint> \
+    deploy.tensorrt.enabled=true \
+    'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins.so,/path/to/libautoware_tensorrt_plugins_spconv.so]'
+```
+
+The counts are those of a single sweep: 16,000 to 202,000 voxels, with 128,000 as
+the optimum. The preprocessing keeps up to `max_voxels` (524,288) voxels, so a
+frame can exceed a range: the engine runner then stops with an error naming the
+input and the range, where the `autoware_ptv3` node clips the frame. No frame is
+truncated or skipped here.
+
+The LitePT configs built on these bases take the same table. Their encoder exports
+fewer inputs than it declares (see the export contract in [LitePT](litept.md)); the
+ranges go by axis, so the inputs the export keeps get theirs.
+
+The nuScenes configs have no TensorRT profile, so they export the ONNX graphs
+only:
 
 ```bash
 autoware-ml deploy \
