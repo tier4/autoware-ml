@@ -28,19 +28,15 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     StreamPETRHeadOutputs,
 )
 from autoware_ml.models.detection3d.heads.streampetr import StreamPETRHead
-from autoware_ml.models.detection3d.task_modules.assigners import HungarianAssigner3D
-from autoware_ml.models.detection3d.task_modules.bbox_coders import NMSFreeBBoxCoder3D
-from autoware_ml.models.detection3d.task_modules.match_costs import (
-    BBox3DL1Cost,
-    ClassificationCost,
-    IoU3DCost,
+from autoware_ml.models.detection3d.tests.streampetr_fixtures import (
+    NUM_QUERIES,
+    POINT_CLOUD_RANGE,
+    SCALAR,
+    build_streampetr_head,
 )
 
 CLASS_NAMES = ["car", "truck", "bus"]
-NUM_QUERIES = 16
-SCALAR = 2
 SPLIT = 1.0
-POINT_CLOUD_RANGE = [-10.0, -10.0, -5.0, 10.0, 10.0, 5.0]
 
 
 class _FlatQueries(NamedTuple):
@@ -85,50 +81,18 @@ class TestStreamPETRDenoisingQueries(unittest.TestCase):
         )
 
     def _build_head(self, noise_scale: float) -> StreamPETRHead:
-        """Build a small training head.
+        """Build a small training head with the given center noise.
 
         Args:
             noise_scale: Scale of the center noise of the denoising queries.
 
         Returns:
-            The head, with ``SCALAR`` denoising groups.
+            The head, with ``SCALAR`` denoising groups and a background radius of ``SPLIT``.
         """
-        torch.manual_seed(0)
-        return StreamPETRHead(
-            class_names=CLASS_NAMES,
-            in_channels=64,
-            hidden_dim=64,
-            num_queries=NUM_QUERIES,
-            num_decoder_layers=2,
-            num_heads=4,
-            feedforward_channels=128,
-            memory_len=16,
-            topk_proposals=4,
-            num_propagated=4,
-            with_dn=True,
-            with_ego_pos=True,
-            depth_num=8,
-            LID=True,
-            position_range=[-12.0, -12.0, -6.0, 12.0, 12.0, 6.0],
-            scalar=SCALAR,
-            noise_scale=noise_scale,
-            dn_weight=1.0,
-            split=SPLIT,
-            bbox_coder=NMSFreeBBoxCoder3D(
-                pc_range=POINT_CLOUD_RANGE,
-                post_center_range=[-12.0, -12.0, -6.0, 12.0, 12.0, 6.0],
-                score_threshold=0.01,
-                max_num=8,
-            ),
-            assigner=HungarianAssigner3D(
-                cls_cost=ClassificationCost(weight=2.0),
-                reg_cost=BBox3DL1Cost(weight=0.25),
-                iou_cost=IoU3DCost(weight=0.0),
-                point_cloud_range=POINT_CLOUD_RANGE,
-            ),
-            point_cloud_range=POINT_CLOUD_RANGE,
-            code_weights=[2.0, 2.0] + [1.0] * 8,
-        ).train()
+        head = build_streampetr_head(CLASS_NAMES)
+        head.bbox_noise_scale = noise_scale
+        head.split = SPLIT
+        return head
 
     def _normalized_centers(self) -> Float[torch.Tensor, "batch_size num_denoising_queries 3"]:
         """Normalize the centers of the three leading box slots and repeat them per group.

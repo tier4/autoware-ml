@@ -234,11 +234,12 @@ class StreamPETRDenoisingOutputs(BaseModel):
       cls_scores: Class logits of every denoising slot, per decoder layer.
       bbox_preds: Encoded boxes of every denoising slot, per decoder layer, in the layout of
         ``StreamPETRHeadOutputs.all_bbox_preds``.
-      known_labels: Class of every denoising slot, ``num_classes`` for a query noised beyond the
-        radius that keeps it a positive.
-      known_boxes: Metric box ``[cx, cy, cz, l, w, h, yaw, vx, vy]`` every denoising slot was
-        drawn from.
-      valid_masks: Denoising slots that were drawn from a ground truth box.
+      known_labels: Class of every valid denoising slot, ``num_classes`` for a query noised
+        beyond the radius that keeps it a positive.
+      known_boxes: Metric box ``[cx, cy, cz, l, w, h, yaw, vx, vy]`` every valid denoising slot
+        was drawn from.
+      valid_masks: Denoising slots that were drawn from a ground truth box; the labels and the
+        boxes of the other slots are not used.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
