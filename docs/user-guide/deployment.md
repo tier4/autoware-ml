@@ -316,7 +316,7 @@ tests, comparing every model output.
 
 A model whose deployed inference continues the previous run, as a streaming
 model does with its memory, keeps that state itself and overrides
-`reset_deployment_state()` to drop it. The runs of one sequence follow each
+`deployment_reset()` to drop it. The runs of one sequence follow each
 other on one backend; whoever runs a sequence calls
 `deployment_declaration().reset()` before its first run, and
 `build_export_specs()` resets before and after its tracing run. For a model
@@ -325,10 +325,9 @@ that keeps no state the reset does nothing.
 A model that declares no graphs keeps the hand-written path: it overrides
 `build_export_spec()` and returns one `end_to_end` export module plus example
 tensor inputs, or `build_export_specs()` with one spec per graph, as camera-lidar
-BEVFusion and StreamPETR do. Export treats these specs as it treats the derived
-ones. The path is kept until TransFusion, FRNet, CalibrationStatus and
-camera-lidar BEVFusion declare `deployment_graphs()` (see the TODO in
-`ModuleBaseModel`).
+BEVFusion does. Export treats these specs as it treats the derived ones. The
+path is kept until TransFusion, FRNet, CalibrationStatus and camera-lidar
+BEVFusion declare `deployment_graphs()` (see the TODO in `ModuleBaseModel`).
 
 ## Running the Deployed Function
 

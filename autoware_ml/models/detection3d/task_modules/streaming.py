@@ -68,22 +68,45 @@ class StreamContinuity:
             ``prev_exists`` of every lane, 1.0 where the memory carries over and 0.0 where it
             is reset.
         """
-        previous_tokens = self.scene_tokens
-        if previous_tokens is None or len(previous_tokens) != len(scene_tokens):
-            prev_exists = torch.zeros(len(scene_tokens), device=timestamp.device)
-        else:
-            same_scene = torch.tensor(
-                [current == previous for current, previous in zip(scene_tokens, previous_tokens)],
-                device=timestamp.device,
-            )
-            gap = timestamp - self.timestamps
-            continues = same_scene & (gap > 0)
-            if self.max_stream_gap is not None:
-                continues &= gap <= self.max_stream_gap
-            prev_exists = continues.float()
+        prev_exists = self.compare(self.scene_tokens, self.timestamps, scene_tokens, timestamp)
         self.scene_tokens = list(scene_tokens)
         self.timestamps = timestamp.detach().clone()
         return prev_exists
+
+    def compare(
+        self,
+        previous_tokens: Sequence[str] | None,
+        previous_timestamp: Float[torch.Tensor, " batch_size"] | None,
+        scene_tokens: Sequence[str],
+        timestamp: Float[torch.Tensor, " batch_size"],
+    ) -> Float[torch.Tensor, " batch_size"]:
+        """Compare the frames of the lanes with given previous frames, remembering neither.
+
+        Args:
+            previous_tokens: Scene of the previous frame of every lane, ``None`` for none.
+            previous_timestamp: Sample time of the previous frame of every lane, float64,
+                ``None`` for none.
+            scene_tokens: Scene of the frame of every lane.
+            timestamp: Sample time of the frame of every lane in seconds, float64.
+
+        Returns:
+            ``prev_exists`` of every lane, as :meth:`__call__`.
+        """
+        if (
+            previous_tokens is None
+            or previous_timestamp is None
+            or len(previous_tokens) != len(scene_tokens)
+        ):
+            return torch.zeros(len(scene_tokens), device=timestamp.device)
+        same_scene = torch.tensor(
+            [current == previous for current, previous in zip(scene_tokens, previous_tokens)],
+            device=timestamp.device,
+        )
+        gap = timestamp - previous_timestamp
+        continues = same_scene & (gap > 0)
+        if self.max_stream_gap is not None:
+            continues &= gap <= self.max_stream_gap
+        return continues.float()
 
 
 def memory_refresh(
