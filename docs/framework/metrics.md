@@ -1406,6 +1406,59 @@ modality with the architecture. The noise floor is the difference two evaluation
 unchanged setup show: measure it by running one setup twice, and read a delta below it as no
 difference.
 
+### Gain-versus-degradation curve
+
+`gain_degradation_curve` degrades one sensor in steps and reports, at every step, the score of
+the fused model minus the score of the single-sensor model that reads this sensor. Both models
+are evaluated on the same degraded input.
+
+```text
+gain(level) = score_fused(level) - score_single_sensor(level)
+```
+
+The first level of the curve shows how much fusion adds to a healthy sensor, the last one how
+much the other sensor makes up for when this one fails. `gain_change` is the difference of the
+two.
+
+```python
+from autoware_ml.metrics.fusion.gain_degradation_curve import gain_degradation_curve
+
+result = gain_degradation_curve(
+    fused={"dropout 0.0": fused_clean, "dropout 0.5": fused_half, "dropout 0.9": fused_tenth},
+    single_sensor={"dropout 0.0": lidar_clean, "dropout 0.5": lidar_half, "dropout 0.9": lidar_tenth},
+    names=["test/det3d/mAP*"],
+)
+print(result.to_markdown())
+```
+
+Both mappings list the same levels in the same order, from the clean input to the most
+degraded one. The gain is the plain difference, so for a metric where lower is better a negative
+gain favours the fused model.
+
+A level is one evaluation run with the degradation in the test pipeline. The degradation reads
+its strength from a config variable, since Hydra replaces a list wholesale and a pipeline cannot
+be extended from the command line:
+
+```yaml
+lidar_dropout_ratio: 0.0
+
+datasets:
+  test:
+    transforms:
+      pipeline:
+        # ... the loading transforms
+        - _target_: autoware_ml.transforms.point_cloud.sampling.RandomDropout
+          dropout_ratio: ${lidar_dropout_ratio}
+```
+
+```bash
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> lidar_dropout_ratio=0.5
+```
+
+`RandomDropout` thins out the points and `PointsRangeFilter` with a shrinking range cuts the
+reach of the LiDAR. A degradation has to sit before every transform that derives data from the
+sensor, such as the LiDAR depth maps of the cameras.
+
 ## Attaching metrics
 
 `model.metric_suites` is a list of metric suites, so a joint segmentation and detection model lists several.
