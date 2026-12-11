@@ -295,6 +295,49 @@ class MyTransform(BaseTransform):
 Every draw has to come from `random_state`, in an order and a number that do not depend on the
 sample, so every frame of a scene draws the same values.
 
+**Masking a sensor at test time.** `MaskSensorModalities`
+(`autoware_ml/transforms/camera_lidar/modality.py`) evaluates a camera-LiDAR model with a sensor
+missing. It masks the LiDAR points, the images of chosen cameras, or both, and leaves the weights
+and the ground truth as they are.
+
+| Argument                | Effect                                                                    |
+| ----------------------- | ------------------------------------------------------------------------- |
+| `point_masking: keep`   | the points stay as they are, the default                                  |
+| `point_masking: zero`   | every feature of every point becomes zero, the number of points is kept   |
+| `point_masking: remove` | the sample holds an empty point cloud                                     |
+| `masked_camera_names`   | the images of the named cameras become zero, their calibration stays      |
+| `mask_all_cameras`      | the images of every camera become zero                                    |
+
+Masking the points also zeroes the LiDAR `depth_maps` of the cameras, so the transform goes at
+the end of the test pipeline, after `LiDARDepthSparseTransform`. With its defaults it changes
+nothing, so it can stay in the pipeline and read its arguments from config variables that an
+evaluation run overrides:
+
+```yaml
+mask_points: keep
+mask_all_cameras: false
+
+datasets:
+  test:
+    transforms:
+      pipeline:
+        # ... every other transform of the test pipeline
+        - _target_: autoware_ml.transforms.camera_lidar.modality.MaskSensorModalities
+          point_masking: ${mask_points}
+          mask_all_cameras: ${mask_all_cameras}
+```
+
+```bash
+# LiDAR only
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> mask_all_cameras=true
+# Cameras only
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> mask_points=zero
+```
+
+Zeroed points all sit at the sensor origin, so a voxel encoder still receives points. An empty
+point cloud is what a dead sensor delivers, but a sparse encoder may reject it, so check both
+before quoting a score without LiDAR.
+
 ### Runtime Data Preprocessing
 
 Runtime preprocessing is a `DataPreprocessor` the model owns. The task config declares it at
