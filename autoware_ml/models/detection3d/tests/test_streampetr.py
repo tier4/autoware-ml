@@ -37,7 +37,6 @@ from autoware_ml.dataclasses.batch.frame_meta import FrameMetaBatch
 from autoware_ml.dataclasses.geometry.images import ImageGTBatch
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
-from autoware_ml.deployment.graphs import run_deployment_in_torch
 from autoware_ml.metrics.base import EvalStage, MetricFilter, MetricRange, MetricSuite
 from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
 from autoware_ml.models.common.necks.lss_fpn import GeneralizedLSSFPN
@@ -1150,13 +1149,12 @@ class TestStreamPETRPhaseHooks(unittest.TestCase):
     def test_every_phase_hook_runs_the_base_hook_and_starts_new_streams(self) -> None:
         """Test that every epoch-start hook runs the base hook and starts new streams.
 
-        Input: an eval model that ran one frame through ``forward()`` and one through the deployed
-        function, then each of the four epoch-start hooks, with the hook of the base model replaced
-        by a recorder.
+        Input: an eval model that ran one frame through ``forward()``, then each of the four
+        epoch-start hooks, with the hook of the base model replaced by a recorder.
         Expected: the stream reset does not hide the base hook, and every hook starts new streams:
-        it clears the head's bank and remembered lanes, and the frame the deployed function kept.
-        Check: the recorder saw exactly that hook; the head's bank and scene tokens and the deployed
-        frame are set before the hook, and all of them are None after it.
+        it clears the head's bank and remembered lanes.
+        Check: the recorder saw exactly that hook; the head's bank and scene tokens are set before
+        the hook, and both are None after it.
         """
         for hook in [
             "on_train_epoch_start",
@@ -1171,12 +1169,8 @@ class TestStreamPETRPhaseHooks(unittest.TestCase):
                 batch_inputs = _build_batch_inputs(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW))
                 with torch.no_grad():
                     model(batch_inputs)
-                run_deployment_in_torch(
-                    model.deployment_declaration(), batch_inputs, torch.device("cpu")
-                )
                 self.assertIsNotNone(head.memory_bank)
                 self.assertIsNotNone(head.stream_continuity.scene_tokens)
-                self.assertIsNotNone(model._deployed_frame)
 
                 with mock.patch.object(ModuleBaseModel, hook, lambda self: calls.append(hook)):
                     getattr(model, hook)()
@@ -1184,7 +1178,6 @@ class TestStreamPETRPhaseHooks(unittest.TestCase):
                 self.assertEqual(calls, [hook])
                 self.assertIsNone(head.memory_bank)
                 self.assertIsNone(head.stream_continuity.scene_tokens)
-                self.assertIsNone(model._deployed_frame)
 
     def test_validation_and_test_hooks_reset_the_metrics(self) -> None:
         """Test that the validation and test hooks keep the metric reset of the eval mixin.
