@@ -22,26 +22,20 @@ from jaxtyping import Float, Int64
 import torch
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import StreamPETRHeadOutputs
-from autoware_ml.models.detection3d.heads.streampetr import StreamPETRHead
 from autoware_ml.models.detection3d.streampetr import _ground_truth
-from autoware_ml.models.detection3d.task_modules.assigners import HungarianAssigner3D
-from autoware_ml.models.detection3d.task_modules.bbox_coders import NMSFreeBBoxCoder3D
-from autoware_ml.models.detection3d.task_modules.match_costs import (
-    BBox3DL1Cost,
-    ClassificationCost,
-    IoU3DCost,
+from autoware_ml.models.detection3d.tests.streampetr_fixtures import (
+    NUM_LAYERS,
+    NUM_QUERIES,
+    build_streampetr_head,
 )
 from autoware_ml.models.tests.batch_inputs_fixtures import build_detection3d_gt_batch
 
 CLASS_NAMES = ["car", "truck", "bus"]
 NUM_CLASSES = len(CLASS_NAMES)
-NUM_QUERIES = 16
-NUM_LAYERS = 2
 NUM_CAMS = 2
 CHANNELS = 32
 FEATURE_HW = (4, 6)
 IMAGE_HW = (64, 96)
-POINT_CLOUD_RANGE = [-10.0, -10.0, -5.0, 10.0, 10.0, 5.0]
 
 
 class TestStreamPETRGroundTruth(unittest.TestCase):
@@ -77,39 +71,7 @@ class TestStreamPETRHeadPaddedGroundTruth(unittest.TestCase):
 
     def setUp(self) -> None:
         """Build a small training head with denoising queries."""
-        torch.manual_seed(0)
-        self.head = StreamPETRHead(
-            class_names=CLASS_NAMES,
-            in_channels=CHANNELS,
-            hidden_dim=32,
-            num_queries=NUM_QUERIES,
-            num_decoder_layers=NUM_LAYERS,
-            num_heads=4,
-            feedforward_channels=64,
-            memory_len=16,
-            topk_proposals=4,
-            num_propagated=4,
-            with_dn=True,
-            depth_num=8,
-            position_range=[-12.0, -12.0, -6.0, 12.0, 12.0, 6.0],
-            scalar=2,
-            noise_scale=0.5,
-            split=0.5,
-            bbox_coder=NMSFreeBBoxCoder3D(
-                pc_range=POINT_CLOUD_RANGE,
-                post_center_range=[-12.0, -12.0, -6.0, 12.0, 12.0, 6.0],
-                score_threshold=0.01,
-                max_num=8,
-            ),
-            assigner=HungarianAssigner3D(
-                cls_cost=ClassificationCost(weight=2.0),
-                reg_cost=BBox3DL1Cost(weight=0.25),
-                iou_cost=IoU3DCost(weight=0.0),
-                point_cloud_range=POINT_CLOUD_RANGE,
-            ),
-            point_cloud_range=POINT_CLOUD_RANGE,
-            code_weights=[2.0, 2.0] + [1.0] * 8,
-        ).train()
+        self.head = build_streampetr_head(CLASS_NAMES)
 
     def _random_ground_truth(
         self, batch_size: int, num_boxes: int

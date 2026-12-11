@@ -850,8 +850,10 @@ class StreamPETRHead(nn.Module):
             or gt_boxes is None
             or gt_labels is None
             or gt_valid_bboxes is None
-            or gt_valid_bboxes.max() == 0
         ):
+            return reference_points.unsqueeze(0).repeat(batch_size, 1, 1), None, None
+        single_pad = int(gt_valid_bboxes.max())
+        if single_pad == 0:
             return reference_points.unsqueeze(0).repeat(batch_size, 1, 1), None, None
 
         valid_masks = self._valid_masks(gt_valid_bboxes, gt_boxes.shape[1])
@@ -875,7 +877,6 @@ class StreamPETRHead(nn.Module):
         )
         known_bbox_center = known_bbox_center.clamp(min=0.0, max=1.0)
 
-        single_pad = int(gt_valid_bboxes.max())
         pad_size = int(single_pad * self.scalar)
         padded_reference_points = (
             torch.cat(
@@ -973,7 +974,6 @@ class StreamPETRHead(nn.Module):
         batch_size, num_queries = cls_logits.shape[:2]
         labels = gt_labels.new_full((batch_size, num_queries), -1)
         bbox_targets = box_params.new_zeros((batch_size, num_queries, 9))
-        gt_boxes = gt_boxes.to(box_params.dtype)
         assigned = self.assigner.assign(
             bboxes=denormalize_boxes3d(box_params),
             gt_bboxes=gt_boxes,

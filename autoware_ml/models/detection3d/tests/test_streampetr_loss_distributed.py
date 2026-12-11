@@ -26,13 +26,10 @@ model. ``reduce_mean_count`` itself is tested in ``utils/tests``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import unittest
 
-from jaxtyping import Float, Int64
 import torch
 import torch.distributed as dist
-from torch.nn.utils.rnn import pad_sequence
 from torch.nn.parallel import DistributedDataParallel
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
@@ -40,6 +37,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     StreamPETRHeadOutputs,
 )
 from autoware_ml.models.detection3d.heads.streampetr import StreamPETRHead
+from autoware_ml.models.detection3d.tests.streampetr_fixtures import pad_ground_truth
 from autoware_ml.models.detection3d.task_modules.assigners import HungarianAssigner3D
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NMSFreeBBoxCoder3D
 from autoware_ml.models.detection3d.task_modules.match_costs import (
@@ -115,30 +113,6 @@ def _sample(
     return cls_scores, bbox_preds, gt_boxes, gt_labels
 
 
-def _pad_ground_truth(
-    gt_boxes: Sequence[Float[torch.Tensor, "num_boxes 9"]],
-    gt_labels: Sequence[Int64[torch.Tensor, " num_boxes"]],
-) -> tuple[
-    Float[torch.Tensor, "batch_size max_num_boxes 9"],
-    Int64[torch.Tensor, "batch_size max_num_boxes"],
-    Int64[torch.Tensor, " batch_size"],
-]:
-    """Pad the boxes and labels of every frame as the head takes them.
-
-    Args:
-        gt_boxes: Boxes of every frame.
-        gt_labels: Labels of every frame.
-
-    Returns:
-        The boxes padded with zeros, the labels padded with -1 and the box count of every frame.
-    """
-    return (
-        pad_sequence(list(gt_boxes), batch_first=True),
-        pad_sequence(list(gt_labels), batch_first=True, padding_value=-1),
-        torch.tensor([labels.numel() for labels in gt_labels]),
-    )
-
-
 def _matching_losses(
     head: StreamPETRHead,
     frames: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]],
@@ -151,7 +125,7 @@ def _matching_losses(
     )
     losses = head.loss(
         outputs,
-        *_pad_ground_truth([frame[2] for frame in frames], [frame[3] for frame in frames]),
+        *pad_ground_truth([frame[2] for frame in frames], [frame[3] for frame in frames]),
         padding_mask=torch.zeros(len(frames), dtype=torch.bool),
     )
     return torch.stack([losses["loss_cls"].detach(), losses["loss_bbox"].detach()])
@@ -205,7 +179,7 @@ def _dn_mixed_gt_worker(rank: int, world_size: int) -> None:
 
     losses = head.loss(
         outputs,
-        *_pad_ground_truth([gt_boxes], [gt_labels]),
+        *pad_ground_truth([gt_boxes], [gt_labels]),
         padding_mask=torch.zeros(1, dtype=torch.bool),
     )
 
@@ -278,7 +252,7 @@ def _layer_loss(
     )
     return head.loss(
         head_outputs,
-        *_pad_ground_truth([boxes for _, _, boxes, _ in frames], [labels for *_, labels in frames]),
+        *pad_ground_truth([boxes for _, _, boxes, _ in frames], [labels for *_, labels in frames]),
         padding_mask=torch.zeros(len(frames), dtype=torch.bool),
         gt_annotated_class_masks=annotated_class_masks,
     )["loss"]
