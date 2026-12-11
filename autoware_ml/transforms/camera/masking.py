@@ -477,7 +477,8 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             if index not in camera_names:
                 seen_unhidden |= sees
                 continue
-            # A ring drawn along the image border can touch itself; make_valid keeps its area
+            # A hand-drawn region can cross itself, as a bowtie does. cv2.fillPoly paints each of
+            # its parts, and make_valid makes the coverage test read the same parts
             region = shapely.make_valid(
                 shapely.Polygon(
                     polygon_to_pixels(
