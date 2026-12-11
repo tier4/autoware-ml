@@ -308,7 +308,7 @@ tests, comparing every model output.
 
 A model whose deployed inference continues the previous run, as a streaming
 model does with its memory, keeps that state itself and overrides
-`reset_deployment_state()` to drop it. The runs of one sequence follow each
+`deployment_reset()` to drop it. The runs of one sequence follow each
 other on one backend; whoever runs a sequence calls
 `deployment_declaration().reset()` before its first run, and
 `build_export_specs()` resets before and after its tracing run. For a model

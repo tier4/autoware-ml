@@ -410,7 +410,7 @@ class TestStreamPETRDeployment(unittest.TestCase):
         expected = self._alone([self.frames[0], self.frames[2]])[1]
         for name in ("extract_img_feat", "position_embedding", "pts_head_memory"):
             with self.subTest(graph=name):
-                self.model.reset_deployment_state()
+                self.model.deployment_reset()
                 self._run(self.frames[0])
 
                 with self.assertRaisesRegex(RuntimeError, "the engine failed"):
@@ -435,7 +435,7 @@ class TestStreamPETRDeployment(unittest.TestCase):
         self._run(self.frames[0])
         self._run(self.frames[1])
 
-        self.model.reset_deployment_state()
+        self.model.deployment_reset()
 
         self.assertIsNone(self.model._deployed_frame)
         outputs = self._run(self.frames[2])

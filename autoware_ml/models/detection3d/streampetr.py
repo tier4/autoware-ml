@@ -438,7 +438,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         streams as well. The deployed inference starts anew with them.
         """
         self.bbox_head.reset_memory()
-        self.reset_deployment_state()
+        self.deployment_reset()
 
     def on_train_epoch_start(self) -> None:
         """Start new streams for the shuffled scenes of the epoch."""
@@ -762,6 +762,6 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             "all_bbox_preds": outputs["all_bbox_preds"],
         }
 
-    def reset_deployment_state(self) -> None:
+    def deployment_reset(self) -> None:
         """Forget the frame the deployed inference kept: the next run starts a stream."""
         self._deployed_frame = None
