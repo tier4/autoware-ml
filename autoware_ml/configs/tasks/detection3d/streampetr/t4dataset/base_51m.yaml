@@ -40,11 +40,9 @@ filter_attributes:
 # camera: [[x0, y0], [x1, y1], ...] polygons in normalized raw-image coordinates. A database is
 # named without its version (db_j6gen2) or with it (db_j6gen2_v11), which replaces the unversioned
 # one as a whole. Training paints them black and drops the boxes they hide from every camera that
-# sees them; the experiment sets the polygons of its platforms. Empty, the default, leaves the
-# images and boxes as they are, but the two steps still shift the index every later
-# stream-consistent augmentation seeds its draws with, so a run draws other augmentations than one
-# from before them, as with another seed.
-ego_vehicle_polygons: {}
+# sees them. The polygons differ per platform, so every T4 experiment sets them; one without an
+# ego vehicle in view sets {}, which leaves the images and boxes as they are.
+ego_vehicle_polygons: ???
 
 model:
   # T4 scenarios flag whether their traffic cones and barriers are annotated. In a frame
