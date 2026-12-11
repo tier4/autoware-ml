@@ -228,9 +228,10 @@ class EgoVehicleRegions:
             }
             for group, cameras in polygons.items()
         }
-        # The polygons and the raw image size are fixed for a camera, so every mask is
-        # rasterized once, keyed by database, camera and image size.
+        # The polygons and the raw image size are fixed for a camera, so every mask and outline
+        # is built once, keyed by database, camera and image size.
         self._masks: dict[tuple[str, str, int, int], Bool[torch.Tensor, "height width"]] = {}
+        self._outlines: dict[tuple[str, str, int, int], shapely.Geometry] = {}
 
     def masked_cameras(
         self, model_gt_sample: ModelGTSample, user: str
@@ -303,6 +304,27 @@ class EgoVehicleRegions:
         if key not in self._masks:
             self._masks[key] = rasterize_polygon(self.polygons[group][camera], height, width)
         return self._masks[key]
+
+    def outline(self, group: str, camera: str, height: int, width: int) -> shapely.Geometry:
+        """Return the polygon of one camera of one group on the pixel grid of its image.
+
+        A hand-drawn region can cross itself, as a bowtie does. ``cv2.fillPoly`` paints each of
+        its parts, so the polygon is made valid into the same parts.
+
+        Args:
+            group: Key of the polygons of the frame, see :meth:`masked_cameras`.
+            camera: Camera name.
+            height: Image height in pixels.
+            width: Image width in pixels.
+
+        Returns:
+            The region :meth:`mask` rasterizes, as a valid polygon or multipolygon in pixels.
+        """
+        key = (group, camera, height, width)
+        if key not in self._outlines:
+            pixels = polygon_to_pixels(self.polygons[group][camera], height, width)
+            self._outlines[key] = shapely.make_valid(shapely.Polygon(pixels))
+        return self._outlines[key]
 
 
 class MaskEgoVehicle(BaseTransform):
@@ -478,15 +500,7 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             if index not in camera_names:
                 seen_unhidden |= sees
                 continue
-            # A hand-drawn region can cross itself, as a bowtie does. cv2.fillPoly paints each of
-            # its parts, and make_valid makes the coverage test read the same parts
-            region = shapely.make_valid(
-                shapely.Polygon(
-                    polygon_to_pixels(
-                        self.regions.polygons[group][camera_names[index]], height, width
-                    )
-                )
-            )
+            region = self.regions.outline(group, camera_names[index], height, width)
             hidden = shapely.covers(region, outlines)
             seen_unhidden |= sees & ~hidden
 
