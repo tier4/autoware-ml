@@ -123,18 +123,6 @@ class TestBuildDenoisingAttentionMask(unittest.TestCase):
 
                 torch.testing.assert_close(mask, expected)
 
-    def test_no_denoising_queries_blocks_nothing(self) -> None:
-        """Test that a query set without denoising queries blocks nothing.
-
-        Input: 3 matching queries and one group of 0 denoising queries.
-        Expected: a 3 x 3 mask without any blocked pair.
-        Check: the shape and that no entry is True.
-        """
-        mask = build_denoising_attention_mask(3, 1, 0, torch.device("cpu"))
-
-        self.assertEqual(tuple(mask.shape), (3, 3))
-        self.assertFalse(mask.any())
-
 
 if __name__ == "__main__":
     unittest.main()

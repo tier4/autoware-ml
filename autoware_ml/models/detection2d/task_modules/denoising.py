@@ -33,7 +33,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from autoware_ml.geometry.bbox_2d.base_bbox2d import BaseBBoxes2D
-from autoware_ml.models.common.functional import inverse_sigmoid
+from autoware_ml.models.common.functional import build_denoising_attention_mask, inverse_sigmoid
 
 # The clamp of RT-DETR's inverse sigmoid, tighter than the default of inverse_sigmoid.
 INVERSE_SIGMOID_EPS = 1e-5
@@ -146,7 +146,6 @@ def build_contrastive_denoising_queries(
     positive_gt_mask = (1 - negative_gt_mask).squeeze(-1) * pad_gt_mask
     positive_indices = torch.nonzero(positive_gt_mask)[:, 1]
     positive_indices = torch.split(positive_indices, [n * num_groups for n in num_gts])
-    num_queries = max_gt_num * 2 * num_groups
 
     if label_noise_ratio > 0:
         mask = torch.rand_like(query_class, dtype=torch.float) < (label_noise_ratio * 0.5)
@@ -165,14 +164,9 @@ def build_contrastive_denoising_queries(
         known_box = torch.clip(known_box + rand_sign * rand_part * diff, min=0.0, max=1.0)
         query_box = BaseBBoxes2D(known_box.reshape(-1, 4)).cxcywh.reshape(query_box.shape)
 
-    num_total = num_queries + num_matching_queries
-    attn_mask = torch.zeros([num_total, num_total], dtype=torch.bool, device=device)
-    attn_mask[num_queries:, :num_queries] = True
-    group_size = max_gt_num * 2
-    for i in range(num_groups):
-        rows = slice(group_size * i, group_size * (i + 1))
-        attn_mask[rows, group_size * (i + 1) : num_queries] = True
-        attn_mask[rows, : group_size * i] = True
+    attn_mask = build_denoising_attention_mask(
+        num_matching_queries, num_groups, max_gt_num * 2, device
+    )
 
     return ContrastiveDenoisingQueries(
         content=class_embed(query_class),
