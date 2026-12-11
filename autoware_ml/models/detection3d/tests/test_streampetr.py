@@ -1386,9 +1386,9 @@ def test_a_padding_sample_takes_no_part_in_the_loss(
         torch.testing.assert_close(padded_losses[key], value, msg=key)
     denoising = padded_outputs.detection3d().streampetr_head().denoising
     assert denoising is not None
-    assert 2 not in denoising.batch_indices.tolist()
-    assert denoising.batch_indices.numel() == (
-        real_outputs.detection3d().streampetr_head().denoising.batch_indices.numel()
+    assert not denoising.valid_masks[2].any()
+    assert denoising.valid_masks.sum() == (
+        real_outputs.detection3d().streampetr_head().denoising.valid_masks.sum()
     )
     assert padded_images.grad is not None
     assert torch.count_nonzero(padded_images.grad[2]) == 0
