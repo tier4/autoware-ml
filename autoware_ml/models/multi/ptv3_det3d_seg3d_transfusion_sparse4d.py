@@ -316,40 +316,38 @@ class PTv3Det3DSeg3DTransFusionSparse4DModel(PTv3Det3DSeg3DModel):
         gt_detections: Any,
         det3d_mask: torch.Tensor,
     ) -> dict[str, Float[torch.Tensor, ""]]:
-        """TransFusion loss over the supervised frames with boxes, zero with gradients otherwise."""
+        """TransFusion loss over the supervised frames with boxes.
+
+        A batch without such a frame runs the loss over all its frames (their boxes, if any,
+        belong to padding samples) and multiplies every term by zero: the terms keep their
+        names, so every rank logs the same metrics and the epoch-end ``sync_dist`` reductions
+        match across ranks (a rank that logged only ``loss`` left the others waiting in an
+        all-reduce until the NCCL watchdog killed the job), and the branch stays in the autograd
+        graph for the DDP reducer.
+        """
         det3d_outputs = outputs.detection3d().transfusion_head()
-        if bool(det3d_mask.any()):
-            traffic_cone_status = gt_detections.gt_traffic_cone_barrier_bbox_status
-            return self.bbox_head.loss(
-                outputs=Detection3DHeadOutputs(
-                    center_head_outputs=None,
-                    transfusion_head_outputs=det3d_outputs.select_samples(det3d_mask),
-                ),
-                gt_bboxes_3d=gt_detections.gt_bboxes_3d[det3d_mask],
-                gt_labels_3d=gt_detections.gt_labels_3d[det3d_mask],
-                gt_valid_bboxes=gt_detections.gt_valid_bboxes[det3d_mask],
-                gt_annotated_class_masks=(
-                    self.partial_annotations.build_annotated_class_masks(
-                        traffic_cone_status[det3d_mask] if traffic_cone_status is not None else None
-                    )
-                    if self.partial_annotations is not None
-                    else None
-                ),
-            )
-        # Keep the branch in the autograd graph with zero gradients, DDP reducers must see
-        # every parameter
-        branches = det3d_outputs.separate_head_outputs
-        graph_tensors = [
-            det3d_outputs.dense_heatmap,
-            branches.heatmap,
-            branches.center,
-            branches.height,
-            branches.dim,
-            branches.rot,
-        ]
-        if branches.vel is not None:
-            graph_tensors.append(branches.vel)
-        return {"loss": sum(tensor.float().sum() for tensor in graph_tensors) * 0.0}
+        has_boxes = bool(det3d_mask.any())
+        mask = det3d_mask if has_boxes else torch.ones_like(det3d_mask)
+        traffic_cone_status = gt_detections.gt_traffic_cone_barrier_bbox_status
+        losses = self.bbox_head.loss(
+            outputs=Detection3DHeadOutputs(
+                center_head_outputs=None,
+                transfusion_head_outputs=det3d_outputs.select_samples(mask),
+            ),
+            gt_bboxes_3d=gt_detections.gt_bboxes_3d[mask],
+            gt_labels_3d=gt_detections.gt_labels_3d[mask],
+            gt_valid_bboxes=gt_detections.gt_valid_bboxes[mask],
+            gt_annotated_class_masks=(
+                self.partial_annotations.build_annotated_class_masks(
+                    traffic_cone_status[mask] if traffic_cone_status is not None else None
+                )
+                if self.partial_annotations is not None
+                else None
+            ),
+        )
+        if has_boxes:
+            return losses
+        return {name: torch.nan_to_num(value.float()) * 0.0 for name, value in losses.items()}
 
     def _sparse4d_loss(
         self,

@@ -200,6 +200,31 @@ class TestPTv3Det3DSeg3DTransFusionSparse4D(unittest.TestCase):
         self.assertAlmostEqual(norms[0.25][1] / norms[1.0][1], 1.0, places=3)
 
     @requires_cuda_spconv
+    def test_the_metric_names_do_not_depend_on_the_boxes_of_the_batch(self) -> None:
+        """
+        Input: one frame with boxes, then the same frame flagged as lane padding (no supervised
+            box in the batch), in eval mode.
+        Expected: the same metric names both times, the TransFusion terms zero the second time,
+            so every rank logs the same keys and the epoch-end sync reductions match.
+        """
+        device = torch.device("cuda")
+        model = _build_model().to(device).eval()
+        batch = frame_inputs(device, 100.0)
+        with torch.no_grad():
+            supervised = model.compute_metrics(batch, model(batch))
+            gt = batch.multi_task_gt_batch
+            padded = batch.replace(
+                multi_task_gt_batch=gt._replace(padding_mask=torch.ones_like(gt.padding_mask))
+            )
+            model.reset_streams()
+            unsupervised = model.compute_metrics(padded, model(padded))
+
+        self.assertEqual(sorted(supervised), sorted(unsupervised))
+        self.assertTrue(
+            all(float(v) == 0.0 for k, v in unsupervised.items() if k.startswith("det3d_"))
+        )
+
+    @requires_cuda_spconv
     def test_eval_output_scores_the_chosen_head(self) -> None:
         """
         Input: one frame evaluated with each choice of the evaluated head.
