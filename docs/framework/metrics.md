@@ -415,10 +415,14 @@ own reachable sets enter through the collision metrics, not through the filter.
 **Class catalog.** Every dataset family keeps a class catalog per task in
 `configs/metrics/<dataset>/<task>/class_catalog/`, one row per class name with its behaviour group,
 the distance it is evaluated up to (`max_distance`), its collision `motion_model` and `max_speed`,
-and whether the partial detection score checks it. A model reads the rows of the classes it
-trains, and a trained class the catalog does not list stops the run.
+and whether the partial detection score checks it. A class table (`Detection3DClassTable`,
+`Segmentation3DClassTable`) selects the rows of the classes a model trains and lays their settings
+out in label order, and a trained class the catalog does not list stops the run. The suites and
+the collision provider take that table as `class_table`.
 
-**Behaviour groups.** `class_groups` folds the trained classes onto behaviour-equivalent groups.
+**Behaviour groups.** The class table folds the trained classes onto the behaviour-equivalent
+groups of the catalog: a detection suite and a segmentation confusion suite with `grouped: true`,
+and the `grouped_components` of the point cloud suite.
 Confusing a bus for a truck does not change how the vehicle drives, so inside a group it counts
 as a hit. Grouping always replaces the class axis, never extends it: the same suite is configured
 twice, once per class and once grouped under its own prefix, and both views share one
@@ -1045,6 +1049,10 @@ and one keeping everything, differ exactly by the occlusion effect on recall.
 </svg>
 </div>
 
+### Boxes below the point filter
+
+A suite with `min_num_points` ignores the ground truth boxes in range with fewer lidar points. An ignored box counts neither as a true positive nor as a missed box, and a prediction that claims it counts neither as a true nor as a false positive, so a temporal model that keeps an occluded object it saw before is not penalised. Every matching runs in score order at its own threshold and in the match cost of the suite: a prediction first claims its nearest unclaimed counted box of its class, or of its group in a grouped suite. Only a prediction left without one claims its nearest unclaimed ignored box within the same threshold, one prediction per box, so a duplicate on an occluded box stays a false positive and a prediction a counted box can match is never left out. `num_preds` counts every prediction, the ignored ones included. A suite without `min_num_points` ignores no box.
+
 ## Segmentation metrics
 
 ### IoU, accuracy, precision / recall / F1
@@ -1356,7 +1364,7 @@ model:
   metric_suites:
     - _target_: autoware_ml.metrics.detection3d.suite.Detection3DMetricSuite
       class_names: ${taxonomy.detection3d.class_names}
-      max_distances: ${metric_params.detection3d.max_distances}
+      class_table: ${metric_params.detection3d.class_table}
       ranges: ${metric_ranges}
       components:
         - { _target_: autoware_ml.metrics.detection3d.mean_ap.MeanAP, stages: [val, test] }

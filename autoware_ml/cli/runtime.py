@@ -15,15 +15,15 @@
 """Runtime helpers for Hydra-backed CLI commands.
 
 This module is intentionally separate from ``autoware_ml.cli.cli`` so shell
-completion can import the Typer app without pulling Hydra and MLflow into the
-startup path.
+completion can import the Typer app without pulling Hydra and the experiment
+loggers into the startup path.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 import __main__
 import os
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from importlib.machinery import ModuleSpec
 from importlib.util import find_spec
@@ -32,22 +32,23 @@ from pathlib import Path
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 
-from autoware_ml.utils.cli.helpers import adjust_argv, resolve_config_reference, run_lazy_script
-from autoware_ml.utils.mlflow_helpers import (
+from autoware_ml.builders.experiment_logger_builder import build_experiment_logger
+from autoware_ml.loggers.experiment_logger import ExperimentLogger
+from autoware_ml.loggers.run import (
     AUTOWARE_ML_HYDRA_RUN_DIR_ENV,
     AUTOWARE_ML_RUN_ID_ENV,
+    AUTOWARE_ML_RUN_REOPENED_ENV,
     RUN_METADATA_FILENAME,
-    generate_hydra_run_dir,
+    RunContext,
+    RunSpec,
     generate_run_name,
-    load_run_context,
+    generate_scratch_hydra_dir,
     load_run_metadata,
-    mark_run_running,
-    prepare_run_context,
     resolve_deploy_lineage,
     resolve_experiment_name,
     resolve_parent_run_id,
-    should_enable_logger,
 )
+from autoware_ml.utils.cli.helpers import adjust_argv, resolve_config_reference, run_lazy_script
 
 HYDRA_CONFIG_NAME_OPTION = "--config-name"
 HYDRA_CONFIG_PATH_OPTION = "--config-path"
@@ -140,21 +141,22 @@ def temporary_environment(updates: dict[str, str | None]):
                 os.environ[key] = value
 
 
-def prepare_resume_environment(
-    tracking_uri: str,
+def reopen_source_run(
+    experiment_logger: ExperimentLogger,
+    experiment_name: str,
     config_name: str,
     checkpoint_path: Path,
-) -> dict[str, str | None]:
-    """Reuse the resume checkpoint's source MLflow run for the launched command.
+) -> RunContext:
+    """Reopen the run that wrote the checkpoint a training resumes from.
 
     Args:
-        tracking_uri: MLflow tracking URI from the composed configuration.
+        experiment_logger: Experiment logger of the composed configuration.
+        experiment_name: Experiment of the composed configuration.
         config_name: User-facing config name for the current command.
         checkpoint_path: Full Lightning checkpoint the training resumes from.
 
     Returns:
-        Environment updates binding the run ID and Hydra directory of the
-        checkpoint's source run.
+        The source run of the checkpoint, reopened.
 
     Raises:
         ValueError: If the checkpoint has no run metadata or belongs to a
@@ -164,14 +166,14 @@ def prepare_resume_environment(
     if metadata is None:
         raise ValueError(
             f"No '{RUN_METADATA_FILENAME}' found in the parent directories of "
-            f"'{checkpoint_path}', so the source MLflow run cannot be reused. "
+            f"'{checkpoint_path}', so the source run cannot be reused. "
             "Pass --new-run to resume into a fresh run."
         )
     missing_keys = [key for key in ("run_id", "config_name") if key not in metadata]
     if missing_keys:
         raise ValueError(
             f"The '{RUN_METADATA_FILENAME}' next to '{checkpoint_path}' is missing "
-            f"{missing_keys}, so the source MLflow run cannot be reused. "
+            f"{missing_keys}, so the source run cannot be reused. "
             "Pass --new-run to resume into a fresh run."
         )
     if metadata["config_name"] != config_name:
@@ -179,15 +181,11 @@ def prepare_resume_environment(
             f"Resume checkpoint belongs to config '{metadata['config_name']}', "
             f"but '{config_name}' was launched."
         )
-    run_context = load_run_context(tracking_uri, metadata["run_id"])
-    mark_run_running(tracking_uri, run_context.run_id)
-    return {
-        AUTOWARE_ML_RUN_ID_ENV: run_context.run_id,
-        AUTOWARE_ML_HYDRA_RUN_DIR_ENV: str(run_context.hydra_dir),
-    }
+    return experiment_logger.reopen_run(experiment_name, metadata["run_id"])
 
 
-def prepare_runtime_environment(
+@contextmanager
+def runtime_environment(
     config_value: str,
     config_prefix: str,
     stage: str,
@@ -197,11 +195,17 @@ def prepare_runtime_environment(
     checkpoints: Sequence[str] = (),
     resume_checkpoint: str | None = None,
     new_run: bool = False,
-) -> dict[str, str | None]:
-    """Prepare environment variables used by Hydra-backed runtime commands.
+) -> Iterator[dict[str, str | None]]:
+    """Prepare the environment variables of a Hydra-backed runtime command while it runs.
 
-    The MLflow run is created here, before the entrypoint starts, with the experiment and run
-    names the entrypoint would have chosen itself, so both paths name runs identically.
+    The run is created here, before the entrypoint starts, with the experiment and run names the
+    entrypoint would have chosen itself, so both paths name runs identically.
+
+    The run is held while the command runs, so a command that raises closes it as failed, also
+    when the stage fails before it starts recording the run.
+
+    Yields:
+        The environment variables binding the entrypoint to its run and Hydra directory.
     """
     if checkpoint is not None and checkpoints:
         raise ValueError("Use either checkpoint or checkpoints, not both.")
@@ -222,15 +226,26 @@ def prepare_runtime_environment(
         cfg = compose(config_name=resolved_config_name, overrides=compose_overrides)
 
     experiment_name = resolve_experiment_name(cfg)
-    if should_enable_logger(cfg):
-        if resume_checkpoint is not None and not new_run:
-            return prepare_resume_environment(
-                cfg.logger.tracking_uri, config_name, Path(resume_checkpoint)
-            )
+    experiment_logger = build_experiment_logger(cfg)
+    if experiment_logger is None:
+        yield {
+            AUTOWARE_ML_RUN_ID_ENV: None,
+            AUTOWARE_ML_RUN_REOPENED_ENV: None,
+            AUTOWARE_ML_HYDRA_RUN_DIR_ENV: str(
+                generate_scratch_hydra_dir(Path(cfg.working_dir), experiment_name, started_at)
+            ),
+        }
+        return
+
+    if resume_checkpoint is not None and not new_run:
+        run = reopen_source_run(
+            experiment_logger, experiment_name, config_name, Path(resume_checkpoint)
+        )
+    else:
         checkpoint_path = Path(checkpoint) if checkpoint is not None else None
         checkpoint_paths = [Path(path) for path in checkpoints]
         parent_run_id = None
-        extra_tags = None
+        extra_tags: dict[str, str] = {}
         if checkpoint_paths:
             if stage != "deploy":
                 raise ValueError("Multi-checkpoint runtime lineage is only supported for deploy.")
@@ -250,29 +265,22 @@ def prepare_runtime_environment(
                 "checkpoint_path": str(checkpoint_path),
                 "source_run_id": parent_run_id or "",
             }
-
-        run_context = prepare_run_context(
-            cfg.logger.tracking_uri,
-            config_name,
-            hydra_dir=None,
-            stage=stage,
-            experiment_name=experiment_name,
-            run_name=generate_run_name(stage, experiment_name, str(cfg.experiment_uid)),
-            parent_run_id=parent_run_id,
-            extra_tags=extra_tags,
-            started_at=started_at,
+        run = experiment_logger.create_run(
+            RunSpec(
+                experiment_name=experiment_name,
+                run_name=generate_run_name(stage, experiment_name, str(cfg.experiment_uid)),
+                config_name=config_name,
+                stage=stage,
+                parent_run_id=parent_run_id,
+                extra_tags=extra_tags,
+            )
         )
-        return {
-            AUTOWARE_ML_RUN_ID_ENV: run_context.run_id,
-            AUTOWARE_ML_HYDRA_RUN_DIR_ENV: str(run_context.hydra_dir),
+    with experiment_logger.hold(run):
+        yield {
+            AUTOWARE_ML_RUN_ID_ENV: run.run_id,
+            AUTOWARE_ML_RUN_REOPENED_ENV: str(run.reopened).lower(),
+            AUTOWARE_ML_HYDRA_RUN_DIR_ENV: str(run.hydra_dir),
         }
-
-    return {
-        AUTOWARE_ML_RUN_ID_ENV: None,
-        AUTOWARE_ML_HYDRA_RUN_DIR_ENV: str(
-            generate_hydra_run_dir(experiment_name, started_at=started_at)
-        ),
-    }
 
 
 def run_hydra_entrypoint(
@@ -288,9 +296,10 @@ def run_hydra_entrypoint(
     config_prefix: str = TASK_CONFIG_PREFIX,
 ) -> None:
     """Execute one Hydra-backed runtime entrypoint through the CLI wrapper."""
-    env_updates: dict[str, str | None] = {}
-    if stage is not None:
-        env_updates = prepare_runtime_environment(
+    environment = (
+        nullcontext({})
+        if stage is None
+        else runtime_environment(
             config_name,
             config_prefix,
             stage,
@@ -301,17 +310,17 @@ def run_hydra_entrypoint(
             resume_checkpoint=resume_checkpoint,
             new_run=new_run,
         )
-
-    sys.argv = resolve_hydra_entrypoint_argv(
-        entrypoint_module,
-        config_name,
-        config_prefix,
-        extra_args=extra_args,
-        hydra_overrides=hydra_overrides,
     )
-
-    with (
-        temporary_main_module(resolve_module_spec(entrypoint_module)),
-        temporary_environment(env_updates),
-    ):
-        run_lazy_script(entrypoint_module, "main")
+    with environment as env_updates:
+        sys.argv = resolve_hydra_entrypoint_argv(
+            entrypoint_module,
+            config_name,
+            config_prefix,
+            extra_args=extra_args,
+            hydra_overrides=hydra_overrides,
+        )
+        with (
+            temporary_main_module(resolve_module_spec(entrypoint_module)),
+            temporary_environment(env_updates),
+        ):
+            run_lazy_script(entrypoint_module, "main")

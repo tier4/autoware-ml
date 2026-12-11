@@ -16,6 +16,4 @@ deploy:
     modules:
       bevfusion_lidar:
         axis_ranges:
-          # From one voxel to the evaluation voxel budget, the most the preprocessing hands
-          # the engine, with half the budget as the optimum.
           voxels_num: [1, 80000, "${eval_max_voxels}"]

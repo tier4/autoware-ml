@@ -268,7 +268,7 @@ def validate_onnx_names_not_configured(onnx_cfg: DictConfig) -> None:
 
     The export spec names the tensors and declares the dynamic axes, for both exporters.
 
-    ``run_deploy`` checks it before the MLflow run is created or the model loads.
+    ``run_deploy`` checks it before the deploy run is created or the model loads.
 
     Args:
         onnx_cfg: ``deploy.onnx``, with its optional ``modules`` overrides.
