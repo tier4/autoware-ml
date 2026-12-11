@@ -212,8 +212,9 @@ class TestStreamPETRConfigs(unittest.TestCase):
         camera shuffle between them, which keeps the pixels as they are: a padding or an
         undistortion there would leave or change the augmentation matrix and paint the wrong
         pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
-        boxes either, and both read the same polygons, empty in the base. Evaluation sees the raw
-        images the deployed node feeds, and the nuScenes stage has no ego vehicle in view.
+        boxes either, and both read the polygons the experiment sets, a non-empty stand-in in the
+        test config. Evaluation sees the raw images the deployed node feeds, and the nuScenes
+        stage has no ego vehicle in view.
         Check: the steps between the loading and the masking, the order of the rest, the
         polygons of both, and their absence everywhere else.
         """
