@@ -34,6 +34,7 @@ class DatasetTableSchema:
     # Annotation fields
     CATEGORY_MAPPING = DatasetTableColumn("category_mapping", pl.Struct(...))
     BOXES_3D = DatasetTableColumn("boxes_3d", pl.List(pl.Struct(...)))
+    BOXES_2D = DatasetTableColumn("boxes_2d", pl.List(pl.Struct(...)))
     # Motion forecasting
     MOTION = DatasetTableColumn("motion", pl.Struct(...))
 
@@ -52,6 +53,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
     lidar_sources: Sequence[LidarSourceDataModel] | None
     category_mapping: CategoryMappingDataModel | None
     boxes_3d: Sequence[Box3DDataModel] | None
+    boxes_2d: Sequence[Box2DDataModel] | None = None
     motion: MotionDataModel | None = None
 
     def to_dictionary(self) -> Mapping[str, Any]: ...
@@ -74,6 +76,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
 | `lidar_sources`     | `Sequence[LidarSourceDataModel] \| None` | `List(Struct)` | Per-sensor calibration metadata for LiDAR sources  |
 | `category_mapping`  | `CategoryMappingDataModel \| None`       | `Struct`       | Mapping between category names and indices         |
 | `boxes_3d`          | `Sequence[Box3DDataModel] \| None`       | `List(Struct)` | 3D box annotations for the sample/frame            |
+| `boxes_2d`          | `Sequence[Box2DDataModel] \| None`       | `List(Struct)` | 2D boxes on the camera images of the sample        |
 | `motion`            | `MotionDataModel \| None`                | `Struct`       | Source and window of a motion forecasting scenario |
 
 ### `lidar_frames` struct fields
@@ -135,6 +138,7 @@ Each list entry is a `LidarSourceDataModel` describing one LiDAR sensor in the s
 | `category_mapping.py`     | `CategoryMappingDatasetSchema` | `CategoryMappingDataModel` | Parallel lists of category names and indices            |
 | `motion.py`               | `MotionDatasetSchema`          | `MotionDataModel`          | Source and time window of a forecasting scenario        |
 | `box3d_schemas.py`        | `Box3DDatasetSchema`           | `Box3DDataModel`           | Per-object 3D box parameters and metadata               |
+| `box2d_schemas.py`        | `Box2DDatasetSchema`           | `Box2DDataModel`           | Per-object 2D box extent on a camera image and metadata |
 | `frame_basic_metadata.py` | —                              | `FrameBasicMetadata`       | Shared per-frame metadata used during record generation |
 
 ### `boxes_3d` struct fields
@@ -152,6 +156,20 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 | `box3d_valid`                 | `Boolean`               | Validity flag for this annotation                                                |
 | `box3d_attributes`            | `List(String)`          | Attribute tags associated with this box                                          |
 | `box3d_coordinate`            | `String`                | Coordinate frame identifier for the box representation                           |
+
+### `boxes_2d` struct fields
+
+Each list entry is a `Box2DDataModel` with the following struct fields. The column is null when the database provides no 2D boxes for the sample, and an empty list when it does but the sample has none. Each database documents when it provides them. A record with `boxes_2d`, even an empty list, is refused when it has no image frames of the sample time `image_frames[0]`, or when a box names an image frame that is not one of them. A box is refused when its extent is not four values, is not finite or past the float32 range, or is inverted; a box of zero width or height is kept as given.
+
+| Field                      | Polars type         | Description                                                                                                                                         |
+| -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `box2d_params`             | `Array(Float32, 4)` | Box extent `(x_min, y_min, x_max, y_max)` in pixels of the image the frame names, as the dataset stores it, the leading fields of `Box2DFieldIndex` |
+| `box2d_image_frame_id`     | `String`            | `image_frame_id` of the frame of the sample time the box is drawn on, in `image_frames[0]`, which names its camera                                  |
+| `box2d_annotation_id`      | `String`            | Identifier of the annotation in the dataset the box comes from                                                                                      |
+| `box2d_instance_id`        | `String`            | Instance identifier as the dataset gives it, never looked up                                                                                        |
+| `box2d_dataset_label_name` | `String`            | Original dataset label name                                                                                                                         |
+| `box2d_label_name`         | `String`            | Fine label name, for a task to resolve to its class index                                                                                           |
+| `box2d_attributes`         | `List(String)`      | Attribute tags associated with this box, sorted                                                                                                     |
 
 ### `motion` struct fields
 
@@ -193,5 +211,6 @@ See [T4Dataset](t4dataset.md) for a concrete example of how these schemas are po
 | `autoware_ml/databases/schemas/lidar_sources.py`        | LiDAR source struct schema and data model                     |
 | `autoware_ml/databases/schemas/category_mapping.py`     | Category mapping struct schema and data model                 |
 | `autoware_ml/databases/schemas/box3d_schemas.py`        | 3D box struct schema and data model                           |
+| `autoware_ml/databases/schemas/box2d_schemas.py`        | 2D box struct schema and data model                           |
 | `autoware_ml/databases/schemas/motion.py`               | Motion struct schema and data model                           |
 | `autoware_ml/databases/schemas/frame_basic_metadata.py` | Shared per-frame metadata model                               |
