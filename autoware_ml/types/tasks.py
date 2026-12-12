@@ -21,6 +21,7 @@ class TaskType(StrEnum):
     """Enum for different types of tasks."""
 
     CLASSIFICATION2D = "classification2d"
+    DETECTION2D = "detection2d"
     DETECTION3D = "detection3d"
     SEGMENTATION3D = "segmentation3d"
     MOTION = "motion"

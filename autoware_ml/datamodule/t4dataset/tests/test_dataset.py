@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from unittest.mock import patch
@@ -24,10 +25,13 @@ import numpy as np
 import pytest
 import polars as pl
 
+from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
+from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
+from autoware_ml.datamodule.common.detection2d import Detection2DTask
 from autoware_ml.datamodule.t4dataset import dataset as dataset_module
 from autoware_ml.datamodule.t4dataset.dataset import T4Dataset
 from autoware_ml.metrics.geometry.lanelet import LaneletMapProvider, T4LaneletMapResolver
@@ -259,6 +263,75 @@ def test_lidar_sources_reject_detection3d() -> None:
             seg3d_supervised=True,
             lidar_sources=["LIDAR_FRONT_LOWER"],
         )
+
+
+def test_lidar_sources_reject_detection2d() -> None:
+    with pytest.raises(ValueError, match="2D detection cannot run on lidar sources"):
+        T4Dataset(
+            lidar_intensity_scale=255.0,
+            database_root_path=_ROOT,
+            max_num_2d_gt_bboxes=0,
+            dataset_records_dataframe=pl.DataFrame(),
+            transforms=None,
+            dataset_tasks=MappingProxyType({"detection2d": lambda **kwargs: None}),
+            lidar_sources=["LIDAR_FRONT_LOWER"],
+        )
+
+
+def test_camera_sources_serve_each_image_with_the_2d_boxes_of_its_camera() -> None:
+    """Each camera source serves the image and the 2D boxes of one camera, in source order."""
+    cameras = ["CAM_FRONT", "CAM_BACK", "CAM_FRONT_LEFT"]
+    boxes = [
+        Box2DDataModel(
+            box2d_params=np.asarray([0.0, 0.0, float(width), 1.0]),
+            box2d_image_frame_id=f"{camera}-token",
+            box2d_annotation_id=f"{camera}-box",
+            box2d_instance_id="instance",
+            box2d_dataset_label_name="car",
+            box2d_label_name="car",
+            box2d_attributes=set(),
+        ).to_dictionary()
+        for width, camera in enumerate(cameras, start=1)
+    ]
+    columns = (
+        DatasetTableSchema.IMAGE_FRAMES,
+        DatasetTableSchema.BOXES_2D,
+    )
+    records = pl.DataFrame(
+        {
+            DatasetTableSchema.IMAGE_FRAMES.name: [[[camera_frame(camera) for camera in cameras]]],
+            DatasetTableSchema.BOXES_2D.name: [boxes],
+        },
+        schema={column.name: column.dtype for column in columns},
+    )
+    taxonomy = LabelTaxonomy(LabelVocabulary({"car": "car"}), ("car",), {"car": "car"}, -1)
+    dataset = T4Dataset(
+        lidar_intensity_scale=255.0,
+        database_root_path=_ROOT,
+        max_num_2d_gt_bboxes=10,
+        dataset_records_dataframe=records,
+        transforms=None,
+        dataset_tasks=MappingProxyType(
+            {"detection2d": partial(Detection2DTask, taxonomy=taxonomy)}
+        ),
+        camera_sources=["CAM_BACK", "CAM_FRONT"],
+    )
+
+    with (
+        patch.object(T4Dataset, "get_lidar_pointcloud_data_samples", return_value=None),
+        patch.object(T4Dataset, "get_frame_meta_sample", return_value=None),
+    ):
+        samples = [dataset.get_data_sample(index) for index in range(len(dataset))]
+
+    assert [[image.camera_name for image in sample.image_samples] for sample in samples] == [
+        ["CAM_BACK"],
+        ["CAM_FRONT"],
+    ]
+    # The box width names its camera: CAM_FRONT 1, CAM_BACK 2
+    assert [
+        [boxes[:, 2].tolist() for boxes in sample.detection2d_gt_sample.gt_bboxes_2d]
+        for sample in samples
+    ] == [[[2.0]], [[1.0]]]
 
 
 class _Provider:
