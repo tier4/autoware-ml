@@ -17,4 +17,10 @@ lidar_intensity_scale: 255.0
 # TODO(amadeuszsz): remove when dataset fixed
 box_annotation_dir: annotation
 
+# The 2D boxes of the object_ann table are not read: a scene's table may cover only some
+# cameras or classes. A 2D detection database whose scenes are annotated on every camera adds
+# `- t4dataset/box2d_pipelines@box2d_pipelines: default_box2d_pipelines` to its defaults, after
+# `t4dataset/t4dataset_common@_here_`, as this null overrides an entry placed before it.
+box2d_pipelines: null
+
 num_workers: 16

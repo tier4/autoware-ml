@@ -73,6 +73,7 @@ class _ChainDevkit:
             for index, token in enumerate(tokens)
         }
         self.lidarseg = []
+        self.object_ann = []
         self._tables = {
             SchemaName.SAMPLE_DATA: sample_data,
             SchemaName.CALIBRATED_SENSOR: {"sensor": _Pose(token="sensor")},
@@ -105,6 +106,7 @@ def generator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> T4RecordsGener
         lidar_pointcloud_num_features=5,
         box_annotation_dir="annotation",
         box3d_pipelines=[],
+        box2d_pipelines=[],
     )
 
 

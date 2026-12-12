@@ -316,6 +316,7 @@ class StubDevkit:
         self.lidarseg = [
             SimpleNamespace(sample_data_token=f"frame{index}") for index in labelled_samples
         ]
+        self.object_ann = []
 
 
 class TestRequireSemanticMask(unittest.TestCase):
@@ -359,6 +360,7 @@ class TestRequireSemanticMask(unittest.TestCase):
                 lidar_pointcloud_num_features=5,
                 box_annotation_dir="annotation",
                 box3d_pipelines=[],
+                box2d_pipelines=[],
             )
         generator.extract_t4_sample_record = lambda sample, sample_index: SimpleNamespace(
             to_dataset_record=lambda: sample_index

@@ -30,6 +30,7 @@ from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.t4dataset import t4dataset
 from autoware_ml.databases.t4dataset.t4dataset import T4Dataset
 from autoware_ml.databases.t4dataset.t4scenarios import T4Scenarios
+from autoware_ml.databases.box2d_pipelines.box2d_label_resolver import Box2DLabelResolver
 from autoware_ml.databases.box3d_pipelines.box3d_label_resolver import Box3DLabelResolver
 from autoware_ml.databases.taxonomy import LabelVocabulary
 
@@ -173,6 +174,7 @@ class TestT4DatabaseHash(unittest.TestCase):
         lidar_channel: str = "LIDAR_CONCAT",
         lidar_pointcloud_num_features: int = 5,
         box_annotation_dir: str = "annotation",
+        box2d_pipelines: str = "resolver",
     ) -> T4Dataset:
         """Build a T4Dataset whose location and content settings can be varied independently."""
         scenarios = T4Scenarios(
@@ -192,6 +194,13 @@ class TestT4DatabaseHash(unittest.TestCase):
             lidar_pointcloud_num_features=lidar_pointcloud_num_features,
             vocabulary=_build_vocabulary(raw_names),
             box3d_pipelines=[Box3DLabelResolver(_build_vocabulary(raw_names))],
+            box2d_pipelines=(
+                {
+                    "resolver": [Box2DLabelResolver(_build_vocabulary(raw_names))],
+                    "empty": [],
+                    "none": None,
+                }[box2d_pipelines]
+            ),
             lidar_intensity_scale=255.0,
             box_annotation_dir=box_annotation_dir,
         )
@@ -239,6 +248,12 @@ class TestT4DatabaseHash(unittest.TestCase):
         self.assertNotEqual(
             reference, self._build_database(box_annotation_dir="annotation_v2").database_hash
         )
+        empty = self._build_database(box2d_pipelines="empty").database_hash
+        none = self._build_database(box2d_pipelines="none").database_hash
+        self.assertNotEqual(reference, empty)
+        self.assertNotEqual(reference, none)
+        # An empty list stores the boxes as they are and None stores none, so they share no cache
+        self.assertNotEqual(empty, none)
 
     def test_hash_tracks_scenario_selection(self) -> None:
         """Test that selecting a different set of scenarios yields a different hash."""
@@ -263,6 +278,48 @@ class TestT4DatabaseHash(unittest.TestCase):
         )
 
         self.assertNotEqual(reference, self._build_database().database_hash)
+
+    def test_hands_its_2d_box_pipelines_to_every_records_generator(self) -> None:
+        """
+        Test that the database hands its 2D box pipelines to the records generator of every
+        scenario, so the records are built with the pipelines its hash names.
+
+        Input: a database with the default resolver pipelines, and one without 2D boxes.
+        Expected: every generator gets the pipelines of its database, and None stays None
+        rather than becoming an empty list, which would make a 3D database read object_ann.
+        """
+        for box2d_pipelines in ("resolver", "none"):
+            with self.subTest(box2d_pipelines=box2d_pipelines):
+                self._check_hand_off(self._build_database(box2d_pipelines=box2d_pipelines))
+
+    def _check_hand_off(self, database: T4Dataset) -> None:
+        """Check that every records generator of the database gets its 2D box pipelines."""
+        received = []
+
+        class _Generator:
+            """Records generator that keeps the pipelines it is given and builds no record."""
+
+            def __init__(self, **kwargs: object) -> None:
+                received.append(kwargs["box2d_pipelines"])
+
+            def generate_dataset_records(self) -> list:
+                return []
+
+            def mask_category_names(self) -> frozenset[str]:
+                return frozenset()
+
+        with patch.object(t4dataset, "T4RecordsGenerator", _Generator):
+            database._run_t4records_generator(database.get_unique_scenario_data())
+
+        self.assertGreater(len(received), 0)
+        for pipelines in received:
+            if database._box2d_pipelines is None:
+                self.assertIsNone(pipelines)
+                continue
+            self.assertEqual(
+                [str(pipeline) for pipeline in pipelines],
+                [str(pipeline) for pipeline in database._box2d_pipelines],
+            )
 
     def test_hash_tracks_the_generator_sweep_window(self) -> None:
         """
@@ -294,6 +351,7 @@ class TestT4DatabaseHash(unittest.TestCase):
                 "scenarios",
                 "lidar_channel",
                 "box_annotation_dir",
+                "box2d_pipelines",
                 "max_sweeps",
             ],
         )

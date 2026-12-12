@@ -11,8 +11,8 @@ This module implements the database layer for the **T4** annotation format, buil
 | Property     | Value                                                       |
 | ------------ | ----------------------------------------------------------- |
 | Format       | JSON (T4 annotation tables via `t4-devkit`)                 |
-| Annotations  | 3D bounding boxes                                           |
-| Modality     | Multiple LiDAR (+ cameras in source data, not yet exported) |
+| Annotations  | 3D bounding boxes, 2D boxes on the camera images            |
+| Modality     | Multiple LiDAR, cameras                                     |
 | Dependencies | `t4-devkit`, `polars`, `numpy`                              |
 | Input        | Scenario YAML files and T4 annotation directories           |
 | Output       | Sequence of dataset rows saved as Parquet via Polars        |
@@ -118,6 +118,16 @@ classDiagram
 
 Each row corresponds to one `DatasetRecord` (a frozen Pydantic model). The Parquet file is cached under the database's `cache_path` with a filename derived from the database hash for reproducibility.
 
+## 2D boxes
+
+A T4 database reads the 2D boxes of the `object_ann` table only when it sets `box2d_pipelines`. `t4dataset_common.yaml` leaves it null, so the 3D and segmentation databases store `boxes_2d` as null: the table of a scene may cover only some cameras or classes, as a table of debris on one camera does. A 2D detection database whose scenes are annotated on every camera adds `t4dataset/box2d_pipelines@box2d_pipelines: default_box2d_pipelines` to its defaults, after `t4dataset/t4dataset_common@_here_`: placed before it, the `box2d_pipelines: null` of the common config overrides it and the database reads no 2D boxes.
+
+There, a scene whose `object_ann.json` holds at least one 2D box fills `boxes_2d` with its boxes on the camera keyframes of each sample. A scene without 2D boxes, because it has no `object_ann.json` or an empty one, leaves `boxes_2d` null. Every keyframe of an annotated scene counts as annotated on every camera, so a sample without boxes gets an empty list. A sample with no camera frame at its time has no image to hold boxes, so it gets null too, and a 2D box on such a sample raises.
+
+- A box takes the category of its own `object_ann.category_token`, not the category of its instance: a scene may name instances its instance table does not list, or give a 2D box another category than the 3D box of its instance. The category is read from the `category.json` of the `annotation/` directory, which these tokens point into; `box_annotation_dir` applies to the 3D boxes only.
+- A box on an image frame that is not a camera keyframe of its sample, or past the size of its image, raises with its annotation token. A box is not clipped.
+- The boxes then go through the `box2d_pipelines` of the database, as the 3D boxes go through `box3d_pipelines`. The default, `configs/database/t4dataset/box2d_pipelines/default_box2d_pipelines.yaml`, resolves the raw names with the vocabulary of the database: a name it maps to null drops its box, and a name it does not list raises. The pipelines are part of the database hash.
+
 ## Implementation
 
 | Path                                                     | Description                                                      |
@@ -126,6 +136,7 @@ Each row corresponds to one `DatasetRecord` (a frozen Pydantic model). The Parqu
 | `autoware_ml/databases/t4dataset/t4records_generator.py` | T4 annotation reading and per-sample extraction                  |
 | `autoware_ml/databases/t4dataset/t4sample_records.py`    | Intermediate `T4SampleRecord` to unified dataset row conversion  |
 | `autoware_ml/databases/t4dataset/t4dataset.py`           | T4 database orchestration with parallel processing               |
+| `autoware_ml/databases/box2d_pipelines/`                 | Pipelines over the 2D boxes of a sample, `Box2DLabelResolver`    |
 
 ## Acknowledgment
 

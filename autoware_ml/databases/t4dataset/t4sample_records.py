@@ -17,6 +17,7 @@
 from collections.abc import Sequence
 from pydantic import BaseModel, ConfigDict
 
+from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel
 from autoware_ml.databases.schemas.box3d_schemas import Box3DDataModel
 from autoware_ml.databases.schemas.frame_basic_metadata import FrameBasicMetadata
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord
@@ -37,6 +38,7 @@ class T4SampleRecord(BaseModel):
     image_frame_data_models: Sequence[Sequence[ImageFrameDataModel]]
     category_mapping_data_model: CategoryMappingDataModel
     boxes_3d_data_model: Sequence[Box3DDataModel]
+    boxes_2d_data_model: Sequence[Box2DDataModel] | None
 
     def to_dataset_record(self) -> DatasetRecord:
         """
@@ -60,4 +62,5 @@ class T4SampleRecord(BaseModel):
             image_frames=self.image_frame_data_models,
             category_mapping=self.category_mapping_data_model,
             boxes_3d=self.boxes_3d_data_model,
+            boxes_2d=self.boxes_2d_data_model,
         )
