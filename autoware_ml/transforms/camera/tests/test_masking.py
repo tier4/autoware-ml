@@ -37,6 +37,12 @@ from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import Pinhole
 LEFT_HALF = [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]
 # The bottom row of the image.
 BOTTOM_ROW = [[0.0, 1.0], [1.0, 1.0], [1.0, 1.0], [0.0, 1.0]]
+# Columns 0 and 1, and columns 3 and 4, of a 5 pixel wide image, every row.
+LEFT_QUARTER = [[0.0, 0.0], [0.25, 0.0], [0.25, 1.0], [0.0, 1.0]]
+RIGHT_QUARTER = [[0.75, 0.0], [1.0, 0.0], [1.0, 1.0], [0.75, 1.0]]
+# Columns 0 to 3, and columns 1 to 4, of a 5 pixel wide image, every row: they overlap.
+LEFT_THREE_QUARTERS = [[0.0, 0.0], [0.75, 0.0], [0.75, 1.0], [0.0, 1.0]]
+RIGHT_THREE_QUARTERS = [[0.25, 0.0], [1.0, 0.0], [1.0, 1.0], [0.25, 1.0]]
 
 
 class TestDatabaseName(unittest.TestCase):
@@ -112,6 +118,24 @@ class TestPolygons(unittest.TestCase):
         ):
             with self.subTest(polygon=polygon), self.assertRaises(ValueError):
                 MaskEgoVehicle(polygons={"db_j6gen2": {"CAM_0": polygon}})
+
+    def test_rejects_a_malformed_part_of_a_region(self) -> None:
+        """Test that a region in several parts is rejected when one of its parts is malformed.
+
+        Input: regions of two parts, the second empty, with two vertices, a flat list, or a value
+        outside [0, 1].
+        Expected: every part is validated as a polygon, so each region is rejected at
+        configuration time.
+        Check: building MaskEgoVehicle raises ValueError.
+        """
+        for part in (
+            [],
+            [[0.0, 0.0], [1.0, 1.0]],
+            [0.0, 0.0, 0.5, 0.0, 0.0, 1.0],
+            [[0.0, 0.0], [1.5, 0.0], [0.0, 1.0]],
+        ):
+            with self.subTest(part=part), self.assertRaises(ValueError):
+                MaskEgoVehicle(polygons={"db_j6gen2": {"CAM_0": [LEFT_HALF, part]}})
 
     def test_rasterizes_onto_the_pixel_grid(self) -> None:
         """Test that the normalized coordinates span the pixel centers.
@@ -261,6 +285,30 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
                 ).camera_image_data.images
                 self.assertTrue(torch.all(images[painted, :, :, :3] == 0.0))
                 self.assertTrue(torch.all(images[1 - painted] == 0.5))
+
+    def test_paints_every_part_of_a_region(self) -> None:
+        """Test that every part of a region in several parts is painted.
+
+        Input: a region of two separate parts, columns 0 and 1 and columns 3 and 4, and one of
+        two overlapping parts, columns 0 to 3 and columns 1 to 4.
+        Expected: the pixels of every part are painted and the others keep their value; where
+        the two parts overlap is painted too, as each part is drawn on its own, while a single
+        cv2.fillPoly call with both would leave the middle of the overlap out.
+        Check: the painted columns of CAM_0.
+        """
+        cases = (
+            ([LEFT_QUARTER, RIGHT_QUARTER], [0, 1, 3, 4]),
+            ([LEFT_THREE_QUARTERS, RIGHT_THREE_QUARTERS], [0, 1, 2, 3, 4]),
+        )
+        for region, columns in cases:
+            with self.subTest(columns=columns):
+                transform = MaskEgoVehicle(polygons={"db_j6gen2": {"CAM_0": region}})
+
+                images = transform(self.build_frame("db_j6gen2_v1/uuid/0")).camera_image_data.images
+
+                expected = torch.full((3, self.HEIGHT, self.WIDTH), 0.5)
+                expected[:, :, columns] = 0.0
+                self.assertTrue(torch.equal(images[0], expected))
 
     def test_keeps_the_masks_of_each_group_and_image_size_apart(self) -> None:
         """Test that one transform paints every frame with the mask of its own group and size.
@@ -656,6 +704,34 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": bow_tie}})
 
         self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), [1])
+
+    def test_reads_a_region_in_several_parts_as_painted(self) -> None:
+        """Test that a region in several parts hides a box only where its parts cover it.
+
+        Input: the box 10 m ahead (about pixels 95 to 105) and one 2.5 m to its right (about
+        pixels 119 to 132), against the center region split in two parts that meet at pixel 100,
+        and against two parts with a gap between them (pixels 60 to 90 and 109 to 139).
+        Expected: the parts meeting at pixel 100 cover the first box together, though neither
+        does alone, so both boxes are dropped; across the gap the first box is kept and the
+        second, inside the right part, is dropped.
+        Check: the labels of the kept boxes for each region.
+        """
+        rows = [
+            [10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0],
+            [10.0, -2.5, 0.0, 1.0, 1.0, 1.0, 0.0],
+        ]
+        meeting = [
+            [[0.3, 0.3], [0.5, 0.3], [0.5, 0.7], [0.3, 0.7]],
+            [[0.5, 0.3], [0.7, 0.3], [0.7, 0.7], [0.5, 0.7]],
+        ]
+        apart = [
+            [[0.3, 0.3], [0.45, 0.3], [0.45, 0.7], [0.3, 0.7]],
+            [[0.55, 0.3], [0.7, 0.3], [0.7, 0.7], [0.55, 0.7]],
+        ]
+        for region, kept in ((meeting, []), (apart, [0])):
+            with self.subTest(kept=kept):
+                transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
+                self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), kept)
 
     def test_leaves_the_boxes_of_other_groups(self) -> None:
         """Test that the boxes of a frame without polygons are left as they are.
