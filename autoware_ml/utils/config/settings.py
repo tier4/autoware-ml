@@ -21,6 +21,7 @@ from typing import Self
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 CONFIGS_ROOT = PROJECT_ROOT / "autoware_ml" / "configs"
 SETTINGS_FILE = PROJECT_ROOT / ".env"
+SETTINGS_TEMPLATE = PROJECT_ROOT / ".env.example"
 DEFAULT_CACHE_PATH = PROJECT_ROOT / ".cache"
 SETTINGS_KEYS = frozenset(
     {
@@ -70,9 +71,14 @@ class Settings:
             The settings of the file.
 
         Raises:
+            FileNotFoundError: If the file does not exist.
             ValueError: If a line is no ``KEY=value`` pair, a key repeats, the keys differ from the
                 known settings or a path is not absolute.
         """
+        if not settings_file.is_file():
+            raise FileNotFoundError(
+                f"{settings_file} is missing. Copy {SETTINGS_TEMPLATE} to it and set the paths."
+            )
         lines = [line.strip() for line in settings_file.read_text(encoding="utf-8").splitlines()]
         entries = [line for line in lines if line and not line.startswith("#")]
         malformed = [line for line in entries if "=" not in line]
