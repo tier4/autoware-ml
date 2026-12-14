@@ -14,6 +14,8 @@
 
 """Unit tests for the masking of the ego vehicle regions."""
 
+# cspell:ignore jpntaxigen largebus
+
 from __future__ import annotations
 
 import unittest
