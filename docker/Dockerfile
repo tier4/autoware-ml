@@ -82,10 +82,11 @@ WORKDIR /workspace
 RUN CONDA_OVERRIDE_CUDA=12.8 /opt/pixi/bin/pixi install --locked --environment dev && \
     PIXI_HOME=/opt/pixi PIXI_BIN_DIR=/opt/pixi/bin /opt/pixi/bin/pixi shell-hook --manifest-path /workspace --environment dev --change-ps1 false > /etc/profile.d/autoware-ml.sh
 
-# Install the project itself in editable mode inside the environment, and link the environment
-# to a stable path for editors
+# Install the project itself in editable mode inside the environment with the settings of the
+# template, and link the environment to a stable path for editors
 COPY . /workspace/
-RUN /opt/pixi/bin/pixi run --environment dev install-project \
+RUN cp /workspace/.env.example /workspace/.env \
+  && /opt/pixi/bin/pixi run --environment dev install-project \
   && DEV_ENV="$(echo /opt/pixi/envs/*/envs/dev)" \
   && test -d "${DEV_ENV}" \
   && ln -s "${DEV_ENV}" /opt/pixi/dev \
