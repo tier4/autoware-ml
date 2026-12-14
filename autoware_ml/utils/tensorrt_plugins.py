@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The TensorRT plugin libraries a deploy config lists, and TensorRT's built-in plugins."""
+"""The TensorRT plugin libraries a deploy config lists, and TensorRT's built-in plugins.
+
+A library is refused when it registers fewer plugin creators than it provides.
+"""
 
 from __future__ import annotations
 
@@ -38,6 +41,10 @@ _TENSORRT_LOGGER = trt.Logger(trt.Logger.WARNING)
 
 #: The plugin libraries loaded into this process, by resolved path.
 _LOADED_PLUGIN_LIBRARIES: set[Path] = set()
+
+#: The error of each plugin library refused in this process, by resolved path. A library
+#: registers its creators only the first time the process loads it.
+_REFUSED_PLUGIN_LIBRARIES: dict[Path, str] = {}
 
 
 def resolve_tensorrt_plugin_libraries(tensorrt_cfg: DictConfig) -> tuple[str, ...]:
@@ -77,6 +84,7 @@ def register_tensorrt_plugins(libraries: Sequence[str]) -> trt.Logger:
     Raises:
         FileNotFoundError: If a library is not a file.
         OSError: If a library cannot be loaded.
+        ValueError: If a library registered fewer plugin creators than it provides.
     """
     for library in libraries:
         _load_plugin_library(library)
@@ -93,23 +101,49 @@ def _load_plugin_library(library: str) -> None:
     Raises:
         FileNotFoundError: If the path is not a file.
         OSError: If the dynamic loader cannot load the library or a library it depends on.
+        ValueError: If the library registered fewer creators than it provides, now or when the
+            process first loaded it.
     """
     path = _library_file(library)
     if path in _LOADED_PLUGIN_LIBRARIES:
         return
+    if path in _REFUSED_PLUGIN_LIBRARIES:
+        raise ValueError(_REFUSED_PLUGIN_LIBRARIES[path])
+    registry = trt.get_plugin_registry()
+    before = _registered_creators(registry)
     try:
         # RTLD_LOCAL keeps the libraries a plugin links out of the global symbol scope, where
         # they would replace same-named symbols of Python packages (the C++ spconv breaks
         # `import spconv`).
-        ctypes.CDLL(str(path), mode=ctypes.RTLD_LOCAL)
+        handle = ctypes.CDLL(str(path), mode=ctypes.RTLD_LOCAL)
     except OSError as error:
         raise OSError(
             f"Cannot load the TensorRT plugin library {path}: {error}. The libraries it depends "
             "on are looked up through the search path recorded in it, LD_LIBRARY_PATH and the "
             "ld.so cache."
         ) from error
+    registered = sorted(name for name, _, _ in _registered_creators(registry) - before)
+    provided = _provided_creator_count(handle)
+    if provided is None:
+        logger.warning(
+            "The TensorRT plugin library %s does not export getCreators: its plugins are not "
+            "checked against the ones already registered.",
+            path,
+        )
+    elif len(registered) < provided:
+        loaded = ", ".join(str(earlier) for earlier in sorted(_LOADED_PLUGIN_LIBRARIES))
+        _REFUSED_PLUGIN_LIBRARIES[path] = (
+            f"The TensorRT plugin library {path} provides {provided} plugin creators but "
+            f"registered {len(registered)} ({', '.join(registered) or 'none'}): the others are "
+            f"already registered in this process (libraries loaded: {loaded or 'none'}), or it "
+            "does not register them as it loads. Let one library provide each plugin and "
+            "restart the process."
+        )
+        raise ValueError(_REFUSED_PLUGIN_LIBRARIES[path])
     _LOADED_PLUGIN_LIBRARIES.add(path)
-    logger.info("Loaded TensorRT plugin library %s", path)
+    logger.info(
+        "Loaded TensorRT plugin library %s: %s", path, ", ".join(registered) or "no creators"
+    )
 
 
 def _library_file(library: str) -> Path:
@@ -131,3 +165,38 @@ def _library_file(library: str) -> Path:
             f"TensorRT plugin library not found: {library} (resolved to {path})."
         )
     return path
+
+
+def _registered_creators(registry: trt.IPluginRegistry) -> set[tuple[str, str, str]]:
+    """Return the name, version and namespace of every creator in the plugin registry.
+
+    Args:
+        registry: The process's plugin registry.
+
+    Returns:
+        One tuple per registered creator.
+    """
+    return {
+        (creator.name, creator.plugin_version, creator.plugin_namespace)
+        for creator in registry.all_creators
+    }
+
+
+def _provided_creator_count(handle: ctypes.CDLL) -> int | None:
+    """Return how many creators a loaded plugin library provides.
+
+    Args:
+        handle: The loaded library.
+
+    Returns:
+        The count its ``getCreators`` reports, or ``None`` if neither it nor a library it
+        links exports the function.
+    """
+    get_creators = getattr(handle, "getCreators", None)
+    if get_creators is None:
+        return None
+    get_creators.restype = ctypes.c_void_p
+    get_creators.argtypes = [ctypes.POINTER(ctypes.c_int32)]
+    count = ctypes.c_int32(0)
+    get_creators(ctypes.pointer(count))
+    return count.value

@@ -162,7 +162,7 @@ class _RunningSumModel(ModuleBaseModel):
         self._carried = executors["accumulate"].run(y=y, carried=carried)["total"]
         return {"total": self._carried}
 
-    def reset_deployment_state(self) -> None:
+    def deployment_reset(self) -> None:
         """Forget the total carried."""
         self._carried = None
 
