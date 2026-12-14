@@ -47,7 +47,11 @@ class TestLoggedScale(unittest.TestCase):
     """The scale is logged only when the precision trains with a scaler."""
 
     def test_logs_the_scale_of_the_scaler(self) -> None:
-        """A 16-mixed plugin logs the scale its scaler holds."""
+        """
+        Input: a 16-mixed plugin whose scaler starts at a scale of 1024.
+        Expected: the callback logs the scale the scaler holds.
+        Check: ``log`` is called once with ``train/loss_scale`` and 1024.0.
+        """
         scaler = torch.amp.GradScaler(device="cpu", init_scale=1024.0)
         module = _run(MixedPrecision("16-mixed", "cpu", scaler=scaler))
 
@@ -55,7 +59,13 @@ class TestLoggedScale(unittest.TestCase):
         self.assertEqual(module.log.call_args.args, ("train/loss_scale", 1024.0))
 
     def test_logs_as_a_step_metric_with_unit_batch_size(self) -> None:
-        """The scale is logged per step, not per epoch, weighted by one."""
+        """
+        Input: a 16-mixed plugin with an enabled scaler.
+        Expected: the scale is a step metric, not an epoch metric, weighted by one and kept
+            off the progress bar.
+        Check: ``on_step`` is true, ``on_epoch`` and ``prog_bar`` are false and
+            ``batch_size`` is 1.
+        """
         scaler = torch.amp.GradScaler(device="cpu")
         kwargs = _run(MixedPrecision("16-mixed", "cpu", scaler=scaler)).log.call_args.kwargs
 
@@ -65,15 +75,27 @@ class TestLoggedScale(unittest.TestCase):
         self.assertEqual(kwargs["batch_size"], 1)
 
     def test_bf16_mixed_logs_nothing(self) -> None:
-        """bf16-mixed trains without a scaler, so there is no scale to log."""
+        """
+        Input: a bf16-mixed plugin, which trains without a scaler.
+        Expected: there is no scale to log.
+        Check: ``log`` is not called.
+        """
         _run(MixedPrecision("bf16-mixed", "cpu")).log.assert_not_called()
 
     def test_full_precision_logs_nothing(self) -> None:
-        """The plain precision plugin has no scaler attribute."""
+        """
+        Input: the plain precision plugin, which has no scaler attribute.
+        Expected: there is no scale to log.
+        Check: ``log`` is not called.
+        """
         _run(Precision()).log.assert_not_called()
 
     def test_disabled_scaler_logs_nothing(self) -> None:
-        """A disabled scaler never scales the loss, its constant 1.0 is not logged."""
+        """
+        Input: a 16-mixed plugin whose scaler is disabled.
+        Expected: a disabled scaler never scales the loss, so its constant 1.0 is not logged.
+        Check: ``log`` is not called.
+        """
         scaler = torch.amp.GradScaler(device="cpu", enabled=False)
         _run(MixedPrecision("16-mixed", "cpu", scaler=scaler)).log.assert_not_called()
 
@@ -96,7 +118,13 @@ class TestFit(unittest.TestCase):
     """The callback logs through a real trainer."""
 
     def test_fit_logs_the_scale_after_the_scaler_update(self) -> None:
-        """Two finite steps with a growth interval of one double the scale twice."""
+        """
+        Input: a two-step CPU fit under 16-mixed, with a scaler that starts at 8 and grows
+            after every finite step.
+        Expected: both steps have finite gradients, so the scale doubles twice, and the
+            callback logs the scale after the scaler update.
+        Check: the ``train/loss_scale`` callback metric is 32.0 after the fit.
+        """
         scaler = torch.amp.GradScaler(device="cpu", init_scale=8.0, growth_interval=1)
         trainer = L.Trainer(
             accelerator="cpu",
