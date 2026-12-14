@@ -25,7 +25,6 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 from onnxkata.apply import rewrite
-from onnxkata.pattern import load_patterns
 
 
 def _set_last_dim(value_info: Any, value: int) -> None:
@@ -247,31 +246,19 @@ class TransHeadTensorRTModifier:
     __call__ = modify
 
 
-def rewrite_with_onnxkata(onnx_path: str | Path, *, enable: Sequence[str], **options: Any) -> Path:
+def rewrite_with_onnxkata(onnx_path: str | Path, *, select: Sequence[str], **options: Any) -> Path:
     """Rewrite an ONNX file in place with the listed onnxkata patterns and no others.
 
-    onnxkata turns some patterns on by default; those not listed in ``enable`` are turned off,
-    so every rewrite a deployment applies is named in its config.
+    ``select`` is required, so every rewrite a deployment applies is named in its config rather
+    than coming from onnxkata's default patterns.
 
     Args:
         onnx_path: The file to rewrite; onnxkata overwrites it only once every check passed.
-        enable: The patterns to run, as ``ID`` or ``ID=TEXT`` for the sites whose node name
+        select: The patterns to run, as ``ID`` or ``ID=TEXT`` for the sites whose node name
             contains TEXT.
         **options: Other keyword arguments of ``onnxkata.apply.rewrite``, such as ``seed``.
 
     Returns:
         The rewritten file, ``onnx_path``.
     """
-    enabled_ids = {entry.split("=", 1)[0] for entry in enable}
-    unlisted_defaults = [
-        pattern_id
-        for pattern_id, pattern in load_patterns().items()
-        if pattern.default_active and pattern_id not in enabled_ids
-    ]
-    return rewrite(
-        onnx_path=onnx_path,
-        output_path=onnx_path,
-        enable=enable,
-        disable=unlisted_defaults,
-        **options,
-    )
+    return rewrite(onnx_path=onnx_path, output_path=onnx_path, select=select, **options)

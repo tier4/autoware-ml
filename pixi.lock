@@ -59,7 +59,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2025c-hc9c84f9_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/wheel-0.46.3-pyhd8ed1ab_0.conda
       - pypi: direct+https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.0/flash_attn-2.8.3+cu128torch2.9-cp311-cp311-linux_x86_64.whl#sha256=d4c842693349ef3e8b3b1396056003ecb9d21e94493dd1ea9ad6a2b3c6ce5c73
-      - pypi: git+https://github.com/tier4/onnxkata.git?rev=v0.1.0#299a071bb57ffdf53a0fa79e087067398dee1e66
+      - pypi: git+https://github.com/tier4/onnxkata.git?rev=0e14e972c0bafd4d0e8b9432c132b18a2ec249b2#0e14e972c0bafd4d0e8b9432c132b18a2ec249b2
       - pypi: git+https://github.com/tier4/t4-devkit.git?rev=v0.8.0#f49f47829c83acb751e1dec1141b075bc7f9b51d
       - pypi: https://download-r2.pytorch.org/whl/cu128/torch-2.9.1%2Bcu128-cp311-cp311-manylinux_2_28_x86_64.whl
       - pypi: https://download-r2.pytorch.org/whl/cu128/torchvision-0.24.1%2Bcu128-cp311-cp311-manylinux_2_28_x86_64.whl
@@ -315,7 +315,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2025c-hc9c84f9_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/wheel-0.46.3-pyhd8ed1ab_0.conda
       - pypi: direct+https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.0/flash_attn-2.8.3+cu128torch2.9-cp311-cp311-linux_x86_64.whl#sha256=d4c842693349ef3e8b3b1396056003ecb9d21e94493dd1ea9ad6a2b3c6ce5c73
-      - pypi: git+https://github.com/tier4/onnxkata.git?rev=v0.1.0#299a071bb57ffdf53a0fa79e087067398dee1e66
+      - pypi: git+https://github.com/tier4/onnxkata.git?rev=0e14e972c0bafd4d0e8b9432c132b18a2ec249b2#0e14e972c0bafd4d0e8b9432c132b18a2ec249b2
       - pypi: git+https://github.com/tier4/t4-devkit.git?rev=v0.8.0#f49f47829c83acb751e1dec1141b075bc7f9b51d
       - pypi: https://download-r2.pytorch.org/whl/cu128/torch-2.9.1%2Bcu128-cp311-cp311-manylinux_2_28_x86_64.whl
       - pypi: https://download-r2.pytorch.org/whl/cu128/torchvision-0.24.1%2Bcu128-cp311-cp311-manylinux_2_28_x86_64.whl
@@ -624,7 +624,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2025c-hc9c84f9_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/wheel-0.46.3-pyhd8ed1ab_0.conda
       - pypi: direct+https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.0/flash_attn-2.8.3+cu128torch2.9-cp311-cp311-linux_x86_64.whl#sha256=d4c842693349ef3e8b3b1396056003ecb9d21e94493dd1ea9ad6a2b3c6ce5c73
-      - pypi: git+https://github.com/tier4/onnxkata.git?rev=v0.1.0#299a071bb57ffdf53a0fa79e087067398dee1e66
+      - pypi: git+https://github.com/tier4/onnxkata.git?rev=0e14e972c0bafd4d0e8b9432c132b18a2ec249b2#0e14e972c0bafd4d0e8b9432c132b18a2ec249b2
       - pypi: git+https://github.com/tier4/t4-devkit.git?rev=v0.8.0#f49f47829c83acb751e1dec1141b075bc7f9b51d
       - pypi: git+ssh://git@github.com/tier4/t4sparse.git?tag=v0.2.0#2c49e1cb78f6edee49f47798e18d9908567a729a
       - pypi: https://download-r2.pytorch.org/whl/cu128/torch-2.9.1%2Bcu128-cp311-cp311-manylinux_2_28_x86_64.whl
@@ -1751,9 +1751,9 @@ packages:
   - torch
   - einops
   requires_python: '>=3.9'
-- pypi: git+https://github.com/tier4/onnxkata.git?rev=v0.1.0#299a071bb57ffdf53a0fa79e087067398dee1e66
+- pypi: git+https://github.com/tier4/onnxkata.git?rev=0e14e972c0bafd4d0e8b9432c132b18a2ec249b2#0e14e972c0bafd4d0e8b9432c132b18a2ec249b2
   name: onnxkata
-  version: 0.1.0
+  version: 0.1.1.dev1+g0e14e972c
   requires_dist:
   - numpy>=1.26.4
   - onnx-ir>=1.1.0
