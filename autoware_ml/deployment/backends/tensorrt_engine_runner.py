@@ -83,7 +83,8 @@ class TensorRTEngineRunner:
         plugin_libraries: Custom plugin libraries the engine was built with.
 
     Raises:
-        ValueError: If ``device`` is not a CUDA device.
+        ValueError: If ``device`` is not a CUDA device, or a plugin library registered fewer
+            plugin creators than it provides.
         FileNotFoundError: If the engine file or a plugin library does not exist.
         OSError: If a plugin library cannot be loaded.
         RuntimeError: If deserialization or context creation fails.

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import unittest
 
 import numpy as np
 import torch
@@ -25,7 +26,8 @@ import pytest
 
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
-from autoware_ml.datamodule.common.detection3d import Detection3DTask
+from autoware_ml.datamodule.common.detection3d import Detection3DTask, box_instance_ids
+from autoware_ml.geometry.bbox_3d.base_bbox3d import BaseBBoxes3D
 from autoware_ml.types.geometry import Box3DFieldIndex
 
 _ROOT = "/data/t4dataset"
@@ -208,6 +210,102 @@ def build_task_with_status(boxes: list[dict], status: bool | None) -> Detection3
     return Detection3DTask(
         database_root_path=_ROOT, dataset_records_dataframe=records, taxonomy=_TAXONOMY
     )
+
+
+def build_task_over_records(records_boxes: list[list[dict] | None]) -> Detection3DTask:
+    """
+    Detection task over several records.
+
+    Args:
+      records_boxes: Boxes of every record, as the record table stores them, None for a null
+        box list.
+
+    Returns:
+      Detection3DTask: Task serving those records.
+    """
+    schema = DatasetTableSchema.to_polars_schema()
+    columns = list(Detection3DTask.COLUMNS)
+    records = pl.DataFrame(
+        {columns[0]: records_boxes, columns[1]: [True] * len(records_boxes)},
+        schema={column: schema[column] for column in columns},
+    )
+    return Detection3DTask(
+        database_root_path=_ROOT, dataset_records_dataframe=records, taxonomy=_TAXONOMY
+    )
+
+
+class TestBoxInstanceIds(unittest.TestCase):
+    """The object identity the task serves with every box."""
+
+    def test_every_record_serves_the_ids_of_its_own_boxes(self) -> None:
+        """
+        Input: four records, two boxes, none, one box of the first record's instance, one box.
+        Expected: every served box carries the hash of its own token, the empty record serves
+          none, and an instance keeps its id across records.
+        """
+        task = build_task_over_records(
+            [
+                [box("x", "car"), box("y", "pedestrian")],
+                [],
+                [box("x", "car")],
+                [box("z", "bicycle")],
+            ]
+        )
+
+        served = [
+            task.get_data_sample(index).detection3d_gt_bboxes_3d.bbox_instance_ids.tolist()
+            for index in range(4)
+        ]
+
+        self.assertEqual(
+            served,
+            [
+                BaseBBoxes3D.hash_instance_ids(["x", "y"]).tolist(),
+                [],
+                BaseBBoxes3D.hash_instance_ids(["x"]).tolist(),
+                BaseBBoxes3D.hash_instance_ids(["z"]).tolist(),
+            ],
+        )
+
+    def test_a_record_with_two_boxes_of_one_instance_is_refused(self) -> None:
+        """
+        Input: a record whose two boxes share an instance token, after a valid record.
+        Expected: ValueError naming the second record, the tracking matching would read the two
+          boxes as one object.
+        """
+        with self.assertRaisesRegex(ValueError, "Record 1 holds two boxes of one instance"):
+            build_task_over_records([[box("x", "car")], [box("y", "car"), box("y", "pedestrian")]])
+
+    def test_one_instance_in_two_records_is_accepted(self) -> None:
+        """
+        Input: one instance token in two records, once each.
+        Expected: the task builds, an object repeats its token in every frame.
+        """
+        task = build_task_over_records([[box("x", "car")], [box("x", "car")]])
+
+        self.assertEqual(len(task.box_instance_ids), 2)
+
+    def test_a_box_without_an_instance_token_is_refused(self) -> None:
+        """
+        Input: a record of two boxes, one without an instance token.
+        Expected: ValueError naming the empty field when the task is built, a box missing a
+          field would shift the boxes of every later record.
+        """
+        broken = box("b", "pedestrian") | {"box3d_instance_id": None}
+
+        with self.assertRaisesRegex(
+            ValueError, r"1 boxes of the records leave \['box3d_instance_id'\]"
+        ):
+            build_task_with_status([box("a", "car"), broken], True)
+
+    def test_the_instance_ids_of_a_table_without_boxes_are_int64(self) -> None:
+        """
+        Input: the instance tokens of a record table without a single box.
+        Expected: an empty int64 array, as for a table with boxes.
+        """
+        instance_ids = box_instance_ids(pl.Series([], dtype=pl.String))
+
+        self.assertEqual((instance_ids.dtype, instance_ids.shape), (np.int64, (0,)))
 
 
 def test_records_without_the_cone_and_barrier_flag_column_are_rejected() -> None:
