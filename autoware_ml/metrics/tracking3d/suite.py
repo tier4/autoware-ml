@@ -148,11 +148,11 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
                 )
             boxes = frame.gt_boxes.detach().float()
             device = boxes.device
-            self.unscored.append(torch.tensor([frame.is_padding], device=device))
+            self.unscored.append(torch.tensor([not frame.scored], device=device))
             self.timestamps.append(
                 torch.tensor([frame.frame_meta.timestamp], dtype=torch.float64, device=device)
             )
-            if frame.is_padding:
+            if not frame.scored:
                 # An unscored frame keeps empty entries so every rank gathers as many
                 self.stream_ids.append(torch.tensor([-1], dtype=torch.long, device=device))
                 self._append_empty_frame(boxes, prediction.bboxes_3d)

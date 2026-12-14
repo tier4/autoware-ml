@@ -78,12 +78,13 @@ class DatasetRecord(BaseModel, DataModelInterface):
 
 ### `lidar_frames` struct fields
 
-Each list entry is a `LidarFrameDataModel` covering one keyframe or sweep:
+Each list entry is a `LidarFrameDataModel` covering the main frame of the record or one of its
+sweeps:
 
 | Field                                          | Polars type           | Description                                                  |
 | ---------------------------------------------- | --------------------- | ------------------------------------------------------------ |
 | `lidar_frame_id`                               | `String`              | Sample-data token for this frame                             |
-| `lidar_keyframe`                               | `Boolean`             | `True` for the main keyframe, `False` for sweeps             |
+| `lidar_keyframe`                               | `Boolean`             | Whether the dataset annotates this frame                     |
 | `lidar_sensor_id`                              | `String`              | Calibrated-sensor token                                      |
 | `lidar_sensor_channel_name`                    | `String`              | LiDAR channel name (e.g. `LIDAR_TOP`)                        |
 | `lidar_timestamp_seconds`                      | `Float64`             | Frame timestamp in seconds                                   |

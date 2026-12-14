@@ -30,6 +30,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from jaxtyping import Float
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.metrics.base import (
@@ -156,9 +157,9 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         self.add_state("gt_labels", default=[], dist_reduce_fx=None)
         self.add_state("ignored_gt_boxes", default=[], dist_reduce_fx=None)
         self.add_state("ignored_gt_labels", default=[], dist_reduce_fx=None)
-        # Per-frame flag: does the frame only pad a streaming lane? It is gathered like every
-        # other frame, so the ranks hold as many entries, and left out of every metric.
-        self.add_state("padding", default=[], dist_reduce_fx=None)
+        # Per-frame flag of the frames the metrics skip, gathered like every other frame so the
+        # ranks hold as many entries
+        self.add_state("unscored", default=[], dist_reduce_fx=None)
         if self.collision is not None:
             self.add_state("gt_ttc", default=[], dist_reduce_fx=None)
             self.add_state("pred_ttc", default=[], dist_reduce_fx=None)
@@ -288,6 +289,10 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             prediction = frame.predictions
             frame_boxes = frame.gt_boxes.detach().to(dtype=torch.float32)
             frame_labels = frame.gt_labels.detach().to(dtype=torch.long)
+            self.unscored.append(torch.tensor([not frame.scored], device=frame_boxes.device))
+            if not frame.scored:
+                self._append_unscored_frame(frame_boxes, prediction.bboxes_3d)
+                continue
             if self.class_names and labels_outside_classes(frame_labels, len(self.class_names)):
                 raise ValueError(
                     f"Frame {i} carries ground truth labels outside the {len(self.class_names)} "
@@ -348,13 +353,11 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             self.gt_labels.append(gt_labels)
             self.ignored_gt_boxes.append(ignored_gt_boxes)
             self.ignored_gt_labels.append(ignored_gt_labels)
-            self.padding.append(torch.tensor([frame.is_padding], device=frame_boxes.device))
 
             if self.collision is not None:
                 self.ttc_covered.append(torch.tensor([covered], device=frame_boxes.device))
-                if not frame.is_padding:
-                    self.ttc_frames_seen += 1
-                    self.ttc_frames_covered += int(covered)
+                self.ttc_frames_seen += 1
+                self.ttc_frames_covered += int(covered)
                 self.gt_ttc.append(gt_ttc)
                 self.pred_ttc.append(pred_ttc)
 
@@ -372,6 +375,42 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
                 self.pred_region_masks.append(
                     self._region_columns(pred_boxes, frame.frame_meta, available)
                 )
+
+    def _append_unscored_frame(
+        self,
+        frame_boxes: Float[torch.Tensor, "num_gts box_dim"],
+        pred_boxes: Float[torch.Tensor, "num_preds box_dim"],
+    ) -> None:
+        """Give an unscored frame empty entries in every per-frame list, so the ranks gather alike.
+
+        Args:
+            frame_boxes: Ground truth boxes of the frame, for their layout and device.
+            pred_boxes: Predicted boxes of the frame, for their layout and device.
+        """
+        device = frame_boxes.device
+        self.pred_boxes.append(pred_boxes.detach().to(dtype=torch.float32)[:0])
+        self.pred_scores.append(torch.zeros(0, device=pred_boxes.device))
+        self.pred_labels.append(torch.zeros(0, dtype=torch.long, device=pred_boxes.device))
+        self.gt_boxes.append(frame_boxes[:0])
+        self.gt_labels.append(torch.zeros(0, dtype=torch.long, device=device))
+        self.ignored_gt_boxes.append(frame_boxes[:0])
+        self.ignored_gt_labels.append(torch.zeros(0, dtype=torch.long, device=device))
+        if self.collision is not None:
+            self.ttc_covered.append(torch.tensor([False], device=device))
+            self.gt_ttc.append(torch.zeros(0, device=device))
+            self.pred_ttc.append(torch.zeros(0, device=pred_boxes.device))
+        if self._component_filters and self._stage_filter_keys():
+            num_filters = len(self._component_filters)
+            self.region_available.append(torch.zeros(num_filters, dtype=torch.bool, device=device))
+            self.gt_region_masks.append(
+                torch.zeros((0, num_filters), dtype=torch.bool, device=device)
+            )
+            self.ignored_gt_region_masks.append(
+                torch.zeros((0, num_filters), dtype=torch.bool, device=device)
+            )
+            self.pred_region_masks.append(
+                torch.zeros((0, num_filters), dtype=torch.bool, device=pred_boxes.device)
+            )
 
     def bind_stage(self, stage: Any) -> None:
         """Drop the collision provider on stages where no metric reads TTC.
@@ -508,8 +547,8 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
                 keep-mask computed for it at update time. Frames where the
                 filter was unavailable (e.g. a scene without a lanelet map) are
                 omitted from the slice entirely, so per-frame denominators only
-                count covered frames. Frames that only pad a streaming lane are
-                always omitted.
+                count covered frames. Frames that only pad a streaming lane and
+                frames between key frames are always omitted.
 
         Returns:
             Detection state consumed by the configured metric components.
@@ -518,7 +557,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
 
         samples = []
         for index in range(len(self.gt_boxes)):
-            if bool(self.padding[index].item()):
+            if bool(self.unscored[index].item()):
                 continue
             if column is not None and not bool(self.region_available[index][column]):
                 continue
