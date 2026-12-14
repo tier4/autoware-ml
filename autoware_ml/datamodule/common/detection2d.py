@@ -21,7 +21,10 @@ import numpy as np
 import polars as pl
 import torch
 
-from autoware_ml.databases.schemas.box2d_schemas import Box2DDatasetSchema
+from autoware_ml.databases.schemas.box2d_schemas import (
+    NUM_BOX2D_EXTENT_FIELDS,
+    Box2DDatasetSchema,
+)
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDatasetSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy
@@ -156,7 +159,7 @@ class Detection2DTask(BaseDatasetTask):
             camera_boxes = [box for box in boxes if box[frame_key] == frame_id]
             extents = np.asarray(
                 [box[params_key] for box in camera_boxes], dtype=np.float32
-            ).reshape(-1, Box2DFieldIndex.Y_MAX + 1)
+            ).reshape(-1, NUM_BOX2D_EXTENT_FIELDS)
             centers = np.stack(
                 [
                     (extents[:, Box2DFieldIndex.X_MIN] + extents[:, Box2DFieldIndex.X_MAX]) / 2,

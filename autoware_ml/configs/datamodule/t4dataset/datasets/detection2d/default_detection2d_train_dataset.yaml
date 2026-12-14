@@ -4,7 +4,8 @@ _convert_: all
 defaults:
   - default_detection2d@dataset_tasks.detection2d
 
-# Every camera of a record is its own sample, its image and its 2D boxes
+# Every camera of a record is its own sample, its image and its 2D boxes. A record missing
+# one of these cameras at the sample time is left out whole, its other cameras included.
 camera_sources:
   - CAM_FRONT
   - CAM_FRONT_LEFT
@@ -14,7 +15,7 @@ camera_sources:
   - CAM_BACK_RIGHT
 
 # When a camera holds more 2D boxes than this, the first `max_num_2d_gt_bboxes` are kept and
-# the rest are dropped. The annotated T4 images hold at most 74.
+# the rest are dropped.
 max_num_2d_gt_bboxes: 100
 
 # Database the dataset reads. A source over another database composes its own copy of this

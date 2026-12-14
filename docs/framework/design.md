@@ -162,9 +162,9 @@ annotations of each task come from a task dataset deriving `BaseDatasetTask`, su
 `Detection3DTask`, `Detection2DTask` and `T4Segmentation3DTask`. A dataset config lists its task
 datasets under `dataset_tasks`, so one dataset class serves detection, segmentation or both.
 `Detection2DTask` serves the 2D boxes of the cameras the dataset serves, in the order of their
-images; a record of a scene without 2D boxes is refused. The dataset config
-leaves its transforms required (`???`), and every model sets the pipeline of each split in its
-task config.
+images. Binding fails on a record of a scene without 2D annotations; leave such scenarios
+out. The dataset config leaves its transforms required (`???`), and every model sets the
+pipeline of each split in its task config.
 
 `get_data_sample()` returns the sensor file paths, calibration and annotations of a record. Point
 clouds and images are loaded by the transforms. The collate function stacks the samples into a
