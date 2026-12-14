@@ -514,6 +514,22 @@ class TestBBoxesCameraVisibleFilter(PinholeCameraTestCase):
         self.assertEqual(self.kept(by_default), [0, 1])
         self.assertEqual(self.kept(with_far_near_plane), [1])
 
+    def test_the_pixel_offset_of_the_filter_moves_the_image_span(self) -> None:
+        """
+        Input: a front camera, a car 10 m ahead and a small box 10 m ahead whose corners all
+        project less than half a pixel left of the ``[0, size]`` image, filtered with the
+        default span and with a pixel offset of 0.5.
+        Expected: the small box is dropped by default and stays with the offset, the car
+        stays in both.
+        """
+        rows = [self.AHEAD, [10.0, 5.025, 0.0, 0.01, 0.03, 0.2, 0.0]]
+
+        by_default = BBoxesCameraVisibleFilter()(self.camera_sample(rows))
+        with_offset = BBoxesCameraVisibleFilter(pixel_offset=0.5)(self.camera_sample(rows))
+
+        self.assertEqual(self.kept(by_default), [0])
+        self.assertEqual(self.kept(with_offset), [0, 1])
+
     def test_can_drop_every_box_and_leaves_no_box_untouched(self) -> None:
         """
         Input: a front camera and a car behind it, filtered twice.

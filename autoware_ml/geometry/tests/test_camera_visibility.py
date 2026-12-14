@@ -123,6 +123,28 @@ class TestOutsideCameraPlanes(CameraVisibilityTestCase):
             past_flags[0].nonzero().tolist(), [[0, LEFT], [1, RIGHT], [2, TOP], [3, BOTTOM]]
         )
 
+    def test_the_pixel_offset_moves_the_image_span(self) -> None:
+        """
+        Input: a front camera and, 10 m ahead of it, four points 0.3 pixels past the left, the
+        right, the top and the bottom edge of the ``[0, size]`` image, tested with no pixel
+        offset and with an offset of 0.5, which moves the span to ``[-0.5, size - 0.5]``.
+        Expected: with no offset every point is outside the plane of its edge. With the
+        offset the points past the left and the top edge are outside no plane, and the
+        points past the right and the bottom edge stay outside theirs.
+        """
+        points = torch.tensor(
+            [[10.0, 5.03, 0.0], [10.0, -5.03, 0.0], [10.0, 0.0, 2.53], [10.0, 0.0, -2.53]],
+            dtype=torch.float64,
+        )
+
+        without = outside_camera_planes(points, self.front(), IMAGE_SIZE)
+        with_offset = outside_camera_planes(points, self.front(), IMAGE_SIZE, pixel_offset=0.5)
+
+        self.assertEqual(
+            without[0].nonzero().tolist(), [[0, LEFT], [1, RIGHT], [2, TOP], [3, BOTTOM]]
+        )
+        self.assertEqual(with_offset[0].nonzero().tolist(), [[1, RIGHT], [3, BOTTOM]])
+
     def test_a_point_behind_the_camera_is_outside_though_its_pixel_is_in_the_image(self) -> None:
         """
         Input: a front camera and a point 10 m straight behind it. Divided by its negative
@@ -218,6 +240,21 @@ class TestBoxesInCameraViews(CameraVisibilityTestCase):
         )
         self.assertEqual(
             boxes_in_camera_views(box, self.front(), IMAGE_SIZE, near=2.0).tolist(), [False]
+        )
+
+    def test_the_pixel_offset_reaches_the_box_test(self) -> None:
+        """
+        Input: a front camera and a small box 10 m ahead whose corners all project less
+        than half a pixel left of the ``[0, size]`` image, tested with no pixel offset and
+        with an offset of 0.5.
+        Expected: the box is not seen with no offset and seen with the offset.
+        """
+        box = self.corners([[10.0, 5.025, 0.0, 0.01, 0.03, 0.2, 0.0]])
+
+        self.assertEqual(boxes_in_camera_views(box, self.front(), IMAGE_SIZE).tolist(), [False])
+        self.assertEqual(
+            boxes_in_camera_views(box, self.front(), IMAGE_SIZE, pixel_offset=0.5).tolist(),
+            [True],
         )
 
     def test_nothing_is_seen_without_a_camera_and_no_box_gives_no_mask(self) -> None:

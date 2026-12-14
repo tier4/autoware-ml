@@ -176,18 +176,24 @@ class BBoxesCameraVisibleFilter(BaseTransform):
 
     _required_keys = ["detection3d_gt_bboxes_3d", "camera_image_data"]
 
-    def __init__(self, near: float = DEFAULT_NEAR) -> None:
+    def __init__(self, near: float = DEFAULT_NEAR, pixel_offset: float = 0.0) -> None:
         """Initialize the BBoxesCameraVisibleFilter transform.
 
         Args:
             near: Distance in meters of the near plane from the camera center. A part of a box
                 nearer to the camera than this is not seen.
+            pixel_offset: Offset in pixels of the image span, which is
+                ``[-pixel_offset, size - pixel_offset]``. The default is the span of the 2D
+                boxes projected from the 3D boxes. 0.5 is the span of an image whose pixel
+                centers sit on the integer pixel coordinates, for a model that samples the
+                image features that way.
         """
         super().__init__(probability=None)
         # Written to reject NaN too, which would switch the near plane off
         if not near > 0.0:
             raise ValueError("near must be > 0.")
         self.near = float(near)
+        self.pixel_offset = float(pixel_offset)
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Drop the boxes outside the viewing volume of every camera."""
@@ -207,6 +213,7 @@ class BBoxesCameraVisibleFilter(BaseTransform):
             camera_image_data.lidar2images,
             (int(height), int(width)),
             self.near,
+            self.pixel_offset,
         )
         detection3d_gt_bboxes_3d.remove_bboxes(visible_masks)
         return model_gt_sample
