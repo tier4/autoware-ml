@@ -26,9 +26,9 @@ import torch
 
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.metrics.detection3d.collision_weighted_map import CollisionWeightedMeanAP
-from autoware_ml.metrics.detection3d.criticality import greedy_match, weighted_average_precision
+from autoware_ml.metrics.detection3d.criticality import weighted_average_precision
 from autoware_ml.metrics.detection3d.critical_fp_fn import CriticalFPFN
-from autoware_ml.metrics.detection3d.matching import Detection3DState
+from autoware_ml.metrics.detection3d.matching import Detection3DState, GreedyMatcher
 from autoware_ml.metrics.detection3d.structures import Detection3DSample
 from autoware_ml.metrics.tests.conftest import collision_box
 from autoware_ml.metrics.report import MetricKey
@@ -51,13 +51,17 @@ def _sample(preds, pred_scores, pred_labels, gts, gt_labels, pred_ttc=None, gt_t
         gt_labels=torch.tensor(gt_labels, dtype=torch.long)
         if gt_labels
         else torch.zeros(0, dtype=torch.long),
+        ignored_gt_boxes=torch.zeros((0, 9)),
+        ignored_gt_labels=torch.zeros(0, dtype=torch.long),
         pred_ttc=torch.tensor(pred_ttc, dtype=torch.float32) if n_pred else torch.zeros(0),
         gt_ttc=torch.tensor(gt_ttc, dtype=torch.float32) if n_gt else torch.zeros(0),
     )
 
 
-def test_greedy_match_basic() -> None:
-    tp, matched = greedy_match(np.array([[0.0, 0.0]]), np.array([[0.5, 0.0]]), np.array([0.9]), 2.0)
+def test_greedy_matcher_basic() -> None:
+    tp, matched, _ = GreedyMatcher.from_centers(
+        np.array([[0.0, 0.0]]), np.zeros((0, 2)), np.array([[0.5, 0.0]]), np.array([0.9])
+    ).match(2.0)
     assert tp.tolist() == [True]
     assert matched.tolist() == [0]
 

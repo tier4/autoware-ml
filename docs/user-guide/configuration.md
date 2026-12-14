@@ -16,6 +16,7 @@ configs/
 ├── datamodule/  # Datamodule, dataset, dataloader and sampling configs
 ├── defaults/    # Module defaults under defaults/modules
 ├── ego/         # Ego vehicle configs
+├── logger/      # Experiment logger configs, one per backend
 ├── metrics/     # Metric suites per dataset and task
 └── tasks/       # Experiment configs, one tree per task and model
 ```
@@ -247,6 +248,11 @@ norm of the gradients on every optimizer step, taken after AMP unscaling and bef
 norm is local to each rank, so the callback fails fit at start under the sharded strategies
 (FSDP, DeepSpeed, model parallel). Set `grad_norm_monitor: null` there.
 
+The `GradScalerMonitor` callback logs `train/loss_scale`, the loss scale of the AMP gradient
+scaler, under `precision: 16-mixed`. Every drop of the curve is at least one optimizer step the
+scaler skipped for non-finite gradients. `bf16-mixed` and the full precisions train without a
+scaler and log nothing. Set `grad_scaler_monitor: null` to turn it off.
+
 The `ModelSummaryExampleInput` callback sets the first training sample as the module's example
 input at fit start, so the model summary reports the FLOPs of one sample. The summary runs that
 forward pass once on every rank. Set `model_summary_example_input: null` to skip it. The callback
@@ -266,15 +272,31 @@ Set `non_finite_guard: null` to turn it off.
 
 ### `logger`
 
-MLflow experiment tracking:
+Experiment logger that records the train, test and deploy runs. It is a config group, and
+`default_task.yaml` selects `mlflow`. Every logger config extends `logger/base.yaml`, which
+cannot be selected on its own, and `mlflow` composes to:
 
 ```yaml
 logger:
-  _target_: lightning.pytorch.loggers.MLFlowLogger
-  tracking_uri: sqlite:///mlruns/mlflow.db
+  _target_: autoware_ml.loggers.mlflow_logger.MlflowExperimentLogger
+  _convert_: all
+  tags: {}
+  trainer_logger:
+    tracking_uri: sqlite:///mlruns/mlflow.db
 ```
 
-Autoware-ML populates `experiment_name`, `run_name`, `run_id`, and default tags automatically at runtime.
+- `tags`: added to every run, common to all loggers. The tags Autoware-ML sets on every run
+  (`config_name`, `task`, `model`, `config_variant`, `stage`, `hydra_dir`, `artifact_dir`,
+  `hostname`, `git_sha`), the lineage tags of a test or deploy run (`checkpoint_path`,
+  `source_run_id`, `source_checkpoint_count`, `source_run_ids`) and the tags of the backend
+  (`param_drift`, `mlflow.*`) are refused.
+- `trainer_logger`: arguments of the Lightning logger of the backend, here
+  `lightning.pytorch.loggers.MLFlowLogger`. Autoware-ML sets the experiment, the name, the id,
+  the tags and the artifact location of every run itself, so the logger refuses them here.
+
+Select another logger with `logger=<name>` on the command line or with
+`override /logger: <name>` in the defaults list of a config. Remove it with `~logger` to run
+without an experiment logger. The bundled task and model configs set nothing about the logger.
 
 ### `deploy`
 

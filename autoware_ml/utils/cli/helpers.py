@@ -358,13 +358,6 @@ def complete_session_command_value(command_args: list[str], incomplete: str) -> 
         if root == "mlflow":
             if len(command_args) >= 2 and command_args[1] == "ui" and last == "--db-path":
                 return complete_path_value(incomplete)
-            if len(command_args) >= 2 and command_args[1] == "export":
-                if last == "--config-name":
-                    return complete_config_value(incomplete, "tasks")
-                if last == "--db-path":
-                    return complete_path_value(incomplete)
-                if last == "--export-dir":
-                    return complete_path_value(incomplete, directories_only=True)
         return []
 
     value_suggestions = complete_option_values()
@@ -382,31 +375,14 @@ def complete_session_command_value(command_args: list[str], incomplete: str) -> 
         return [command for command in available_commands if command.startswith(incomplete)]
 
     root_command = command_args[0]
-    last_arg = command_args[-1]
 
     if root_command == "mlflow":
         if len(command_args) == 1:
-            return [
-                subcommand for subcommand in ["ui", "export"] if subcommand.startswith(incomplete)
-            ]
+            return [subcommand for subcommand in ["ui"] if subcommand.startswith(incomplete)]
         if command_args[1] == "ui":
             return [
                 option
                 for option in ["--db-path", "--host", "--port"]
-                if option.startswith(incomplete)
-            ]
-        if command_args[1] == "export" and last_arg == "--config-name":
-            return complete_config_value(incomplete, "tasks")
-        if command_args[1] == "export":
-            return [
-                option
-                for option in [
-                    "--db-path",
-                    "--experiment-name",
-                    "--config-name",
-                    "--export-dir",
-                    "--override",
-                ]
                 if option.startswith(incomplete)
             ]
 
@@ -414,7 +390,6 @@ def complete_session_command_value(command_args: list[str], incomplete: str) -> 
         "train": ["--config-name", "--weights", "--resume-checkpoint"],
         "test": ["--config-name", "--weights"],
         "deploy": ["--config-name", "--weights"],
-        "mlflow": ["ui", "export"],
     }
     return [
         option for option in command_options.get(root_command, []) if option.startswith(incomplete)

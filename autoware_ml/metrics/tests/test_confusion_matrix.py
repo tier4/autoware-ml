@@ -20,6 +20,7 @@ import numpy as np
 import torch
 
 from autoware_ml.metrics.base import EvalStage
+from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
 from autoware_ml.metrics.confusion_report import confusion_cells
 from autoware_ml.metrics.detection3d.confusion_matrix import ConfusionMatrix as Det3DConfusion
 from autoware_ml.metrics.detection3d.matching import Detection3DState
@@ -54,6 +55,8 @@ def _det3d_sample(pred_xy_label, gt_xy_label) -> Detection3DSample:
         pred_labels=torch.tensor([lbl for _, _, lbl in pred_xy_label], dtype=torch.long),
         gt_boxes=torch.tensor([box(x, y) for x, y, _ in gt_xy_label]),
         gt_labels=torch.tensor([lbl for _, _, lbl in gt_xy_label], dtype=torch.long),
+        ignored_gt_boxes=torch.zeros((0, 9)),
+        ignored_gt_labels=torch.zeros(0, dtype=torch.long),
     )
 
 
@@ -94,13 +97,22 @@ def test_seg3d_confusion_reads_state_matrix() -> None:
 def test_seg3d_confusion_grouped_folds_intra_group_pairs() -> None:
     # car<->truck confusion folds into the grouped_vehicle diagonal.
     names = ("car", "truck", "road", "sidewalk")
-    groups = {"grouped_vehicle": ["car", "truck"], "grouped_flat": ["road", "sidewalk"]}
+    table = Segmentation3DClassTable.from_catalog(
+        {
+            "car": {"group": "grouped_vehicle"},
+            "truck": {"group": "grouped_vehicle"},
+            "road": {"group": "grouped_flat"},
+            "sidewalk": {"group": "grouped_flat"},
+        },
+        names,
+    )
     suite = Segmentation3DConfusionMatrixMetricSuite(
         components=[Seg3DConfusion(stages=["test"])],
         num_classes=4,
         class_names=names,
         ranges=(),
-        class_groups=groups,
+        class_table=table,
+        grouped=True,
     )
     suite.update(
         segmentation_eval_output(

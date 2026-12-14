@@ -35,6 +35,7 @@ from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
 from autoware_ml.metrics.geometry.reachability import ReachabilityParams
 from autoware_ml.metrics.tests.conftest import (
     CLASS_NAMES,
+    CLASS_TABLE,
     EGO,
     STUB_MAP_PATH,
     collision_box,
@@ -50,23 +51,6 @@ from autoware_ml.metrics.tests.eval_output_fixtures import (
     prediction,
 )
 
-MOTION_MODELS = {
-    "car": "wheeled",
-    "truck": "wheeled",
-    "bus": "wheeled",
-    "train": "wheeled",
-    "motorcycle": "wheeled",
-    "bicycle": "omnidirectional",
-    "pedestrian": "omnidirectional",
-    "animal": "omnidirectional",
-    "barrier": "static",
-    "traffic_cone": "static",
-    "debris": "static",
-    "bicycle_rack": "static",
-    "vehicle_extension": "static",
-}
-MAX_SPEEDS = {"pedestrian": 3.0, "animal": 4.0, "bicycle": 6.0}
-
 
 @pytest.fixture(autouse=True)
 def _serve_the_road() -> None:
@@ -76,10 +60,8 @@ def _serve_the_road() -> None:
 
 def test_suite_computes_ttc_and_criticality_metrics() -> None:
     collision = CollisionTTC(
-        CLASS_NAMES,
+        CLASS_TABLE,
         vehicle=EGO,
-        motion_models=MOTION_MODELS,
-        max_speeds=MAX_SPEEDS,
         params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         max_speed_mps=10.0,
     )
@@ -149,10 +131,8 @@ def test_a_padding_frame_takes_no_part_in_the_metrics() -> None:
         components=[CriticalFPFN(confidences=(0.5,), match_threshold=2.0)],
         class_names=CLASS_NAMES,
         collision=CollisionTTC(
-            CLASS_NAMES,
+            CLASS_TABLE,
             vehicle=EGO,
-            motion_models=MOTION_MODELS,
-            max_speeds=MAX_SPEEDS,
             params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         ),
     )
@@ -190,10 +170,8 @@ def test_collision_provider_requires_the_frame_meta() -> None:
         components=[CriticalFPFN(confidences=(0.5,))],
         class_names=CLASS_NAMES,
         collision=CollisionTTC(
-            CLASS_NAMES,
+            CLASS_TABLE,
             vehicle=EGO,
-            motion_models=MOTION_MODELS,
-            max_speeds=MAX_SPEEDS,
             params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         ),
     )
@@ -206,10 +184,8 @@ def test_the_score_floor_skips_only_what_no_metric_reads() -> None:
     # propagating those predictions. The counts must not change, and a skipped box
     # must read nan so a metric that does look at it fails loud.
     collision = CollisionTTC(
-        CLASS_NAMES,
+        CLASS_TABLE,
         vehicle=EGO,
-        motion_models=MOTION_MODELS,
-        max_speeds=MAX_SPEEDS,
         params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
         max_speed_mps=10.0,
     )
@@ -265,6 +241,8 @@ def test_a_metric_reading_a_skipped_prediction_fails_loud() -> None:
                 pred_labels=torch.tensor([0]),
                 gt_boxes=torch.zeros((0, 9)),
                 gt_labels=torch.zeros(0, dtype=torch.long),
+                ignored_gt_boxes=torch.zeros((0, 9)),
+                ignored_gt_labels=torch.zeros(0, dtype=torch.long),
                 pred_ttc=torch.tensor([float("nan")]),
                 gt_ttc=torch.zeros(0),
                 ttc_covered=True,
@@ -305,10 +283,8 @@ class TestTimeToCollisionOfASample(unittest.TestCase):
         self.enterContext(stubbed_lanelet_map_loader())
         serve_fake_map(box(-80.0, -60.0, 500.0, 60.0))
         collision = CollisionTTC(
-            CLASS_NAMES,
+            CLASS_TABLE,
             vehicle=EGO,
-            motion_models=MOTION_MODELS,
-            max_speeds=MAX_SPEEDS,
             params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
             max_speed_mps=10.0,
         )
@@ -351,3 +327,57 @@ class TestTimeToCollisionOfASample(unittest.TestCase):
         fresh = self.suite.state_for(None).samples[0]
         self.assertEqual(fresh.gt_ttc.tolist(), gt_ttc)
         self.assertEqual(fresh.pred_ttc.tolist(), pred_ttc)
+
+
+class TestTimeToCollisionOfAStream(unittest.TestCase):
+    """A stream puts unscored frames before the scored ones."""
+
+    def test_a_frame_between_key_frames_before_a_key_frame_keeps_the_ttc_aligned(self) -> None:
+        """
+        Input: a frame between key frames without boxes, then a key frame with one car 25 m
+          ahead on the road, in a suite with a collision provider.
+        Expected: the unscored frame takes its own empty TTC entries, so the key frame reads
+          the TTC of its own car and only it counts in the coverage.
+        Check: the TTC entries of the scored sample and the TTC frame counters.
+        """
+        suite = Detection3DMetricSuite(
+            components=[CriticalFPFN(confidences=(0.5,), match_threshold=2.0)],
+            class_names=CLASS_NAMES,
+            collision=CollisionTTC(
+                CLASS_TABLE,
+                vehicle=EGO,
+                params=ReachabilityParams(horizon_s=4.0, dt_s=0.1),
+            ),
+        )
+        gt_boxes = torch.tensor([collision_box(25.0, 0.0)], dtype=torch.float32)
+        no_boxes = gt_boxes[:0]
+        suite.update(
+            detection_eval_output(
+                [
+                    detection_frame(
+                        predictions=prediction(
+                            no_boxes, torch.zeros(0), torch.zeros(0, dtype=torch.long)
+                        ),
+                        gt_boxes=no_boxes,
+                        gt_labels=torch.zeros(0, dtype=torch.long),
+                        meta=frame_meta(STUB_MAP_PATH),
+                        key_frame=False,
+                    ),
+                    detection_frame(
+                        predictions=prediction(
+                            gt_boxes.clone(), torch.tensor([0.9]), torch.tensor([0])
+                        ),
+                        gt_boxes=gt_boxes,
+                        gt_labels=torch.tensor([0]),
+                        meta=frame_meta(STUB_MAP_PATH),
+                    ),
+                ]
+            )
+        )
+
+        samples = suite.state_for(None).samples
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0].gt_ttc.shape, (1,))
+        self.assertEqual(samples[0].pred_ttc.shape, (1,))
+        self.assertEqual(int(suite.ttc_frames_seen), 1)
+        self.assertEqual(int(suite.ttc_frames_covered), 1)

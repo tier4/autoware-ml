@@ -24,10 +24,12 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import polars as pl
+import torch
 
 from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
+from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
@@ -359,7 +361,13 @@ def served_cameras_and_box_x_max(
     """
     with (
         patch.object(T4Dataset, "get_lidar_pointcloud_data_samples", return_value=None),
-        patch.object(T4Dataset, "get_frame_meta_sample", return_value=None),
+        patch.object(
+            T4Dataset,
+            "get_frame_meta_sample",
+            return_value=FrameMetaSample(
+                ego2global=torch.eye(4), scene_token=_SCENE, timestamp=0.0, key_frame=True
+            ),
+        ),
     ):
         samples = [dataset.get_data_sample(index) for index in range(len(dataset))]
     return [
