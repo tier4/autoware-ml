@@ -854,8 +854,8 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         """Test that validation centers the crop and neither flips nor rotates.
 
         Input: a 32x48 image, a 10x20 target, a flip and a rotation range, in validation.
-        Expected: the crop sits in the middle of the 14x20 resized image, unflipped and
-        unrotated, and the output has the target size with consistent intrinsics.
+        Expected: the crop sits in the middle of the 14x20 resized image, neither flipped
+        nor rotated, and the output has the target size with consistent intrinsics.
         """
         transform = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
