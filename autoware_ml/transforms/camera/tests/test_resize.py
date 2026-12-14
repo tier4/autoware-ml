@@ -26,6 +26,7 @@ from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.transforms.base import TransformsCompose
 from autoware_ml.transforms.camera.resize import (
+    CoverResizeCropFlipRotImage,
     CropAndScale,
     PadMultiViewImage,
     ResizeCropFlipRotImage,
@@ -808,6 +809,115 @@ class TestResizeCropFlipRotImage(CameraImageDataTestCase):
         centroid_x, centroid_y = self.intensity_centroid(augmented_image)
         self.assertAlmostEqual(centroid_x, float(predicted[0]), delta=0.05)
         self.assertAlmostEqual(centroid_y, float(predicted[1]), delta=0.05)
+
+
+class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
+    """Unit tests for the CoverResizeCropFlipRotImage transform."""
+
+    def test_wider_target_fixes_the_width_and_rounds_the_height_upward(self) -> None:
+        """Test the resized size when the width asks for the larger resize.
+
+        Input: a 32x48 image and a 10x20 target, the width resize 20/48 above 10/32.
+        Expected: the width is the target width and the height ceil(32 * 20 / 48) = 14.
+        """
+        transform = CoverResizeCropFlipRotImage(target_size=[10, 20], training=False)
+
+        parameters = transform.sample_augmentation(self.image_height, self.image_width)
+
+        self.assertEqual((parameters.resized_height, parameters.resized_width), (14, 20))
+
+    def test_taller_target_fixes_the_height_and_rounds_the_width_upward(self) -> None:
+        """Test the resized size when the height asks for the larger resize.
+
+        Input: a 32x48 image and a 20x10 target, the height resize 20/32 above 10/48.
+        Expected: the height is the target height and the width ceil(48 * 20 / 32) = 30.
+        """
+        transform = CoverResizeCropFlipRotImage(target_size=[20, 10], training=False)
+
+        parameters = transform.sample_augmentation(self.image_height, self.image_width)
+
+        self.assertEqual((parameters.resized_height, parameters.resized_width), (20, 30))
+
+    def test_fixed_side_is_exact_where_the_float_resize_overshoots(self) -> None:
+        """Test that the side set to the target does not gain a pixel from a float error.
+
+        Input: a 7x70 image and a 29x64 target, where ceil(7 * (29 / 7)) is 30 in floats.
+        Expected: the resized height is exactly the target height, the width ten times it.
+        """
+        transform = CoverResizeCropFlipRotImage(target_size=[29, 64], training=False)
+
+        parameters = transform.sample_augmentation(7, 70)
+
+        self.assertEqual((parameters.resized_height, parameters.resized_width), (29, 290))
+
+    def test_crop_is_centered_in_validation(self) -> None:
+        """Test that validation centers the crop and neither flips nor rotates.
+
+        Input: a 32x48 image, a 10x20 target, a flip and a rotation range, in validation.
+        Expected: the crop sits in the middle of the 14x20 resized image, unflipped and
+        unrotated, and the output has the target size with consistent intrinsics.
+        """
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            random_horizontal_flip=True,
+            rotation_range=[-10.0, 10.0],
+        )
+
+        parameters = transform.sample_augmentation(self.image_height, self.image_width)
+        output = transform(self.build_multi_task_gt_sample())
+
+        self.assertEqual((parameters.crop_top, parameters.crop_left), (2, 0))
+        self.assertFalse(parameters.horizontal_flip)
+        self.assertEqual(parameters.rotation, 0.0)
+        assert output.camera_image_data is not None
+        self.assertEqual(output.camera_image_data.images.shape, (self.num_cameras, 3, 10, 20))
+        self.assert_augmentation_matrices_match_intrinsics(output.camera_image_data)
+        self.assert_projection_is_consistent(output.camera_image_data)
+
+    def test_crop_is_placed_at_random_inside_the_resized_image_in_training(self) -> None:
+        """Test that training slides the crop over the whole overflow and never past it.
+
+        Input: a 32x48 image with a 10x20 target, then a 20x10 target, drawn 200 times each.
+        Expected: the crop offset along the overflowing side takes every value from 0 to the
+        overflow, both ends included, and stays 0 along the side set to the target.
+        """
+        np.random.seed(0)
+        wide = CoverResizeCropFlipRotImage(target_size=[10, 20], training=True)
+        tall = CoverResizeCropFlipRotImage(target_size=[20, 10], training=True)
+
+        wide_draws = [
+            wide.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
+        ]
+        tall_draws = [
+            tall.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
+        ]
+
+        self.assertEqual({draw.crop_top for draw in wide_draws}, set(range(5)))
+        self.assertEqual({draw.crop_left for draw in wide_draws}, {0})
+        self.assertEqual({draw.crop_top for draw in tall_draws}, {0})
+        self.assertEqual({draw.crop_left for draw in tall_draws}, set(range(21)))
+
+    def test_crop_never_pads_a_border(self) -> None:
+        """Test that the crop of a training draw lies inside the resized image.
+
+        Input: all-ones 32x48 images and a 10x20 target, augmented 20 times in training.
+        Expected: no pixel of any output is zero, so no border was zero-filled.
+        """
+        np.random.seed(0)
+        sample = self.build_multi_task_gt_sample()
+        assert sample.camera_image_data is not None
+        sample = sample._replace(
+            camera_image_data=sample.camera_image_data.model_copy(
+                update={"images": torch.ones_like(sample.camera_image_data.images)}
+            )
+        )
+        transform = CoverResizeCropFlipRotImage(target_size=[10, 20], training=True)
+
+        for _ in range(20):
+            output = transform(sample)
+            assert output.camera_image_data is not None
+            self.assertGreater(float(output.camera_image_data.images.min()), 0.0)
 
 
 class TestImageAugmentationMatrices(CameraImageDataTestCase):

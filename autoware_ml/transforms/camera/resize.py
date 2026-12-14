@@ -743,3 +743,102 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             )
 
         return augmented.to(image.dtype), image_transform
+
+
+class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
+    """Resize every camera image to just cover the target size, then crop, flip, and rotate.
+
+    The resize is not drawn: it is the smallest one, keeping the aspect ratio, whose image
+    spans the target size, so one side of the resized image is as long as the target and the
+    other is at least as long. The crop box sized as the target therefore always lies inside
+    the resized image and no border is zero-filled by the crop. It is placed at random in
+    training and centered in validation, where neither flip nor rotation is applied.
+
+    The cameras and the frames sharing a draw are decided as in
+    :class:`ResizeCropFlipRotImage`.
+    """
+
+    def __init__(
+        self,
+        target_size: Sequence[int],
+        training: bool,
+        random_horizontal_flip: bool = False,
+        rotation_range: Sequence[float] | None = None,
+        per_camera_augmentation: bool = True,
+    ) -> None:
+        """Initialize the CoverResizeCropFlipRotImage transform.
+
+        Args:
+            target_size: Output image size ``[height, width]``.
+            training: Whether to sample stochastic augmentation parameters.
+            random_horizontal_flip: Whether the images can be flipped along their width.
+            rotation_range: Minimum and maximum in-plane rotation in degrees, None to
+                never rotate.
+            per_camera_augmentation: Whether every camera of a frame draws its own
+                augmentation, False to apply one draw to all the cameras of a frame. It holds
+                inside a stream and outside of one.
+        """
+        # The resize covers the target exactly and nothing is dropped at the bottom
+        super().__init__(
+            target_size=target_size,
+            resize_range=0.0,
+            bottom_crop_ratio_range=(0.0, 0.0),
+            training=training,
+            random_horizontal_flip=random_horizontal_flip,
+            rotation_range=rotation_range,
+            per_camera_augmentation=per_camera_augmentation,
+        )
+
+    def sample_augmentation(
+        self,
+        source_height: int,
+        source_width: int,
+        random_state: np.random.RandomState | None = None,
+    ) -> ImageAugmentationParameters:
+        """Sample the augmentation applied to a single camera image.
+
+        The flip, the rotation and the crop position along the height then the width are
+        drawn in this order. Validation draws nothing and centers the crop.
+
+        Args:
+            source_height: Height of the image before the augmentation.
+            source_width: Width of the image before the augmentation.
+            random_state: Random state to draw from, the one of a stream or None for the
+                global one of NumPy.
+
+        Returns:
+            Resized size, crop box, flip, and rotation applied to the image.
+        """
+        random = random_source(random_state)
+        target_height, target_width = self.target_size
+
+        # The side asking for the larger resize is set to the target and the other one is
+        # rounded upward, in whole numbers so no float error adds or drops a pixel.
+        if target_width * source_height >= target_height * source_width:
+            resized_width = target_width
+            resized_height = -(-source_height * target_width // source_width)
+        else:
+            resized_height = target_height
+            resized_width = -(-source_width * target_height // source_height)
+
+        max_crop_top = resized_height - target_height
+        max_crop_left = resized_width - target_width
+        if self.training:
+            horizontal_flip = self.random_horizontal_flip and bool(random.randint(2))
+            rotation = float(random.uniform(self.rotation_range[0], self.rotation_range[1]))
+            crop_top = int(random.randint(0, max_crop_top + 1))
+            crop_left = int(random.randint(0, max_crop_left + 1))
+        else:
+            horizontal_flip = False
+            rotation = 0.0
+            crop_top = max_crop_top // 2
+            crop_left = max_crop_left // 2
+
+        return ImageAugmentationParameters(
+            resized_height=resized_height,
+            resized_width=resized_width,
+            crop_top=crop_top,
+            crop_left=crop_left,
+            horizontal_flip=horizontal_flip,
+            rotation=rotation,
+        )

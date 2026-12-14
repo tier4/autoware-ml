@@ -254,13 +254,14 @@ and the same scene in the next epoch draw new ones. The experiment `seed` has to
 
 The flag only changes the transforms that support it. These draw once per scene:
 
-| Transform                  | Alike in every frame of a scene                                    |
-| -------------------------- | ------------------------------------------------------------------ |
-| `GlobalRotScaleTrans`      | yaw, scale and translation                                         |
-| `RandomRotateTargetAngle`  | yaw                                                                |
-| `GlobalBEVRandomFlip`      | horizontal and vertical flip                                       |
-| `ResizeCropFlipRotImage`   | resize, crop, flip and rotation of every camera                    |
-| their `probability`        | whether the transform is applied, decided for the whole scene      |
+| Transform                     | Alike in every frame of a scene                               |
+| ----------------------------- | ------------------------------------------------------------- |
+| `GlobalRotScaleTrans`         | yaw, scale and translation                                    |
+| `RandomRotateTargetAngle`     | yaw                                                           |
+| `GlobalBEVRandomFlip`         | horizontal and vertical flip                                  |
+| `ResizeCropFlipRotImage`      | resize, crop, flip and rotation of every camera               |
+| `CoverResizeCropFlipRotImage` | crop, flip and rotation of every camera                       |
+| their `probability`           | whether the transform is applied, decided for the whole scene |
 
 These draw for every frame on its own, with the flag on as well:
 
