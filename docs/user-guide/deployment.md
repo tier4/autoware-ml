@@ -244,24 +244,6 @@ builds a single `libautoware_tensorrt_plugins.so` with every op, the sparse
 convolutions included; with that build, list only it:
 `'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins.so]'`.
 
-Build either variant with a CUDA 13.0 toolkit and TensorRT 10.16, and the spconv library
-against the cu130 `.deb` packages of
-[spconv_cpp](https://github.com/autowarefoundation/spconv_cpp/releases). The environment
-holds only the TensorRT runtime libraries, so the build also needs CMake and the TensorRT
-10.16 development files: `TENSORRT_ROOT` set to a TensorRT 10.16 install, or the
-`libnvinfer-dev` packages pinned to `10.16.0.72-1+cuda13.2`, since a plain
-`apt install libnvinfer-dev` installs TensorRT 11. The default architectures of the tier4
-build leave out A100, H100/H200 and B200/B300, so pass it those of `TORCH_CUDA_ARCH_LIST`:
-
-```bash
-cmake -S . -B build \
-    -DCMAKE_CUDA_ARCHITECTURES="80-real;86-real;89-real;90-real;100-real;120"
-```
-
-The libraries link the shared CUDA runtime. A build for CUDA 12, such as the universe
-library of a ROS 2 Humble workspace, needs `libcudart.so.12`, which the environment does
-not have, so it does not load and must be rebuilt.
-
 An entry is the path of a file, absolute or relative to the working directory. The
 deploy checks the list before it builds the model and loads each library in a symbol
 scope of its own, the scope the Autoware node loads it in. Do not preload one with
