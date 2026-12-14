@@ -146,32 +146,34 @@ class RegionRasterTest(unittest.TestCase):
             np.testing.assert_array_equal(mask.cpu().numpy(), self.expected)
         np.testing.assert_array_equal(_torch_lookup(raster, self.points), self.expected)
 
-    @unittest.skipUnless(torch.cuda.is_available(), "needs a CUDA device")
-    def test_grad_tracking_cuda_tensor_reaches_shapely(self) -> None:
-        """Test that a CUDA tensor that tracks gradients is answered, its exact points too.
+    def test_grad_tracking_tensor_reaches_shapely(self) -> None:
+        """Test that a tensor that tracks gradients is answered, its exact points too.
 
-        Input: the probe points, which include points on every edge, as a float64 CUDA
-        tensor with ``requires_grad``.
+        Input: the probe points, which include points on every edge, as a float64 tensor with
+        ``requires_grad``, on the CPU and, when available, on CUDA.
         Expected: the lookup reads the points without their graph, so the points it sends to
-        shapely are copied off the device, and the mask equals shapely.contains.
-        Check: some points reach shapely, and the mask equals shapely's.
+        shapely are read as an array, and the mask equals shapely.contains.
+        Check: on every available device, some points reach shapely, and the mask equals
+        shapely's.
         """
         raster = RegionRaster(self.region, cell_size=0.5)
-        points = torch.from_numpy(self.points).cuda().requires_grad_()
         shapely_contains = RegionRaster._shapely_contains
-        exact_counts = []
+        for device in _devices_with_cuda():
+            with self.subTest(device=device):
+                points = torch.from_numpy(self.points).to(device).requires_grad_()
+                exact_counts = []
 
-        def counting(raster, xy):
-            exact_counts.append(len(xy))
-            return shapely_contains(raster, xy)
+                def counting(raster, xy, exact_counts=exact_counts):
+                    exact_counts.append(len(xy))
+                    return shapely_contains(raster, xy)
 
-        with mock.patch.object(
-            RegionRaster, "_shapely_contains", autospec=True, side_effect=counting
-        ):
-            mask = raster.contains_tensor(points)
+                with mock.patch.object(
+                    RegionRaster, "_shapely_contains", autospec=True, side_effect=counting
+                ):
+                    mask = raster.contains_tensor(points)
 
-        self.assertGreater(sum(exact_counts), 0)
-        np.testing.assert_array_equal(mask.cpu().numpy(), self.expected)
+                self.assertGreater(sum(exact_counts), 0)
+                np.testing.assert_array_equal(mask.cpu().numpy(), self.expected)
 
     def test_cpu_tensor_takes_the_numpy_lookup(self) -> None:
         """Test that a CPU tensor is answered by the NumPy lookup.
@@ -203,10 +205,16 @@ class RegionRasterTest(unittest.TestCase):
         the CPU and, when available, on CUDA.
         Expected: the empty region answers False everywhere, and zero points give shape (0,),
         a tensor on the input's device for a tensor; neither case reaches the grid lookup.
-        Check: ``contains`` on arrays, and ``contains_tensor`` on every available device.
+        Check: ``contains`` on arrays, and ``contains_tensor`` on every available device, with
+        the grid lookup made to fail.
         """
         empty = RegionRaster(Polygon(), cell_size=0.5)
         raster = RegionRaster(self.region, cell_size=0.5)
+        no_lookup = mock.patch.object(
+            RegionRaster, "_lookup", side_effect=AssertionError("grid lookup of an empty case")
+        )
+        no_lookup.start()
+        self.addCleanup(no_lookup.stop)
         self.assertFalse(empty.contains(self.points).any())
         self.assertEqual(raster.contains(np.zeros((0, 2))).shape, (0,))
         for device in _devices_with_cuda():

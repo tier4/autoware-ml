@@ -238,8 +238,7 @@ class TestKeepPointsOnTensors(unittest.TestCase):
         Expected: the filter hands the points to its NumPy path once, where it enters the
             filter, so torch's CPU kernels run on none of the points, and the region lookup
             sees an array.
-        Check: one call of the NumPy path per filter, region lookups given only arrays, and
-            the mask equal to the array's mask.
+        Check: one call of the NumPy path per filter, and region lookups given only arrays.
         """
         tensor = torch.from_numpy(self.points)
         lanelet_contains = LaneletMap.contains
@@ -260,12 +259,9 @@ class TestKeepPointsOnTensors(unittest.TestCase):
                     wraps=filters_module._keep_through_numpy,
                 )
                 with through_numpy as spy, recording:
-                    mask = metric_filter.keep_points(tensor, self.meta)
+                    metric_filter.keep_points(tensor, self.meta)
 
                 self.assertEqual(spy.call_count, 1)
-                self.assertEqual(
-                    mask.tolist(), metric_filter.keep_points(self.points, self.meta).tolist()
-                )
         self.assertTrue(lookup_kinds)
         self.assertEqual(set(lookup_kinds), {np.ndarray})
 
@@ -374,6 +370,70 @@ class TestKeepPointsOnTensors(unittest.TestCase):
                     self.assertEqual(mask.tolist(), from_array)
         self.assertTrue(lookup_devices)
         self.assertEqual(set(lookup_devices), {tensor.device})
+
+    def test_segmentation_suites_hand_the_built_in_filters_a_tensor(self) -> None:
+        """Test that both segmentation suites hand every built-in filter the points as a tensor.
+
+        Input: 50 of the scattered points as a frame on the CPU, with the ego pose and road map
+            of ``setUp``, the corridor, region and collision filters, each segmentation suite.
+        Expected: the built-in filters accept tensors, so each gets the frame's points as the
+            tensor they are and never a host array first.
+        Check: the first points each filter class's ``keep_points`` received are a (50, 3)
+            tensor.
+        """
+        coord = torch.from_numpy(self.points[:50])
+        labels = torch.zeros(50, dtype=torch.long)
+        suites = (Segmentation3DConfusionMatrixMetricSuite, Segmentation3DPointCloudMetricSuite)
+        built_in = (CorridorFilter, RegionFilter, CollisionFilter)
+        for suite_class in suites:
+            with self.subTest(suite=suite_class.__name__):
+                seen = {filter_class: [] for filter_class in built_in}
+                patches = []
+                for filter_class in built_in:
+                    original = filter_class.keep_points
+
+                    def recording(metric_filter, points, frame_meta, original=original):
+                        seen[type(metric_filter)].append(points)
+                        return original(metric_filter, points, frame_meta)
+
+                    patches.append(
+                        mock.patch.object(
+                            filter_class, "keep_points", autospec=True, side_effect=recording
+                        )
+                    )
+                suite = suite_class(
+                    components=[
+                        FrameCount(stages=["test"], filter=metric_filter)
+                        for metric_filter in self.filters[1:]
+                    ],
+                    num_classes=2,
+                    ranges=(),
+                )
+                for patch in patches:
+                    patch.start()
+                try:
+                    suite.update(
+                        segmentation_eval_output(
+                            [
+                                segmentation_frame(
+                                    pred=labels,
+                                    target=labels,
+                                    coord=coord,
+                                    scores=torch.nn.functional.one_hot(labels, 2).float(),
+                                    meta=self.meta,
+                                    gt_boxes=torch.zeros((0, 7)),
+                                    gt_box_labels=torch.zeros(0, dtype=torch.long),
+                                )
+                            ]
+                        )
+                    )
+                finally:
+                    for patch in patches:
+                        patch.stop()
+
+                for filter_class, points in seen.items():
+                    self.assertIsInstance(points[0], torch.Tensor, filter_class.__name__)
+                    self.assertEqual(tuple(points[0].shape), (50, 3))
 
     def test_segmentation_suites_hand_each_filter_the_points_it_accepts(self) -> None:
         """Test that both segmentation suites hand each filter the points it accepts.

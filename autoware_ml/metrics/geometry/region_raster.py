@@ -347,9 +347,12 @@ def _ring_edges(geometry) -> Float[np.ndarray, "num_edges 4"]:
 
 
 def _as_index(
-    values: Int[np.ndarray, " num_values"] | Int[torch.Tensor, " num_values"],
+    values: Float[np.ndarray, " num_values"]
+    | Float[torch.Tensor, " num_values"]
+    | Int[np.ndarray, " num_values"]
+    | Int[torch.Tensor, " num_values"],
 ) -> Int[np.ndarray, " num_values"] | Int[torch.Tensor, " num_values"]:
-    """Integer codes of an array or tensor as int64 indices."""
+    """Integer codes or floored coordinates of an array or tensor, as int64 indices."""
     if isinstance(values, np.ndarray):
         return values.astype(np.int64)
     return values.long()

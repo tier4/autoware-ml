@@ -156,7 +156,7 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
                 continue
             xyz = coord[:, :3]  # filters convert the dtype themselves
             # Copied to the host only for a filter that does not accept tensors, once.
-            host_xyz = cache(lambda xyz=xyz: xyz.detach().cpu().numpy())
+            host_xyz = cache(lambda: xyz.cpu().numpy())
             for index, metric_filter in enumerate(self._component_filters):
                 if metric_filter.cache_key not in active_filter_keys:
                     continue

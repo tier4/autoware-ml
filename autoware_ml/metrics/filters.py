@@ -95,11 +95,11 @@ def _keep_through_numpy(
     points: Float[Tensor, "num_points 3"],
     frame_meta: FrameMetaSample | None,
 ) -> Bool[Tensor, " num_points"]:
-    """``keep_points`` of a tensor's points answered on their NumPy copy.
+    """``keep_points`` of a tensor's points, answered on them as a NumPy array.
 
     The mask goes back to the points' device. A CPU tensor is read without a copy,
     which keeps torch's CPU kernels, slow at the default thread count on a loaded
-    machine, out of the whole filter and not only out of its region lookup.
+    machine, out of the whole filter.
     """
     keep = metric_filter.keep_points(as_numpy(points), frame_meta)
     return torch.from_numpy(keep).to(points.device)

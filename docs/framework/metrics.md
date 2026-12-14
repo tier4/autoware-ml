@@ -224,8 +224,8 @@ override `available` to leave out the frames it cannot cover.
 
 A filter that sets `accepts_tensors` gets the points from the segmentation suites as the tensor
 the model produced, and returns the mask the way the points came in: an array for an array, a
-tensor on the same device for a tensor. Any other filter gets a NumPy array copied to the host, as
-before, and the suites take its mask as an array. The built-in filters all accept tensors.
+tensor on the same device for a tensor. Any other filter gets a NumPy array copied to the host,
+and the suites take its mask as an array. The built-in filters all accept tensors.
 `RegionFilter` and `CorridorFilter` mask a CUDA tensor on its device, so a frame's points stay on
 the GPU for them, apart from the rare points the region lookup cannot decide in floating point,
 which go to shapely. They mask a CPU tensor through their NumPy path, which reads its memory
