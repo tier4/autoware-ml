@@ -45,6 +45,11 @@ filter_attributes:
 # view sets {}, which leaves the images and boxes as they are.
 ego_vehicle_polygons: ???
 
+# Per-vehicle regions: for a scene, <database>/<scene_uuid>, the key of ego_vehicle_polygons it
+# takes instead of its database's, e.g. one key per vehicle, as the vehicles of one database can
+# mount their cameras differently. Empty, the default, looks every frame up by its database.
+ego_vehicle_scene_polygons: {}
+
 model:
   # T4 scenarios flag whether their traffic cones and barriers are annotated. In a frame
   # flagged False those classes are not supervised, so the heads are not taught they are absent.
@@ -95,11 +100,13 @@ datasets:
           _convert_: all
 
           polygons: ${ego_vehicle_polygons}
+          scene_polygons: ${ego_vehicle_scene_polygons}
 
         - _target_: autoware_ml.transforms.camera.masking.BBoxesEgoVehicleFilter
           _convert_: all
 
           polygons: ${ego_vehicle_polygons}
+          scene_polygons: ${ego_vehicle_scene_polygons}
 
         # +-0.02 around the scale at which a camera covers 480x640, whatever its resolution.
         - _target_: autoware_ml.transforms.camera.resize.ResizeCropFlipRotImage
@@ -162,6 +169,7 @@ datasets:
           _convert_: all
 
           polygons: ${ego_vehicle_polygons}
+          scene_polygons: ${ego_vehicle_scene_polygons}
 
         - _target_: autoware_ml.transforms.camera.resize.ResizeCropFlipRotImage
           _convert_: all
