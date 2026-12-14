@@ -128,15 +128,17 @@ joins the scenes, the training split reshuffling them every epoch from `seed`, a
 frames, each scene in time order, into one lane per batch position of every rank. The lanes differ
 by at most one frame, and a shorter lane ends with a padding slot that repeats its last frame, so
 every rank runs the same number of batches and every split serves every frame exactly once as a real
-sample. The batch flags the padding slots in `ModelGTBatch.padding_mask`: a model leaves them out of
-its loss, and the logged batch size (`num_supervised_samples()`) and every metric suite leave them
-out. Their frames stay in the eval output, flagged by `is_padding`, so every GPU gathers as many
-frames. A prediction writer drops them by the mask it gets with the batch. Anything that would
-reorder the frames is refused: frame sampling, a shuffling dataloader and `trainer.overfit_batches`
-(shorten a run with `limit_train_batches` / `limit_val_batches` instead). A model config switches to
-it by composing `/datamodule/streaming@datamodule: default_streaming_datamodule` after its database
-datamodule. A dataloader of it can augment every frame of a scene alike, see [Stream-consistent
-augmentation](#stream-consistent-augmentation).
+sample. Its dataloaders take a `StreamingDataLoaderConfig`, which the streaming config composes, and
+the `scene_split_num` of one first splits every scene into that many consecutive streams whose
+lengths differ by at most one. The batch flags the padding slots in `ModelGTBatch.padding_mask`: a
+model leaves them out of its loss, and the logged batch size (`num_supervised_samples()`) and every
+metric suite leave them out. Their frames stay in the eval output, flagged by `is_padding`, so every
+GPU gathers as many frames. A prediction writer drops them by the mask it gets with the batch.
+Anything that would reorder the frames is refused: frame sampling, a shuffling dataloader and
+`trainer.overfit_batches` (shorten a run with `limit_train_batches` / `limit_val_batches` instead).
+A model config switches to it by composing `/datamodule/streaming@datamodule:
+default_streaming_datamodule` after its database datamodule. A dataloader of it can augment every
+frame of a scene alike, see [Stream-consistent augmentation](#stream-consistent-augmentation).
 
 A scene annotated only at its key frames streams at the full lidar rate when its dataset sets
 `non_key_frames: true`, which only T4Dataset serves. The records then also hold the frames between
