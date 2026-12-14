@@ -820,7 +820,12 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         Input: a 32x48 image and a 10x20 target, the width resize 20/48 above 10/32.
         Expected: the width is the target width and the height ceil(32 * 20 / 48) = 14.
         """
-        transform = CoverResizeCropFlipRotImage(target_size=[10, 20], training=False)
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
 
         parameters = transform.sample_augmentation(self.image_height, self.image_width)
 
@@ -832,7 +837,12 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         Input: a 32x48 image and a 20x10 target, the height resize 20/32 above 10/48.
         Expected: the height is the target height and the width ceil(48 * 20 / 32) = 30.
         """
-        transform = CoverResizeCropFlipRotImage(target_size=[20, 10], training=False)
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
 
         parameters = transform.sample_augmentation(self.image_height, self.image_width)
 
@@ -844,7 +854,12 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         Input: a 7x70 image and a 29x64 target, where ceil(7 * (29 / 7)) is 30 in floats.
         Expected: the resized height is exactly the target height, the width ten times it.
         """
-        transform = CoverResizeCropFlipRotImage(target_size=[29, 64], training=False)
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[29, 64],
+            training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
 
         parameters = transform.sample_augmentation(7, 70)
 
@@ -862,10 +877,17 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         transform = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
             random_horizontal_flip=True,
             rotation_range=[-10.0, 10.0],
         )
-        tall = CoverResizeCropFlipRotImage(target_size=[20, 10], training=False)
+        tall = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
 
         parameters = transform.sample_augmentation(self.image_height, self.image_width)
         tall_parameters = tall.sample_augmentation(self.image_height, self.image_width)
@@ -880,6 +902,149 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         self.assert_augmentation_matrices_match_intrinsics(output.camera_image_data)
         self.assert_projection_is_consistent(output.camera_image_data)
 
+    def test_validation_crop_keeps_the_top_or_the_bottom_when_asked(self) -> None:
+        """Test that validation keeps the asked part of the resized image along the height.
+
+        Input: a 32x48 image with a 10x20 target, resized to 14x20, in validation with the
+        crop position set to the top, then the bottom, then the center.
+        Expected: the crop starts at row 0, then at row 4 so it ends on the last row, then at
+        row 2. The top crop holds the first rows of the bottom one shifted by 4 rows, and the
+        intrinsics stay consistent.
+        """
+        top = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position="top",
+            validation_horizontal_crop_position="center",
+        )
+        bottom = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position="bottom",
+            validation_horizontal_crop_position="center",
+        )
+        center = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
+
+        top_parameters = top.sample_augmentation(self.image_height, self.image_width)
+        bottom_parameters = bottom.sample_augmentation(self.image_height, self.image_width)
+        center_parameters = center.sample_augmentation(self.image_height, self.image_width)
+        sample = self.build_multi_task_gt_sample()
+        top_output = top(sample)
+        bottom_output = bottom(sample)
+
+        self.assertEqual((top_parameters.crop_top, top_parameters.crop_left), (0, 0))
+        self.assertEqual((bottom_parameters.crop_top, bottom_parameters.crop_left), (4, 0))
+        self.assertEqual((center_parameters.crop_top, center_parameters.crop_left), (2, 0))
+        assert top_output.camera_image_data is not None
+        assert bottom_output.camera_image_data is not None
+        torch.testing.assert_close(
+            top_output.camera_image_data.images[:, :, 4:, :],
+            bottom_output.camera_image_data.images[:, :, :6, :],
+        )
+        self.assert_augmentation_matrices_match_intrinsics(top_output.camera_image_data)
+        self.assert_projection_is_consistent(top_output.camera_image_data)
+        self.assert_augmentation_matrices_match_intrinsics(bottom_output.camera_image_data)
+        self.assert_projection_is_consistent(bottom_output.camera_image_data)
+
+    def test_validation_crop_keeps_the_left_or_the_right_when_asked(self) -> None:
+        """Test that validation keeps the asked part of the resized image along the width.
+
+        Input: a 32x48 image with a 20x10 target, resized to 20x30, in validation with the
+        horizontal crop position set to the left, then the right, then the center.
+        Expected: the crop starts at column 0, then at column 20 so it ends on the last
+        column, then at column 10, and the intrinsics stay consistent.
+        """
+        left = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="left",
+        )
+        right = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="right",
+        )
+        center = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
+
+        left_parameters = left.sample_augmentation(self.image_height, self.image_width)
+        right_parameters = right.sample_augmentation(self.image_height, self.image_width)
+        center_parameters = center.sample_augmentation(self.image_height, self.image_width)
+        left_output = left(self.build_multi_task_gt_sample())
+        right_output = right(self.build_multi_task_gt_sample())
+
+        self.assertEqual((left_parameters.crop_top, left_parameters.crop_left), (0, 0))
+        self.assertEqual((right_parameters.crop_top, right_parameters.crop_left), (0, 20))
+        self.assertEqual((center_parameters.crop_top, center_parameters.crop_left), (0, 10))
+        assert left_output.camera_image_data is not None
+        assert right_output.camera_image_data is not None
+        self.assert_augmentation_matrices_match_intrinsics(left_output.camera_image_data)
+        self.assert_projection_is_consistent(left_output.camera_image_data)
+        self.assert_augmentation_matrices_match_intrinsics(right_output.camera_image_data)
+        self.assert_projection_is_consistent(right_output.camera_image_data)
+
+    def test_validation_crop_position_is_ignored_in_training(self) -> None:
+        """Test that training places the crop at random whatever the validation position.
+
+        Input: a 32x48 image with a 20x10 target, resized to 20x30, in training with the
+        validation crop position set to the bottom right, then to the center with the same
+        seed.
+        Expected: both transforms draw the same augmentation.
+        """
+        bottom = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position="bottom",
+            validation_horizontal_crop_position="right",
+        )
+        center = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
+
+        bottom_parameters = bottom.sample_augmentation(
+            self.image_height, self.image_width, np.random.RandomState(0)
+        )
+        center_parameters = center.sample_augmentation(
+            self.image_height, self.image_width, np.random.RandomState(0)
+        )
+
+        self.assertEqual(bottom_parameters, center_parameters)
+
+    def test_unknown_validation_crop_position_raises(self) -> None:
+        """Test that a crop position of the other axis is rejected.
+
+        Input: a vertical crop position of ``left``, then a horizontal one of ``top``.
+        Expected: a ValueError at construction for both.
+        """
+        with self.assertRaises(ValueError):
+            CoverResizeCropFlipRotImage(
+                target_size=[10, 20],
+                training=False,
+                validation_vertical_crop_position="left",
+                validation_horizontal_crop_position="center",
+            )
+        with self.assertRaises(ValueError):
+            CoverResizeCropFlipRotImage(
+                target_size=[10, 20],
+                training=False,
+                validation_vertical_crop_position="center",
+                validation_horizontal_crop_position="top",
+            )
+
     def test_crop_is_placed_at_random_inside_the_resized_image_in_training(self) -> None:
         """Test that training slides the crop over the whole overflow and never past it.
 
@@ -888,8 +1053,18 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         overflow, both ends included, and stays 0 along the side set to the target.
         """
         np.random.seed(0)
-        wide = CoverResizeCropFlipRotImage(target_size=[10, 20], training=True)
-        tall = CoverResizeCropFlipRotImage(target_size=[20, 10], training=True)
+        wide = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=True,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
+        tall = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
 
         wide_draws = [
             wide.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
@@ -915,10 +1090,17 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         augmenting = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=True,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
             random_horizontal_flip=True,
             rotation_range=[-10.0, 10.0],
         )
-        plain = CoverResizeCropFlipRotImage(target_size=[10, 20], training=True)
+        plain = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=True,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
 
         augmenting_draws = [
             augmenting.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
@@ -948,6 +1130,8 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         transform = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=True,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
             random_horizontal_flip=True,
             rotation_range=[-10.0, 10.0],
         )
@@ -976,9 +1160,18 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         """
         np.random.seed(0)
         shared = CoverResizeCropFlipRotImage(
-            target_size=[20, 10], training=True, per_camera_augmentation=False
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+            per_camera_augmentation=False,
         )
-        per_camera = CoverResizeCropFlipRotImage(target_size=[20, 10], training=True)
+        per_camera = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position="center",
+            validation_horizontal_crop_position="center",
+        )
 
         shared_output = shared(self.build_multi_task_gt_sample())
         per_camera_output = per_camera(self.build_multi_task_gt_sample())
