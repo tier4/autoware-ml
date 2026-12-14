@@ -172,7 +172,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         Verify GPU access in Docker:
 
         ```bash
-        docker run --rm --gpus all nvidia/cuda:12.8.1-base-ubuntu22.04 nvidia-smi
+        docker run --rm --gpus all nvidia/cuda:13.0.3-base-ubuntu22.04 nvidia-smi
         ```
 
         You should see your GPU information printed.
@@ -196,9 +196,9 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         sudo dpkg -i cuda-keyring_1.1-1_all.deb
         sudo apt-get update
 
-        # NVIDIA's guide uses `cuda-toolkit`; Autoware-ML pins the 12.8 series
+        # NVIDIA's guide uses `cuda-toolkit`; Autoware-ML pins the 13.0 series
         # to match the repository's current CUDA stack.
-        sudo apt-get install -y cuda-toolkit-12-8
+        sudo apt-get install -y cuda-toolkit-13-0
 
         cat <<'EOF' | sudo tee /etc/profile.d/cuda-toolkit.sh >/dev/null
         export CUDA_HOME=/usr/local/cuda
@@ -293,7 +293,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
     Before running `pixi`, make sure the machine-level GPU prerequisites are
     already installed:
 
-    - NVIDIA driver compatible with CUDA 12.8
+    - NVIDIA driver 580 or newer, compatible with CUDA 13.0
     - CUDA toolkit with `nvcc` available on `PATH`
 
     The local `dev` environment can still build CUDA-backed native
