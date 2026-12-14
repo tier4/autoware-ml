@@ -269,6 +269,13 @@ def test_lidar_sources_reject_detection3d() -> None:
 
 
 def test_lidar_sources_reject_detection2d() -> None:
+    """
+    Test that a dataset over single lidar sources refuses the 2D detection task.
+
+    Input: a dataset with lidar_sources and a detection2d task.
+    Expected: a ValueError, since a single lidar source serves no image to draw boxes on.
+    Check: the error message.
+    """
     with pytest.raises(ValueError, match="2D detection cannot run on lidar sources"):
         T4Dataset(
             lidar_intensity_scale=255.0,
@@ -281,12 +288,27 @@ def test_lidar_sources_reject_detection2d() -> None:
         )
 
 
-def test_camera_sources_serve_each_image_with_the_2d_boxes_of_its_camera() -> None:
-    """Each camera source serves the image and the 2D boxes of one camera, in source order."""
+def build_detection2d_dataset(
+    camera_names: list[str] | None, camera_sources: list[str] | None
+) -> T4Dataset:
+    """
+    Dataset with a 2D detection task over one record with three cameras.
+
+    The record holds the frames of CAM_FRONT, CAM_BACK and CAM_FRONT_LEFT in that order. One
+    car box is drawn on CAM_FRONT, with x_max 1, and one on CAM_FRONT_LEFT, with x_max 3, so
+    the x_max of a box names its camera. CAM_BACK has no box.
+
+    Args:
+      camera_names: Cameras the dataset serves, None for every camera of the record.
+      camera_sources: Cameras the dataset serves one by one.
+
+    Returns:
+      T4Dataset: Dataset serving the record.
+    """
     cameras = ["CAM_FRONT", "CAM_BACK", "CAM_FRONT_LEFT"]
     boxes = [
         Box2DDataModel(
-            box2d_params=np.asarray([0.0, 0.0, float(width), 1.0]),
+            box2d_params=np.asarray([0.0, 0.0, x_max, 1.0]),
             box2d_image_frame_id=f"{camera}-token",
             box2d_annotation_id=f"{camera}-box",
             box2d_instance_id="instance",
@@ -294,7 +316,7 @@ def test_camera_sources_serve_each_image_with_the_2d_boxes_of_its_camera() -> No
             box2d_label_name="car",
             box2d_attributes=set(),
         ).to_dictionary()
-        for width, camera in enumerate(cameras, start=1)
+        for x_max, camera in ((1.0, "CAM_FRONT"), (3.0, "CAM_FRONT_LEFT"))
     ]
     columns = (
         DatasetTableSchema.IMAGE_FRAMES,
@@ -308,7 +330,7 @@ def test_camera_sources_serve_each_image_with_the_2d_boxes_of_its_camera() -> No
         schema={column.name: column.dtype for column in columns},
     )
     taxonomy = LabelTaxonomy(LabelVocabulary({"car": "car"}), ("car",), {"car": "car"}, -1)
-    dataset = T4Dataset(
+    return T4Dataset(
         lidar_intensity_scale=255.0,
         database_root_path=_ROOT,
         max_num_2d_gt_bboxes=10,
@@ -317,24 +339,88 @@ def test_camera_sources_serve_each_image_with_the_2d_boxes_of_its_camera() -> No
         dataset_tasks=MappingProxyType(
             {"detection2d": partial(Detection2DTask, taxonomy=taxonomy)}
         ),
-        camera_sources=["CAM_BACK", "CAM_FRONT"],
+        camera_names=camera_names,
+        camera_sources=camera_sources,
     )
 
+
+def served_cameras_and_box_x_max(
+    dataset: T4Dataset,
+) -> list[tuple[list[str], list[list[float]]]]:
+    """
+    Camera of every image and x_max of every 2D box of every sample of a dataset.
+
+    Args:
+      dataset: Dataset built by build_detection2d_dataset.
+
+    Returns:
+      list[tuple[list[str], list[list[float]]]]: Per sample, the camera names of its images
+        and the x_max of the boxes of every image, in the order they are served.
+    """
     with (
         patch.object(T4Dataset, "get_lidar_pointcloud_data_samples", return_value=None),
         patch.object(T4Dataset, "get_frame_meta_sample", return_value=None),
     ):
         samples = [dataset.get_data_sample(index) for index in range(len(dataset))]
-
-    assert [[image.camera_name for image in sample.image_samples] for sample in samples] == [
-        ["CAM_BACK"],
-        ["CAM_FRONT"],
-    ]
-    # The box width names its camera: CAM_FRONT 1, CAM_BACK 2
-    assert [
-        [boxes[:, 2].tolist() for boxes in sample.detection2d_gt_sample.gt_bboxes_2d]
+    return [
+        (
+            [image.camera_name for image in sample.image_samples],
+            [boxes[:, 2].tolist() for boxes in sample.detection2d_gt_sample.gt_bboxes_2d],
+        )
         for sample in samples
-    ] == [[[2.0]], [[1.0]]]
+    ]
+
+
+def test_camera_sources_serve_each_image_with_the_2d_boxes_of_its_camera() -> None:
+    """
+    Test that each camera source serves the image and the 2D boxes of one camera.
+
+    Input: the record of build_detection2d_dataset, served with the camera sources CAM_BACK
+        then CAM_FRONT.
+    Expected: two samples in source order: CAM_BACK without boxes, then CAM_FRONT with its
+        box.
+    Check: the cameras of the images and the x_max of the boxes of every sample.
+    """
+    dataset = build_detection2d_dataset(None, ["CAM_BACK", "CAM_FRONT"])
+
+    assert served_cameras_and_box_x_max(dataset) == [
+        (["CAM_BACK"], [[]]),
+        (["CAM_FRONT"], [[1.0]]),
+    ]
+
+
+def test_camera_names_serve_the_2d_boxes_in_the_declared_camera_order() -> None:
+    """
+    Test that the declared cameras serve their boxes in the order of their images.
+
+    Input: the record of build_detection2d_dataset, served with the cameras CAM_FRONT_LEFT,
+        CAM_BACK, CAM_FRONT, the reverse of the record order.
+    Expected: one sample whose images and boxes follow the declared order, CAM_BACK an
+        image without boxes between the two others.
+    Check: the cameras of the images and the x_max of the boxes of every image.
+    """
+    dataset = build_detection2d_dataset(["CAM_FRONT_LEFT", "CAM_BACK", "CAM_FRONT"], None)
+
+    assert served_cameras_and_box_x_max(dataset) == [
+        (["CAM_FRONT_LEFT", "CAM_BACK", "CAM_FRONT"], [[3.0], [], [1.0]]),
+    ]
+
+
+def test_every_camera_serves_its_2d_boxes_in_record_order_by_default() -> None:
+    """
+    Test that a dataset without a camera choice serves every camera in record order.
+
+    Input: the record of build_detection2d_dataset, served without camera_names or
+        camera_sources.
+    Expected: one sample whose images and boxes follow the record order CAM_FRONT, CAM_BACK,
+        CAM_FRONT_LEFT.
+    Check: the cameras of the images and the x_max of the boxes of every image.
+    """
+    dataset = build_detection2d_dataset(None, None)
+
+    assert served_cameras_and_box_x_max(dataset) == [
+        (["CAM_FRONT", "CAM_BACK", "CAM_FRONT_LEFT"], [[1.0], [], [3.0]]),
+    ]
 
 
 class _Provider:
