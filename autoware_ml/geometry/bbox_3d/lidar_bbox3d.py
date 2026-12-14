@@ -22,7 +22,7 @@ https://github.com/open-mmlab/mmdetection3d/blob/main/mmdet3d/structures/bbox_3d
 
 from collections.abc import Sequence
 from torch import Tensor
-from jaxtyping import Bool, Float32, Int32
+from jaxtyping import Bool, Float32, Int32, Int64
 import torch
 
 from autoware_ml.geometry.bbox_3d.base_bbox3d import BaseBBoxes3D
@@ -60,6 +60,7 @@ class LidarBBoxes3D(BaseBBoxes3D):
         bbox_labels: Int32[Tensor, " num_bboxes"],
         bbox_label_names: Sequence[str],
         bbox_num_lidar_points: Int32[Tensor, " num_bboxes"],
+        bbox_instance_ids: Int64[Tensor, " num_bboxes"],
         bbox_center_coordinate_type: Box3DCenterCoordinateType,
         bbox_attributes: Sequence[Sequence[str]] | None = None,
     ) -> None:
@@ -71,6 +72,8 @@ class LidarBBoxes3D(BaseBBoxes3D):
             bbox_labels (Int32[Tensor, "num_bboxes"]): The labels of the 3D bounding boxes.
             bbox_label_names (Sequence[str]): The label names of the 3D bounding boxes.
             bbox_num_lidar_points (Int32[Tensor, "num_bboxes"]): The number of LiDAR points in each 3D bounding box.
+            bbox_instance_ids (Int64[Tensor, "num_bboxes"]): Object identity of every box,
+                equal across the frames of a scene.
             bbox_center_coordinate_type (Box3DCenterCoordinateType): The center coordinate type of the 3D bounding boxes.
                 It only support "gravity_center (center of z is in the middle)" for now.
                 We specify this to make sure users are aware of the center coordinate type being used.
@@ -84,6 +87,7 @@ class LidarBBoxes3D(BaseBBoxes3D):
             bbox_labels=bbox_labels,
             bbox_label_names=bbox_label_names,
             bbox_num_lidar_points=bbox_num_lidar_points,
+            bbox_instance_ids=bbox_instance_ids,
             bbox_center_coordinate_type=bbox_center_coordinate_type,
             bbox_attributes=bbox_attributes,
         )

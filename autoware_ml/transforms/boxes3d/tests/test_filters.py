@@ -74,6 +74,7 @@ def sample(
             if num_lidar_points is None
             else torch.tensor(num_lidar_points, dtype=torch.int32)
         ),
+        bbox_instance_ids=torch.arange(count),
         bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
         bbox_attributes=attributes,
     )
@@ -104,6 +105,7 @@ def test_drops_the_boxes_outside_every_axis_of_the_range() -> None:
     )
 
     assert result.detection3d_gt_bboxes_3d.bbox_label_names == ["box_0", "box_4"]
+    assert result.detection3d_gt_bboxes_3d.bbox_instance_ids.tolist() == [0, 4]
 
 
 BEV_RANGE = [-10.0, -10.0, 10.0, 10.0]
@@ -231,6 +233,7 @@ def boxes_sample(bbox_params: Sequence[Sequence[float]]) -> ModelGTSample:
         bbox_labels=torch.tensor(range(count), dtype=torch.int32),
         bbox_label_names=["car"] * count,
         bbox_num_lidar_points=torch.full((count,), 10, dtype=torch.int32),
+        bbox_instance_ids=torch.arange(count),
         bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
         bbox_attributes=None,
     )
