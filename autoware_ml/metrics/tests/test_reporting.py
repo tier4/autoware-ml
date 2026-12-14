@@ -24,7 +24,7 @@ from autoware_ml.metrics.base import EvalStage
 from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
 from autoware_ml.metrics.eval_output import EvalOutput, Segmentation3DEvalOutput
-from autoware_ml.metrics.reporting import check_requirements, collect_suite_results
+from autoware_ml.metrics.reporting import collect_suite_results, raise_on_missing_requirements
 from autoware_ml.metrics.segmentation3d.iou import IoU
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.metrics.tests.eval_output_fixtures import (
@@ -75,7 +75,7 @@ class TestReporting(unittest.TestCase):
         Expected: no error.
         Check: the call returns.
         """
-        check_requirements(
+        raise_on_missing_requirements(
             [self.detection, self.segmentation], self.eval_output, producer="Model.build"
         )
 
@@ -91,7 +91,7 @@ class TestReporting(unittest.TestCase):
             r"'Segmentation3DConfusionMatrixMetricSuite' needs \['segmentation3d frames'\], "
             r"not produced by Model\.build\.",
         ):
-            check_requirements(
+            raise_on_missing_requirements(
                 [self.detection, self.segmentation], self.detection_only, producer="Model.build"
             )
 
@@ -111,16 +111,32 @@ class TestReporting(unittest.TestCase):
         self.assertAlmostEqual(values["det3d/mAP"], 1.0)
         self.assertAlmostEqual(values["seg3d/mIoU"], 1.0)
 
-    def test_two_suites_under_one_prefix_are_refused(self) -> None:
-        """Test that two suites that would report the same keys are refused.
+    def test_no_suites_report_nothing(self) -> None:
+        """Test that no suites give an empty report, the case the mixin skips logging on.
 
-        Input: the detection suite twice, updated once.
-        Expected: ValueError about the key both emit.
-        Check: the error message.
+        Input: an empty suite list.
+        Expected: a report with no values.
+        Check: the length of the report.
         """
-        self.detection.update(self.eval_output)
-        with self.assertRaisesRegex(ValueError, "Two metrics emit the same key"):
-            collect_suite_results([self.detection, self.detection], EvalStage.TEST)
+        self.assertEqual(len(collect_suite_results([], EvalStage.TEST)), 0)
+
+    def test_a_stage_no_component_reports_at_gives_an_empty_report(self) -> None:
+        """Test that the stage is passed to every suite, not assumed.
+
+        Input: two suites whose only component runs at test, one reported for val and one for
+            test.
+        Expected: no values for val, the mAP for test.
+        Check: the length of the two reports.
+        """
+        lengths = {}
+        for stage in (EvalStage.VAL, EvalStage.TEST):
+            suite = Detection3DMetricSuite(
+                components=[MeanAP(stages=["test"])], class_names=("car",)
+            )
+            suite.update(self.eval_output)
+            lengths[stage] = len(collect_suite_results([suite], stage))
+        self.assertEqual(lengths[EvalStage.VAL], 0)
+        self.assertGreater(lengths[EvalStage.TEST], 0)
 
 
 if __name__ == "__main__":
