@@ -144,7 +144,7 @@ def test_boxes_follow_the_given_cameras_with_the_box_middle_as_center() -> None:
         ]
     )
 
-    sample = task.get_camera_boxes(0, ["CAM_BACK", "CAM_LEFT", "CAM_FRONT"])
+    sample = task.get_camera_boxes(0, ["CAM_BACK-token", "CAM_LEFT-token", "CAM_FRONT-token"])
 
     assert [boxes.tolist() for boxes in sample.gt_bboxes_2d] == [
         [[0.0, 0.0, 4.0, 8.0, 2.0, 4.0]],
@@ -164,14 +164,6 @@ def test_the_data_sample_holds_every_camera_in_record_order() -> None:
 
     assert sample is not None
     assert [len(boxes) for boxes in sample.gt_bboxes_2d] == [0, 0, 1]
-    assert task.sample_camera_names(0) == ("CAM_FRONT", "CAM_BACK", "CAM_LEFT")
-
-
-def test_refuses_a_camera_the_record_lacks() -> None:
-    task = build_task([[]])
-
-    with pytest.raises(ValueError, match="CAM_RIGHT"):
-        task.get_camera_boxes(0, ["CAM_FRONT", "CAM_RIGHT"])
 
 
 def test_refuses_records_of_a_scene_without_2d_boxes() -> None:

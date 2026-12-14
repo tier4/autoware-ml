@@ -15,6 +15,7 @@
 """Abstract interface of the task-specific data retrieval of a dataset."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 import logging
 from pathlib import Path
 
@@ -75,6 +76,55 @@ class BaseDatasetTask(ABC):
           str: Name of the task.
         """
         return type(self).__name__
+
+    def _select_required_columns(
+        self, dataset_records_dataframe: pl.DataFrame, columns: Sequence[str]
+    ) -> pl.DataFrame:
+        """
+        Keep the given columns of the records, all of which the task needs.
+
+        Args:
+          dataset_records_dataframe: Records of the corpus.
+          columns: Names of the columns to keep.
+
+        Returns:
+          pl.DataFrame: The records with the given columns only.
+
+        Raises:
+          ValueError: If a column is missing, as in a record table built by an older version of
+            the database.
+        """
+        missing = [column for column in columns if column not in dataset_records_dataframe.columns]
+        if missing:
+            raise ValueError(
+                f"{self} needs the columns {list(columns)} of the record table, missing "
+                f"{missing}. Rebuild the database cache with this version."
+            )
+        return dataset_records_dataframe.select(list(columns))
+
+    def _box_label_names(self, boxes_column: str, label_field: str) -> pl.Series:
+        """
+        Fine label name of every box of the records.
+
+        Only the label is pulled out of the box structs, so the full box table is never
+        materialised. A record without boxes or with a null box list adds no entry.
+
+        Args:
+          boxes_column: Column holding the list of box structs of every record.
+          label_field: Field of a box struct holding its fine label name.
+
+        Returns:
+          pl.Series: One label name per box, named after label_field.
+        """
+        return (
+            self.dataset_records_dataframe.select(
+                pl.col(boxes_column)
+                .list.eval(pl.element().struct.field(label_field))
+                .alias(label_field)
+            )
+            .explode(label_field)
+            .drop_nulls(label_field)[label_field]
+        )
 
     def log_dataset_info(self) -> None:
         """

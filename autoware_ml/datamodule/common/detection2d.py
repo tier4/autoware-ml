@@ -89,15 +89,7 @@ class Detection2DTask(BaseDatasetTask):
         Raises:
           ValueError: If a column is missing, as in a record table built before the 2D boxes.
         """
-        missing = [
-            column for column in self.COLUMNS if column not in dataset_records_dataframe.columns
-        ]
-        if missing:
-            raise ValueError(
-                f"{self} needs the columns {list(self.COLUMNS)} of the record table, missing "
-                f"{missing}. Rebuild the database cache with this version."
-            )
-        return dataset_records_dataframe.select(list(self.COLUMNS))
+        return self._select_required_columns(dataset_records_dataframe, self.COLUMNS)
 
     def _check_annotated(self) -> None:
         """
@@ -120,16 +112,11 @@ class Detection2DTask(BaseDatasetTask):
         Returns:
           list[str]: Distinct fine label names of the boxes.
         """
-        label = Box2DDatasetSchema.BOX2D_LABEL_NAME.name
         return (
-            self.dataset_records_dataframe.select(
-                pl.col(DatasetTableSchema.BOXES_2D.name)
-                .list.eval(pl.element().struct.field(label))
-                .alias(label)
+            self._box_label_names(
+                DatasetTableSchema.BOXES_2D.name, Box2DDatasetSchema.BOX2D_LABEL_NAME.name
             )
-            .explode(label)
-            .drop_nulls(label)
-            .unique()[label]
+            .unique()
             .to_list()
         )
 
@@ -142,72 +129,31 @@ class Detection2DTask(BaseDatasetTask):
         """
         return "Detection2DTask"
 
-    def sample_camera_names(self, idx: int) -> tuple[str, ...]:
+    def get_camera_boxes(self, idx: int, frame_ids: Sequence[str]) -> Detection2DGTSample:
         """
-        Cameras of the frames of the sample time of a record, in the order the record lists
-        them.
-
-        Args:
-          idx: Index of the record.
-
-        Returns:
-          tuple[str, ...]: Channel names of the cameras.
-        """
-        return tuple(self._sample_frame_ids(idx))
-
-    def _sample_frame_ids(self, idx: int) -> dict[str, str]:
-        """
-        Image frame of every camera at the sample time of a record.
-
-        Args:
-          idx: Index of the record.
-
-        Returns:
-          dict[str, str]: Frame id of every camera channel, in the order the record lists them.
-        """
-        image_frames = self.dataset_records_dataframe.item(
-            idx, DatasetTableSchema.IMAGE_FRAMES.name
-        )
-        return {
-            frame[ImageFrameDatasetSchema.image_sensor_channel_name.name]: frame[
-                ImageFrameDatasetSchema.image_frame_id.name
-            ]
-            for frame in image_frames[0]
-        }
-
-    def get_camera_boxes(self, idx: int, camera_names: Sequence[str]) -> Detection2DGTSample:
-        """
-        Read the 2D boxes of a record on the given cameras, in their order.
+        Read the 2D boxes of a record on the given image frames, in their order.
 
         A box is laid out by Box2DFieldIndex. The records store no object center, so its
-        center fields hold the middle of the box. A camera without boxes gets no row, an image
-        without objects.
+        center fields hold the middle of the box. A frame without boxes gets no row, an image
+        without objects. The frame ids are not checked against the record: the dataset reads
+        them from the same record, and a frame id the record does not hold also gets no row.
 
         Args:
           idx: Index of the record.
-          camera_names: Channel names of the served cameras, the order of the images of the
+          frame_ids: Image frame ids of the served cameras, in the order of the images of the
             sample.
 
         Returns:
-          Detection2DGTSample: Boxes and class indices of every given camera.
-
-        Raises:
-          ValueError: If the record has no frame of a given camera at its sample time.
+          Detection2DGTSample: Boxes and class indices of every given frame.
         """
-        frame_ids = self._sample_frame_ids(idx)
-        missing = [name for name in camera_names if name not in frame_ids]
-        if missing:
-            raise ValueError(
-                f"Record {idx} has no frame of the cameras {missing} at its sample time."
-            )
         boxes = self.dataset_records_dataframe.item(idx, DatasetTableSchema.BOXES_2D.name)
         params_key = Box2DDatasetSchema.BOX2D_PARAMS.name
         frame_key = Box2DDatasetSchema.BOX2D_IMAGE_FRAME_ID.name
         label_key = Box2DDatasetSchema.BOX2D_LABEL_NAME.name
 
         gt_bboxes_2d, gt_labels_2d = [], []
-        for camera_name in camera_names:
-            camera_boxes = [box for box in boxes if box[frame_key] == frame_ids[camera_name]]
+        for frame_id in frame_ids:
+            camera_boxes = [box for box in boxes if box[frame_key] == frame_id]
             extents = np.asarray(
                 [box[params_key] for box in camera_boxes], dtype=np.float32
             ).reshape(-1, Box2DFieldIndex.Y_MAX + 1)
@@ -229,10 +175,10 @@ class Detection2DTask(BaseDatasetTask):
 
     def get_data_sample(self, idx: int) -> ModelGTSample:
         """
-        Read the 2D boxes of one record on every camera of its sample time.
+        Read the 2D boxes of one record on every camera of its sample time, in record order.
 
-        A dataset serving a choice of cameras reads them with get_camera_boxes instead, so the
-        boxes follow the order of its images.
+        A dataset serving a choice of cameras reads them with get_camera_boxes instead, passing
+        the frames of its images, so the boxes follow the order of its images.
 
         Args:
           idx: Index of the record.
@@ -247,31 +193,25 @@ class Detection2DTask(BaseDatasetTask):
             camera_image_data=None,
             detection3d_gt_bboxes_3d=None,
             segmentation3d_gt_sample=None,
-            detection2d_gt_sample=self.get_camera_boxes(idx, self.sample_camera_names(idx)),
+            detection2d_gt_sample=self.get_camera_boxes(
+                idx,
+                [
+                    frame[ImageFrameDatasetSchema.image_frame_id.name]
+                    for frame in self.dataset_records_dataframe.item(
+                        idx, DatasetTableSchema.IMAGE_FRAMES.name
+                    )[0]
+                ],
+            ),
         )
 
     def log_dataset_info(self) -> None:
-        """
-        Log the number of 2D boxes per fine label name.
-
-        Only the label is pulled out of the box structs, so the count never materialises the
-        full box table.
-        """
-        label = Box2DDatasetSchema.BOX2D_LABEL_NAME.name
-        class_counts = (
-            self.dataset_records_dataframe.select(
-                pl.col(DatasetTableSchema.BOXES_2D.name)
-                .list.eval(pl.element().struct.field(label))
-                .alias(label)
-            )
-            .explode(label)
-            .drop_nulls(label)
-            .group_by(label)
-            .agg(pl.len().alias("count"))
-            .sort("count", descending=True)
-        )
+        """Log the number of 2D boxes per fine label name, the most frequent first."""
+        class_counts = self._box_label_names(
+            DatasetTableSchema.BOXES_2D.name, Box2DDatasetSchema.BOX2D_LABEL_NAME.name
+        ).value_counts(sort=True, name="count")
+        label_names = class_counts[Box2DDatasetSchema.BOX2D_LABEL_NAME.name].to_list()
         logger.info(f"{self}: {len(self.dataset_records_dataframe)} records.")
         logger.info(
             "Number of 2D boxes per class in the dataset: "
-            f"{dict(zip(class_counts[label].to_list(), class_counts['count'].to_list(), strict=True))}"
+            f"{dict(zip(label_names, class_counts['count'].to_list(), strict=True))}"
         )

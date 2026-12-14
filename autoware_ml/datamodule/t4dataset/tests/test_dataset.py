@@ -112,7 +112,7 @@ def test_every_camera_at_the_sample_time_is_served_and_the_sweeps_are_not() -> N
         [[[camera_frame("CAM_FRONT"), camera_frame("CAM_BACK")], [camera_frame("CAM_FRONT")]]]
     )
 
-    samples = dataset.get_image_data_samples(0, 0)
+    samples = dataset.get_image_data_samples(0, dataset.served_frames(0, 0))
 
     assert samples is not None
     assert [sample.camera_name for sample in samples] == ["CAM_FRONT", "CAM_BACK"]
@@ -124,7 +124,7 @@ def test_the_declared_cameras_are_served_in_their_order() -> None:
         [[[camera_frame(camera) for camera in cameras]]], camera_names=["CAM_BACK", "CAM_FRONT"]
     )
 
-    samples = dataset.get_image_data_samples(0, 0)
+    samples = dataset.get_image_data_samples(0, dataset.served_frames(0, 0))
 
     assert samples is not None
     assert [sample.camera_name for sample in samples] == ["CAM_BACK", "CAM_FRONT"]
@@ -144,7 +144,7 @@ def test_records_missing_a_declared_camera_are_left_out() -> None:
     )
 
     assert len(dataset) == 1
-    samples = dataset.get_image_data_samples(0, 0)
+    samples = dataset.get_image_data_samples(0, dataset.served_frames(0, 0))
     assert samples is not None
     assert [sample.camera_name for sample in samples] == ["CAM_FRONT", "CAM_BACK"]
 
@@ -165,7 +165,10 @@ def test_camera_sources_serve_each_camera_as_its_own_sample() -> None:
     dataset = build_dataset(records, camera_sources=["CAM_BACK", "CAM_FRONT"])
 
     assert len(dataset) == 4
-    served = [dataset.get_image_data_samples(0, source_index) for source_index in range(2)]
+    served = [
+        dataset.get_image_data_samples(0, dataset.served_frames(0, source_index))
+        for source_index in range(2)
+    ]
     assert [[sample.camera_name for sample in samples] for samples in served] == [
         ["CAM_BACK"],
         ["CAM_FRONT"],
@@ -211,8 +214,8 @@ def test_camera_sources_reject_other_selections(selection: dict) -> None:
 def test_a_record_without_a_camera_at_the_sample_time_carries_no_image() -> None:
     dataset = build_dataset([[[], [camera_frame("CAM_FRONT")]], []])
 
-    assert dataset.get_image_data_samples(0, 0) is None
-    assert dataset.get_image_data_samples(1, 0) is None
+    assert dataset.get_image_data_samples(0, dataset.served_frames(0, 0)) is None
+    assert dataset.get_image_data_samples(1, dataset.served_frames(1, 0)) is None
 
 
 def test_lidar_sources_multiply_the_samples_of_every_record() -> None:
