@@ -20,7 +20,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
 
 - **NVIDIA GPU** with CUDA support (Compute Capability 8.0+)
 
-- **NVIDIA Driver** version 570 or higher
+- **NVIDIA Driver** version 580 or higher
 
     === "With Docker"
         - **Docker Engine** version 20.10 or higher
@@ -294,7 +294,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
     already installed:
 
     - NVIDIA driver 580 or newer, compatible with CUDA 13.0
-    - CUDA toolkit with `nvcc` available on `PATH`
+    - CUDA toolkit 13.0 with `nvcc` available on `PATH`
 
     The local `dev` environment can still build CUDA-backed native
     dependencies and Autoware-ML ops, so the CUDA toolkit is a required local

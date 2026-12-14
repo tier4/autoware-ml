@@ -77,9 +77,9 @@ requires-pixi = ">=0.80"
 
 [tool.pixi.pypi-options]
 extra-index-urls = ["https://download.pytorch.org/whl/cu130", "https://pypi.nvidia.com"]
-# Required because some packages are split across the indexes. For example, `cuda-bindings`
-# appears on the PyTorch index without the 13.0 build that `cuda-python` needs, so
-# `first-index` would stop before considering PyPI.
+# Required because some packages are split across the indexes. For example, `cuda-python`
+# appears on the PyTorch index without the pinned 13.0.3 build, so `first-index` would stop
+# before considering PyPI.
 index-strategy = "unsafe-best-match"
 
 [tool.pixi.activation.env]
@@ -146,8 +146,8 @@ docs = "zensical build --clean"
 [tool.pixi.feature.t4sparse.pypi-dependencies]
 t4sparse = { git = "ssh://git@github.com/tier4/t4sparse.git", tag = "v0.2.0", extras = ["torch"] }
 
-# t4sparse builds from source, with the CUDA compiler of the torch CUDA version, which also
-# targets B300 (sm_103, nvcc 12.9 or newer).
+# t4sparse builds from source and links the shared CUDA runtime, so it needs the CUDA
+# compiler of the torch CUDA version (libcudart.so.13).
 [tool.pixi.feature.t4sparse.dependencies]
 cuda-nvcc = "*"
 cuda-cudart-dev = "*"

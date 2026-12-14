@@ -238,6 +238,12 @@ deploy:
       - /path/to/plugins/libautoware_tensorrt_plugins_spconv.so
 ```
 
+Build the plugins with the CUDA 13.0 and TensorRT 10.16 of the environment, and the spconv
+library with the cu130 `.deb` packages of
+[spconv_cpp](https://github.com/autowarefoundation/spconv_cpp/releases). The libraries link
+the shared CUDA runtime, so a build for CUDA 12 fails to load next to `libcudart.so.13` and
+must be rebuilt.
+
 The
 [autoware_universe package](https://github.com/autowarefoundation/autoware_universe/tree/main/perception/autoware_tensorrt_plugins)
 builds a single `libautoware_tensorrt_plugins.so` with every op, the sparse
