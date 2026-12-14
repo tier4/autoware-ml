@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -246,19 +245,15 @@ class TransHeadTensorRTModifier:
     __call__ = modify
 
 
-def rewrite_with_onnxkata(onnx_path: str | Path, *, select: Sequence[str], **options: Any) -> Path:
-    """Rewrite an ONNX file in place with the listed onnxkata patterns and no others.
-
-    ``select`` is required, so every rewrite a deployment applies is named in its config rather
-    than coming from onnxkata's default patterns.
+def rewrite_with_onnxkata(onnx_path: str | Path, **options: Any) -> Path:
+    """Rewrite an ONNX file in place with onnxkata.
 
     Args:
         onnx_path: The file to rewrite; onnxkata overwrites it only once every check passed.
-        select: The patterns to run, as ``ID`` or ``ID=TEXT`` for the sites whose node name
-            contains TEXT.
-        **options: Other keyword arguments of ``onnxkata.apply.rewrite``, such as ``seed``.
+        **options: Keyword arguments of ``onnxkata.apply.rewrite``, such as ``select`` for the
+            patterns to run instead of onnxkata's default ones.
 
     Returns:
         The rewritten file, ``onnx_path``.
     """
-    return rewrite(onnx_path=onnx_path, output_path=onnx_path, select=select, **options)
+    return rewrite(onnx_path=onnx_path, output_path=onnx_path, **options)
