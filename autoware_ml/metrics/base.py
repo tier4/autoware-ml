@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, ClassVar, Generic, TypeVar
@@ -126,11 +127,14 @@ class MetricFilter(ABC):
     the frame metadata
     (:class:`~autoware_ml.dataclasses.batch.frame_meta.FrameMetaSample`), e.g. the
     ego pose. A filter that does makes its suite require the frame metadata,
-    checked loud at the first batch.
+    checked loud at the first batch. ``accepts_tensors`` tells whether
+    ``keep_points`` takes the points as the tensor the model produced; a filter that
+    leaves it unset gets them as a NumPy array.
     """
 
     name: str = ""
     needs_frame_meta: bool = False
+    accepts_tensors: bool = False
 
     @property
     def cache_key(self) -> str:
@@ -145,13 +149,15 @@ class MetricFilter(ABC):
     ) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
         """Boolean mask over the points to retain.
 
-        The mask comes back the way the points came in: an array for an array, and for
-        a tensor a tensor on the same device. The suites hand the points over as the
-        tensor the model produced, so a filter that can work on a tensor keeps a frame's
-        points on the GPU, and one that cannot converts them itself.
+        The suites hand a filter that sets ``accepts_tensors`` the points as the tensor
+        the model produced, so it can mask them on their device, and any other filter a
+        NumPy array copied to the host. The suites take the mask as an array or as a
+        tensor on any device. A filter that accepts tensors returns the mask the way the
+        points came in: an array for an array, and for a tensor a tensor on its device.
 
         Args:
-            points: Point positions in base_link, an array or a tensor.
+            points: Point positions in base_link, an array, or a tensor when the filter
+                sets ``accepts_tensors``.
             frame_meta: Metadata of the frame, ``None`` when the dataset attached none.
 
         Returns:
@@ -219,6 +225,7 @@ class IdentityFilter(MetricFilter):
     """The default filter. Keeps everything, adds no key prefix."""
 
     name = ""
+    accepts_tensors = True
 
     def keep_points(
         self,
@@ -628,6 +635,32 @@ class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
         if metric_filter.needs_frame_meta:
             metric_filter.require_frame_meta(frame_meta)
         return metric_filter.available(frame_meta)
+
+    @staticmethod
+    def _keep_points(
+        metric_filter: MetricFilter,
+        xyz: Float[Tensor, "num_points 3"],
+        frame_meta: FrameMetaSample | None,
+        host_xyz: Callable[[], Float[np.ndarray, "num_points 3"]],
+    ) -> Bool[Tensor, " num_points"]:
+        """The filter's keep-mask of a frame's points, as a boolean tensor on their device.
+
+        A filter that accepts tensors gets ``xyz`` as it is; any other gets the host array
+        ``host_xyz`` returns, which the caller makes once per frame.
+
+        Args:
+            metric_filter: The filter to ask.
+            xyz: The frame's point positions, on the model's device.
+            frame_meta: Metadata of the frame, ``None`` when the dataset attached none.
+            host_xyz: Returns ``xyz`` as a NumPy array on the host.
+
+        Returns:
+            Boolean mask over the points, on the device of ``xyz``.
+        """
+        points = xyz if metric_filter.accepts_tensors else host_xyz()
+        return torch.as_tensor(
+            metric_filter.keep_points(points, frame_meta), dtype=torch.bool, device=xyz.device
+        )
 
     def _log_coverage(self) -> None:
         """Log per-filter frame coverage once per epoch.

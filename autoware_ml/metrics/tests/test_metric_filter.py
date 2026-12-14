@@ -24,10 +24,11 @@ import torch
 from torch import Tensor
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
+from autoware_ml.metrics import filters as filters_module
 from autoware_ml.metrics.base import IDENTITY, IdentityFilter, MetricSuite
 from autoware_ml.metrics.filters import CollisionFilter, CorridorFilter, RegionFilter
 from autoware_ml.metrics.geometry.lanelet import LaneletMap
-from autoware_ml.metrics.geometry.region_raster import RegionRaster
+from autoware_ml.metrics.geometry.region_raster import RegionRaster, _device_tables
 from autoware_ml.metrics.segmentation3d.frame_count import FrameCount
 from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCloudMetricSuite
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
@@ -56,6 +57,34 @@ class RecordingFilter(IdentityFilter):
         """Remember the points, then keep them all."""
         self.seen.append(points)
         return super().keep_points(points, frame_meta)
+
+
+class ArrayOnlyFilter(IdentityFilter):
+    """A filter written for NumPy points, as out-of-tree filters are, keeping x > 50 m."""
+
+    name = "array_only"
+    accepts_tensors = False
+
+    def __init__(self) -> None:
+        """Start with nothing seen."""
+        self.seen: list = []
+
+    def keep_points(
+        self, points: Float[np.ndarray, "num_points 3"], frame_meta: FrameMetaSample | None
+    ) -> Bool[np.ndarray, " num_points"]:
+        """Remember the points, then keep those beyond 50 m ahead."""
+        self.seen.append(points)
+        return np.asarray(points, dtype=np.float64)[:, 0] > 50.0
+
+
+class UnavailableFilter(IdentityFilter):
+    """A filter that covers no frame, as a region filter in a scene without a map."""
+
+    name = "unavailable"
+
+    def available(self, frame_meta: FrameMetaSample | None) -> bool:
+        """No frame is covered."""
+        return False
 
 
 class ForgetfulFilter(IdentityFilter):
@@ -169,6 +198,7 @@ class TestKeepPointsOnTensors(unittest.TestCase):
         loader = mock.patch.object(LaneletMap, "from_osm", return_value=road_map)
         loader.start()
         self.addCleanup(loader.stop)
+        self.addCleanup(_device_tables.cache_clear)
         self.meta = frame_meta("road.osm", ego2global=torch.from_numpy(self.pose))
         self.filters = (
             IDENTITY,
@@ -200,6 +230,44 @@ class TestKeepPointsOnTensors(unittest.TestCase):
                 self.assertEqual(from_tensor.tolist(), from_array.tolist())
                 if metric_filter is not IDENTITY:
                     self.assertTrue(0 < int(from_array.sum()) < self.points.shape[0])
+
+    def test_cpu_tensor_is_masked_through_numpy(self) -> None:
+        """Test that every built-in filter masks a CPU tensor through its NumPy path.
+
+        Input: the 4000 scattered points as a CPU tensor, every filter but the identity.
+        Expected: the filter hands the points to its NumPy path once, where it enters the
+            filter, so torch's CPU kernels run on none of the points, and the region lookup
+            sees an array.
+        Check: one call of the NumPy path per filter, region lookups given only arrays, and
+            the mask equal to the array's mask.
+        """
+        tensor = torch.from_numpy(self.points)
+        lanelet_contains = LaneletMap.contains
+        lookup_kinds = []
+
+        def recording_contains(lanelet_map, tokens, xy, margin=0.0):
+            lookup_kinds.append(type(xy))
+            return lanelet_contains(lanelet_map, tokens, xy, margin)
+
+        recording = mock.patch.object(
+            LaneletMap, "contains", autospec=True, side_effect=recording_contains
+        )
+        for metric_filter in self.filters[1:]:
+            with self.subTest(filter=metric_filter.name):
+                through_numpy = mock.patch.object(
+                    filters_module,
+                    "_keep_through_numpy",
+                    wraps=filters_module._keep_through_numpy,
+                )
+                with through_numpy as spy, recording:
+                    mask = metric_filter.keep_points(tensor, self.meta)
+
+                self.assertEqual(spy.call_count, 1)
+                self.assertEqual(
+                    mask.tolist(), metric_filter.keep_points(self.points, self.meta).tolist()
+                )
+        self.assertTrue(lookup_kinds)
+        self.assertEqual(set(lookup_kinds), {np.ndarray})
 
     def test_points_a_millimetre_from_the_road_edge_fall_on_their_side(self) -> None:
         """Test that points a millimetre either side of the road edge fall on their side.
@@ -307,40 +375,63 @@ class TestKeepPointsOnTensors(unittest.TestCase):
         self.assertTrue(lookup_devices)
         self.assertEqual(set(lookup_devices), {tensor.device})
 
-    def test_segmentation_suites_hand_the_points_over_as_a_tensor(self) -> None:
-        """Test that both segmentation suites hand a filter the frame's points as a tensor.
+    def test_segmentation_suites_hand_each_filter_the_points_it_accepts(self) -> None:
+        """Test that both segmentation suites hand each filter the points it accepts.
 
-        Input: one frame of two points, a recording filter, each segmentation suite.
-        Expected: the suite gives the filter the frame's points without converting them.
-        Check: the filter saw one (2, 3) tensor on the device of the frame's points.
+        Input: one frame of two points, at x = 10 m and 100 m, on the CPU and, when available,
+            on CUDA, with three filters: a recording identity filter that accepts tensors, a
+            filter written for NumPy points that keeps x > 50 m and returns an array, and a
+            filter that covers no frame.
+        Expected: the filter that accepts tensors gets the frame's points as a tensor on
+            their device and the NumPy filter a host array, the suites take the NumPy
+            filter's array mask, and the uncovered filter keeps nothing.
+        Check: the type and device of the points each filter saw; the confusion suite counts
+            2, 1 and 0 points in the three filter buckets; the point-cloud suite stores the
+            point mask on the CPU with columns all, beyond 50 m, and none.
         """
-        coord = torch.tensor([[10.0, 0.0, 0.0], [100.0, 0.0, 0.0]])
+        devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
         suites = (Segmentation3DConfusionMatrixMetricSuite, Segmentation3DPointCloudMetricSuite)
-        for suite_class in suites:
-            with self.subTest(suite=suite_class.__name__):
-                recording = RecordingFilter()
-                suite = suite_class(
-                    components=[FrameCount(stages=["test"], filter=recording)],
-                    num_classes=2,
-                    ranges=(),
-                )
-                suite.update(
-                    segmentation_eval_output(
-                        [
-                            segmentation_frame(
-                                pred=torch.tensor([0, 1]),
-                                target=torch.tensor([0, 0]),
-                                coord=coord,
-                                scores=torch.eye(2),
-                            )
-                        ]
+        for device in devices:
+            for suite_class in suites:
+                with self.subTest(device=device, suite=suite_class.__name__):
+                    coord = torch.tensor([[10.0, 0.0, 0.0], [100.0, 0.0, 0.0]], device=device)
+                    filters = (RecordingFilter(), ArrayOnlyFilter(), UnavailableFilter())
+                    suite = suite_class(
+                        components=[
+                            FrameCount(stages=["test"], filter=metric_filter)
+                            for metric_filter in filters
+                        ],
+                        num_classes=2,
+                        ranges=(),
                     )
-                )
+                    suite.update(
+                        segmentation_eval_output(
+                            [
+                                segmentation_frame(
+                                    pred=torch.tensor([0, 1], device=device),
+                                    target=torch.tensor([0, 0], device=device),
+                                    coord=coord,
+                                    scores=torch.eye(2, device=device),
+                                )
+                            ]
+                        )
+                    )
 
-                self.assertEqual(len(recording.seen), 1)
-                self.assertIsInstance(recording.seen[0], torch.Tensor)
-                self.assertEqual(tuple(recording.seen[0].shape), (2, 3))
-                self.assertEqual(recording.seen[0].device, coord.device)
+                    recording, array_only, _ = filters
+                    self.assertEqual(len(recording.seen), 1)
+                    self.assertIsInstance(recording.seen[0], torch.Tensor)
+                    self.assertEqual(tuple(recording.seen[0].shape), (2, 3))
+                    self.assertEqual(recording.seen[0].device, coord.device)
+                    self.assertEqual(len(array_only.seen), 1)
+                    self.assertIsInstance(array_only.seen[0], np.ndarray)
+                    self.assertEqual(array_only.seen[0].shape, (2, 3))
+                    if suite_class is Segmentation3DConfusionMatrixMetricSuite:
+                        kept = suite.confusion[1:4, 0].sum(dim=(1, 2)).tolist()
+                        self.assertEqual(kept, [2, 1, 0])
+                    else:
+                        (mask,) = suite.region_masks
+                        self.assertEqual(mask.device.type, "cpu")
+                        self.assertEqual(mask.tolist(), [[True, False, False], [True, True, False]])
 
 
 if __name__ == "__main__":

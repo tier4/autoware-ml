@@ -56,11 +56,11 @@ DEFAULT_DRIVABLE_REGION: tuple[str, ...] = ("road", "road_shoulder", "crosswalk"
 
 
 def as_numpy(value: Any) -> np.ndarray:
-    """Frame metadata as a NumPy array, from any device.
+    """A NumPy array of frame metadata or points, from any device.
 
     Collation and Lightning's device transfer turn per-frame metadata (the ego
-    pose) into tensors that live on the evaluation device, and ``np.asarray``
-    alone cannot read a CUDA tensor.
+    pose) and the points into tensors that live on the evaluation device, and
+    ``np.asarray`` alone cannot read a CUDA tensor.
 
     Args:
         value: Array-like or tensor, possibly on a CUDA device.
@@ -88,6 +88,21 @@ def _to_map_xy(
     transform = as_numpy(ego2global).astype(np.float64)
     homogeneous = np.concatenate([xyz[:, :3], np.ones((xyz.shape[0], 1))], axis=1)
     return (homogeneous @ transform.T)[:, :2]
+
+
+def _keep_through_numpy(
+    metric_filter: MetricFilter,
+    points: Float[Tensor, "num_points 3"],
+    frame_meta: FrameMetaSample | None,
+) -> Bool[Tensor, " num_points"]:
+    """``keep_points`` of a tensor's points answered on their NumPy copy.
+
+    The mask goes back to the points' device. A CPU tensor is read without a copy,
+    which keeps torch's CPU kernels, slow at the default thread count on a loaded
+    machine, out of the whole filter and not only out of its region lookup.
+    """
+    keep = metric_filter.keep_points(as_numpy(points), frame_meta)
+    return torch.from_numpy(keep).to(points.device)
 
 
 def _no_points(
@@ -246,6 +261,7 @@ class RegionFilter(MetricFilter):
     # The map comes with the frame: the dataset that served it resolved the path against its
     # own corpus, so frames of different sources read different maps through one filter.
     needs_frame_meta = True
+    accepts_tensors = True
 
     def __post_init__(self) -> None:
         """Validate the region tokens and derive the display name."""
@@ -272,8 +288,9 @@ class RegionFilter(MetricFilter):
     ) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
         """Mask of the points inside the region (point-in-polygon).
 
-        A tensor is transformed to the map frame and looked up on its own device; only
-        the rare points the float edge test cannot decide go to shapely on the CPU.
+        A CUDA tensor is transformed to the map frame and looked up on its device; only
+        the rare points the float edge test cannot decide go to shapely on the CPU. A CPU
+        tensor is masked through the NumPy path.
 
         Args:
             points: Point positions in base_link, an array or a tensor.
@@ -282,6 +299,8 @@ class RegionFilter(MetricFilter):
         Returns:
             Boolean mask of the points in the region.
         """
+        if isinstance(points, Tensor) and points.device.type == "cpu":
+            return _keep_through_numpy(self, points, frame_meta)
         if not isinstance(points, Tensor):
             points = np.asarray(points, dtype=np.float64)
         frame_meta = self.require_frame_meta(frame_meta)
@@ -346,6 +365,8 @@ class CorridorFilter(MetricFilter):
     width_m: float = 3.0
     name: str = "corridor"
 
+    accepts_tensors = True
+
     def __post_init__(self) -> None:
         """Validate the strip width."""
         if self.width_m <= 0.0:
@@ -364,6 +385,8 @@ class CorridorFilter(MetricFilter):
     ) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
         """Mask of the points inside the strip.
 
+        A CUDA tensor is masked on its device, a CPU tensor through the NumPy path.
+
         Args:
             points: Point positions in base_link, an array or a tensor.
             frame_meta: Unused, the strip lives in the ego frame.
@@ -371,6 +394,8 @@ class CorridorFilter(MetricFilter):
         Returns:
             Boolean mask of the points inside the strip.
         """
+        if isinstance(points, Tensor) and points.device.type == "cpu":
+            return _keep_through_numpy(self, points, frame_meta)
         if isinstance(points, Tensor):
             # float64 as for an array, so a point at the strip's edge falls on the
             # same side whichever way it came in.
@@ -443,6 +468,7 @@ class CollisionFilter(MetricFilter):
     name: str = field(default="collision", kw_only=True)
 
     needs_frame_meta = True
+    accepts_tensors = True
 
     def __post_init__(self) -> None:
         """Validate the road region tokens and the ego speed fallback."""
@@ -506,8 +532,7 @@ class CollisionFilter(MetricFilter):
         if isinstance(points, Tensor):
             # The area is a shapely polygon built for this one ego pose, so the test
             # runs on the CPU and only the mask goes back to the points' device.
-            keep = self.keep_points(as_numpy(points), frame_meta)
-            return torch.from_numpy(keep).to(points.device)
+            return _keep_through_numpy(self, points, frame_meta)
         points = np.asarray(points, dtype=np.float64)
         frame_meta = self.require_frame_meta(frame_meta)
         if points.shape[0] == 0:

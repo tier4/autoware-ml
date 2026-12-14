@@ -444,9 +444,10 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             self.gt_box_labels.append(labels_cpu)
             if self._component_filters and active:
                 # The points go in on the device the model left them on, so a filter that
-                # works on a tensor masks them there. Filters convert to float64 themselves.
+                # accepts tensors masks them there; any other gets the host copy. Filters
+                # convert to float64 themselves.
                 point_masks, box_masks, available = self._filter_masks(
-                    frame.frame_meta, coord, self.gt_boxes[-1].numpy(), active
+                    frame.frame_meta, coord, coord_cpu, self.gt_boxes[-1].numpy(), active
                 )
                 self.region_masks.append(point_masks)
                 self.box_region_masks.append(box_masks)
@@ -616,6 +617,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         self,
         frame_meta: FrameMetaSample | None,
         coord: Float[torch.Tensor, "num_points dims"],
+        coord_cpu: Float[torch.Tensor, "num_points dims"],
         boxes_np: np.ndarray,
         active: Any,
     ) -> tuple[
@@ -632,6 +634,8 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         Args:
             frame_meta: Metadata of the frame, read by the filters.
             coord: ``(N, 3+)`` point coordinates of the frame, on any device.
+            coord_cpu: The same coordinates on the CPU, read by the filters that do not
+                accept tensors.
             boxes_np: ``(M, 7+)`` detection GT boxes of the frame.
             active: Cache keys of the filters this stage reads.
 
@@ -641,6 +645,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         """
         num_points = coord.shape[0]
         xyz = coord[:, :3]
+        host_xyz = coord_cpu[:, :3].numpy()
         columns = []
         box_columns = []
         available = []
@@ -654,13 +659,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
                 box_columns.append(torch.zeros(boxes_np.shape[0], dtype=torch.bool))
                 continue
             # Points go in as xyz only, boxes as full rows for footprint-overlap membership.
-            columns.append(
-                torch.as_tensor(
-                    metric_filter.keep_points(xyz, frame_meta),
-                    dtype=torch.bool,
-                    device=coord.device,
-                )
-            )
+            columns.append(self._keep_points(metric_filter, xyz, frame_meta, lambda: host_xyz))
             box_columns.append(
                 torch.as_tensor(metric_filter.keep_boxes(boxes_np, frame_meta), dtype=torch.bool)
             )
