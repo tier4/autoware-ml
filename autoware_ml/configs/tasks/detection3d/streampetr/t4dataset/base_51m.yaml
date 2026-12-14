@@ -40,7 +40,7 @@ filter_attributes:
 # camera: [[x0, y0], [x1, y1], ...] polygons in normalized raw-image coordinates. A database is
 # named without its version (db_j6gen2) or with it (db_j6gen2_v11), which replaces the unversioned
 # one as a whole. Training paints them black and drops the boxes they hide from every camera that
-# sees them. The polygons differ per platform, so every T4 experiment sets them; one without an
+# sees them; evaluation only paints them. The polygons differ per platform, so every T4 experiment sets them; one without an
 # ego vehicle in view sets {}, which leaves the images and boxes as they are.
 ego_vehicle_polygons: ???
 
@@ -152,10 +152,15 @@ datasets:
 
           max_absolute_speed: 150.0 # m/s, 540 km/h
 
-        # No ego vehicle masking: the deployed node feeds the raw images, and the metrics score
-        # every box.
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
+
+        # The deployed node paints the same regions black, so the model is evaluated on the
+        # images it is given in the car. The boxes stay: the metrics score every box.
+        - _target_: autoware_ml.transforms.camera.masking.MaskEgoVehicle
+          _convert_: all
+
+          polygons: ${ego_vehicle_polygons}
 
         - _target_: autoware_ml.transforms.camera.resize.ResizeCropFlipRotImage
           _convert_: all
