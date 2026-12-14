@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the test of which points and boxes the cameras of a frame see."""
+"""Tests for the test of which boxes the cameras of a frame see."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ import torch
 from autoware_ml.geometry.cameras.visibility import (
     boxes_in_camera_views,
     outside_camera_planes,
-    points_in_camera_views,
 )
 
 # Height, width of the images
@@ -96,7 +95,7 @@ CROSSING = [5.0, 0.0, 0.0, 2.5, 30.0, 3.0, 0.0]
 ALONGSIDE = [0.0, 2.0, 0.0, 30.0, 2.5, 3.0, 0.0]
 
 
-def test_a_point_is_seen_inside_all_five_planes() -> None:
+def test_a_point_in_view_is_outside_none_of_the_five_planes() -> None:
     points = torch.tensor(
         [
             [10.0, 0.0, 0.0],  # on the optical axis
@@ -108,8 +107,8 @@ def test_a_point_is_seen_inside_all_five_planes() -> None:
         ],
         dtype=torch.float64,
     )
-    seen = points_in_camera_views(points, FRONT, IMAGE_SIZE)
-    assert seen.tolist() == [True, True, False, False, False, False]
+    outside = outside_camera_planes(points, FRONT, IMAGE_SIZE).any(dim=-1)
+    assert outside[0].tolist() == [False, False, True, True, True, True]
 
 
 def test_a_point_behind_the_camera_is_outside_though_its_pixel_is_in_the_image() -> None:
@@ -127,8 +126,8 @@ def test_a_box_one_plane_rejects_is_not_seen() -> None:
 
 def test_a_box_in_view_is_seen_without_a_corner_in_the_image() -> None:
     box_corners = corners([CROSSING, ALONGSIDE])
-    corner_seen = points_in_camera_views(box_corners.reshape(-1, 3), FRONT, IMAGE_SIZE)
-    assert not corner_seen.reshape(2, 8)[0].any()
+    corner_outside = outside_camera_planes(box_corners, FRONT, IMAGE_SIZE).any(dim=-1)
+    assert corner_outside[0, 0].all()
     assert boxes_in_camera_views(box_corners, FRONT, IMAGE_SIZE).tolist() == [True, True]
 
 
@@ -142,8 +141,8 @@ def test_the_image_bounds_follow_the_image_size() -> None:
     # 4.9 m to the left at 10 m is pixel column 1 of 100, outside an image 40 pixels wide
     # whose principal point stays at column 50
     point = torch.tensor([[10.0, -4.0, 0.0]], dtype=torch.float64)
-    assert points_in_camera_views(point, FRONT, (50, 100)).tolist() == [True]
-    assert points_in_camera_views(point, FRONT, (50, 40)).tolist() == [False]
+    assert not outside_camera_planes(point, FRONT, (50, 100)).any()
+    assert outside_camera_planes(point, FRONT, (50, 40)).any()
 
 
 def test_the_near_plane_cuts_what_is_closer() -> None:
@@ -155,8 +154,4 @@ def test_the_near_plane_cuts_what_is_closer() -> None:
 def test_nothing_is_seen_without_a_camera_and_no_box_gives_no_mask() -> None:
     no_camera = torch.zeros((0, 4, 4), dtype=torch.float64)
     assert boxes_in_camera_views(corners([AHEAD]), no_camera, IMAGE_SIZE).tolist() == [False]
-    assert points_in_camera_views(torch.zeros((2, 3)), no_camera, IMAGE_SIZE).tolist() == [
-        False,
-        False,
-    ]
     assert boxes_in_camera_views(torch.zeros((0, 8, 3)), FRONT, IMAGE_SIZE).shape == (0,)

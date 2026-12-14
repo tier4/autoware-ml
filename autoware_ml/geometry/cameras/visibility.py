@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Which points and boxes the cameras of a frame see.
+"""Which boxes the cameras of a frame see.
 
 A camera sees the volume bounded by five planes: the near plane in front of it and the four
 planes through its center and the edges of the image. A lidar to image matrix maps a point to
@@ -71,27 +71,6 @@ def outside_camera_planes(
         ],
         dim=-1,
     )
-
-
-def points_in_camera_views(
-    points: Float[Tensor, "num_points 3"],
-    lidar2images: Float[Tensor, "num_cameras 4 4"],
-    image_size: tuple[int, int],
-    near: float = DEFAULT_NEAR,
-) -> Bool[Tensor, " num_points"]:
-    """Mark the points at least one camera sees: inside all five planes of that camera.
-
-    Args:
-        points: Points in the lidar frame.
-        lidar2images: Lidar frame to pixel matrices of the cameras.
-        image_size: ``(height, width)`` of the images.
-        near: Distance in meters of the near plane from the camera center.
-
-    Returns:
-        Whether a camera sees every point, false for every point when there is no camera.
-    """
-    outside = outside_camera_planes(points, lidar2images, image_size, near)  # (V, N, 5)
-    return (~outside.any(dim=-1)).any(dim=0)
 
 
 def boxes_in_camera_views(
