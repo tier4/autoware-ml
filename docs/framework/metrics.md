@@ -225,8 +225,11 @@ override `available` to leave out the frames it cannot cover.
 The segmentation suites hand `keep_points` the points as the tensor the model produced, and the
 mask comes back the way the points came in: an array for an array, a tensor on the same device for
 a tensor. `RegionFilter` and `CorridorFilter` mask a tensor on its device, so a frame's points stay
-on the GPU for them. `CollisionFilter` tests against a shapely area built for the one ego pose, so
-it converts the points itself and returns only the mask to their device.
+on the GPU for them, apart from the rare points the region lookup cannot decide in floating point,
+which go to shapely. A CPU tensor is looked up through the NumPy path, which avoids the stalls of
+torch's CPU kernels at the default thread count. `CollisionFilter` tests against a shapely area
+built for the one ego pose, so it converts the points itself and returns only the mask to their
+device.
 
 ## Data requirements
 

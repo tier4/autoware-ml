@@ -17,13 +17,17 @@
 import unittest
 from unittest import mock
 
+from jaxtyping import Bool, Float
 import numpy as np
 from shapely.geometry import Polygon
 import torch
+from torch import Tensor
 
+from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.metrics.base import IDENTITY, IdentityFilter, MetricSuite
 from autoware_ml.metrics.filters import CollisionFilter, CorridorFilter, RegionFilter
 from autoware_ml.metrics.geometry.lanelet import LaneletMap
+from autoware_ml.metrics.geometry.region_raster import RegionRaster
 from autoware_ml.metrics.segmentation3d.frame_count import FrameCount
 from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCloudMetricSuite
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
@@ -44,7 +48,11 @@ class RecordingFilter(IdentityFilter):
         """Start with nothing seen."""
         self.seen: list = []
 
-    def keep_points(self, points, frame_meta):
+    def keep_points(
+        self,
+        points: Float[np.ndarray, "num_points 3"] | Float[Tensor, "num_points 3"],
+        frame_meta: FrameMetaSample | None,
+    ) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
         """Remember the points, then keep them all."""
         self.seen.append(points)
         return super().keep_points(points, frame_meta)
@@ -193,6 +201,56 @@ class TestKeepPointsOnTensors(unittest.TestCase):
                 if metric_filter is not IDENTITY:
                     self.assertTrue(0 < int(from_array.sum()) < self.points.shape[0])
 
+    def test_points_a_millimetre_from_the_road_edge_fall_on_their_side(self) -> None:
+        """Test that points a millimetre either side of the road edge fall on their side.
+
+        Input: 40 base_link points, 1 mm inside and 1 mm outside each of the road's four
+            sides, with the ego pose about 90 km from the map origin, as a float32 array and
+            as a float32 tensor.
+        Expected: the map-frame transform runs in float64 for both, which resolves the
+            millimetre at that distance, so every inner point is kept and every outer one
+            dropped; float32 resolves only a few millimetres there.
+        Check: the region filter's masks of the array and of the tensor equal the sides.
+        """
+        offset = 1e-3
+        along, across = np.linspace(5.0, 45.0, 5), np.linspace(-8.0, 8.0, 5)
+        inner, outer = [], []
+        for side in (-10.0, 10.0):
+            inward = -np.sign(side) * offset
+            inner += [[x, side + inward, 0.0] for x in along]
+            outer += [[x, side - inward, 0.0] for x in along]
+        for side, inward in ((0.0, offset), (50.0, -offset)):
+            inner += [[side + inward, y, 0.0] for y in across]
+            outer += [[side - inward, y, 0.0] for y in across]
+        points = np.array(inner + outer, dtype=np.float32)
+        expected = [True] * len(inner) + [False] * len(outer)
+        region_filter = RegionFilter(["road"])
+
+        self.assertEqual(region_filter.keep_points(points, self.meta).tolist(), expected)
+        self.assertEqual(
+            region_filter.keep_points(torch.from_numpy(points), self.meta).tolist(), expected
+        )
+
+    def test_corridor_edge_falls_on_the_same_side_for_a_tensor(self) -> None:
+        """Test that a float32 point just beyond the corridor's edge is outside as a tensor too.
+
+        Input: ``CorridorFilter(width_m=3.2)`` and points at y = float32(1.6) and
+            -float32(1.6), 2.4e-8 m beyond the edge at 1.6 m, and at y = 1.5, as a float32
+            array and as a float32 tensor.
+        Expected: the lateral offset is compared in float64 for both, so the two edge points
+            are outside and the inner point inside; in float32 the edge points would land on
+            the edge itself and count as inside.
+        Check: both masks are False, False, True.
+        """
+        edge = float(np.float32(1.6))
+        points = np.array([[5.0, edge, 0.0], [5.0, -edge, 0.0], [5.0, 1.5, 0.0]], np.float32)
+        corridor = CorridorFilter(width_m=3.2)
+
+        self.assertEqual(corridor.keep_points(points, None).tolist(), [False, False, True])
+        self.assertEqual(
+            corridor.keep_points(torch.from_numpy(points), None).tolist(), [False, False, True]
+        )
+
     def test_tensor_without_points_gives_an_empty_tensor_mask(self) -> None:
         """Test that every filter answers a tensor of no points with an empty tensor mask.
 
@@ -212,20 +270,42 @@ class TestKeepPointsOnTensors(unittest.TestCase):
     def test_masks_a_cuda_tensor_on_its_device(self) -> None:
         """Test that every filter masks a CUDA tensor on its device, as it masks the array.
 
-        Input: the points and the ego pose on a CUDA device, as a test run holds them.
-        Expected: the mask stays on that device and equals the mask of the array.
-        Check: every filter returns a tensor on the points' device with the array's values.
+        Input: the points and the ego pose on a CUDA device, as a test run holds them, with
+            the NumPy region lookup made to fail and the shared lookup recording the device of
+            the points it is given.
+        Expected: the region lookups run on the points' device, never through NumPy, and the
+            mask stays on that device and equals the mask of the array.
+        Check: every filter returns a tensor on the points' device with the array's values,
+            and the region lookups saw the points only on that device.
         """
         tensor = torch.from_numpy(self.points).cuda()
         meta = frame_meta("road.osm", ego2global=torch.from_numpy(self.pose).cuda())
-        for metric_filter in self.filters:
-            with self.subTest(filter=metric_filter.name or "identity"):
-                mask = metric_filter.keep_points(tensor, meta)
+        from_arrays = [
+            metric_filter.keep_points(self.points, self.meta).tolist()
+            for metric_filter in self.filters
+        ]
+        lookup = RegionRaster._lookup
+        lookup_devices = []
 
-                self.assertEqual(mask.device, tensor.device)
-                self.assertEqual(
-                    mask.tolist(), metric_filter.keep_points(self.points, self.meta).tolist()
-                )
+        def recording_lookup(raster, xy, tables):
+            lookup_devices.append(xy.device)
+            return lookup(raster, xy, tables)
+
+        no_numpy = mock.patch.object(
+            RegionRaster, "contains", side_effect=AssertionError("NumPy lookup of a CUDA tensor")
+        )
+        recording = mock.patch.object(
+            RegionRaster, "_lookup", autospec=True, side_effect=recording_lookup
+        )
+        with no_numpy, recording:
+            for metric_filter, from_array in zip(self.filters, from_arrays):
+                with self.subTest(filter=metric_filter.name or "identity"):
+                    mask = metric_filter.keep_points(tensor, meta)
+
+                    self.assertEqual(mask.device, tensor.device)
+                    self.assertEqual(mask.tolist(), from_array)
+        self.assertTrue(lookup_devices)
+        self.assertEqual(set(lookup_devices), {tensor.device})
 
     def test_segmentation_suites_hand_the_points_over_as_a_tensor(self) -> None:
         """Test that both segmentation suites hand a filter the frame's points as a tensor.

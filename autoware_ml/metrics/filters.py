@@ -73,7 +73,10 @@ def as_numpy(value: Any) -> np.ndarray:
     return np.asarray(value)
 
 
-def _to_map_xy(xyz: np.ndarray | Tensor, ego2global: Any) -> np.ndarray | Tensor:
+def _to_map_xy(
+    xyz: Float[np.ndarray, "num_points dims"] | Float[Tensor, "num_points dims"],
+    ego2global: Any,
+) -> Float[np.ndarray, "num_points 2"] | Float[Tensor, "num_points 2"]:
     """Transform base_link ``xyz`` (N, 3+) to map-frame xy via ``ego2global``.
 
     A tensor is transformed on its own device, in float64 like an array is: map
@@ -87,7 +90,9 @@ def _to_map_xy(xyz: np.ndarray | Tensor, ego2global: Any) -> np.ndarray | Tensor
     return (homogeneous @ transform.T)[:, :2]
 
 
-def _no_points(points: np.ndarray | Tensor) -> np.ndarray | Tensor:
+def _no_points(
+    points: Float[np.ndarray, "num_points 3"] | Float[Tensor, "num_points 3"],
+) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
     """The mask of a frame without points, of the kind the points came in."""
     if isinstance(points, Tensor):
         return torch.zeros(0, dtype=torch.bool, device=points.device)
@@ -267,8 +272,8 @@ class RegionFilter(MetricFilter):
     ) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
         """Mask of the points inside the region (point-in-polygon).
 
-        A tensor is transformed to the map frame and looked up on its own device, so
-        the points of a frame never leave the GPU for this filter.
+        A tensor is transformed to the map frame and looked up on its own device; only
+        the rare points the float edge test cannot decide go to shapely on the CPU.
 
         Args:
             points: Point positions in base_link, an array or a tensor.

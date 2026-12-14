@@ -467,8 +467,9 @@ class LaneletMap:
 
         Each geometry is answered by a raster lookup built once per map
         (:class:`RegionRaster`), equal to ``shapely.contains`` point for point.
-        A tensor is answered on its own device, so points that live on the GPU
-        need no round trip.
+        A CUDA tensor is answered on its device, so only the rare points the float
+        edge test cannot decide go to shapely on the CPU; a CPU tensor goes through
+        the NumPy lookup.
 
         Args:
             tokens: Region tokens to unite.
@@ -483,7 +484,9 @@ class LaneletMap:
         is_tensor = isinstance(xy, torch.Tensor)
         xy = xy.to(torch.float64) if is_tensor else np.asarray(xy, dtype=np.float64)
 
-        def inside(geometry: str, *key) -> np.ndarray | torch.Tensor:
+        def inside(
+            geometry: str, *key
+        ) -> Bool[np.ndarray, " num_points"] | Bool[torch.Tensor, " num_points"]:
             raster = self._region_raster(geometry, *key)
             return raster.contains_tensor(xy) if is_tensor else raster.contains(xy)
 

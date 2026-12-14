@@ -227,26 +227,16 @@ class RegionRaster:
         xy = np.asarray(xy, dtype=np.float64)
         if self.empty or xy.shape[0] == 0:
             return np.zeros(xy.shape[0], dtype=bool)
-        tables = self._host_tables
-        code = self._codes(xy, tables)
-        mask = code == INSIDE
-        points = np.flatnonzero(code >= 0)
-        if points.size:
-            border = code[points].astype(np.int64)
-            owner, edges = _cell_edges(border, tables)
-            crossings, unsure = _crosses(xy[points[owner]], self.reference[border[owner]], edges)
-            odd = np.bincount(owner, weights=crossings, minlength=points.size).astype(np.int64)
-            mask[points] = self.reference_inside[border] ^ (odd % 2 == 1)
-            unsure_count = np.bincount(owner, weights=unsure, minlength=points.size)
-            exact_points = points[(unsure_count > 0) | self.exact[border]]
-            if exact_points.size:
-                mask[exact_points] = self._shapely_contains(xy[exact_points])
-        return mask
+        return self._lookup(xy, self._host_tables)
 
     def contains_tensor(
         self, xy: Float[torch.Tensor, "num_points 2"]
     ) -> Bool[torch.Tensor, " num_points"]:
-        """:meth:`contains` on the points' own device.
+        """:meth:`contains` for a tensor, answered on the tensor's device.
+
+        A tensor on the CPU goes through the NumPy lookup, which reads its memory without
+        a copy: at the default thread count, torch's CPU kernels can stall for a second or
+        more on a loaded machine, where the NumPy lookup takes tens of milliseconds.
 
         Args:
             xy: Points ``(N, 2)``.
@@ -254,32 +244,57 @@ class RegionRaster:
         Returns:
             Boolean mask ``(N,)`` on the device of ``xy``, equal to ``shapely.contains``.
         """
+        if xy.device.type == "cpu":
+            return torch.from_numpy(self.contains(xy.detach().numpy()))
         if self.empty or xy.shape[0] == 0:
             return torch.zeros(xy.shape[0], dtype=torch.bool, device=xy.device)
         xy = xy.to(torch.float64)
-        tables = self._tensors(xy.device)
+        return self._lookup(xy, self._tensors(xy.device))
+
+    def _lookup(
+        self,
+        xy: Float[np.ndarray, "num_points 2"] | Float[torch.Tensor, "num_points 2"],
+        tables: dict[str, np.ndarray] | dict[str, torch.Tensor],
+    ) -> Bool[np.ndarray, " num_points"] | Bool[torch.Tensor, " num_points"]:
+        """The lookup behind :meth:`contains` and :meth:`contains_tensor`.
+
+        Works on a float64 array with NumPy tables and on a float64 tensor with the tables
+        on its device, for a non-empty region and at least one point.
+
+        Args:
+            xy: Points ``(N, 2)``.
+            tables: The lookup tables, of the same kind and on the same device as ``xy``.
+
+        Returns:
+            Boolean mask ``(N,)`` of the kind and on the device of ``xy``.
+        """
         code = self._codes(xy, tables)
         mask = code == INSIDE
-        points = torch.nonzero(code >= 0).squeeze(1)
-        if points.numel():
-            border = code[points].long()
+        points = _flat_nonzero(code >= 0)
+        if len(points):
+            border = _as_index(code[points])
             owner, edges = _cell_edges(border, tables)
             crossings, unsure = _crosses(
                 xy[points[owner]], tables["reference"][border[owner]], edges
             )
-            odd = torch.zeros_like(border).index_add_(0, owner, crossings.long())
+            odd = _count_per_owner(owner, crossings, len(points))
             mask[points] = tables["reference_inside"][border] ^ (odd % 2 == 1)
-            unsure_count = torch.zeros_like(border).index_add_(0, owner, unsure.long())
+            unsure_count = _count_per_owner(owner, unsure, len(points))
             exact_points = points[(unsure_count > 0) | tables["exact"][border]]
-            if exact_points.numel():
-                exact = self._shapely_contains(xy[exact_points].cpu().numpy())
-                mask[exact_points] = torch.from_numpy(exact).to(xy.device)
+            if len(exact_points):
+                mask[exact_points] = self._shapely_contains(xy[exact_points])
         return mask
 
     def _shapely_contains(
-        self, xy: Float[np.ndarray, "num_points 2"]
-    ) -> Bool[np.ndarray, " num_points"]:
-        """The exact test, for the rare points the float edge test cannot decide."""
+        self, xy: Float[np.ndarray, "num_points 2"] | Float[torch.Tensor, "num_points 2"]
+    ) -> Bool[np.ndarray, " num_points"] | Bool[torch.Tensor, " num_points"]:
+        """The exact test, for the rare points the float edge test cannot decide.
+
+        Shapely runs on the CPU, so a tensor's points are copied there and only the mask
+        goes back to their device.
+        """
+        if isinstance(xy, torch.Tensor):
+            return torch.from_numpy(self._shapely_contains(xy.cpu().numpy())).to(xy.device)
         return np.asarray(shapely.contains_xy(self._geometry, xy[:, 0], xy[:, 1]), dtype=bool)
 
     def release_device_copies(self) -> None:
@@ -342,6 +357,36 @@ def _floor_index(
     if isinstance(values, np.ndarray):
         return np.floor(values).astype(np.int64)
     return torch.floor(values).long()
+
+
+def _as_index(
+    values: Int[np.ndarray, " num_values"] | Int[torch.Tensor, " num_values"],
+) -> Int[np.ndarray, " num_values"] | Int[torch.Tensor, " num_values"]:
+    """Integer codes of an array or tensor as int64 indices."""
+    if isinstance(values, np.ndarray):
+        return values.astype(np.int64)
+    return values.long()
+
+
+def _flat_nonzero(
+    condition: Bool[np.ndarray, " num_values"] | Bool[torch.Tensor, " num_values"],
+) -> Int[np.ndarray, " num_true"] | Int[torch.Tensor, " num_true"]:
+    """Indices of the true entries of a 1-D array or tensor."""
+    if isinstance(condition, np.ndarray):
+        return np.flatnonzero(condition)
+    return torch.nonzero(condition).squeeze(1)
+
+
+def _count_per_owner(
+    owner: Int[np.ndarray, " num_pairs"] | Int[torch.Tensor, " num_pairs"],
+    flags: Bool[np.ndarray, " num_pairs"] | Bool[torch.Tensor, " num_pairs"],
+    num_owners: int,
+) -> Int[np.ndarray, " num_owners"] | Int[torch.Tensor, " num_owners"]:
+    """Number of true ``flags`` per owner index, for an array or a tensor."""
+    if isinstance(owner, np.ndarray):
+        return np.bincount(owner, weights=flags, minlength=num_owners).astype(np.int64)
+    counts = torch.zeros(num_owners, dtype=torch.int64, device=owner.device)
+    return counts.index_add_(0, owner, flags.long())
 
 
 def _cell_edges(

@@ -615,10 +615,14 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
     def _filter_masks(
         self,
         frame_meta: FrameMetaSample | None,
-        coord: torch.Tensor,
+        coord: Float[torch.Tensor, "num_points dims"],
         boxes_np: np.ndarray,
         active: Any,
-    ) -> tuple[torch.Tensor, torch.Tensor, list[bool]]:
+    ) -> tuple[
+        Bool[torch.Tensor, "num_points num_filters"],
+        Bool[torch.Tensor, "num_boxes num_filters"],
+        list[bool],
+    ]:
         """Resolve every configured filter to one keep-mask column, for points and boxes.
 
         A filter the stage does not read, and a scene the filter has no map for, keep
@@ -666,7 +670,9 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             available,
         )
 
-    def _stack_masks(self, columns: list[torch.Tensor], num_rows: int) -> torch.Tensor:
+    def _stack_masks(
+        self, columns: list[Bool[torch.Tensor, " num_rows"]], num_rows: int
+    ) -> Bool[torch.Tensor, "num_rows num_filters"]:
         """Stack one keep-mask column per filter into a ``(num_rows, F)`` tensor on the CPU.
 
         The columns of a frame's points come stacked off their device in one copy.
