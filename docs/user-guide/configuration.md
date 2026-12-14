@@ -249,9 +249,9 @@ norm is local to each rank, so the callback fails fit at start under the sharded
 (FSDP, DeepSpeed, model parallel). Set `grad_norm_monitor: null` there.
 
 The `GradScalerMonitor` callback logs `train/loss_scale`, the loss scale of the AMP gradient
-scaler, under `precision: 16-mixed`. Every drop of the curve is an optimizer step the scaler
-skipped for non-finite gradients. `bf16-mixed` and the full precisions train without a scaler and
-log nothing.
+scaler, under `precision: 16-mixed`. Every drop of the curve is at least one optimizer step the
+scaler skipped for non-finite gradients. `bf16-mixed` and the full precisions train without a
+scaler and log nothing. Set `grad_scaler_monitor: null` to turn it off.
 
 The `ModelSummaryExampleInput` callback sets the first training sample as the module's example
 input at fit start, so the model summary reports the FLOPs of one sample. The summary runs that

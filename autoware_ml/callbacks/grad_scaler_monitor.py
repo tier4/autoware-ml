@@ -34,10 +34,12 @@ class GradScalerMonitor(Callback):
     drop is at least one optimizer step that did not happen, and a scale that keeps falling is a
     run whose gradients overflow in half precision.
 
-    The scale is read after the scaler update of the batch, so the logged value is the scale the
-    next batch trains with. Precisions without a scaler log nothing: ``bf16-mixed`` keeps the
-    exponent range of single precision and needs no loss scaling, and neither do the full
-    precisions.
+    The scale is read at the end of the batch, after the scaler update of a batch that steps the
+    optimizer, so the logged value is the scale the next batch trains with. With gradient
+    accumulation the scaler updates once per optimizer step, and the batches in between log the
+    scale of the last update again. Precisions without a scaler log nothing: ``bf16-mixed``
+    keeps the exponent range of single precision and needs no loss scaling, and neither do the
+    full precisions.
 
     The metric is a step metric: it is logged on every training batch, and the trainer's
     ``log_every_n_steps`` decides which steps reach the logger.
