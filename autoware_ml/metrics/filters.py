@@ -27,6 +27,7 @@ the road lanelets, the filter form of the collision model.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fractions import Fraction
 from functools import lru_cache
 from math import atan2
 from typing import Any
@@ -90,6 +91,61 @@ def ego2global_pose(ego2global: Any) -> tuple[float, float, float]:
     """
     matrix = as_numpy(ego2global).astype(np.float64)
     return float(matrix[0, 3]), float(matrix[1, 3]), atan2(float(matrix[1, 0]), float(matrix[0, 0]))
+
+
+# Relative error of the float determinant in :func:`_overlap_forward_strip`, below which
+# its sign is not trusted: about 20 times the 4 eps bound of its two rounded products and
+# three rounded differences, 4.4e-16 with eps = 2**-53.
+_STRIP_CORNER_TOLERANCE = 1e-14
+
+
+def _overlap_forward_strip(
+    corners: Float[np.ndarray, "num_boxes 4 2"], half_width: float
+) -> Bool[np.ndarray, " num_boxes"]:
+    """Whether each convex footprint meets the strip ``x >= 0, |y| <= half_width``.
+
+    Touching counts, as it does for ``shapely.intersects``. The part of a convex footprint
+    inside the band ``|y| <= half_width`` is a convex polygon whose vertices are the
+    footprint's own corners in the band and the points where its sides cross the band's
+    two borders, and the footprint meets the strip exactly when one of them has
+    ``x >= 0``. Corners are compared as they are. Where a side crosses a border is decided
+    by a determinant, the side of the strip's corner ``(0, level)`` the side passes on;
+    when rounding could flip its sign, it is evaluated again in exact rational arithmetic,
+    so the answer is exact for the given coordinates.
+
+    Args:
+        corners: The corners of each footprint in order, ``(N, 4, 2)``, in the ego frame.
+        half_width: Half the strip's width in meters.
+
+    Returns:
+        Boolean mask ``(N,)``. A footprint with a corner that is not finite meets nothing.
+    """
+    finite = np.isfinite(corners).all(axis=(1, 2))
+    # A footprint that is not finite is computed as a point and masked out at the end.
+    corners = np.where(finite[:, None, None], corners, 0.0)
+    x, y = corners[:, :, 0], corners[:, :, 1]
+    next_x, next_y = np.roll(x, -1, axis=1), np.roll(y, -1, axis=1)
+    overlap = ((np.abs(y) <= half_width) & (x >= 0.0)).any(axis=1)
+    rise = next_y - y
+    for level in (half_width, -half_width):
+        # A side that lies on the border has both its ends in the band, counted above.
+        crosses = (np.minimum(y, next_y) <= level) & (level <= np.maximum(y, next_y))
+        crosses &= rise != 0.0
+        first, second = x * rise, (level - y) * (next_x - x)
+        side = first + second
+        ahead = np.where(rise > 0.0, side >= 0.0, side <= 0.0)
+        unsure = crosses & (
+            np.abs(side) <= _STRIP_CORNER_TOLERANCE * (np.abs(first) + np.abs(second))
+        )
+        for box, edge in zip(*np.nonzero(unsure)):
+            start_x, start_y = Fraction(x[box, edge]), Fraction(y[box, edge])
+            end_x, end_y = Fraction(next_x[box, edge]), Fraction(next_y[box, edge])
+            exact_side = start_x * (end_y - start_y) + (Fraction(level) - start_y) * (
+                end_x - start_x
+            )
+            ahead[box, edge] = exact_side * (end_y - start_y) >= 0
+        overlap |= (crosses & ahead).any(axis=1)
+    return overlap & finite
 
 
 def box_footprints_map(boxes: np.ndarray, ego2global: Any) -> np.ndarray:
@@ -365,18 +421,7 @@ class CorridorFilter(MetricFilter):
         boxes = np.asarray(boxes, dtype=np.float64)
         if boxes.shape[0] == 0:
             return np.zeros((0,), dtype=bool)
-        half_width = self.width_m / 2.0
-        corners = bev_corners_batch(boxes)
-        # The strip has no length bound, and no geometry library has an
-        # unbounded polygon: truncating it at the batch's own farthest corner
-        # is the same test for every box in the batch.
-        far = float(corners[:, :, 0].max())
-        if far <= 0.0:
-            return np.zeros(boxes.shape[0], dtype=bool)
-        # TODO: remove this shapely operation to speed up the evaluation.
-        strip = shapely.box(0.0, -half_width, far, half_width)
-        footprints = shapely.polygons(corners)
-        return np.asarray(shapely.intersects(strip, footprints), dtype=bool)
+        return _overlap_forward_strip(bev_corners_batch(boxes), self.width_m / 2.0)
 
 
 @dataclass(frozen=True)
