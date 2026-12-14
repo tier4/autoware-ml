@@ -148,7 +148,6 @@ def test_attention_scale_to_div_modifier_rewrites_attention_mul(tmp_path: Path) 
     ("select", "op_types"),
     [
         (["drop-noop-cast"], ["Relu"]),
-        # drop-noop-cast is on by default in onnxkata, but only listed patterns may run.
         (["split-topk-per-row"], ["Cast", "Relu"]),
     ],
 )
