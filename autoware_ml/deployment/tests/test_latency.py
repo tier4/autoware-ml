@@ -19,6 +19,7 @@ from __future__ import annotations
 import statistics
 import time
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -62,6 +63,16 @@ class TestLatencyStats(unittest.TestCase):
         """
         self.assertEqual(LatencyStats.from_samples([9.0, 1.0, 5.0]).median, 5.0)
 
+    def test_no_samples_are_refused_instead_of_summarized(self) -> None:
+        """Test that no samples raise instead of yielding a statistic of nothing.
+
+        Input: an empty sequence of samples.
+        Expected: ValueError naming ``samples_ms``.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(ValueError, "samples_ms must have at least one sample"):
+            LatencyStats.from_samples([])
+
 
 class TestMeasureWallTime(unittest.TestCase):
     """The wall time of one call."""
@@ -82,6 +93,39 @@ class TestMeasureWallTime(unittest.TestCase):
         self.assertEqual(result, "done")
         self.assertGreaterEqual(wall_time_ms, 20.0)
         self.assertLess(wall_time_ms, 1000.0)
+
+    def test_a_cuda_device_is_synchronized_before_and_after_the_call(self) -> None:
+        """Test that a CUDA device is drained on both sides of the clock.
+
+        Input: a call measured on ``cuda:1``, with ``torch.cuda.synchronize`` patched and
+            recording whether the call had run.
+        Expected: one synchronization of that device before the call and one after it.
+        Check: the recorded devices and the order of the call among them.
+        """
+        device = torch.device("cuda", 1)
+        events: list[str] = []
+
+        def synchronize(synchronized: torch.device) -> None:
+            events.append(f"synchronize {synchronized}")
+
+        with patch.object(torch.cuda, "synchronize", synchronize):
+            measure_wall_time_ms(lambda: events.append("run"), device)
+        self.assertEqual(events, ["synchronize cuda:1", "run", "synchronize cuda:1"])
+
+    @unittest.skipUnless(torch.cuda.is_available(), "needs CUDA")
+    def test_a_bare_cuda_device_stays_the_device_the_measurement_started_on(self) -> None:
+        """Test that ``cuda`` without an index is fixed once, not resolved at every use.
+
+        Input: a call measured on ``torch.device("cuda")``, with ``torch.cuda.synchronize``
+            patched.
+        Expected: both synchronizations name the current device with its index.
+        Check: the recorded devices.
+        """
+        current = torch.device("cuda", torch.cuda.current_device())
+        synchronized: list[torch.device] = []
+        with patch.object(torch.cuda, "synchronize", synchronized.append):
+            measure_wall_time_ms(lambda: None, torch.device("cuda"))
+        self.assertEqual(synchronized, [current, current])
 
     @unittest.skipUnless(torch.cuda.is_available(), "needs CUDA")
     def test_the_time_covers_the_kernels_the_call_launched(self) -> None:

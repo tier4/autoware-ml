@@ -24,6 +24,8 @@ from typing import TypeVar
 
 import torch
 
+from autoware_ml.deployment.devices import pinned_cuda_device
+
 ResultT = TypeVar("ResultT")
 
 
@@ -54,7 +56,12 @@ class LatencyStats:
 
         Returns:
             The statistics of the samples.
+
+        Raises:
+            ValueError: When there is no sample.
         """
+        if not samples_ms:
+            raise ValueError("samples_ms must have at least one sample, got none.")
         return cls(
             mean=statistics.fmean(samples_ms),
             std=statistics.pstdev(samples_ms),
@@ -65,21 +72,23 @@ class LatencyStats:
 
 
 def measure_wall_time_ms(run: Callable[[], ResultT], device: torch.device) -> tuple[ResultT, float]:
-    """Run once and measure its wall time, the pending CUDA work of the device included.
+    """Run once and measure its wall time, the CUDA work the call leaves pending included.
 
     Args:
         run: The call to measure.
         device: Device the call computes on. A CUDA device is synchronized before the clock
             starts and before it stops, so the time covers the kernels the call launched and
-            none launched before it.
+            none launched before it. ``cuda`` without an index is the current device when the
+            measurement starts.
 
     Returns:
         What ``run`` returned, and its wall time in milliseconds.
     """
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
+    cuda_device = pinned_cuda_device(device) if device.type == "cuda" else None
+    if cuda_device is not None:
+        torch.cuda.synchronize(cuda_device)
     start = time.perf_counter()
     result = run()
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
+    if cuda_device is not None:
+        torch.cuda.synchronize(cuda_device)
     return result, (time.perf_counter() - start) * 1000.0

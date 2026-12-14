@@ -28,10 +28,8 @@ from pathlib import Path
 import torch
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
-from autoware_ml.deployment.backends.tensorrt_engine_runner import (
-    TensorRTEngineRunner,
-    pinned_cuda_device,
-)
+from autoware_ml.deployment.backends.tensorrt_engine_runner import TensorRTEngineRunner
+from autoware_ml.deployment.devices import pinned_cuda_device
 from autoware_ml.deployment.graphs import (
     DeploymentDeclaration,
     DeploymentGraph,

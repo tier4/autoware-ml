@@ -23,6 +23,7 @@ from pathlib import Path
 import tensorrt as trt
 import torch
 
+from autoware_ml.deployment.devices import pinned_cuda_device
 from autoware_ml.deployment.graphs import GraphTensor
 from autoware_ml.utils.tensorrt_plugins import register_tensorrt_plugins
 
@@ -39,29 +40,6 @@ _TORCH_DTYPES: Mapping[trt.DataType, torch.dtype] = {
     trt.uint8: torch.uint8,
     trt.bool: torch.bool,
 }
-
-
-def pinned_cuda_device(device: str | torch.device) -> torch.device:
-    """Return ``device`` as a CUDA device with its index fixed.
-
-    torch resolves a bare ``"cuda"`` to the current device on every use; an engine stays on
-    the device it was deserialized on, so its runner fixes the index once.
-
-    Args:
-        device: A CUDA device; ``"cuda"`` is the current device at the call.
-
-    Returns:
-        The device with an index.
-
-    Raises:
-        ValueError: If ``device`` is not a CUDA device.
-    """
-    device = torch.device(device)
-    if device.type != "cuda":
-        raise ValueError(f"TensorRT requires a CUDA device, got {device}.")
-    if device.index is None:
-        return torch.device("cuda", torch.cuda.current_device())
-    return device
 
 
 class TensorRTEngineRunner:
