@@ -522,7 +522,7 @@ class TestDataModuleSources(MultiSourceTestCase):
     def test_split_datasets_pair_every_database_with_its_bound_dataset(self) -> None:
         """
         Input: two sources, asked for the datasets of the training split before any setup.
-        Expected: anchor recipes read a split before Lightning sets it up, so the split is built
+        Expected: the anchors read a split before Lightning sets it up, so the split is built
             on demand, each database next to the dataset bound to its records.
         Check: the databases in declaration order, each beside its bound dataset.
         """
@@ -547,7 +547,7 @@ class TestDataModuleSources(MultiSourceTestCase):
     def test_split_datasets_of_a_split_without_sources_are_empty(self) -> None:
         """
         Input: a datamodule whose sources declare no test dataset.
-        Expected: no pair, the recipe reading that split reports the missing data.
+        Expected: no pair, the anchors reading that split report the missing data.
         Check: an empty list.
         """
         data_module = self.build_data_module({"main": build_source(self.main_database)})

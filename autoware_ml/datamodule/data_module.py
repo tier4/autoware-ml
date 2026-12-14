@@ -29,7 +29,7 @@ from autoware_ml.datamodule.samplers import (
     FrameSamplingConfig,
     compute_frame_sampling_weights,
 )
-from autoware_ml.datamodule.sources import DatasetSource, split_database_records
+from autoware_ml.datamodule.sources import DatasetSource
 from autoware_ml.datamodule.splitters.splitter_interface import SplitterInterface
 from autoware_ml.resume.data_loader import (
     ResumableDataLoader,
@@ -245,8 +245,9 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
                 database = source.database
                 if database.database_hash not in split_records:
                     logger.info(f"Splitting the records of database {database.version}...")
-                    split_records[database.database_hash] = split_database_records(
-                        database, self.splitter
+                    split_records[database.database_hash] = self.splitter.split_by_polars_dataframe(
+                        dataset_records_dataframe=database.load_polars_scenario_dataframe(),
+                        scenarios=database.scenarios,
                     )
                 records = split_records[database.database_hash][_RECORD_SPLIT[split]]
                 record_counts[name] = len(records)
@@ -276,7 +277,7 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
 
     def split_datasets(self, split: SplitType) -> list[tuple[BaseDatabase, BaseDataset]]:
         """
-        Database and bound dataset of every source of a split, the data anchor recipes read.
+        Database and bound dataset of every source of a split, the data the anchors read.
 
         The split is built like :meth:`setup` builds it, on the first call when setup has not.
 

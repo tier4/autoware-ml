@@ -131,19 +131,19 @@ class MyModel(ModuleBaseModel):
    `on_predict_epoch_start`) call `super()` first; the validation and test hooks of the base
    model reset the metric suites.
    A head that starts from anchors derived from the data, such as k-means anchors of the
-   training boxes, inherits `AnchoredMixin` (`autoware_ml.models.anchored`) ahead of `nn.Module`:
-   - An `AnchorRecipe` (`autoware_ml.datamodule.anchors.base`) derives the anchors from the
-     records the dataset tasks read, so it works on every database with those tasks. It reads
-     the training split unless its `split` argument names another one.
-   - The model inherits `AnchoredModelMixin` ahead of its base model. Its `prepare_data()` builds
-     the anchors every module lacks into `anchors/` of the cache directory, apart from the record
-     tables, keyed by the recipe, the split, the splitter and the data. Its `configure_model()`
-     fills them on every rank.
-   - The anchors are state of the module, so weights and checkpoints carry them. Weights load
-     while the model is built, before `configure_model()`, so the `anchors_ready` flag of each
-     module tells whether the weights filled it. A module filled by weights reads no cache. The
-     module names its anchors in `anchor_names`, and weights holding only part of them and their
-     flag fail to load.
+   training boxes, takes them as a submodule deriving `AnchorBase`
+   (`autoware_ml.datamodule.anchors.anchor_base`) and reads its `anchors` tensor:
+   - The anchor module derives the anchors from the records the dataset tasks read, so it works
+     on every database with those tasks. It reads the training split unless its `split` argument
+     names another one.
+   - Trainable anchors are a parameter of the module and the others a buffer, so weights and
+     checkpoints carry them either way.
+   - `ModuleBaseModel.prepare_data()` builds the anchors still empty into `anchors/` of the
+     cache directory, apart from the record tables, keyed by the anchor settings, the split, the
+     splitter and the data. `configure_model()` fills them on every rank.
+   - Weights load while the model is built, before `configure_model()`, so the `ready` flag of
+     each anchor module tells whether the weights filled it. Anchors filled by weights read no
+     cache, and weights holding the anchors without their flag, or the reverse, fail to load.
 
 ## Step 2: Choose the Data
 

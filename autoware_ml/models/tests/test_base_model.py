@@ -12,22 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for the step and export contract of ``ModuleBaseModel``."""
+"""Unit tests for the step, export and anchor contract of ``ModuleBaseModel``."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
+import tempfile
 import unittest
 
 import lightning as L
+import numpy as np
 import pytest
 import torch
+from jaxtyping import Float
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaBatch
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.datamodule.anchors.anchor_base import AnchorBase
 from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
@@ -269,3 +274,106 @@ def test_setup_ignores_the_datamodule_for_a_model_without_memory() -> None:
     _attach_trainer(model, None)
 
     model.setup("fit")
+
+
+class _Offsets(AnchorBase):
+    """Three offsets derived from the data, counting their builds."""
+
+    name = "offsets"
+    task_types = ()
+
+    def __init__(self, cache_path: str) -> None:
+        super().__init__(cache_path, (3,), trainable=False)
+        self.builds = 0
+
+    def hash_repr(self) -> str:
+        return "_Offsets()"
+
+    def build(self, datasets: Any) -> Float[np.ndarray, "3"]:
+        self.builds += 1
+        return np.arange(3.0)
+
+
+class _OffsetModel(_PointSumModel):
+    """A model whose head holds offsets derived from the data."""
+
+    def __init__(self, cache_path: Path) -> None:
+        super().__init__()
+        self.head = torch.nn.Module()
+        self.head.offsets = _Offsets(str(cache_path))
+
+
+def _attach_split(model: ModuleBaseModel) -> None:
+    """Attach a stand-in trainer whose DataModule serves a fixed training split."""
+    datamodule = DataModule.__new__(DataModule)
+    datamodule.splitter = "splitter"
+    datamodule.split_datasets = lambda split: [(SimpleNamespace(database_hash="db"), None)]
+    _attach_trainer(model, datamodule)
+
+
+class TestAnchorFilling(unittest.TestCase):
+    """The model builds the anchors its heads lack once and fills them on every rank."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache_path = Path(tmp.name)
+
+    def test_a_model_trained_from_scratch_builds_its_anchors_once_and_fills_them(self) -> None:
+        """
+        Input: two models whose head lacks anchors, prepared and configured like two runs.
+        Expected: the first preparation builds the anchors into the cache, every configuration
+          fills the head from there, filled anchors need nothing more.
+        """
+        first, second = _OffsetModel(self.cache_path), _OffsetModel(self.cache_path)
+        for model in (first, second):
+            _attach_split(model)
+            model.prepare_data()
+            model.configure_model()
+            model.configure_model()
+
+        self.assertEqual(first.head.offsets.builds, 1)
+        self.assertEqual(second.head.offsets.builds, 0)
+        torch.testing.assert_close(second.head.offsets.anchors, torch.arange(3.0))
+        self.assertTrue(bool(second.head.offsets.ready))
+
+    def test_a_model_from_weights_reads_no_anchor_cache(self) -> None:
+        """
+        Input: a model whose head took its anchors from the weights of another one.
+        Expected: preparation and configuration leave the anchors alone and need no datamodule.
+        """
+        trained = _OffsetModel(self.cache_path)
+        trained.head.offsets.anchors.fill_(7.0)
+        trained.head.offsets.ready.fill_(True)
+        model = _OffsetModel(self.cache_path)
+        model.load_state_dict(trained.state_dict())
+        _attach_trainer(model, None)
+
+        model.prepare_data()
+        model.configure_model()
+
+        self.assertEqual(model.head.offsets.builds, 0)
+        self.assertEqual(list(self.cache_path.iterdir()), [])
+        torch.testing.assert_close(model.head.offsets.anchors, torch.full((3,), 7.0))
+
+    def test_a_model_without_a_datamodule_cannot_build_its_anchors(self) -> None:
+        """
+        Input: a model whose head lacks anchors, prepared by a trainer without a DataModule.
+        Expected: ValueError naming the missing DataModule, the anchors need its data.
+        """
+        model = _OffsetModel(self.cache_path)
+        _attach_trainer(model, None)
+
+        with self.assertRaisesRegex(ValueError, "the trainer needs a DataModule, got NoneType"):
+            model.prepare_data()
+
+    def test_a_model_without_anchors_needs_no_datamodule(self) -> None:
+        """
+        Input: a model without anchors, prepared and configured without a datamodule.
+        Expected: both hooks return without reading data.
+        """
+        model = _PointSumModel()
+        _attach_trainer(model, None)
+
+        model.prepare_data()
+        model.configure_model()
