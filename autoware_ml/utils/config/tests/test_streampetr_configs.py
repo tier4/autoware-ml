@@ -212,11 +212,12 @@ class TestStreamPETRConfigs(unittest.TestCase):
         camera shuffle between them, which keeps the pixels as they are: a padding or an
         undistortion there would leave or change the augmentation matrix and paint the wrong
         pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
-        boxes either, and both read the polygons the experiment sets, a non-empty stand-in in the
-        test config. The T4 test pipelines paint the same regions, as the deployed node does,
-        and keep every box for the metrics; the nuScenes stage has no ego vehicle in view.
+        boxes either, and both read the polygons and the per-scene keys the experiment sets,
+        non-empty stand-ins in the test config. The T4 test pipelines paint the same regions, as
+        the deployed node does, and keep every box for the metrics; the nuScenes stage has no ego
+        vehicle in view.
         Check: the steps between the loading and the masking, the order of the rest, the
-        polygons of both, and their absence everywhere else.
+        polygons and per-scene keys of both, and their absence everywhere else.
         """
         for stage, cfg in self.configs.items():
             for split in ("train", "test"):
@@ -235,12 +236,14 @@ class TestStreamPETRConfigs(unittest.TestCase):
                     self.assertLessEqual(set(steps[load + 1 : paint]), {"ShuffleCameraOrder"})
                     self.assertLess(paint, steps.index("ResizeCropFlipRotImage"))
                     self.assertEqual(pipeline[paint].polygons, cfg.ego_vehicle_polygons)
+                    self.assertEqual(pipeline[paint].scene_polygons, cfg.ego_vehicle_scene_polygons)
                     if not drops:
                         continue
                     drop = steps.index("BBoxesEgoVehicleFilter")
                     self.assertEqual(drop, paint + 1)
                     self.assertLess(drop, steps.index("LoadAnnotations2DFromBoxes3D"))
                     self.assertEqual(pipeline[drop].polygons, cfg.ego_vehicle_polygons)
+                    self.assertEqual(pipeline[drop].scene_polygons, cfg.ego_vehicle_scene_polygons)
 
     def test_t4_stages_ignore_the_cones_and_barriers_of_the_scenes_without_them(self) -> None:
         """Test that the T4 stages leave out the cones and barriers where they are unannotated.
