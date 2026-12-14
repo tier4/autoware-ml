@@ -186,6 +186,7 @@ classDiagram
     }
     class MetricSuite {
         +prefix : str
+        +headline_metrics : tuple[str]
         +components : list[Metric]
         +requirements()
         +update(eval_out)*
@@ -215,8 +216,17 @@ Method marks:
 
 A suite implements `update`, `state_for` and `requirements` and declares its `prefix`. A metric
 implements `evaluate` and declares `stages` and an optional `filter`. The suite holds a list of
-metrics it was given and runs each one against the state its filter selects. Adding a metric
-means adding a `Metric` subclass and listing it in config, never editing the suite.
+metrics it was given and runs each one against the state its filter selects. Adding a metric means
+adding a `Metric` subclass and listing it in config, never editing the suite.
+
+A suite may also declare `headline_metrics`: the names, as its components record them, that a
+compact report leads with, such as the backend comparison of a deployed evaluation. A name
+covers its value in every range window, filter slice and view. The declaration only selects
+what such a report shows; which metrics run at which stage is decided by `Metric.stages`.
+`Detection3DMetricSuite` declares `mAP` and `map_based_nds`, and
+`Segmentation3DConfusionMatrixMetricSuite` declares `mIoU` and `fwIoU`. A suite that declares
+none adds no row to a compact report: `Segmentation3DPointCloudMetricSuite`, whose components are
+diagnostics picked in config, and `TrackingMetricSuite`, which no deployed evaluation scores yet.
 
 A filter implements `keep_points` and `keep_boxes`, one mask over the points and one over the
 detection boxes of a frame, and reads what it needs off the frame's `FrameMetaSample`. A filter
