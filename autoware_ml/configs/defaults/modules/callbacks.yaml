@@ -56,6 +56,12 @@ callbacks:
     _target_: autoware_ml.callbacks.grad_norm_monitor.GradNormMonitor
     norm_type: l2
 
+  # Logs train/loss_scale, the loss scale of the AMP gradient scaler, under precision 16-mixed.
+  # A drop is at least one optimizer step skipped for non-finite gradients. The precisions
+  # without a scaler (bf16-mixed, 32-true) log nothing.
+  grad_scaler_monitor:
+    _target_: autoware_ml.callbacks.grad_scaler_monitor.GradScalerMonitor
+
   # Raises NonFiniteTrainingError so a run that can no longer learn stops instead of training
   # on to a NaN checkpoint. Without a gradient scaler (32-true, bf16-mixed) it raises at the
   # first batch whose loss is non-finite on any rank, since that optimizer step already wrote
