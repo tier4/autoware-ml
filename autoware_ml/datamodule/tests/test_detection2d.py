@@ -242,3 +242,72 @@ class TestDetection2DTask(unittest.TestCase):
         """
         with self.assertRaises(KeyError):
             build_task([[box("CAM_FRONT", "truck", (0.0, 0.0, 1.0, 1.0))]])
+
+    def test_select_columns_keeps_the_2d_boxes_and_the_image_frames_only(self) -> None:
+        """
+        Test that the task keeps only the columns it reads.
+
+        Input: records with the task columns and an unrelated timestamp column.
+        Expected: the task holds the 2D boxes and the image frames, nothing else.
+        Check: the columns of the bound records.
+        """
+        task = Detection2DTask(
+            database_root_path=_ROOT,
+            dataset_records_dataframe=records([[]]).with_columns(timestamp=pl.lit(1.0)),
+            taxonomy=_TAXONOMY,
+        )
+
+        self.assertEqual(task.dataset_records_dataframe.columns, list(Detection2DTask.COLUMNS))
+
+    def test_log_dataset_info_counts_across_records_and_skips_the_empty_ones(self) -> None:
+        """
+        Test that the logged counts span the records, the most frequent label first.
+
+        Input: three records: one car and one pedestrian, no box, then two cars.
+        Expected: car 3 before pedestrian 1, and the empty record adds no null class.
+        Check: the logged record count and class counts.
+        """
+        task = build_task(
+            [
+                [
+                    box("CAM_FRONT", "car", (0.0, 0.0, 1.0, 1.0)),
+                    box("CAM_BACK", "pedestrian", (0.0, 0.0, 1.0, 1.0)),
+                ],
+                [],
+                [
+                    box("CAM_FRONT", "car", (0.0, 0.0, 1.0, 1.0)),
+                    box("CAM_LEFT", "car", (2.0, 2.0, 3.0, 3.0)),
+                ],
+            ]
+        )
+
+        with self.assertLogs("autoware_ml.datamodule.common.detection2d", level="INFO") as logs:
+            task.log_dataset_info()
+
+        self.assertEqual(
+            logs.output,
+            [
+                "INFO:autoware_ml.datamodule.common.detection2d:Detection2DTask: 3 records.",
+                "INFO:autoware_ml.datamodule.common.detection2d:Number of 2D boxes per class in "
+                "the dataset: {'car': 3, 'pedestrian': 1}",
+            ],
+        )
+
+    def test_log_dataset_info_on_records_without_any_box(self) -> None:
+        """
+        Test that a corpus without any 2D box logs empty counts.
+
+        Input: two annotated records, both with an empty box list.
+        Expected: the class counts are an empty dict.
+        Check: the logged class counts.
+        """
+        task = build_task([[], []])
+
+        with self.assertLogs("autoware_ml.datamodule.common.detection2d", level="INFO") as logs:
+            task.log_dataset_info()
+
+        self.assertEqual(
+            logs.output[-1],
+            "INFO:autoware_ml.datamodule.common.detection2d:Number of 2D boxes per class in "
+            "the dataset: {}",
+        )
