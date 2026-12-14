@@ -778,7 +778,10 @@ class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
                 augmentation, False to apply one draw to all the cameras of a frame. It holds
                 inside a stream and outside of one.
         """
-        # The resize covers the target exactly and nothing is dropped at the bottom
+        # TODO: `resize_range` and `bottom_crop_ratio_range` are not read by this class, which
+        # overrides `sample_augmentation` in full. Another pull request redesigns the two
+        # transforms around what they share, so the two ranges exist only on
+        # `ResizeCropFlipRotImage`.
         super().__init__(
             target_size=target_size,
             resize_range=0.0,

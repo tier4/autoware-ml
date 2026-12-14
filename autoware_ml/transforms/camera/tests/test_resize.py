@@ -853,9 +853,11 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
     def test_crop_is_centered_in_validation(self) -> None:
         """Test that validation centers the crop and neither flips nor rotates.
 
-        Input: a 32x48 image, a 10x20 target, a flip and a rotation range, in validation.
-        Expected: the crop sits in the middle of the 14x20 resized image, neither flipped
-        nor rotated, and the output has the target size with consistent intrinsics.
+        Input: a 32x48 image with a 10x20 target, then a 20x10 target, a flip and a rotation
+        range, in validation.
+        Expected: the crop sits in the middle of the 14x20 resized image along the height and
+        of the 20x30 one along the width, neither flipped nor rotated, and the output has the
+        target size with consistent intrinsics.
         """
         transform = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
@@ -863,11 +865,14 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
             random_horizontal_flip=True,
             rotation_range=[-10.0, 10.0],
         )
+        tall = CoverResizeCropFlipRotImage(target_size=[20, 10], training=False)
 
         parameters = transform.sample_augmentation(self.image_height, self.image_width)
+        tall_parameters = tall.sample_augmentation(self.image_height, self.image_width)
         output = transform(self.build_multi_task_gt_sample())
 
         self.assertEqual((parameters.crop_top, parameters.crop_left), (2, 0))
+        self.assertEqual((tall_parameters.crop_top, tall_parameters.crop_left), (0, 10))
         self.assertFalse(parameters.horizontal_flip)
         self.assertEqual(parameters.rotation, 0.0)
         assert output.camera_image_data is not None
@@ -898,26 +903,92 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         self.assertEqual({draw.crop_top for draw in tall_draws}, {0})
         self.assertEqual({draw.crop_left for draw in tall_draws}, set(range(21)))
 
-    def test_crop_never_pads_a_border(self) -> None:
-        """Test that the crop of a training draw lies inside the resized image.
+    def test_flip_and_rotation_are_drawn_in_training_when_asked(self) -> None:
+        """Test that training draws the flip and the rotation, and only when they are set.
 
-        Input: all-ones 32x48 images and a 10x20 target, augmented 20 times in training.
-        Expected: no pixel of any output is zero, so no border was zero-filled.
+        Input: a 32x48 image and a 10x20 target drawn 200 times in training, once with a flip
+        and a rotation range of -10 to 10 degrees and once with neither.
+        Expected: with them the images are flipped in some draws and not in others, and the
+        rotations take both signs inside the range. Without them no draw flips or rotates.
         """
         np.random.seed(0)
-        sample = self.build_multi_task_gt_sample()
-        assert sample.camera_image_data is not None
-        sample = sample._replace(
-            camera_image_data=sample.camera_image_data.model_copy(
-                update={"images": torch.ones_like(sample.camera_image_data.images)}
-            )
+        augmenting = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=True,
+            random_horizontal_flip=True,
+            rotation_range=[-10.0, 10.0],
         )
-        transform = CoverResizeCropFlipRotImage(target_size=[10, 20], training=True)
+        plain = CoverResizeCropFlipRotImage(target_size=[10, 20], training=True)
 
-        for _ in range(20):
-            output = transform(sample)
-            assert output.camera_image_data is not None
-            self.assertGreater(float(output.camera_image_data.images.min()), 0.0)
+        augmenting_draws = [
+            augmenting.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
+        ]
+        plain_draws = [
+            plain.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
+        ]
+
+        rotations = [draw.rotation for draw in augmenting_draws]
+        self.assertEqual({draw.horizontal_flip for draw in augmenting_draws}, {False, True})
+        self.assertLess(min(rotations), 0.0)
+        self.assertGreater(max(rotations), 0.0)
+        self.assertGreaterEqual(min(rotations), -10.0)
+        self.assertLessEqual(max(rotations), 10.0)
+        self.assertEqual({draw.horizontal_flip for draw in plain_draws}, {False})
+        self.assertEqual({draw.rotation for draw in plain_draws}, {0.0})
+
+    def test_a_random_state_draws_the_augmentation_of_the_global_one(self) -> None:
+        """Test that the augmentation is drawn from the random state given, and only from it.
+
+        Input: a training transform with a flip, a rotation range and a 20x10 target sampling
+        a 32x48 image, once from the global random state of NumPy seeded with 5 and once
+        from a random state of its own seeded with 5.
+        Expected: both samples are the same crop box, flip and rotation, and sampling from a
+        random state of its own leaves the next draw of the global one as it was.
+        """
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            random_horizontal_flip=True,
+            rotation_range=[-10.0, 10.0],
+        )
+
+        np.random.seed(5)
+        from_global = transform.sample_augmentation(self.image_height, self.image_width)
+        from_its_own = transform.sample_augmentation(
+            self.image_height, self.image_width, np.random.RandomState(5)
+        )
+        np.random.seed(5)
+        expected_next_draw = float(np.random.uniform())
+        np.random.seed(5)
+        transform.sample_augmentation(self.image_height, self.image_width, np.random.RandomState(3))
+        next_draw = float(np.random.uniform())
+
+        self.assertEqual(from_its_own, from_global)
+        self.assertEqual(next_draw, expected_next_draw)
+
+    def test_cameras_share_one_draw_when_asked(self) -> None:
+        """Test that `per_camera_augmentation` decides whether the cameras share a draw.
+
+        Input: a two-camera frame of 32x48 images and a 20x10 target in training, augmented
+        once with one draw for all the cameras and once with a draw per camera.
+        Expected: the two cameras get equal augmented intrinsics when they share the draw
+        and different ones when each draws its own.
+        """
+        np.random.seed(0)
+        shared = CoverResizeCropFlipRotImage(
+            target_size=[20, 10], training=True, per_camera_augmentation=False
+        )
+        per_camera = CoverResizeCropFlipRotImage(target_size=[20, 10], training=True)
+
+        shared_output = shared(self.build_multi_task_gt_sample())
+        per_camera_output = per_camera(self.build_multi_task_gt_sample())
+
+        assert shared_output.camera_image_data is not None
+        assert per_camera_output.camera_image_data is not None
+        shared_intrinsics = shared_output.camera_image_data.augmented_camera_intrinsics
+        per_camera_intrinsics = per_camera_output.camera_image_data.augmented_camera_intrinsics
+        self.assertTrue(torch.equal(shared_intrinsics[0], shared_intrinsics[1]))
+        self.assertFalse(torch.equal(per_camera_intrinsics[0], per_camera_intrinsics[1]))
 
 
 class TestImageAugmentationMatrices(CameraImageDataTestCase):

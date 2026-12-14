@@ -281,11 +281,13 @@ These draw for every frame on its own, with the flag on as well:
 
 Every other transform draws nothing. `CalibrationMisalignment` therefore gives every frame of a
 scene another miscalibration, which a real drive does not have. `ShuffleCameraOrder` has to run
-after a per-camera `ResizeCropFlipRotImage` in a consistent stream: the image augmentation of a
-camera belongs to its position in the camera order, which the shuffle changes from frame to frame.
+after a per-camera `ResizeCropFlipRotImage` or `CoverResizeCropFlipRotImage` in a consistent
+stream: the image augmentation of a camera belongs to its position in the camera order, which the
+shuffle changes from frame to frame.
 
-`ResizeCropFlipRotImage` has `per_camera_augmentation`, true by default, to choose whether the
-cameras of one frame draw their own augmentation or share one. It holds with and without the flag:
+`ResizeCropFlipRotImage` and `CoverResizeCropFlipRotImage` have `per_camera_augmentation`, true by
+default, to choose whether the cameras of one frame draw their own augmentation or share one. It
+holds with and without the flag:
 
 |                       | `per_camera_augmentation: true`                        | `per_camera_augmentation: false`           |
 | --------------------- | ------------------------------------------------------ | ------------------------------------------ |
