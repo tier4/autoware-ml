@@ -39,8 +39,9 @@ class Detection2DGTSample(NamedTuple):
     Attributes:
         gt_bboxes_2d: Boxes of every camera, one row per box laid out by Box2DFieldIndex:
           x_min, y_min, x_max, y_max of the box in pixels of the augmented image, then
-          center_x, center_y of the object center in the same pixels (the projected 3D
-          gravity center for a box projected from a 3D box).
+          center_x, center_y of the object center in the same pixels. For a box projected
+          from a 3D box that is the projected gravity center; a box annotated in 2D has no
+          object center and holds the middle of the box instead.
         gt_labels_2d: Class index of every box of every camera.
     """
 

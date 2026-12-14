@@ -58,9 +58,11 @@ class Box2DFieldIndex(IntEnum):
       Y_MIN: Y coordinate of the top edge of the box.
       X_MAX: X coordinate of the right edge of the box.
       Y_MAX: Y coordinate of the bottom edge of the box.
-      CENTER_X: X coordinate of the object center, which is not the middle of the box: for a
-        box projected from a 3D box, the projection of its gravity center.
-      CENTER_Y: Y coordinate of the object center.
+      CENTER_X: X coordinate of the object center. For a box projected from a 3D box it is the
+        projection of the gravity center, which is not the middle of the box. A box annotated
+        in 2D has no object center, so it holds the middle of the box. The fields do not say
+        which of the two a box holds.
+      CENTER_Y: Y coordinate of the object center, with the same two meanings.
     """
 
     X_MIN = 0
