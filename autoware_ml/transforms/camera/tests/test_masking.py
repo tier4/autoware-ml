@@ -32,6 +32,7 @@ from autoware_ml.transforms.camera.masking import (
     database_name,
     normalize_polygon,
     rasterize_polygon,
+    scene_name,
 )
 from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import PinholeCameraTestCase
 
@@ -60,6 +61,23 @@ class TestDatabaseName(unittest.TestCase):
         """
         self.assertEqual(database_name("db_j6gen2_v3/uuid/0"), "db_j6gen2_v3")
         self.assertEqual(database_name("scene-0061"), "scene-0061")
+
+
+class TestSceneName(unittest.TestCase):
+    """Scene name of a scene token."""
+
+    def test_drops_the_version_of_a_t4_token(self) -> None:
+        """Test that a scene is named by its token without the version.
+
+        Input: two versions of one T4 scene token and a nuScenes scene token.
+        Expected: both versions name the same scene, ``<database>/<scene_uuid>``; the nuScenes
+        token, which has no version, is returned whole.
+        Check: the name of each token.
+        """
+        for version in ("0", "2"):
+            with self.subTest(version=version):
+                self.assertEqual(scene_name(f"db_j6gen2_v3/uuid/{version}"), "db_j6gen2_v3/uuid")
+        self.assertEqual(scene_name("scene-0061"), "scene-0061")
 
 
 class TestDatabaseGroup(unittest.TestCase):
@@ -313,6 +331,75 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
                 expected = torch.full((3, self.HEIGHT, self.WIDTH), 0.5)
                 expected[:, :, columns] = 0.0
                 self.assertTrue(torch.equal(images[0], expected))
+
+    def test_prefers_the_polygons_of_the_scene(self) -> None:
+        """Test that a scene mapped onto a key of its own takes the polygons of that key.
+
+        Input: polygons of db_j6gen2_v1 on CAM_0 and CAM_1, of the key vehicle_1 on CAM_1 and of
+        the key vehicle_2 on CAM_0, the scene db_j6gen2_v1/uuid mapped onto vehicle_1 and the
+        scene db_j6gen2_v1/other onto vehicle_2, and frames of two versions of the first scene
+        and of the second one.
+        Expected: the vehicles of one database can mount their cameras differently, so each
+        scene is painted with the polygons of its key alone, in every version, its other camera
+        left as it is although its database has a polygon for it.
+        Check: the painted and the untouched camera of each frame.
+        """
+        transform = MaskEgoVehicle(
+            polygons={
+                "db_j6gen2_v1": {"CAM_0": LEFT_HALF, "CAM_1": LEFT_HALF},
+                "vehicle_1": {"CAM_1": LEFT_HALF},
+                "vehicle_2": {"CAM_0": LEFT_HALF},
+            },
+            scene_polygons={"db_j6gen2_v1/uuid": "vehicle_1", "db_j6gen2_v1/other": "vehicle_2"},
+        )
+        for scene_token, painted in (
+            ("db_j6gen2_v1/uuid/0", 1),
+            ("db_j6gen2_v1/uuid/1", 1),
+            ("db_j6gen2_v1/other/0", 0),
+        ):
+            with self.subTest(scene_token=scene_token):
+                images = transform(self.build_frame(scene_token)).camera_image_data.images
+                self.assertTrue(torch.all(images[painted, :, :, :3] == 0.0))
+                self.assertTrue(torch.all(images[1 - painted] == 0.5))
+
+    def test_rejects_a_scene_without_an_entry_once_scenes_are_mapped(self) -> None:
+        """Test that a scene without an entry raises once scene_polygons is set.
+
+        Input: polygons of db_j6gen2_v1 and of the key vehicle_1, and a frame of the scene
+        db_j6gen2_v1/other, which only the transform without scene_polygons can look up.
+        Expected: with scene_polygons set every scene takes the polygons of its own vehicle, so
+        the unmapped scene raises and is named, instead of falling back to its database; without
+        scene_polygons the same frame takes the polygons of its database.
+        Check: ValueError naming the scene, and the painted CAM_0 without scene_polygons.
+        """
+        polygons = {"db_j6gen2_v1": {"CAM_0": LEFT_HALF}, "vehicle_1": {"CAM_1": LEFT_HALF}}
+        frame = self.build_frame("db_j6gen2_v1/other/0")
+
+        with self.assertRaisesRegex(ValueError, "'db_j6gen2_v1/other' has no entry"):
+            MaskEgoVehicle(polygons=polygons, scene_polygons={"db_j6gen2_v1/uuid": "vehicle_1"})(
+                frame
+            )
+        images = MaskEgoVehicle(polygons=polygons)(frame).camera_image_data.images
+        self.assertTrue(torch.all(images[0, :, :, :3] == 0.0))
+
+    def test_rejects_malformed_scene_polygons(self) -> None:
+        """Test that a scene map that can never apply as meant is rejected.
+
+        Input: a scene named with its version, a scene named by its uuid alone, and a scene
+        mapped onto a key without polygons.
+        Expected: the first two would match no frame and the third would leave its scene
+        unmasked, so each is rejected when the transform is built.
+        Check: ValueError for each.
+        """
+        polygons = {"vehicle_1": {"CAM_0": LEFT_HALF}}
+        for scene_polygons, message in (
+            ({"db_j6gen2_v1/uuid/0": "vehicle_1"}, "without its version"),
+            ({"uuid": "vehicle_1"}, "without its version"),
+            ({"db_j6gen2_v1/uuid": "vehicle_2"}, "without polygons"),
+        ):
+            with self.subTest(scene_polygons=scene_polygons):
+                with self.assertRaisesRegex(ValueError, message):
+                    MaskEgoVehicle(polygons=polygons, scene_polygons=scene_polygons)
 
     def test_keeps_the_masks_of_each_group_and_image_size_apart(self) -> None:
         """Test that one transform paints every frame with the mask of its own group and size.
@@ -736,6 +823,30 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
             with self.subTest(kept=kept):
                 transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": region}})
                 self.assertEqual(self.kept_labels(transform(self.build_frame(rows))), kept)
+
+    def test_reads_the_region_of_the_scene(self) -> None:
+        """Test that a scene mapped onto a key of its own is tested against that key's region.
+
+        Input: the center region on CAM_0 of the key vehicle_1 and the bottom strip on CAM_0 of
+        the key vehicle_2, the scene db_j6gen2_v1/uuid mapped onto vehicle_1 and the scene
+        db_j6gen2_v1/other onto vehicle_2, the box 10 m ahead in a frame of each, and a frame of
+        the unmapped scene db_j6gen2_v1/third without boxes.
+        Expected: the center region covers the box, so it is dropped in the first scene; the
+        bottom strip does not, so it is kept in the second; the unmapped scene raises, also
+        without boxes.
+        Check: the labels of the kept boxes of each frame, and ValueError naming the third scene.
+        """
+        rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        transform = BBoxesEgoVehicleFilter(
+            polygons={"vehicle_1": {"CAM_0": CENTER}, "vehicle_2": {"CAM_0": BOTTOM_STRIP}},
+            scene_polygons={"db_j6gen2_v1/uuid": "vehicle_1", "db_j6gen2_v1/other": "vehicle_2"},
+        )
+        for scene_token, kept in (("db_j6gen2_v1/uuid/0", []), ("db_j6gen2_v1/other/0", [0])):
+            with self.subTest(scene_token=scene_token):
+                sample = self.build_frame(rows, scene_token=scene_token)
+                self.assertEqual(self.kept_labels(transform(sample)), kept)
+        with self.assertRaisesRegex(ValueError, "'db_j6gen2_v1/third' has no entry"):
+            transform(self.build_frame([], scene_token="db_j6gen2_v1/third/0"))
 
     def test_leaves_the_boxes_of_other_groups(self) -> None:
         """Test that the boxes of a frame without polygons are left as they are.
