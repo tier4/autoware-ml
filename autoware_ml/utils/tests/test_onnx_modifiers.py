@@ -144,7 +144,17 @@ def test_attention_scale_to_div_modifier_rewrites_attention_mul(tmp_path: Path) 
     )
 
 
-def test_rewrite_with_onnxkata_overwrites_the_input(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("enable", "op_types"),
+    [
+        (["drop-noop-cast"], ["Relu"]),
+        # drop-noop-cast is on by default in onnxkata, but only listed patterns may run.
+        (["split-topk-per-row"], ["Cast", "Relu"]),
+    ],
+)
+def test_rewrite_with_onnxkata_applies_only_the_listed_patterns_in_place(
+    tmp_path: Path, enable: list[str], op_types: list[str]
+) -> None:
     onnx_path = tmp_path / "model.onnx"
     features = helper.make_tensor_value_info("features", TensorProto.FLOAT, [2, 3])
     activated = helper.make_tensor_value_info("activated", TensorProto.FLOAT, [2, 3])
@@ -161,5 +171,5 @@ def test_rewrite_with_onnxkata_overwrites_the_input(tmp_path: Path) -> None:
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=13)
     onnx.save_model(model, onnx_path)
 
-    assert rewrite_with_onnxkata(onnx_path, enable=["drop-noop-cast"]) == onnx_path
-    assert [node.op_type for node in onnx.load(onnx_path).graph.node] == ["Relu"]
+    assert rewrite_with_onnxkata(onnx_path, enable=enable) == onnx_path
+    assert [node.op_type for node in onnx.load(onnx_path).graph.node] == op_types
