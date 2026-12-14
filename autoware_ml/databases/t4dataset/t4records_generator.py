@@ -1359,7 +1359,8 @@ class T4RecordsGenerator:
     ) -> T4SampleRecord:
         """
         Record of a lidar frame between key frames, or of a key frame off the sampling steps,
-        without boxes, camera frames and semantic mask.
+        without boxes, camera frames and semantic mask. Its 2D boxes are None, as for a sample
+        without camera frames.
 
         Args:
           sd_record: Lidar frame.
@@ -1388,6 +1389,8 @@ class T4RecordsGenerator:
             image_frame_data_models=[],
             category_mapping_data_model=self._extract_category_mapping(),
             boxes_3d_data_model=[],
+            # No camera frame, so no image to hold 2D boxes, as for a sample without cameras
+            boxes_2d_data_model=None,
         )
 
     def extract_t4_sample_record(self, sample: Sample, sample_index: int) -> T4SampleRecord:

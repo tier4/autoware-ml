@@ -161,6 +161,7 @@ class TestNonKeyFrameRecords(unittest.TestCase):
             lidar_pointcloud_num_features=5,
             box_annotation_dir="annotation",
             box3d_pipelines=[],
+            box2d_pipelines=[],
         )
         # The parts a full devkit scene serves, which these records only pass through
         self.enterContext(mock.patch.object(self.generator, "_extract_lidar_sources", lambda: []))
@@ -186,7 +187,8 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         """
         Input: the lidar frame at 0.4 s, between the two key frames of the scene.
         Expected: a record of that frame flagged as no key frame, with the lidar window around it and
-          no box or camera frame.
+          no box or camera frame. Its 2D boxes are None although the database reads 2D boxes,
+          since the frame has no image to hold them.
         Check: the record fields.
         """
         lidar_frame = self.generator.t4_devkit_dataset.get(SchemaName.SAMPLE_DATA, "lidar4")
@@ -199,6 +201,7 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         self.assertEqual(record.lidar_frame_data_models[0].lidar_frame_id, lidar_frame.token)
         self.assertFalse(record.lidar_frame_data_models[0].lidar_keyframe)
         self.assertEqual(record.boxes_3d_data_model, [])
+        self.assertIsNone(record.boxes_2d_data_model)
         self.assertEqual(record.image_frame_data_models, [])
 
     def test_a_key_frame_keeps_its_sample_record_on_the_lidar_clock(self) -> None:
@@ -252,6 +255,7 @@ class TestNonKeyFrameRecords(unittest.TestCase):
             record.lidar_frame_data_models[0].lidar_pointcloud_semantic_mask_relative_path
         )
         self.assertEqual(record.boxes_3d_data_model, [])
+        self.assertIsNone(record.boxes_2d_data_model)
         self.assertEqual(record.image_frame_data_models, [])
 
     def test_every_sample_steps_th_key_frame_is_scored(self) -> None:
