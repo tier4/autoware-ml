@@ -16,76 +16,20 @@
 
 from __future__ import annotations
 
-import unittest
+from collections.abc import Sequence
 
-import numpy as np
 import torch
 
 from autoware_ml.geometry.cameras.visibility import (
     boxes_in_camera_views,
     outside_camera_planes,
 )
+from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import PinholeCameraTestCase
 
 # Height, width of the images
 IMAGE_SIZE = (50, 100)
 
-
-def camera(yaw: float = 0.0) -> torch.Tensor:
-    """Lidar to image matrix of a camera at the lidar origin looking along the lidar x axis.
-
-    The focal length is 100 pixels and the principal point the image center, so the camera
-    sees about half the depth to either side and a quarter of it up and down.
-
-    Args:
-        yaw: Rotation of the camera around the vertical axis in radians, pi looks backward.
-
-    Returns:
-        The 4x4 matrix.
-    """
-    cos, sin = float(np.cos(yaw)), float(np.sin(yaw))
-    lidar2camera = torch.tensor(
-        [
-            [sin, -cos, 0.0, 0.0],  # camera x: to the right
-            [0.0, 0.0, -1.0, 0.0],  # camera y: down
-            [cos, sin, 0.0, 0.0],  # camera z: forward
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        dtype=torch.float64,
-    )
-    intrinsic = torch.tensor(
-        [
-            [100.0, 0.0, 50.0, 0.0],
-            [0.0, 100.0, 25.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        dtype=torch.float64,
-    )
-    return intrinsic @ lidar2camera
-
-
-def corners(boxes: list[list[float]]) -> torch.Tensor:
-    """Corners ``(num_boxes, 8, 3)`` of box rows [cx, cy, cz, dx, dy, dz, yaw]."""
-    rows = torch.tensor(boxes, dtype=torch.float64)
-    center, dims, yaw = rows[:, :3], rows[:, 3:6], rows[:, 6]
-    signs = torch.cartesian_prod(
-        torch.tensor([-0.5, 0.5]), torch.tensor([-0.5, 0.5]), torch.tensor([-0.5, 0.5])
-    ).to(torch.float64)
-    offsets = torch.mul(dims[:, None, :], signs[None])  # (N, 8, 3)
-    cos, sin = torch.cos(yaw)[:, None], torch.sin(yaw)[:, None]
-    rotated = torch.stack(
-        [
-            torch.mul(offsets[..., 0], cos) - torch.mul(offsets[..., 1], sin),
-            torch.mul(offsets[..., 0], sin) + torch.mul(offsets[..., 1], cos),
-            offsets[..., 2],
-        ],
-        dim=-1,
-    )
-    return rotated + center[:, None, :]
-
-
-FRONT = camera()[None]
-
+# Box rows [x, y, z, l, w, h, yaw]
 AHEAD = [10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
 BEHIND = [-10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
 ASIDE = [10.0, 20.0, 0.0, 4.0, 2.0, 1.5, 0.0]
@@ -96,8 +40,38 @@ CROSSING = [5.0, 0.0, 0.0, 2.5, 30.0, 3.0, 0.0]
 # The same wall parked along the vehicle, from 15 m behind the camera to 15 m ahead of it
 ALONGSIDE = [0.0, 2.0, 0.0, 30.0, 2.5, 3.0, 0.0]
 
+# Order of the planes in the flags of outside_camera_planes
+NEAR, LEFT, RIGHT, TOP, BOTTOM = range(5)
 
-class TestOutsideCameraPlanes(unittest.TestCase):
+
+class CameraVisibilityTestCase(PinholeCameraTestCase):
+    """Cameras at the lidar origin with a focal length of 100 pixels and a 50 x 100 image.
+
+    The principal point is the image center, so a camera sees half the depth to either side
+    and a quarter of it up and down: at 10 m ahead of the front camera the image spans y in
+    [-5, 5] and z in [-2.5, 2.5].
+    """
+
+    # A camera looking along the lidar -x axis: image right is lidar y, image down is lidar -z
+    LIDAR2CAM_BACKWARD = torch.tensor(
+        [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    )
+
+    def lidar2images(self, lidar2cams: Sequence[torch.Tensor]) -> torch.Tensor:
+        """Lidar to image matrices of the cameras."""
+        height, width = IMAGE_SIZE
+        return self.build_pinhole_images(lidar2cams, width=width, height=height).lidar2images
+
+    def front(self) -> torch.Tensor:
+        """Lidar to image matrix of the front camera alone, ``(1, 4, 4)``."""
+        return self.lidar2images([self.LIDAR2CAM_FORWARD])
+
+    def corners(self, rows: Sequence[Sequence[float]]) -> torch.Tensor:
+        """Corners ``(num_boxes, 8, 3)`` of the boxes."""
+        return self.build_boxes(rows, labels=list(range(len(rows)))).corners
+
+
+class TestOutsideCameraPlanes(CameraVisibilityTestCase):
     """Tests of the side of the five planes of a camera a point lies on."""
 
     def test_only_the_points_in_view_are_inside_all_five_planes(self) -> None:
@@ -120,9 +94,34 @@ class TestOutsideCameraPlanes(unittest.TestCase):
             dtype=torch.float64,
         )
 
-        outside = outside_camera_planes(points, FRONT, IMAGE_SIZE).any(dim=-1)
+        outside = outside_camera_planes(points, self.front(), IMAGE_SIZE).any(dim=-1)
 
         self.assertEqual(outside[0].tolist(), [False, False, True, True, True, True])
+
+    def test_every_edge_of_the_image_bounds_the_view(self) -> None:
+        """
+        Input: a front camera and, 10 m ahead of it, a point 1 cm inside and a point 1 cm
+        outside each edge of the 50 x 100 image, which spans y in [-5, 5] and z in
+        [-2.5, 2.5] at that depth.
+        Expected: a point inside an edge is outside no plane, and a point outside an edge is
+        outside the plane of that edge alone.
+        """
+        inside = torch.tensor(
+            [[10.0, 4.99, 0.0], [10.0, -4.99, 0.0], [10.0, 0.0, 2.49], [10.0, 0.0, -2.49]],
+            dtype=torch.float64,
+        )
+        past = torch.tensor(
+            [[10.0, 5.01, 0.0], [10.0, -5.01, 0.0], [10.0, 0.0, 2.51], [10.0, 0.0, -2.51]],
+            dtype=torch.float64,
+        )
+
+        inside_flags = outside_camera_planes(inside, self.front(), IMAGE_SIZE)
+        past_flags = outside_camera_planes(past, self.front(), IMAGE_SIZE)
+
+        self.assertFalse(inside_flags.any())
+        self.assertEqual(
+            past_flags[0].nonzero().tolist(), [[0, LEFT], [1, RIGHT], [2, TOP], [3, BOTTOM]]
+        )
 
     def test_a_point_behind_the_camera_is_outside_though_its_pixel_is_in_the_image(self) -> None:
         """
@@ -131,7 +130,7 @@ class TestOutsideCameraPlanes(unittest.TestCase):
         Expected: one row of five flags per camera and point, and the point is outside all
         five planes: behind the near plane and outside every edge.
         """
-        outside = outside_camera_planes(torch.tensor([[-10.0, 0.0, 0.0]]), FRONT, IMAGE_SIZE)
+        outside = outside_camera_planes(torch.tensor([[-10.0, 0.0, 0.0]]), self.front(), IMAGE_SIZE)
 
         self.assertEqual(outside.shape, (1, 1, 5))
         self.assertEqual(outside[0, 0].tolist(), [True, True, True, True, True])
@@ -146,11 +145,23 @@ class TestOutsideCameraPlanes(unittest.TestCase):
         """
         point = torch.tensor([[10.0, -4.0, 0.0]], dtype=torch.float64)
 
-        self.assertFalse(outside_camera_planes(point, FRONT, (50, 100)).any())
-        self.assertTrue(outside_camera_planes(point, FRONT, (50, 40)).any())
+        self.assertFalse(outside_camera_planes(point, self.front(), (50, 100)).any())
+        self.assertTrue(outside_camera_planes(point, self.front(), (50, 40)).any())
+
+    def test_a_single_precision_point_falls_on_its_side_of_a_plane(self) -> None:
+        """
+        Input: a front camera and a single precision point 0.24 micrometers left of the left
+        plane y = x / 2, whose single precision projection rounds onto the plane.
+        Expected: the point is outside the left plane, as its coordinates say.
+        """
+        point = torch.tensor([[5.67975378036499, 2.839877128601074, 0.0]], dtype=torch.float32)
+
+        outside = outside_camera_planes(point, self.front(), IMAGE_SIZE)
+
+        self.assertTrue(outside[0, 0, LEFT])
 
 
-class TestBoxesInCameraViews(unittest.TestCase):
+class TestBoxesInCameraViews(CameraVisibilityTestCase):
     """Tests of which boxes at least one camera can see a part of."""
 
     def test_a_box_one_plane_rejects_is_not_seen(self) -> None:
@@ -160,7 +171,9 @@ class TestBoxesInCameraViews(unittest.TestCase):
         Expected: only the car ahead is seen, a plane has every corner of each other car on
         its outer side.
         """
-        seen = boxes_in_camera_views(corners([AHEAD, BEHIND, ASIDE, BESIDE]), FRONT, IMAGE_SIZE)
+        seen = boxes_in_camera_views(
+            self.corners([AHEAD, BEHIND, ASIDE, BESIDE]), self.front(), IMAGE_SIZE
+        )
 
         self.assertEqual(seen.tolist(), [True, False, False, False])
 
@@ -171,13 +184,13 @@ class TestBoxesInCameraViews(unittest.TestCase):
         Expected: every corner of the crossing wall is outside a plane, and both walls are
         seen.
         """
-        box_corners = corners([CROSSING, ALONGSIDE])
+        box_corners = self.corners([CROSSING, ALONGSIDE])
 
-        corner_outside = outside_camera_planes(box_corners, FRONT, IMAGE_SIZE).any(dim=-1)
+        corner_outside = outside_camera_planes(box_corners, self.front(), IMAGE_SIZE).any(dim=-1)
 
         self.assertTrue(corner_outside[0, 0].all())
         self.assertEqual(
-            boxes_in_camera_views(box_corners, FRONT, IMAGE_SIZE).tolist(), [True, True]
+            boxes_in_camera_views(box_corners, self.front(), IMAGE_SIZE).tolist(), [True, True]
         )
 
     def test_a_box_is_seen_when_any_camera_sees_it(self) -> None:
@@ -186,9 +199,9 @@ class TestBoxesInCameraViews(unittest.TestCase):
         Expected: the cars ahead and behind are seen, each by one camera, and the car to the
         left by neither.
         """
-        cameras = torch.stack([camera(), camera(yaw=float(np.pi))])
+        cameras = self.lidar2images([self.LIDAR2CAM_FORWARD, self.LIDAR2CAM_BACKWARD])
 
-        seen = boxes_in_camera_views(corners([AHEAD, BEHIND, ASIDE]), cameras, IMAGE_SIZE)
+        seen = boxes_in_camera_views(self.corners([AHEAD, BEHIND, ASIDE]), cameras, IMAGE_SIZE)
 
         self.assertEqual(seen.tolist(), [True, True, False])
 
@@ -198,10 +211,14 @@ class TestBoxesInCameraViews(unittest.TestCase):
         0.1 m and at 2 m.
         Expected: the box is seen with the near plane at 0.1 m and not with it at 2 m.
         """
-        box = corners([[1.0, 0.0, 0.0, 0.5, 0.2, 0.2, 0.0]])
+        box = self.corners([[1.0, 0.0, 0.0, 0.5, 0.2, 0.2, 0.0]])
 
-        self.assertEqual(boxes_in_camera_views(box, FRONT, IMAGE_SIZE, near=0.1).tolist(), [True])
-        self.assertEqual(boxes_in_camera_views(box, FRONT, IMAGE_SIZE, near=2.0).tolist(), [False])
+        self.assertEqual(
+            boxes_in_camera_views(box, self.front(), IMAGE_SIZE, near=0.1).tolist(), [True]
+        )
+        self.assertEqual(
+            boxes_in_camera_views(box, self.front(), IMAGE_SIZE, near=2.0).tolist(), [False]
+        )
 
     def test_nothing_is_seen_without_a_camera_and_no_box_gives_no_mask(self) -> None:
         """
@@ -211,8 +228,8 @@ class TestBoxesInCameraViews(unittest.TestCase):
         no_camera = torch.zeros((0, 4, 4), dtype=torch.float64)
 
         self.assertEqual(
-            boxes_in_camera_views(corners([AHEAD]), no_camera, IMAGE_SIZE).tolist(), [False]
+            boxes_in_camera_views(self.corners([AHEAD]), no_camera, IMAGE_SIZE).tolist(), [False]
         )
         self.assertEqual(
-            boxes_in_camera_views(torch.zeros((0, 8, 3)), FRONT, IMAGE_SIZE).shape, (0,)
+            boxes_in_camera_views(torch.zeros((0, 8, 3)), self.front(), IMAGE_SIZE).shape, (0,)
         )

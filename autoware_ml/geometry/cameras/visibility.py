@@ -21,8 +21,9 @@ planes through its center and the edges of the image. A lidar to image matrix ma
 never divide by the depth, so a point beside or behind a camera is on a definite side of every
 plane where its pixel would be far off or mirrored.
 
-A pixel center sits on the integer pixel coordinate, so the image spans
-``[-0.5, size - 0.5]``.
+The image spans ``[0, size]`` in pixels, as it does for the 2D boxes projected from the 3D boxes
+(:mod:`autoware_ml.transforms.camera.annotations2d`). The projection is a pinhole projection
+that ignores the distortion coefficients, so the images must be undistorted.
 """
 
 from __future__ import annotations
@@ -33,7 +34,6 @@ from torch import Tensor
 
 # Distance in meters of the near plane from the camera center
 DEFAULT_NEAR = 0.1
-NUM_PLANES = 5
 
 
 def outside_camera_planes(
@@ -55,6 +55,8 @@ def outside_camera_planes(
         plane of every camera, in that order.
     """
     height, width = image_size
+    # In double precision, so that a point at a plane falls on the same side whatever the
+    # precision of the caller: the product of single precision values rounds some onto the plane
     points = points.to(torch.float64)
     lidar2images = lidar2images.to(points)
     num_cameras = lidar2images.shape[0]
@@ -67,18 +69,18 @@ def outside_camera_planes(
     projected = projected.reshape((num_cameras,) + points.shape)  # (num_cameras, *shape, 3)
     u, v, depth = projected.unbind(dim=-1)
 
-    # The pixel of a point is (u / depth, v / depth) and the image spans [-0.5, size - 0.5],
-    # as a pixel center sits on its integer coordinate. Each pixel bound is multiplied by the
-    # depth instead of dividing u and v by it: "u / depth < -0.5" becomes "u < -0.5 * depth".
+    # The pixel of a point is (u / depth, v / depth) and the image spans [0, size]. Each pixel
+    # bound is multiplied by the depth instead of dividing u and v by it: "u / depth > width"
+    # becomes "u > width * depth", and "u / depth < 0" becomes "u < 0" for a positive depth.
     # The two agree in front of the camera. Behind it the division would mirror the point back
     # into the image, and on the camera plane it would divide by zero.
     return torch.stack(
         [
             depth < near,  # nearer than the near plane, or behind the camera
-            u < -0.5 * depth,  # left of the image
-            u > (width - 0.5) * depth,  # right of the image
-            v < -0.5 * depth,  # above the image
-            v > (height - 0.5) * depth,  # below the image
+            u < 0.0,  # left of the image
+            u > width * depth,  # right of the image
+            v < 0.0,  # above the image
+            v > height * depth,  # below the image
         ],
         dim=-1,
     )
@@ -99,6 +101,10 @@ def boxes_in_camera_views(
     to the side, is seen. A box in view is therefore never missed. The test is generous the
     other way: a box past a corner of the viewing volume, outside two planes at once without
     being wholly outside either, counts as seen too.
+
+    The test is a pinhole test that ignores the distortion coefficients, so it holds for
+    undistorted images: near the border of a distorted image a visible box can lie outside a
+    side plane.
 
     Args:
         corners: The eight corners of every box in the lidar frame.

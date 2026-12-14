@@ -23,17 +23,7 @@ import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.bbox_3d.lidar_bbox3d import LidarBBoxes3D
-from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.geometry.points.lidar_points import LiDARPoints
-from autoware_ml.geometry.tests.test_camera_visibility import (
-    AHEAD,
-    ALONGSIDE,
-    ASIDE,
-    BEHIND,
-    CROSSING,
-    IMAGE_SIZE,
-    camera,
-)
 from autoware_ml.transforms.boxes3d.filters import (
     BBoxesAttributeFilter,
     BBoxesCameraVisibleFilter,
@@ -42,6 +32,7 @@ from autoware_ml.transforms.boxes3d.filters import (
     BBoxesPhysicalFilter,
     BBoxesRangeFilter,
 )
+from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import PinholeCameraTestCase
 
 from autoware_ml.types.geometry import Box3DCenterCoordinateType, Box3DFieldIndex, PointFeatureName
 
@@ -427,59 +418,129 @@ def test_physical_filter_zeroing_the_velocity_does_not_rescue_a_non_finite_geome
     assert result.detection3d_gt_bboxes_3d.bbox_labels.tolist() == [0]
 
 
-def _with_cameras(model_gt_sample: ModelGTSample, lidar2images: torch.Tensor) -> ModelGTSample:
-    """The sample with black images of IMAGE_SIZE the given matrices project into."""
-    num_cameras = lidar2images.shape[0]
-    height, width = IMAGE_SIZE
-    identity = torch.eye(4).repeat(num_cameras, 1, 1)
-    images = BaseImages(
-        images=torch.zeros(num_cameras, 3, height, width),
-        timestamps=torch.zeros(num_cameras, dtype=torch.float64),
-        camera_intrinsics=torch.eye(3).repeat(num_cameras, 1, 1),
-        camera_names=[f"camera{index}" for index in range(num_cameras)],
-        lidar2images=lidar2images.float(),
-        lidar2cams=identity.clone(),
-        distortion_models=["plumb_bob"] * num_cameras,
-        distortion_coefficients=[torch.zeros(5) for _ in range(num_cameras)],
-        augmented_camera_intrinsics=torch.eye(3).repeat(num_cameras, 1, 1),
-        image_augmentation_matrices=identity.clone(),
+class TestBBoxesCameraVisibleFilter(PinholeCameraTestCase):
+    """Tests of the filter of the boxes no camera of the sample sees.
+
+    The cameras sit at the lidar origin with a focal length of 100 pixels and a 50 x 100
+    image, so a camera sees half the depth to either side and a quarter of it up and down.
+    """
+
+    HEIGHT, WIDTH = 50, 100
+
+    # A camera looking along the lidar -x axis: image right is lidar y, image down is lidar -z
+    LIDAR2CAM_BACKWARD = torch.tensor(
+        [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
     )
-    return model_gt_sample._replace(camera_image_data=images)
 
+    # Box rows [x, y, z, l, w, h, yaw]
+    AHEAD = [10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+    BEHIND = [-10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+    ASIDE = [10.0, 20.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+    # A 30 m long, 3 m tall wall crossing 5 m ahead: it fills the image, every corner is outside
+    CROSSING = [5.0, 0.0, 0.0, 2.5, 30.0, 3.0, 0.0]
+    # The same wall parked along the vehicle, from 15 m behind the camera to 15 m ahead of it
+    ALONGSIDE = [0.0, 2.0, 0.0, 30.0, 2.5, 3.0, 0.0]
 
-def _camera_boxes_sample(boxes: Sequence[Sequence[float]]) -> ModelGTSample:
-    """Sample carrying resting boxes given as [cx, cy, cz, dx, dy, dz, yaw]."""
-    return boxes_sample([list(box) + [0.0, 0.0, 0.0] for box in boxes])
+    def camera_sample(
+        self, rows: Sequence[Sequence[float]], lidar2cams: Sequence[torch.Tensor] | None = None
+    ) -> ModelGTSample:
+        """Sample of the boxes and the images of the cameras, the front camera by default."""
+        cameras = [self.LIDAR2CAM_FORWARD] if lidar2cams is None else lidar2cams
+        images = self.build_pinhole_images(cameras, width=self.WIDTH, height=self.HEIGHT)
+        boxes = self.build_boxes(rows, labels=list(range(len(rows))))
+        return self.build_sample(images)._replace(detection3d_gt_bboxes_3d=boxes)
 
+    def kept(self, model_gt_sample: ModelGTSample) -> list[int]:
+        """Labels of the boxes of the sample, the row of every box it was built from."""
+        return model_gt_sample.detection3d_gt_bboxes_3d.bbox_labels.tolist()
 
-def test_camera_visible_filter_drops_the_boxes_no_camera_sees() -> None:
-    model_gt_sample = _with_cameras(
-        _camera_boxes_sample([AHEAD, BEHIND, ASIDE, CROSSING, ALONGSIDE]), camera()[None]
-    )
-    filtered = BBoxesCameraVisibleFilter()(model_gt_sample)
-    # The boxes filling the image without a corner in it stay
-    assert filtered.detection3d_gt_bboxes_3d.bbox_labels.tolist() == [0, 3, 4]
+    def test_drops_the_boxes_no_camera_sees(self) -> None:
+        """
+        Input: a front camera and five boxes: a car ahead, a car behind, a car 20 m to the
+        left, a wall crossing ahead and the same wall along the vehicle.
+        Expected: the car ahead and the two walls stay, which fill the image without a corner
+        in it, and the cars behind and to the left are dropped.
+        """
+        model_gt_sample = self.camera_sample(
+            [self.AHEAD, self.BEHIND, self.ASIDE, self.CROSSING, self.ALONGSIDE]
+        )
 
+        filtered = BBoxesCameraVisibleFilter()(model_gt_sample)
 
-def test_camera_visible_filter_keeps_a_box_any_camera_sees() -> None:
-    cameras = torch.stack([camera(), camera(yaw=torch.pi)])
-    model_gt_sample = _with_cameras(_camera_boxes_sample([AHEAD, BEHIND, ASIDE]), cameras)
-    filtered = BBoxesCameraVisibleFilter()(model_gt_sample)
-    assert filtered.detection3d_gt_bboxes_3d.bbox_labels.tolist() == [0, 1]
+        self.assertEqual(self.kept(filtered), [0, 3, 4])
 
+    def test_keeps_a_box_any_camera_sees(self) -> None:
+        """
+        Input: a front and a rear camera and three cars: ahead, behind and 20 m to the left.
+        Expected: the cars ahead and behind stay, each seen by one camera, and the car to the
+        left is dropped.
+        """
+        model_gt_sample = self.camera_sample(
+            [self.AHEAD, self.BEHIND, self.ASIDE],
+            [self.LIDAR2CAM_FORWARD, self.LIDAR2CAM_BACKWARD],
+        )
 
-def test_camera_visible_filter_can_drop_every_box_and_leaves_no_box_untouched() -> None:
-    model_gt_sample = _with_cameras(_camera_boxes_sample([BEHIND]), camera()[None])
-    filtered = BBoxesCameraVisibleFilter()(model_gt_sample)
-    assert len(filtered.detection3d_gt_bboxes_3d) == 0
-    assert len(BBoxesCameraVisibleFilter()(filtered).detection3d_gt_bboxes_3d) == 0
+        filtered = BBoxesCameraVisibleFilter()(model_gt_sample)
 
+        self.assertEqual(self.kept(filtered), [0, 1])
 
-def test_camera_visible_filter_needs_the_images() -> None:
-    with pytest.raises(KeyError, match="camera_image_data"):
-        BBoxesCameraVisibleFilter()(_camera_boxes_sample([AHEAD]))
+    def test_reads_the_height_and_the_width_of_the_images_in_that_order(self) -> None:
+        """
+        Input: a front camera with a 50 x 100 image and two small boxes 10 m ahead: one 4 m to
+        the right, inside the width of the image alone, and one 4 m up, outside its height
+        but inside a height of 100.
+        Expected: the box to the right stays and the box above is dropped.
+        """
+        model_gt_sample = self.camera_sample(
+            [[10.0, -4.0, 0.0, 0.2, 0.2, 0.2, 0.0], [10.0, 0.0, 4.0, 0.2, 0.2, 0.2, 0.0]]
+        )
 
+        filtered = BBoxesCameraVisibleFilter()(model_gt_sample)
 
-def test_camera_visible_filter_rejects_a_near_plane_at_the_camera() -> None:
-    with pytest.raises(ValueError, match="near"):
-        BBoxesCameraVisibleFilter(near=0.0)
+        self.assertEqual(self.kept(filtered), [0])
+
+    def test_the_near_plane_of_the_filter_cuts_what_is_closer(self) -> None:
+        """
+        Input: a front camera, a small box 1 m ahead of it and a car 10 m ahead, filtered with
+        the default near plane and with the near plane at 2 m.
+        Expected: both boxes stay by default, and the box 1 m ahead is dropped with the near
+        plane at 2 m.
+        """
+        rows = [[1.0, 0.0, 0.0, 0.5, 0.2, 0.2, 0.0], self.AHEAD]
+
+        by_default = BBoxesCameraVisibleFilter()(self.camera_sample(rows))
+        with_far_near_plane = BBoxesCameraVisibleFilter(near=2.0)(self.camera_sample(rows))
+
+        self.assertEqual(self.kept(by_default), [0, 1])
+        self.assertEqual(self.kept(with_far_near_plane), [1])
+
+    def test_can_drop_every_box_and_leaves_no_box_untouched(self) -> None:
+        """
+        Input: a front camera and a car behind it, filtered twice.
+        Expected: the first pass drops the only box, and the second pass returns the sample
+        without boxes as it is.
+        """
+        filtered = BBoxesCameraVisibleFilter()(self.camera_sample([self.BEHIND]))
+
+        self.assertEqual(len(filtered.detection3d_gt_bboxes_3d), 0)
+        self.assertEqual(len(BBoxesCameraVisibleFilter()(filtered).detection3d_gt_bboxes_3d), 0)
+
+    def test_needs_the_images(self) -> None:
+        """
+        Input: a sample with a box and no images.
+        Expected: a KeyError naming ``camera_image_data``.
+        """
+        model_gt_sample = self.camera_sample([self.AHEAD])._replace(camera_image_data=None)
+
+        with self.assertRaisesRegex(KeyError, "camera_image_data"):
+            BBoxesCameraVisibleFilter()(model_gt_sample)
+
+    def test_rejects_a_near_plane_that_is_not_in_front_of_the_camera(self) -> None:
+        """
+        Input: a near plane at the camera, one behind it and one that is not a number.
+        Expected: a ValueError naming ``near`` for each.
+        """
+        for near in (0.0, -0.1, float("nan")):
+            with self.subTest(near=near):
+                with self.assertRaisesRegex(ValueError, "near"):
+                    BBoxesCameraVisibleFilter(near=near)

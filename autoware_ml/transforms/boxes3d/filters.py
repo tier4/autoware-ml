@@ -164,9 +164,14 @@ class BBoxesCameraVisibleFilter(BaseTransform):
     :func:`~autoware_ml.geometry.cameras.visibility.boxes_in_camera_views`: a box in view is
     never dropped, however close or long it is, and the test knows nothing of occlusion.
 
+    The test is a pinhole test through ``lidar2images`` that ignores the distortion
+    coefficients, so the images must be undistorted.
+
     The filter reads the projection and the size of the images as they are when it runs, so it
-    belongs after every transform that changes either: the resize, crop and flip of the images
-    and the rotation, scaling and translation of the scene.
+    belongs after every transform that changes either: the resize, crop, flip, rotation and
+    padding of the images, the rotation, scaling and translation of the scene, and a
+    perturbation of the calibration. A box that projects only onto the padding of an image
+    counts as seen.
     """
 
     _required_keys = ["detection3d_gt_bboxes_3d", "camera_image_data"]
@@ -179,7 +184,8 @@ class BBoxesCameraVisibleFilter(BaseTransform):
                 nearer to the camera than this is not seen.
         """
         super().__init__(probability=None)
-        if near <= 0.0:
+        # Written to reject NaN too, which would switch the near plane off
+        if not near > 0.0:
             raise ValueError("near must be > 0.")
         self.near = float(near)
 
