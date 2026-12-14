@@ -15,8 +15,8 @@
 """Masking of a whole sensor modality of a sample.
 
 A camera-LiDAR model is tested for a missing sensor by masking the input of that sensor: the
-weights stay as they are and the ground truth is untouched. The transform masks the LiDAR
-points, the images of chosen cameras, or both.
+weights stay as they are and the ground truth is untouched, apart from the segmentation labels
+of removed points. The transform masks the LiDAR points, the images of chosen cameras, or both.
 """
 
 from __future__ import annotations
@@ -40,7 +40,9 @@ class PointMasking(StrEnum):
       KEEP: The points stay as they are.
       ZERO: Every feature of every point is set to zero. The number of points is kept, so
         every point sits at the sensor origin with zero intensity.
-      REMOVE: Every point is removed and the sample holds an empty point cloud.
+      REMOVE: Every point is removed and the sample holds an empty point cloud. The
+        segmentation labels of the points go with them, so the segmentation metrics count
+        no point of the sample.
     """
 
     KEEP = "keep"
@@ -64,6 +66,8 @@ class MaskSensorModalities(BaseTransform):
     dead sensor delivers, but a sparse encoder may reject it.
 
     The ground truth is left untouched: a missing sensor does not change what is in the scene.
+    The one exception is removing the points, which removes their segmentation labels too, since
+    each label belongs to a point.
     """
 
     def __init__(
@@ -122,8 +126,8 @@ class MaskSensorModalities(BaseTransform):
                 are kept.
 
         Returns:
-            The sample with its points zeroed or removed, and the depth maps of its cameras
-            zeroed when it carries any.
+            The sample with its points zeroed, or removed together with their segmentation
+            labels, and the depth maps of its cameras zeroed when it carries any.
         """
         if self.point_masking is PointMasking.KEEP:
             return model_gt_sample
@@ -134,9 +138,10 @@ class MaskSensorModalities(BaseTransform):
         if self.point_masking is PointMasking.ZERO:
             point_cloud_data.points.zero_()
         else:
-            model_gt_sample = model_gt_sample.keep_points(
-                torch.zeros(len(point_cloud_data), dtype=torch.bool, device=point_cloud_data.device)
+            keep_none = torch.zeros(
+                len(point_cloud_data), dtype=torch.bool, device=point_cloud_data.device
             )
+            model_gt_sample = model_gt_sample.keep_points(keep_none)
 
         camera_image_data = model_gt_sample.camera_image_data
         if camera_image_data is None or camera_image_data.depth_maps is None:

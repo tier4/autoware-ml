@@ -316,13 +316,13 @@ sample, so every frame of a scene draws the same values.
 **Masking a sensor at test time.** `MaskSensorModalities`
 (`autoware_ml/transforms/camera_lidar/modality.py`) evaluates a camera-LiDAR model with a sensor
 missing. It masks the LiDAR points, the images of chosen cameras, or both, and leaves the weights
-and the ground truth as they are.
+and the ground truth as they are, apart from the segmentation labels of removed points.
 
 | Argument                | Effect                                                                    |
 | ----------------------- | ------------------------------------------------------------------------- |
 | `point_masking: keep`   | the points stay as they are, the default                                  |
 | `point_masking: zero`   | every feature of every point becomes zero, the number of points is kept   |
-| `point_masking: remove` | the sample holds an empty point cloud                                     |
+| `point_masking: remove` | the sample holds an empty point cloud and no segmentation labels          |
 | `masked_camera_names`   | the images of the named cameras become zero, their calibration stays      |
 | `mask_all_cameras`      | the images of every camera become zero                                    |
 
