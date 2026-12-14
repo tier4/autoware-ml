@@ -56,10 +56,15 @@ def outside_camera_planes(
     """
     height, width = image_size
     points = points.to(torch.float64)
-    homogeneous = torch.cat([points, torch.ones_like(points[..., :1])], dim=-1)
-    projected = torch.einsum(
-        "vij,...j->v...i", lidar2images.to(points)[:, :3], homogeneous
-    )  # (V, *shape, 3)
+    lidar2images = lidar2images.to(points)
+    num_cameras = lidar2images.shape[0]
+    rotations = lidar2images[:, :3, :3]  # (num_cameras, 3, 3)
+    translations = lidar2images[:, :3, 3]  # (num_cameras, 3)
+
+    # Every camera maps every point: rotation @ point + translation
+    flat_points = points.reshape(-1, 3)  # (num_points, 3)
+    projected = flat_points @ rotations.transpose(1, 2) + translations[:, None, :]
+    projected = projected.reshape((num_cameras,) + points.shape)  # (num_cameras, *shape, 3)
     u, v, depth = projected.unbind(dim=-1)
     return torch.stack(
         [
