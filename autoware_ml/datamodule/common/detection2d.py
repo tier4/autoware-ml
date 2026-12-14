@@ -41,9 +41,10 @@ class Detection2DTask(BaseDatasetTask):
     Read the 2D boxes of the camera images of a record, per camera.
 
     The records store the fine label name of every box, the taxonomy resolves it to a class
-    index when a sample is loaded, as for the 3D boxes. A record without 2D boxes is refused
-    when the task is bound to the records, since its images would otherwise train as images
-    without objects.
+    index when a sample is loaded, as for the 3D boxes. Binding fails on a record of a scene
+    without 2D annotations, whose box list is null, since its images would otherwise train as
+    images without objects. A record with an empty box list is annotated and serves its images
+    as images without objects.
     """
 
     COLUMNS = (
@@ -66,7 +67,7 @@ class Detection2DTask(BaseDatasetTask):
           taxonomy: Taxonomy that maps the fine label name of a box to its class index.
 
         Raises:
-          ValueError: If a record holds no 2D boxes.
+          ValueError: If a record is of a scene without 2D annotations.
           KeyError: If a box of the records carries a fine name the taxonomy does not map.
         """
         super().__init__(
@@ -96,7 +97,9 @@ class Detection2DTask(BaseDatasetTask):
 
     def _check_annotated(self) -> None:
         """
-        Refuse records of a scene without 2D boxes.
+        Refuse records of a scene without 2D annotations, whose box list is null.
+
+        An empty box list is an annotated record without objects and passes.
 
         Raises:
           ValueError: If such a record is bound, with their count.
