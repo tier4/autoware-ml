@@ -36,7 +36,7 @@ class Detection2DGTSample(NamedTuple):
     LoadAnnotations2DFromBoxes3D does, or annotated in 2D. Either way they are in pixels of the
     images the sample holds. Boxes a dataset serves are in pixels of the stored images, and the
     image-space transforms (resize, crop, pad, flip, rotate, affine, undistortion) do not move
-    them yet, so a pipeline using such boxes runs none of those transforms.
+    them, so a pipeline using such boxes runs none of those transforms.
 
     Attributes:
         gt_bboxes_2d: Boxes of every camera, one row per box laid out by Box2DFieldIndex:
