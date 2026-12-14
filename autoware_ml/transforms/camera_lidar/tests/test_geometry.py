@@ -163,6 +163,7 @@ class BaseCameraLidarGeometryTestCase(unittest.TestCase):
             bbox_labels=torch.tensor([0], dtype=torch.int32),
             bbox_label_names=["car"],
             bbox_num_lidar_points=torch.tensor([10], dtype=torch.int32),
+            bbox_instance_ids=torch.tensor([0]),
             bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
         )
 
@@ -954,7 +955,7 @@ class TestGlobalRotScaleTransCameraOnly(PinholeCameraTestCase):
                     [[*local_box.tolist(), 4.0, 2.0, 1.5, 0.0]], [0]
                 ),
                 frame_meta=FrameMetaSample(
-                    ego2global=pose, scene_token="scene", timestamp=timestamp
+                    ego2global=pose, scene_token="scene", timestamp=timestamp, key_frame=True
                 ),
             )
             augmented.append(self.augment(sample, seed=seed))
