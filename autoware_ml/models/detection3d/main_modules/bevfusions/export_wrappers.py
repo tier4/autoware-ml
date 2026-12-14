@@ -14,7 +14,7 @@
 
 """Packing of the TransFusion head outputs into the runtime detection interface."""
 
-from jaxtyping import Float32
+from jaxtyping import Float32, Int64
 import torch
 import torch.nn.functional as F
 
@@ -29,7 +29,7 @@ def export_detection3d_outputs(
 ) -> tuple[
     Float32[torch.Tensor, "10 num_proposals"],
     Float32[torch.Tensor, " num_proposals"],
-    Float32[torch.Tensor, " num_proposals"],
+    Int64[torch.Tensor, " num_proposals"],
 ]:
     """Pack raw head outputs into the runtime detection interface.
 
