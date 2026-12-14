@@ -20,7 +20,8 @@ from typing import Any
 
 from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.callbacks import Callback
-import torch
+
+from autoware_ml.utils.precision import grad_scaler_of
 
 
 class GradScalerMonitor(Callback):
@@ -44,19 +45,6 @@ class GradScalerMonitor(Callback):
 
     LOG_KEY = "train/loss_scale"
 
-    @staticmethod
-    def _scaler(trainer: Trainer) -> torch.amp.GradScaler | None:
-        """Return the gradient scaler of the trainer's precision plugin.
-
-        Args:
-            trainer: Trainer running the fit.
-
-        Returns:
-            The scaler, or ``None`` when the precision trains without one.
-        """
-        scaler = getattr(trainer.precision_plugin, "scaler", None)
-        return scaler if isinstance(scaler, torch.amp.GradScaler) else None
-
     def on_train_batch_end(
         self,
         trainer: Trainer,
@@ -66,7 +54,7 @@ class GradScalerMonitor(Callback):
         batch_idx: int,
     ) -> None:
         """Log the scale the scaler holds after the update of this batch."""
-        scaler = self._scaler(trainer)
+        scaler = grad_scaler_of(trainer)
         if scaler is None or not scaler.is_enabled():
             return
         pl_module.log(

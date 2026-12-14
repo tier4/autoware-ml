@@ -32,10 +32,11 @@ import math
 from jaxtyping import Float
 from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.callbacks import Callback
-from lightning.pytorch.plugins.precision import FSDPPrecision, MixedPrecision
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 import torch
 from torch.optim import Optimizer
+
+from autoware_ml.utils.precision import grad_scaler_of
 
 
 class NonFiniteTrainingError(RuntimeError):
@@ -102,23 +103,7 @@ class NonFiniteGuard(Callback):
         return loss if isinstance(loss, torch.Tensor) else None
 
     @staticmethod
-    def _scaler_of(trainer: Trainer) -> torch.amp.GradScaler | None:
-        """Return the trainer's gradient scaler.
-
-        Args:
-            trainer: The running trainer.
-
-        Returns:
-            The scaler, or ``None`` when the precision plugin has none, as in ``bf16-mixed``
-            and ``32-true`` training.
-        """
-        plugin = trainer.precision_plugin
-        if not isinstance(plugin, MixedPrecision | FSDPPrecision):
-            return None
-        return plugin.scaler
-
-    @classmethod
-    def _scale_of(cls, trainer: Trainer) -> float | None:
+    def _scale_of(trainer: Trainer) -> float | None:
         """Return the current scale of the trainer's gradient scaler.
 
         Args:
@@ -127,7 +112,7 @@ class NonFiniteGuard(Callback):
         Returns:
             The scale, or ``None`` when the precision plugin has no gradient scaler.
         """
-        scaler = cls._scaler_of(trainer)
+        scaler = grad_scaler_of(trainer)
         return None if scaler is None else float(scaler.get_scale())
 
     def on_before_optimizer_step(
@@ -192,7 +177,7 @@ class NonFiniteGuard(Callback):
         self._consecutive_non_finite = (
             self._consecutive_non_finite + 1 if non_finite_on_any_rank else 0
         )
-        if non_finite_on_any_rank and self._scaler_of(trainer) is None:
+        if non_finite_on_any_rank and grad_scaler_of(trainer) is None:
             raise NonFiniteTrainingError(
                 f"NonFiniteGuard: the training loss was non-finite at batch {batch_idx} of epoch "
                 f"{trainer.current_epoch} and the precision has no gradient scaler to skip the "
