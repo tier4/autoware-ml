@@ -36,7 +36,7 @@ region borders.
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from functools import lru_cache
 
 import numpy as np
 import shapely
@@ -47,11 +47,12 @@ from jaxtyping import Bool, Float, Int
 OUTSIDE = -1
 INSIDE = -2
 
-# Rasters whose tables currently sit on a device, most recently used last. A test run
-# visits scenes one after another, so only the last few maps' tables stay resident and
-# device memory does not grow with the number of maps.
-MAX_DEVICE_RESIDENT_RASTERS = 16
-_device_resident: OrderedDict[int, "RegionRaster"] = OrderedDict()
+# Table sets, one per (raster, device), kept on devices at a time. A test run visits
+# scenes one after another, so only the last few maps' tables stay resident and device
+# memory does not grow with the number of maps. The cap counts table sets, not bytes:
+# a set grows with the length of its region's border, so a large, dense map's set can
+# take far more memory than a small map's.
+MAX_DEVICE_TABLE_SETS = 16
 
 # Relative error bound of the float orientation determinant, below which its sign is not
 # trusted: 30 times the (3 + 16 eps) eps error bound of the robust orientation
@@ -90,7 +91,6 @@ class RegionRaster:
         self.cell_size = float(cell_size)
         self.tile_cells = int(tile_cells)
         self.empty = bool(geometry.is_empty)
-        self._device_tensors: dict[str, dict[str, torch.Tensor]] = {}
         if self.empty:
             return
         self._geometry = geometry
@@ -244,12 +244,13 @@ class RegionRaster:
         Returns:
             Boolean mask ``(N,)`` on the device of ``xy``, equal to ``shapely.contains``.
         """
+        xy = xy.detach()
         if xy.device.type == "cpu":
-            return torch.from_numpy(self.contains(xy.detach().numpy()))
+            return torch.from_numpy(self.contains(xy.numpy()))
         if self.empty or xy.shape[0] == 0:
             return torch.zeros(xy.shape[0], dtype=torch.bool, device=xy.device)
         xy = xy.to(torch.float64)
-        return self._lookup(xy, self._tensors(xy.device))
+        return self._lookup(xy, _device_tables(self, xy.device))
 
     def _lookup(
         self,
@@ -268,9 +269,10 @@ class RegionRaster:
         Returns:
             Boolean mask ``(N,)`` of the kind and on the device of ``xy``.
         """
+        xp = np if isinstance(xy, np.ndarray) else torch
         code = self._codes(xy, tables)
         mask = code == INSIDE
-        points = _flat_nonzero(code >= 0)
+        points = xp.where(code >= 0)[0]
         if len(points):
             border = _as_index(code[points])
             owner, edges = _cell_edges(border, tables)
@@ -297,11 +299,6 @@ class RegionRaster:
             return torch.from_numpy(self._shapely_contains(xy.cpu().numpy())).to(xy.device)
         return np.asarray(shapely.contains_xy(self._geometry, xy[:, 0], xy[:, 1]), dtype=bool)
 
-    def release_device_copies(self) -> None:
-        """Drop the tables copied to devices, they are rebuilt on the next tensor lookup."""
-        self._device_tensors.clear()
-        _device_resident.pop(id(self), None)
-
     def _codes(
         self,
         xy: Float[np.ndarray, "num_points 2"] | Float[torch.Tensor, "num_points 2"],
@@ -319,27 +316,26 @@ class RegionRaster:
         # infinite or huge coordinate lies outside the grid, so only values int64 holds
         # are cast, and such points are OUTSIDE, as shapely answers them.
         valid = (x >= 0) & (x < self.cells_x) & (y >= 0) & (y < self.cells_y)
-        column = _floor_index(xp.where(valid, x, 0.0))
-        row = _floor_index(xp.where(valid, y, 0.0))
+        column = _as_index(xp.floor(xp.where(valid, x, 0.0)))
+        row = _as_index(xp.floor(xp.where(valid, y, 0.0)))
         tile_code = tables["tile_codes"][(column // tile) * self.tiles_y + row // tile]
         block = xp.where(tile_code >= 0, tile_code, 0)
         cell_code = tables["blocks"][block * (tile * tile) + (column % tile) * tile + row % tile]
         code = xp.where(tile_code >= 0, cell_code, tile_code)
         return xp.where(valid, code, OUTSIDE)
 
-    def _tensors(self, device: torch.device) -> dict[str, torch.Tensor]:
-        """The lookup tables on ``device``, copied on first use (shared with NumPy on the CPU)."""
-        _device_resident[id(self)] = self
-        _device_resident.move_to_end(id(self))
-        while len(_device_resident) > MAX_DEVICE_RESIDENT_RASTERS:
-            _device_resident.popitem(last=False)[1].release_device_copies()
-        key = str(device)
-        if key not in self._device_tensors:
-            self._device_tensors[key] = {
-                name: torch.from_numpy(np.ascontiguousarray(getattr(self, name))).to(device)
-                for name in _TABLES
-            }
-        return self._device_tensors[key]
+
+@lru_cache(maxsize=MAX_DEVICE_TABLE_SETS)
+def _device_tables(raster: RegionRaster, device: torch.device) -> dict[str, torch.Tensor]:
+    """The lookup tables of ``raster`` as tensors on ``device``, copied on first use.
+
+    Least recently used sets are dropped beyond ``MAX_DEVICE_TABLE_SETS``. A raster
+    hashes by identity, so each raster object has its own entries.
+    """
+    return {
+        name: torch.from_numpy(np.ascontiguousarray(getattr(raster, name))).to(device)
+        for name in _TABLES
+    }
 
 
 def _ring_edges(geometry) -> Float[np.ndarray, "num_edges 4"]:
@@ -348,15 +344,6 @@ def _ring_edges(geometry) -> Float[np.ndarray, "num_edges 4"]:
     coords, ring = shapely.get_coordinates(rings, return_index=True)
     same_ring = ring[1:] == ring[:-1]
     return np.concatenate([coords[:-1][same_ring], coords[1:][same_ring]], axis=1)
-
-
-def _floor_index(
-    values: Float[np.ndarray, " num_values"] | Float[torch.Tensor, " num_values"],
-) -> Int[np.ndarray, " num_values"] | Int[torch.Tensor, " num_values"]:
-    """``floor`` of an array or tensor of finite, in-grid coordinates, as int64 indices."""
-    if isinstance(values, np.ndarray):
-        return np.floor(values).astype(np.int64)
-    return torch.floor(values).long()
 
 
 def _as_index(
@@ -368,23 +355,18 @@ def _as_index(
     return values.long()
 
 
-def _flat_nonzero(
-    condition: Bool[np.ndarray, " num_values"] | Bool[torch.Tensor, " num_values"],
-) -> Int[np.ndarray, " num_true"] | Int[torch.Tensor, " num_true"]:
-    """Indices of the true entries of a 1-D array or tensor."""
-    if isinstance(condition, np.ndarray):
-        return np.flatnonzero(condition)
-    return torch.nonzero(condition).squeeze(1)
-
-
 def _count_per_owner(
     owner: Int[np.ndarray, " num_pairs"] | Int[torch.Tensor, " num_pairs"],
     flags: Bool[np.ndarray, " num_pairs"] | Bool[torch.Tensor, " num_pairs"],
     num_owners: int,
 ) -> Int[np.ndarray, " num_owners"] | Int[torch.Tensor, " num_owners"]:
-    """Number of true ``flags`` per owner index, for an array or a tensor."""
+    """Number of true ``flags`` per owner index, for an array or a tensor.
+
+    The tensor branch adds into a zeroed count instead of ``torch.bincount``, which on
+    CUDA reads the largest index back to the host to size its output.
+    """
     if isinstance(owner, np.ndarray):
-        return np.bincount(owner, weights=flags, minlength=num_owners).astype(np.int64)
+        return np.bincount(owner[flags], minlength=num_owners)
     counts = torch.zeros(num_owners, dtype=torch.int64, device=owner.device)
     return counts.index_add_(0, owner, flags.long())
 
