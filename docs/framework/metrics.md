@@ -103,6 +103,7 @@ function torchmetrics uses to combine that state across GPUs.
 | `Detection3DMetricSuite`                   | `det3d`    | `EvalOutput.detection3d` frames         | per-frame box tensors as list states (`None`)             |
 | `Segmentation3DConfusionMatrixMetricSuite` | `seg3d`    | `EvalOutput.segmentation3d` frames      | one confusion tensor over (filter, range) buckets (`sum`) |
 | `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-frame point tensors (`None`)                          |
+| `TrackingMetricSuite`                      | `track`    | `EvalOutput.detection3d` with track ids | per-frame box and track id tensors (`None`)               |
 
 - **Confusion counts `sum`.** A confusion matrix is a bounded sufficient statistic, so adding the
   per-rank tensors is exact.
@@ -126,14 +127,15 @@ optional, so a model fills the one(s) its task produces.
 
 `Detection3DEvalFrame`:
 
-| Field           | Content                                       | Required when                                  |
-| --------------- | --------------------------------------------- | ---------------------------------------------- |
-| `predictions`   | decoded boxes with their scores and labels    | always                                         |
-| `gt_boxes`      | ground truth boxes, 7 or more parameters each | always                                         |
-| `gt_labels`     | class index of every ground truth box         | always                                         |
-| `gt_num_points` | lidar points inside every ground truth box    | a ground-truth point filter or occlusion split |
-| `is_padding`    | the frame only pads a streaming lane          | always (defaults to `False`)                   |
-| `frame_meta`    | the frame's `FrameMetaSample`                 | a region filter or a collision provider        |
+| Field             | Content                                                                                                                                               | Required when                                                                                |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `predictions`     | decoded boxes with their scores and labels, and the track id of every box (`instance_ids`, negative for a box the model does not track) for a tracker | always                                                                                       |
+| `gt_boxes`        | ground truth boxes, 7 or more parameters each                                                                                                         | always                                                                                       |
+| `gt_labels`       | class index of every ground truth box                                                                                                                 | always                                                                                       |
+| `gt_num_points`   | lidar points inside every ground truth box                                                                                                            | a ground-truth point filter, an occlusion split, `min_observed_points` or the tracking suite |
+| `gt_instance_ids` | object identity of every ground truth box, equal across the frames of a scene                                                                         | `min_observed_points` or the tracking suite                                                  |
+| `is_padding`      | the frame only pads a streaming lane                                                                                                                  | always (defaults to `False`)                                                                 |
+| `frame_meta`      | the frame's `FrameMetaSample`                                                                                                                         | a region filter, a collision provider, `min_observed_points` or the tracking suite           |
 
 `Segmentation3DEvalFrame`:
 
@@ -222,6 +224,7 @@ optional capability adds a concrete requirement, checked loud at the first batch
 | ------------------------------------------------ | ----------------------------------------------------- | -------------------------- |
 | detection metrics                                | `detection3d` frames                                  | none                       |
 | segmentation metrics                             | `segmentation3d` frames, point metrics their `scores` | none                       |
+| tracking metrics, `min_observed_points`          | `gt_instance_ids`, `gt_num_points`, `frame_meta`      | none                       |
 | ground-truth point filter, occlusion split       | `gt_num_points` on the detection frames               | none                       |
 | corridor filter (straight strip)                 | none                                                  | none                       |
 | region filters and collision filter              | `frame_meta` (ego pose, lanelet map path) per frame   | one lanelet2 map per scene |
@@ -1052,6 +1055,16 @@ and one keeping everything, differ exactly by the occlusion effect on recall.
 ### Boxes below the point filter
 
 A suite with `min_num_points` ignores the ground truth boxes in range with fewer lidar points. An ignored box counts neither as a true positive nor as a missed box, and a prediction that claims it counts neither as a true nor as a false positive, so a temporal model that keeps an occluded object it saw before is not penalised. Every matching runs in score order at its own threshold and in the match cost of the suite: a prediction first claims its nearest unclaimed counted box of its class, or of its group in a grouped suite. Only a prediction left without one claims its nearest unclaimed ignored box within the same threshold, one prediction per box, so a duplicate on an occluded box stays a false positive and a prediction a counted box can match is never left out. `num_preds` counts every prediction, the ignored ones included. A suite without `min_num_points` ignores no box.
+
+### Boxes a stream has not observed
+
+A temporal model only knows the objects it has seen in its stream, so a detection suite with `min_observed_points` and the tracking metrics count an object only from the first frame of its stream in which its box holds that many lidar points, and ignore it before, the same way as the boxes below the point filter. A batch position of the streaming datamodule serves the frames of one scene after the other in time order, and the sampler can split a scene between two positions, where the model starts a new stream with a fresh memory. A stream is therefore the run of frames one position serves of one scene: the suite follows every batch position and starts over when its scene changes. It reads the instance id and the point count of every ground truth box and the scene of every frame. The setting matches the `min_observed_points` of a Sparse4D head, which supervises its queries from the same frame on.
+
+### Tracking metrics
+
+`TrackingMetricSuite` scores the tracks of a temporal detector. A tracked box is a prediction with a track id in `instance_ids`, and the ground truth boxes carry the object identity in `gt_instance_ids`. A box with a negative track id is one the model does not track, it leaves the evaluation. The suite groups the scored frames by stream, as above, so a scene split between two batch positions is two streams, orders every stream by the timestamp of its frames, refuses a stream that holds two frames of one timestamp, and matches the tracked boxes from `score_threshold` on to the observed ground truth boxes of their class by BEV center distance up to `match_distance`. The pair of an object in the previous frame of its stream carries over while it stays within that distance, the remaining boxes are matched one to one by the smallest total distance (CLEAR MOT). A tracked box left unmatched that claims an ignored ground truth box of its class, one the stream has not observed yet or one beyond the distance of its class, nearest first and in score order as the detection suites claim, counts as neither a match nor a false positive. A tracked box beyond the distance of its class leaves. A query decodes into one box of its best class, so a track has at most one box per frame, and the suite refuses a frame that gives a track two. A label outside the class list is refused, and so are a component with a filter and range windows, since the suite matches every stream whole and reports no filtered or range slices.
+
+Its `Mota` component reports `mota`, one minus the misses, false positives and ID switches over the ground truth boxes, with `recall`, `precision`, `id_switches`, `fragmentations`, `id_switches_per_gt_track` and `num_gt`, and `mota_<class>` and `id_switches_<class>` for every class with ground truth. An ID switch is a match whose track differs from the last track of its object, a fragmentation is a match of an object that was matched before but not in its previous frame. `mota_best` is the best MOTA over `score_threshold` and the `sweep_score_thresholds`, with its threshold in `mota_best_score_threshold` (NaN without ground truth), so it does not depend on the score calibration.
 
 ## Segmentation metrics
 
