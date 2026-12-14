@@ -192,23 +192,24 @@ class MetricReport:
             )
         return self._metrics[key]
 
-    def to_log_dict(self, split: str) -> dict[str, float]:
+    def to_log_dict(self, namespace: str) -> dict[str, float]:
         """
-        The payload Lightning's ``log_dict`` takes, every rendered name under the split.
+        The payload Lightning's ``log_dict`` takes, every rendered name under the namespace.
 
         Two keys that differ as objects but render to one name would silently share a log
         entry, so that collision is rejected here, at the only place the rendered name is
         what counts.
 
         Args:
-          split: The split being logged, for example ``val``.
+          namespace: What every name goes under: the split being logged, for example ``val``,
+            or a longer path that starts with it.
 
         Returns:
-          dict[str, float]: Rendered ``{split}/{name}`` to value.
+          dict[str, float]: Rendered ``{namespace}/{name}`` to value.
         """
         payload: dict[str, float] = {}
         for key, value in self._metrics.items():
-            name = f"{split}/{key}"
+            name = f"{namespace}/{key}"
             if name in payload:
                 raise ValueError(
                     f"Two metric keys render to the same log name {name!r}. Give one a "
