@@ -42,7 +42,7 @@ from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.metrics.base import EvalStage, MetricSuite
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.reporting import check_requirements, collect_suite_results
+from autoware_ml.metrics.reporting import collect_suite_results, raise_on_missing_requirements
 from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 
 logger = logging.getLogger(__name__)
@@ -247,7 +247,7 @@ class MetricEvalMixin:
         )
         eval_output = self.build_eval_output(batch, self.decode_outputs(batch, raw_outputs))
         if batch_idx == 0:
-            check_requirements(
+            raise_on_missing_requirements(
                 suites, eval_output, producer=f"{type(self).__name__}.build_eval_output"
             )
         for suite in suites:
