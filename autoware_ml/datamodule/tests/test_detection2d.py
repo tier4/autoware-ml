@@ -18,9 +18,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import unittest
+
 import numpy as np
 import polars as pl
-import pytest
 import torch
 
 from autoware_ml.databases.schemas.box2d_schemas import Box2DDataModel
@@ -131,59 +132,113 @@ def build_task(rows: Sequence[list[dict] | None]) -> Detection2DTask:
     )
 
 
-def test_boxes_follow_the_given_cameras_with_the_box_middle_as_center() -> None:
-    # A box of the records has no object center, so the center fields hold its middle; a
-    # camera without boxes is an image without objects
-    task = build_task(
-        [
+class TestDetection2DTask(unittest.TestCase):
+    """Tests for the 2D boxes Detection2DTask serves per camera."""
+
+    def test_boxes_follow_the_given_frames_with_the_box_middle_as_center(self) -> None:
+        """
+        Test that the boxes are served per given frame, in the given order.
+
+        Input: one record with two boxes on CAM_FRONT and one on CAM_BACK, read on the frames
+            of CAM_BACK, CAM_LEFT and CAM_FRONT in that order.
+        Expected: one entry per frame in that order; CAM_LEFT, without boxes, is an empty
+            (0, 6) entry. The center fields hold the middle of each box, since the records
+            store no object center. The untrained bicycle gets the ignore index.
+        Check: the box rows, the labels, the shape of the empty entry and the dtypes.
+        """
+        task = build_task(
             [
-                box("CAM_FRONT", "car", (10.0, 20.0, 30.0, 60.0)),
-                box("CAM_BACK", "pedestrian", (0.0, 0.0, 4.0, 8.0)),
-                box("CAM_FRONT", "bicycle", (100.0, 100.0, 110.0, 130.0)),
+                [
+                    box("CAM_FRONT", "car", (10.0, 20.0, 30.0, 60.0)),
+                    box("CAM_BACK", "pedestrian", (0.0, 0.0, 4.0, 8.0)),
+                    box("CAM_FRONT", "bicycle", (100.0, 100.0, 110.0, 130.0)),
+                ]
             ]
-        ]
-    )
-
-    sample = task.get_camera_boxes(0, ["CAM_BACK-token", "CAM_LEFT-token", "CAM_FRONT-token"])
-
-    assert [boxes.tolist() for boxes in sample.gt_bboxes_2d] == [
-        [[0.0, 0.0, 4.0, 8.0, 2.0, 4.0]],
-        [],
-        [[10.0, 20.0, 30.0, 60.0, 20.0, 40.0], [100.0, 100.0, 110.0, 130.0, 105.0, 115.0]],
-    ]
-    assert [labels.tolist() for labels in sample.gt_labels_2d] == [[1], [], [0, _IGNORE]]
-    assert sample.gt_bboxes_2d[1].shape == (0, len(Box2DFieldIndex))
-    assert {boxes.dtype for boxes in sample.gt_bboxes_2d} == {torch.float32}
-    assert {labels.dtype for labels in sample.gt_labels_2d} == {torch.int32}
-
-
-def test_the_data_sample_holds_every_camera_in_record_order() -> None:
-    task = build_task([[box("CAM_LEFT", "car", (1.0, 2.0, 3.0, 4.0))]])
-
-    sample = task.get_data_sample(0).detection2d_gt_sample
-
-    assert sample is not None
-    assert [len(boxes) for boxes in sample.gt_bboxes_2d] == [0, 0, 1]
-
-
-def test_refuses_records_of_a_scene_without_2d_boxes() -> None:
-    # Their images would otherwise train as images without objects
-    with pytest.raises(ValueError, match="1 of 2 records"):
-        build_task([[], None])
-
-
-def test_refuses_a_record_table_without_the_2d_box_columns() -> None:
-    with pytest.raises(ValueError, match="Rebuild the database cache"):
-        Detection2DTask(
-            database_root_path=_ROOT,
-            dataset_records_dataframe=records([[]]).drop(DatasetTableSchema.BOXES_2D.name),
-            taxonomy=_TAXONOMY,
         )
 
+        sample = task.get_camera_boxes(0, ["CAM_BACK-token", "CAM_LEFT-token", "CAM_FRONT-token"])
 
-def test_an_untrained_name_maps_to_the_ignore_index_and_an_unknown_name_raises() -> None:
-    task = build_task([[box("CAM_FRONT", "bicycle", (0.0, 0.0, 1.0, 1.0))]])
-    assert task.class_indices == {"bicycle": _IGNORE}
+        self.assertEqual(
+            [boxes.tolist() for boxes in sample.gt_bboxes_2d],
+            [
+                [[0.0, 0.0, 4.0, 8.0, 2.0, 4.0]],
+                [],
+                [
+                    [10.0, 20.0, 30.0, 60.0, 20.0, 40.0],
+                    [100.0, 100.0, 110.0, 130.0, 105.0, 115.0],
+                ],
+            ],
+        )
+        self.assertEqual(
+            [labels.tolist() for labels in sample.gt_labels_2d], [[1], [], [0, _IGNORE]]
+        )
+        self.assertEqual(sample.gt_bboxes_2d[1].shape, (0, len(Box2DFieldIndex)))
+        self.assertEqual({boxes.dtype for boxes in sample.gt_bboxes_2d}, {torch.float32})
+        self.assertEqual({labels.dtype for labels in sample.gt_labels_2d}, {torch.int32})
 
-    with pytest.raises(KeyError):
-        build_task([[box("CAM_FRONT", "truck", (0.0, 0.0, 1.0, 1.0))]])
+    def test_the_data_sample_holds_every_camera_in_record_order(self) -> None:
+        """
+        Test that get_data_sample serves every camera of the sample time in record order.
+
+        Input: one record whose frames are CAM_FRONT, CAM_BACK, CAM_LEFT, with one box on
+            CAM_LEFT.
+        Expected: three entries in record order, the box in the last one.
+        Check: the number of boxes of every entry.
+        """
+        task = build_task([[box("CAM_LEFT", "car", (1.0, 2.0, 3.0, 4.0))]])
+
+        sample = task.get_data_sample(0).detection2d_gt_sample
+
+        self.assertIsNotNone(sample)
+        self.assertEqual([len(boxes) for boxes in sample.gt_bboxes_2d], [0, 0, 1])
+
+    def test_refuses_records_of_a_scene_without_2d_boxes(self) -> None:
+        """
+        Test that binding fails on a record of a scene without 2D annotations.
+
+        Input: two records, the first with an empty box list, the second with a null one.
+        Expected: a ValueError counting the null record, since its images would otherwise
+            train as images without objects. The empty list is an annotated image without
+            objects and passes.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(ValueError, "1 of 2 records"):
+            build_task([[], None])
+
+    def test_refuses_a_record_table_without_the_2d_box_columns(self) -> None:
+        """
+        Test that a record table built before the 2D boxes is refused.
+
+        Input: records without the 2D box column.
+        Expected: a ValueError asking to rebuild the database cache.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(ValueError, "Rebuild the database cache"):
+            Detection2DTask(
+                database_root_path=_ROOT,
+                dataset_records_dataframe=records([[]]).drop(DatasetTableSchema.BOXES_2D.name),
+                taxonomy=_TAXONOMY,
+            )
+
+    def test_an_untrained_name_maps_to_the_ignore_index(self) -> None:
+        """
+        Test that a fine name the taxonomy leaves untrained maps to the ignore index.
+
+        Input: one bicycle box, which the taxonomy maps to None.
+        Expected: the class index of bicycle is the ignore index.
+        Check: class_indices.
+        """
+        task = build_task([[box("CAM_FRONT", "bicycle", (0.0, 0.0, 1.0, 1.0))]])
+
+        self.assertEqual(task.class_indices, {"bicycle": _IGNORE})
+
+    def test_an_unknown_name_raises(self) -> None:
+        """
+        Test that a fine name outside the taxonomy fails binding.
+
+        Input: one truck box, a name the vocabulary does not hold.
+        Expected: a KeyError when the task is built.
+        Check: the raised error.
+        """
+        with self.assertRaises(KeyError):
+            build_task([[box("CAM_FRONT", "truck", (0.0, 0.0, 1.0, 1.0))]])
