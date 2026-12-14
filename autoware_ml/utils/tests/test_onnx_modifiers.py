@@ -24,6 +24,7 @@ import pytest
 from autoware_ml.utils.onnx_modifiers import (
     AttentionScaleToDivModifier,
     TopKConstantKModifier,
+    rewrite_with_onnxkata,
 )
 
 onnx = pytest.importorskip("onnx")
@@ -141,3 +142,24 @@ def test_attention_scale_to_div_modifier_rewrites_attention_mul(tmp_path: Path) 
         numpy_helper.to_array(initializers["/bbox_head/decoder.0/self_attn/Mul_Divisor"]),
         np.array(4.0, dtype=np.float32),
     )
+
+
+def test_rewrite_with_onnxkata_overwrites_the_input(tmp_path: Path) -> None:
+    onnx_path = tmp_path / "model.onnx"
+    features = helper.make_tensor_value_info("features", TensorProto.FLOAT, [2, 3])
+    activated = helper.make_tensor_value_info("activated", TensorProto.FLOAT, [2, 3])
+    graph = helper.make_graph(
+        nodes=[
+            helper.make_node("Cast", ["features"], ["cast"], to=TensorProto.FLOAT),
+            helper.make_node("Relu", ["cast"], ["activated"]),
+        ],
+        name="noop_cast_graph",
+        inputs=[features],
+        outputs=[activated],
+    )
+    # onnxkata checks the rewrite in onnxruntime, which reads IR versions up to 13.
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=13)
+    onnx.save_model(model, onnx_path)
+
+    assert rewrite_with_onnxkata(onnx_path, enable=["drop-noop-cast"]) == onnx_path
+    assert [node.op_type for node in onnx.load(onnx_path).graph.node] == ["Relu"]

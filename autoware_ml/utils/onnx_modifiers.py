@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
+from onnxkata.apply import rewrite
 
 
 def _set_last_dim(value_info: Any, value: int) -> None:
@@ -242,3 +243,16 @@ class TransHeadTensorRTModifier:
         ).modify(patched_path)
 
     __call__ = modify
+
+
+def rewrite_with_onnxkata(onnx_path: str | Path, **options: Any) -> Path:
+    """Rewrite an ONNX file in place with onnxkata, which checks each rewrite before writing.
+
+    Args:
+        onnx_path: The file to rewrite; onnxkata overwrites it only once every check passed.
+        **options: Keyword arguments of ``onnxkata.apply.rewrite``, such as ``enable``.
+
+    Returns:
+        The rewritten file, ``onnx_path``.
+    """
+    return rewrite(onnx_path=onnx_path, output_path=onnx_path, **options)
