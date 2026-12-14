@@ -1,6 +1,7 @@
 # Large data directories
 data/
 mlruns/
+/tasks/
 outputs/
 
 # Model files and artifacts
@@ -51,6 +52,7 @@ external/
 .*cache/
 .cspell-shared.json
 .debug.env
+/.env
 package-lock.json
 node_modules/
 site/

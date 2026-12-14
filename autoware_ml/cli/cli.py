@@ -735,60 +735,6 @@ def mlflow_ui(
     )
 
 
-@mlflow_app.command(name="export", cls=OptionFirstTyperCommand)
-def mlflow_export(
-    db_path: Annotated[
-        str,
-        typer.Option(
-            "--db-path",
-            help="Path to SQLite backend store file",
-            autocompletion=complete_any_path,
-        ),
-    ] = "mlruns/mlflow.db",
-    config_name: Annotated[
-        str | None,
-        typer.Option(
-            "--config-name",
-            help="Export the experiment matching this task config path",
-            autocompletion=complete_task_config,
-        ),
-    ] = None,
-    experiment_name: Annotated[
-        str | None, typer.Option("--experiment-name", help="Export only this MLflow experiment")
-    ] = None,
-    export_dir: Annotated[
-        str | None,
-        typer.Option(
-            "--export-dir",
-            help="Directory for the extracted experiment store",
-            autocompletion=complete_directory_path,
-        ),
-    ] = None,
-    override: Annotated[
-        bool,
-        typer.Option("--override", help="Allow replacing an existing exported MLflow store"),
-    ] = False,
-) -> None:
-    """Export one MLflow experiment into an isolated tracking store.
-
-    Args:
-        config_name: User-facing config name used to derive the experiment name.
-        experiment_name: Explicit MLflow experiment name to export.
-        export_dir: Output directory for the exported tracking store.
-        db_path: Path to the source SQLite backend store file.
-        override: Whether to overwrite an existing export directory.
-    """
-    run_lazy_script(
-        "autoware_ml.scripts.cli.mlflow_wrapper",
-        "export_experiment_from_db",
-        db_path=db_path,
-        experiment_name=experiment_name,
-        config_name=config_name,
-        export_dir=export_dir,
-        override=override,
-    )
-
-
 @session_app.command(
     name="start",
     cls=OptionFirstTyperCommand,

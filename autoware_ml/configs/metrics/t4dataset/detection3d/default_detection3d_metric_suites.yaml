@@ -3,7 +3,7 @@
   components: ${metric_params.detection3d.components.detection3d_components}
   class_names: ${taxonomy.detection3d.class_names}
   min_num_points: 2
-  max_distances: ${metric_params.detection3d.max_distances}
+  class_table: ${metric_params.detection3d.class_table}
   collision: ${metric_params.detection3d.collision}
   ranges: ${metric_ranges}
 
@@ -12,8 +12,8 @@
   components: ${metric_params.detection3d.components.detection3d_components}
   class_names: ${taxonomy.detection3d.class_names}
   min_num_points: 2
-  max_distances: ${metric_params.detection3d.max_distances}
-  class_groups: ${metric_params.detection3d.class_groups}
+  class_table: ${metric_params.detection3d.class_table}
+  grouped: true
   collision: ${metric_params.detection3d.collision}
   ranges: ${metric_ranges}
 
@@ -22,7 +22,7 @@
   components: ${metric_params.detection3d.components.occlusion_split_components}
   class_names: ${taxonomy.detection3d.class_names}
   min_num_points: 1
-  max_distances: ${metric_params.detection3d.max_distances}
+  class_table: ${metric_params.detection3d.class_table}
   ranges: ${metric_ranges}
 
 - _target_: autoware_ml.metrics.detection3d.suite.Detection3DMetricSuite
@@ -30,5 +30,5 @@
   components: ${metric_params.detection3d.components.occlusion_split_components}
   class_names: ${taxonomy.detection3d.class_names}
   min_num_points: 0
-  max_distances: ${metric_params.detection3d.max_distances}
+  class_table: ${metric_params.detection3d.class_table}
   ranges: ${metric_ranges}
