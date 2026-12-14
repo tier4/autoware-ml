@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -26,18 +27,17 @@ from autoware_ml.deployment.devices import pinned_cuda_device
 class TestPinnedCudaDevice(unittest.TestCase):
     """A CUDA device with its index fixed."""
 
-    @unittest.skipUnless(torch.cuda.is_available(), "needs CUDA")
     def test_pinned_cuda_device_fixes_the_index_of_a_bare_cuda(self) -> None:
         """Test that a CUDA device without an index becomes the current device.
 
-        Input: ``"cuda"`` and ``torch.device("cuda")``.
-        Expected: the CUDA device whose index is ``torch.cuda.current_device()``.
+        Input: ``"cuda"`` and ``torch.device("cuda")``, with ``torch.cuda.current_device``
+            patched to answer 3.
+        Expected: ``cuda:3`` for both.
         Check: the returned devices.
         """
-        current = torch.device("cuda", torch.cuda.current_device())
-
-        self.assertEqual(pinned_cuda_device("cuda"), current)
-        self.assertEqual(pinned_cuda_device(torch.device("cuda")), current)
+        with patch.object(torch.cuda, "current_device", lambda: 3):
+            self.assertEqual(pinned_cuda_device("cuda"), torch.device("cuda", 3))
+            self.assertEqual(pinned_cuda_device(torch.device("cuda")), torch.device("cuda", 3))
 
     def test_pinned_cuda_device_keeps_a_given_index(self) -> None:
         """Test that a CUDA device with an index is returned as it is, whatever is current.

@@ -112,20 +112,22 @@ class TestMeasureWallTime(unittest.TestCase):
             measure_wall_time_ms(lambda: events.append("run"), device)
         self.assertEqual(events, ["synchronize cuda:1", "run", "synchronize cuda:1"])
 
-    @unittest.skipUnless(torch.cuda.is_available(), "needs CUDA")
     def test_a_bare_cuda_device_stays_the_device_the_measurement_started_on(self) -> None:
         """Test that ``cuda`` without an index is fixed once, not resolved at every use.
 
         Input: a call measured on ``torch.device("cuda")``, with ``torch.cuda.synchronize``
-            patched.
-        Expected: both synchronizations name the current device with its index.
+            patched and ``torch.cuda.current_device`` patched to answer 3, then 4.
+        Expected: both synchronizations name ``cuda:3``, the device at the start.
         Check: the recorded devices.
         """
-        current = torch.device("cuda", torch.cuda.current_device())
+        current = iter([3, 4])
         synchronized: list[torch.device] = []
-        with patch.object(torch.cuda, "synchronize", synchronized.append):
+        with (
+            patch.object(torch.cuda, "current_device", lambda: next(current)),
+            patch.object(torch.cuda, "synchronize", synchronized.append),
+        ):
             measure_wall_time_ms(lambda: None, torch.device("cuda"))
-        self.assertEqual(synchronized, [current, current])
+        self.assertEqual(synchronized, [torch.device("cuda", 3), torch.device("cuda", 3)])
 
     @unittest.skipUnless(torch.cuda.is_available(), "needs CUDA")
     def test_the_time_covers_the_kernels_the_call_launched(self) -> None:
