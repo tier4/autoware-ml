@@ -17,7 +17,7 @@ the results under the suites' prefixes."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable
 
 from autoware_ml.metrics.base import EvalStage, MetricSuite
 from autoware_ml.metrics.eval_output import EvalOutput
@@ -25,7 +25,7 @@ from autoware_ml.metrics.report import MetricReport
 
 
 def raise_on_missing_requirements(
-    suites: Sequence[MetricSuite], eval_output: EvalOutput, producer: str
+    suites: Iterable[MetricSuite], eval_output: EvalOutput, producer: str
 ) -> None:
     """Check that an eval output provides what every suite reads.
 
@@ -46,7 +46,7 @@ def raise_on_missing_requirements(
             )
 
 
-def collect_suite_results(suites: Sequence[MetricSuite], stage: EvalStage) -> MetricReport:
+def collect_suite_results(suites: Iterable[MetricSuite], stage: EvalStage) -> MetricReport:
     """Compute the result of every suite into one report, each under its prefix.
 
     Args:
