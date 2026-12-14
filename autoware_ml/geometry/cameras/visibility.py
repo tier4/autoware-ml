@@ -66,13 +66,19 @@ def outside_camera_planes(
     projected = flat_points @ rotations.transpose(1, 2) + translations[:, None, :]
     projected = projected.reshape((num_cameras,) + points.shape)  # (num_cameras, *shape, 3)
     u, v, depth = projected.unbind(dim=-1)
+
+    # The pixel of a point is (u / depth, v / depth) and the image spans [-0.5, size - 0.5],
+    # as a pixel center sits on its integer coordinate. Each pixel bound is multiplied by the
+    # depth instead of dividing u and v by it: "u / depth < -0.5" becomes "u < -0.5 * depth".
+    # The two agree in front of the camera. Behind it the division would mirror the point back
+    # into the image, and on the camera plane it would divide by zero.
     return torch.stack(
         [
-            depth < near,
-            u < -0.5 * depth,
-            u > (width - 0.5) * depth,
-            v < -0.5 * depth,
-            v > (height - 0.5) * depth,
+            depth < near,  # nearer than the near plane, or behind the camera
+            u < -0.5 * depth,  # left of the image
+            u > (width - 0.5) * depth,  # right of the image
+            v < -0.5 * depth,  # above the image
+            v > (height - 0.5) * depth,  # below the image
         ],
         dim=-1,
     )
