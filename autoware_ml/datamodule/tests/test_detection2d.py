@@ -263,22 +263,30 @@ class TestDetection2DTask(unittest.TestCase):
         """
         Test that the logged counts span the records, the most frequent label first.
 
-        Input: three records: one car and one pedestrian, no box, then two cars.
-        Expected: car 3 before pedestrian 1, and the empty record adds no null class.
+        Input: three records over six labels, the middle one without boxes. Label "l1" has one
+            box, "l2" two, up to "l6" with six, and the labels first appear in the reverse of
+            their frequency order. Six labels make an unsorted count match the expected order
+            by chance once in 720 runs.
+        Expected: l6 6, l5 5, ..., l1 1 in that order, and the empty record adds no null class.
         Check: the logged record count and class counts.
         """
-        task = build_task(
-            [
-                [
-                    box("CAM_FRONT", "car", (0.0, 0.0, 1.0, 1.0)),
-                    box("CAM_BACK", "pedestrian", (0.0, 0.0, 1.0, 1.0)),
-                ],
-                [],
-                [
-                    box("CAM_FRONT", "car", (0.0, 0.0, 1.0, 1.0)),
-                    box("CAM_LEFT", "car", (2.0, 2.0, 3.0, 3.0)),
-                ],
-            ]
+        labels = tuple(f"l{count}" for count in range(1, 7))
+        taxonomy = LabelTaxonomy(
+            LabelVocabulary({label: label for label in labels}),
+            labels,
+            {label: label for label in labels},
+            _IGNORE,
+        )
+        boxes = [
+            box("CAM_FRONT", label, (float(index), 0.0, float(index) + 1.0, 1.0))
+            for count, label in enumerate(labels, start=1)
+            for index in range(count)
+        ]
+        task = Detection2DTask(
+            database_root_path=_ROOT,
+            # l1 to l4 in the first record, l5 and l6 in the last one
+            dataset_records_dataframe=records([boxes[:10], [], boxes[10:]]),
+            taxonomy=taxonomy,
         )
 
         with self.assertLogs("autoware_ml.datamodule.common.detection2d", level="INFO") as logs:
@@ -289,7 +297,7 @@ class TestDetection2DTask(unittest.TestCase):
             [
                 "INFO:autoware_ml.datamodule.common.detection2d:Detection2DTask: 3 records.",
                 "INFO:autoware_ml.datamodule.common.detection2d:Number of 2D boxes per class in "
-                "the dataset: {'car': 3, 'pedestrian': 1}",
+                "the dataset: {'l6': 6, 'l5': 5, 'l4': 4, 'l3': 3, 'l2': 2, 'l1': 1}",
             ],
         )
 
