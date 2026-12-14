@@ -77,7 +77,9 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
       lidar_frame_id: Lidar frame ID.
       lidar_keyframe: Whether the dataset annotates this lidar frame. The first frame of a
         record is the frame of the sample and the following frames are its sweeps, captured
-        before or after it, which carry the flag too when the dataset annotates every frame.
+        before or after it, which carry the flag too when the dataset annotates every frame The
+        first frame of a record between key frames, or of a key frame off the sampling steps,
+        carries False.
       lidar_sensor_id: Lidar sensor ID.
       lidar_sensor_channel_name: Lidar sensor channel name.
       lidar_timestamp_seconds: Lidar timestamp in seconds.

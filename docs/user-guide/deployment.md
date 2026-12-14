@@ -203,8 +203,16 @@ deploy:
 
 Every dynamic input of a module needs its min / opt / max shapes; a static input
 needs none. An entry that names no input of the module, a dynamic input without
-an entry, or a table left at the old `deploy.tensorrt.input_shapes` stops the
+shapes, or a table left at the old `deploy.tensorrt.input_shapes` stops the
 build with an error naming the key.
+
+When many inputs share a few dynamic axes, give the ranges by axis instead:
+`axis_ranges` maps the name of a dynamic axis, as the model's graphs declare it,
+to `[min, opt, max]`, under `deploy.tensorrt.modules.<module>` for one module or
+under `deploy.tensorrt` for all of them. A dynamic input without an
+`input_shapes` entry takes the range of each of its dynamic axes and its other
+dimensions from the ONNX file. The value is a mapping, or the `_target_` of a
+function that returns one, as in the PTv3 T4 bases.
 
 A graph with custom ops needs the libraries that implement them. List them under
 `deploy.tensorrt.plugin_libraries` and the build loads them, in order, before it
@@ -242,6 +250,19 @@ scope of its own, the scope the Autoware node loads it in. Do not preload one wi
 `LD_PRELOAD`: in the global scope, the C++ spconv library linked by the
 sparse-convolution library (`libautoware_tensorrt_plugins_spconv.so`, or the single
 library of the universe package) breaks the `spconv` Python package.
+
+TensorRT keeps one implementation of each plugin for the life of a process, the first
+registered. A library that registers fewer plugins than its `getCreators` reports stops
+the deploy with an error naming it. The others were registered before it, by a library
+of this list, by an earlier build or engine runner of the same Python process, or by
+something outside the list that loaded a plugin library; or the library does not
+register its plugins as it loads. The process cannot load that library again, and the
+plugins it did register stay registered, so restart the process with the corrected
+list. Each plugin may be provided by one listed library only: do not list, for example,
+the single library of the universe package next to the libraries of the split build.
+The check has two limits. A library for which no `getCreators` is found loads with a
+warning and is not checked. A plugin library that links another plugin library is not
+supported: the linked library's `getCreators` is read as its own.
 
 Engines are always built strongly typed: the builder uses exactly the precisions
 the ONNX carries and never picks its own. Choose the engine's numerics with
@@ -306,13 +327,20 @@ nothing but a test keeps the two equal: every model that declares graphs runs
 `autoware_ml/deployment/tests/deployment_assertions.py`) on one batch in its
 tests, comparing every model output.
 
+A model whose deployed inference continues the previous run, as a streaming
+model does with its memory, keeps that state itself and overrides
+`deployment_reset()` to drop it. The runs of one sequence follow each
+other on one backend; whoever runs a sequence calls
+`deployment_declaration().reset()` before its first run, and
+`build_export_specs()` resets before and after its tracing run. For a model
+that keeps no state the reset does nothing.
+
 A model that declares no graphs keeps the hand-written path: it overrides
 `build_export_spec()` and returns one `end_to_end` export module plus example
 tensor inputs, or `build_export_specs()` with one spec per graph, as camera-lidar
-BEVFusion and StreamPETR do. Export treats these specs as it treats the derived
-ones. The path is kept until TransFusion, FRNet, CalibrationStatus and
-camera-lidar BEVFusion declare `deployment_graphs()` (see the TODO in
-`ModuleBaseModel`).
+BEVFusion does. Export treats these specs as it treats the derived ones. The
+path is kept until TransFusion, FRNet, CalibrationStatus and camera-lidar
+BEVFusion declare `deployment_graphs()` (see the TODO in `ModuleBaseModel`).
 
 ## Running the Deployed Function
 
