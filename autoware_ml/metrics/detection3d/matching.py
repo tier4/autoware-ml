@@ -121,6 +121,19 @@ def _distance_mask(
     return mask
 
 
+def labels_outside_classes(labels: Int[torch.Tensor, " num_boxes"], num_classes: int) -> bool:
+    """Whether a label lies outside the class indices of a suite.
+
+    Args:
+        labels: Class index of every box.
+        num_classes: Number of classes of the suite.
+
+    Returns:
+        True if a label is negative or not below ``num_classes``.
+    """
+    return bool(((labels < 0) | (labels >= num_classes)).any())
+
+
 def gt_keep_mask(
     gt_boxes: Float[torch.Tensor, "num_gt_boxes num_gt_box_params"],
     gt_labels: Int64[torch.Tensor, " num_gt_boxes"],

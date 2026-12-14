@@ -49,8 +49,13 @@ class Detection3DEvalFrame(BaseModel):
       gt_boxes: Ground truth boxes, 7 or more parameters each, in the frame of the points.
       gt_labels: Class index of every ground truth box.
       gt_num_points: Lidar points inside every ground truth box, when the dataset counts them.
+      gt_instance_ids: Object identity of every ground truth box, equal across the frames of a
+        scene, when the dataset carries it. The tracking metrics follow the objects by it.
       is_padding: Whether the frame only pads a streaming lane. It is kept so every rank holds
         as many frames as the others for the gather, and the metrics leave it out.
+      key_frame: Whether the frame is a key frame of its scene. A frame between key frames feeds
+        the temporal state of the model only, carries no annotations, and the metrics leave it
+        out.
       frame_meta: Pose, scene and lanelet map of the frame, when the dataset attaches them.
     """
 
@@ -60,8 +65,15 @@ class Detection3DEvalFrame(BaseModel):
     gt_boxes: Float32[torch.Tensor, "num_gt_boxes num_box_params"]
     gt_labels: Int64[torch.Tensor, " num_gt_boxes"]
     gt_num_points: Int[torch.Tensor, " num_gt_boxes"] | None = None
+    gt_instance_ids: Int64[torch.Tensor, " num_gt_boxes"] | None = None
     is_padding: bool = False
+    key_frame: bool
     frame_meta: InstanceOf[FrameMetaSample] | None = None
+
+    @property
+    def scored(self) -> bool:
+        """Whether the metrics score the frame: a key frame that pads no lane."""
+        return self.key_frame and not self.is_padding
 
     @model_validator(mode="after")
     def _check_ground_truth(self) -> Detection3DEvalFrame:
@@ -79,6 +91,11 @@ class Detection3DEvalFrame(BaseModel):
         if self.gt_num_points is not None and self.gt_num_points.shape[0] != num_gt_boxes:
             raise ValueError(
                 f"gt_num_points describe {self.gt_num_points.shape[0]} boxes, gt_boxes "
+                f"{num_gt_boxes}."
+            )
+        if self.gt_instance_ids is not None and self.gt_instance_ids.shape[0] != num_gt_boxes:
+            raise ValueError(
+                f"gt_instance_ids describe {self.gt_instance_ids.shape[0]} boxes, gt_boxes "
                 f"{num_gt_boxes}."
             )
         return self
@@ -106,6 +123,11 @@ class Detection3DEvalOutput(BaseModel):
         """Whether the frames carry the lidar point count of every ground truth box."""
         return all(frame.gt_num_points is not None for frame in self.frames)
 
+    @property
+    def check_all_gt_instance_ids(self) -> bool:
+        """Whether the frames carry the object identity of every ground truth box."""
+        return all(frame.gt_instance_ids is not None for frame in self.frames)
+
 
 class Segmentation3DEvalFrame(BaseModel):
     """
@@ -116,6 +138,9 @@ class Segmentation3DEvalFrame(BaseModel):
       pred: Predicted class of every point.
       target: Ground truth class of every point, the ignore index included.
       scores: Softmax probability of every class per point, when the metrics read them.
+      is_padding: Whether the frame only pads a streaming lane, the metrics leave it out.
+      key_frame: Whether the frame is a key frame of its scene. A frame between key frames carries
+        no annotations, and the metrics leave it out.
       frame_meta: Pose, scene and lanelet map of the frame, when the dataset attaches them.
       gt_boxes: Detection ground truth boxes of the frame, for the cross-task metrics.
       gt_box_labels: Class index of every detection ground truth box.
@@ -127,9 +152,16 @@ class Segmentation3DEvalFrame(BaseModel):
     pred: Int[torch.Tensor, " num_points"]
     target: Int[torch.Tensor, " num_points"]
     scores: Float[torch.Tensor, "num_points num_classes"] | None = None
+    is_padding: bool = False
+    key_frame: bool
     frame_meta: InstanceOf[FrameMetaSample] | None = None
     gt_boxes: Float32[torch.Tensor, "num_gt_boxes num_box_params"] | None = None
     gt_box_labels: Int64[torch.Tensor, " num_gt_boxes"] | None = None
+
+    @property
+    def scored(self) -> bool:
+        """Whether the metrics score the frame: a key frame that pads no lane."""
+        return self.key_frame and not self.is_padding
 
     @model_validator(mode="after")
     def _check_points_and_boxes(self) -> Segmentation3DEvalFrame:
@@ -213,6 +245,7 @@ class MetricRequirements(BaseModel):
       segmentation3d: The suite reads the segmentation frames.
       frame_meta: A filter or a collision provider reads the pose and lanelet map of the frames.
       gt_num_points: A ground truth point filter reads the lidar point count of every box.
+      gt_instance_ids: A temporal suite follows the ground truth objects by their identities.
       scores: A point metric reads the per-class scores of the points.
       gt_boxes: A cross-task point metric reads the detection ground truth of the frames.
     """
@@ -223,6 +256,7 @@ class MetricRequirements(BaseModel):
     segmentation3d: bool = False
     frame_meta: bool = False
     gt_num_points: bool = False
+    gt_instance_ids: bool = False
     scores: bool = False
     gt_boxes: bool = False
 
@@ -253,6 +287,10 @@ class MetricRequirements(BaseModel):
             missing.append("frame_meta (ego pose, scene token and lanelet map path per frame)")
         if self.gt_num_points and not (detection is not None and detection.check_all_gt_num_points):
             missing.append("gt_num_points (lidar points per ground truth box)")
+        if self.gt_instance_ids and not (
+            detection is not None and detection.check_all_gt_instance_ids
+        ):
+            missing.append("gt_instance_ids (object identity per ground truth box)")
         if self.scores and not (segmentation is not None and segmentation.check_all_scores):
             missing.append("scores (per-class probabilities per point)")
         if self.gt_boxes and not (segmentation is not None and segmentation.check_all_gt_boxes):

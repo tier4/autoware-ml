@@ -142,6 +142,7 @@ class DatasetParams(BaseModel):
     sample_steps: int
     require_semantic_mask: bool = False
     category_aliases: CategoryAliases = CategoryAliases()
+    non_key_frames: bool = False  # also serve the frames between scored key frames, unannotated
 
 class ScenarioData(BaseModel):
     dataset_params: DatasetParams

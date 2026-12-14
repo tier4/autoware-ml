@@ -30,6 +30,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from jaxtyping import Float
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.metrics.base import (
@@ -46,8 +47,10 @@ from autoware_ml.metrics.detection3d.matching import (
     Detection3DState,
     clip_to_range,
     gt_keep_mask,
+    labels_outside_classes,
 )
 from autoware_ml.metrics.detection3d.naming import metric_token
+from autoware_ml.metrics.detection3d.observation import StreamObserver
 from autoware_ml.metrics.detection3d.structures import Detection3DSample
 from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
@@ -89,6 +92,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         ),
         class_table: Detection3DClassTable | None = None,
         min_num_points: int = 0,
+        min_observed_points: int | None = None,
         match_cost: MatchCost | str = MatchCost.CENTER,
         grouped: bool = False,
         collision: Any = None,
@@ -106,6 +110,9 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             min_num_points: Minimum LiDAR points a GT box needs to count, 0 disables the
                 filter. The boxes below it are ignored: a prediction that claims one counts
                 neither as a true nor as a false positive.
+            min_observed_points: Count a box only from the first frame of its stream in which it
+                holds that many lidar points, see :class:`StreamObserver`, and ignore it before.
+                None counts every box, a suite of a temporal model sets it.
             match_cost: Cost the matching pairs boxes by, or its name (``center`` or
                 ``corner``) as a config spells it.
             grouped: Whether the labels are folded onto the behaviour groups of
@@ -124,6 +131,9 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             raise ValueError("grouped needs a class_table, it carries the behaviour groups.")
         self.class_table = class_table
         self.min_num_points = int(min_num_points)
+        self.observer = (
+            StreamObserver(min_observed_points) if min_observed_points is not None else None
+        )
         # A config typo must fail at build, not after the epoch.
         self.match_cost = MatchCost(match_cost)
         self.collision = collision
@@ -147,9 +157,9 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         self.add_state("gt_labels", default=[], dist_reduce_fx=None)
         self.add_state("ignored_gt_boxes", default=[], dist_reduce_fx=None)
         self.add_state("ignored_gt_labels", default=[], dist_reduce_fx=None)
-        # Per-frame flag: does the frame only pad a streaming lane? It is gathered like every
-        # other frame, so the ranks hold as many entries, and left out of every metric.
-        self.add_state("padding", default=[], dist_reduce_fx=None)
+        # Per-frame flag of the frames the metrics skip, gathered like every other frame so the
+        # ranks hold as many entries
+        self.add_state("unscored", default=[], dist_reduce_fx=None)
         if self.collision is not None:
             self.add_state("gt_ttc", default=[], dist_reduce_fx=None)
             self.add_state("pred_ttc", default=[], dist_reduce_fx=None)
@@ -230,6 +240,12 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
                         metric_range.name,
                     )
 
+    def reset(self) -> None:
+        """Clear the accumulated frames and forget what every stream observed."""
+        super().reset()
+        if self.observer is not None:
+            self.observer.reset()
+
     def requirements(self) -> MetricRequirements:
         """The detection frames, plus the frame metadata and point counts the config reads.
 
@@ -243,8 +259,13 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         """
         return MetricRequirements(
             detection3d=True,
-            frame_meta=self.collision is not None or self._filters_need_frame_meta(),
-            gt_num_points=self.min_num_points > 0,
+            frame_meta=(
+                self.collision is not None
+                or self.observer is not None
+                or self._filters_need_frame_meta()
+            ),
+            gt_num_points=self.min_num_points > 0 or self.observer is not None,
+            gt_instance_ids=self.observer is not None,
         )
 
     def update(self, eval_output: EvalOutput) -> None:
@@ -268,9 +289,11 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             prediction = frame.predictions
             frame_boxes = frame.gt_boxes.detach().to(dtype=torch.float32)
             frame_labels = frame.gt_labels.detach().to(dtype=torch.long)
-            if self.class_names and bool(
-                ((frame_labels < 0) | (frame_labels >= len(self.class_names))).any()
-            ):
+            self.unscored.append(torch.tensor([not frame.scored], device=frame_boxes.device))
+            if not frame.scored:
+                self._append_unscored_frame(frame_boxes, prediction.bboxes_3d)
+                continue
+            if self.class_names and labels_outside_classes(frame_labels, len(self.class_names)):
                 raise ValueError(
                     f"Frame {i} carries ground truth labels outside the {len(self.class_names)} "
                     "classes, the evaluation pipeline has to drop the boxes of ignored classes."
@@ -284,7 +307,9 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             keep = gt_keep_mask(
                 frame_boxes, frame_labels, num_points, max_distances, self.min_num_points
             )
-            # The boxes in range that only the point filter drops are ignored
+            if self.observer is not None:
+                keep &= self.observer.observe(i, frame).to(keep.device)
+            # The boxes in range that only the point or the observation filter drops are ignored
             ignored = gt_keep_mask(frame_boxes, frame_labels, None, max_distances, 0) & ~keep
 
             pred_boxes = prediction.bboxes_3d.detach().to(dtype=torch.float32)
@@ -328,13 +353,11 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             self.gt_labels.append(gt_labels)
             self.ignored_gt_boxes.append(ignored_gt_boxes)
             self.ignored_gt_labels.append(ignored_gt_labels)
-            self.padding.append(torch.tensor([frame.is_padding], device=frame_boxes.device))
 
             if self.collision is not None:
                 self.ttc_covered.append(torch.tensor([covered], device=frame_boxes.device))
-                if not frame.is_padding:
-                    self.ttc_frames_seen += 1
-                    self.ttc_frames_covered += int(covered)
+                self.ttc_frames_seen += 1
+                self.ttc_frames_covered += int(covered)
                 self.gt_ttc.append(gt_ttc)
                 self.pred_ttc.append(pred_ttc)
 
@@ -352,6 +375,42 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
                 self.pred_region_masks.append(
                     self._region_columns(pred_boxes, frame.frame_meta, available)
                 )
+
+    def _append_unscored_frame(
+        self,
+        frame_boxes: Float[torch.Tensor, "num_gts box_dim"],
+        pred_boxes: Float[torch.Tensor, "num_preds box_dim"],
+    ) -> None:
+        """Give an unscored frame empty entries in every per-frame list, so the ranks gather alike.
+
+        Args:
+            frame_boxes: Ground truth boxes of the frame, for their layout and device.
+            pred_boxes: Predicted boxes of the frame, for their layout and device.
+        """
+        device = frame_boxes.device
+        self.pred_boxes.append(pred_boxes.detach().to(dtype=torch.float32)[:0])
+        self.pred_scores.append(torch.zeros(0, device=pred_boxes.device))
+        self.pred_labels.append(torch.zeros(0, dtype=torch.long, device=pred_boxes.device))
+        self.gt_boxes.append(frame_boxes[:0])
+        self.gt_labels.append(torch.zeros(0, dtype=torch.long, device=device))
+        self.ignored_gt_boxes.append(frame_boxes[:0])
+        self.ignored_gt_labels.append(torch.zeros(0, dtype=torch.long, device=device))
+        if self.collision is not None:
+            self.ttc_covered.append(torch.tensor([False], device=device))
+            self.gt_ttc.append(torch.zeros(0, device=device))
+            self.pred_ttc.append(torch.zeros(0, device=pred_boxes.device))
+        if self._component_filters and self._stage_filter_keys():
+            num_filters = len(self._component_filters)
+            self.region_available.append(torch.zeros(num_filters, dtype=torch.bool, device=device))
+            self.gt_region_masks.append(
+                torch.zeros((0, num_filters), dtype=torch.bool, device=device)
+            )
+            self.ignored_gt_region_masks.append(
+                torch.zeros((0, num_filters), dtype=torch.bool, device=device)
+            )
+            self.pred_region_masks.append(
+                torch.zeros((0, num_filters), dtype=torch.bool, device=pred_boxes.device)
+            )
 
     def bind_stage(self, stage: Any) -> None:
         """Drop the collision provider on stages where no metric reads TTC.
@@ -488,8 +547,8 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
                 keep-mask computed for it at update time. Frames where the
                 filter was unavailable (e.g. a scene without a lanelet map) are
                 omitted from the slice entirely, so per-frame denominators only
-                count covered frames. Frames that only pad a streaming lane are
-                always omitted.
+                count covered frames. Frames that only pad a streaming lane and
+                frames between key frames are always omitted.
 
         Returns:
             Detection state consumed by the configured metric components.
@@ -498,7 +557,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
 
         samples = []
         for index in range(len(self.gt_boxes)):
-            if bool(self.padding[index].item()):
+            if bool(self.unscored[index].item()):
                 continue
             if column is not None and not bool(self.region_available[index][column]):
                 continue
