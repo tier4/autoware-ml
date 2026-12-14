@@ -396,7 +396,8 @@ def create_tensorrt_builder_config(
         The builder, the strongly typed network, the ONNX parser and the builder config.
 
     Raises:
-        ValueError: If ``plugin_libraries`` is not a list of paths.
+        ValueError: If ``plugin_libraries`` is not a list of paths, or a library registered
+            fewer plugin creators than it provides.
         FileNotFoundError: If a plugin library is not a file.
         OSError: If a plugin library cannot be loaded.
     """
@@ -509,8 +510,9 @@ def create_optimization_profile(
     if missing:
         raise ValueError(
             f"The dynamic inputs {missing} of the {module_name!r} graph have no {key} entry "
-            "and no deploy.tensorrt.axis_ranges entry for each of their dynamic axes; TensorRT "
-            "needs a min / opt / max shape for each."
+            f"and no axis_ranges entry (deploy.tensorrt.modules.{module_name}.axis_ranges or "
+            "deploy.tensorrt.axis_ranges) for each of their dynamic axes; TensorRT needs a "
+            "min / opt / max shape for each."
         )
     return profile
 
