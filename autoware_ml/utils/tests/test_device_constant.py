@@ -47,12 +47,35 @@ class TestDeviceConstant(unittest.TestCase):
         device = torch.device("cpu")
         cached = device_constant((3.0,), torch.float32, device)
 
+        made = []
+
         def add(x: torch.Tensor) -> torch.Tensor:
-            return x + device_constant((3.0,), torch.float32, device)
+            made.append(device_constant((3.0,), torch.float32, device))
+            return x + made[-1]
 
         traced = torch.jit.trace(add, torch.zeros(2))
 
+        self.assertIsNot(made[0], cached)
         self.assertTrue(torch.equal(traced(torch.ones(2)), torch.ones(2) + cached))
+
+    def test_signed_zero_and_nan_are_their_own_constants(self) -> None:
+        """
+        Input: 0.0 and -0.0 requested after each other, then NaN twice.
+        Expected: -0.0 keeps its sign, so 1 / x gives -inf, and NaN is cached as a value.
+        Before the fix the -0.0 request returned the cached +0.0 tensor.
+        """
+        device = torch.device("cpu")
+        positive = device_constant((0.0,), torch.float32, device)
+        negative = device_constant((-0.0,), torch.float32, device)
+        nan = float("nan")
+
+        self.assertTrue(torch.signbit(negative).item())
+        self.assertEqual((1.0 / negative).item(), float("-inf"))
+        self.assertIsNot(positive, negative)
+        self.assertIs(
+            device_constant((nan,), torch.float32, device),
+            device_constant((nan,), torch.float32, device),
+        )
 
     def test_a_constant_cached_in_inference_mode_trains(self) -> None:
         """

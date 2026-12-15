@@ -22,11 +22,16 @@ import torch
 from jaxtyping import Shaped
 
 
-@functools.cache
+# shortcut: 64 entries, a bound on the constants of one process; raise it when more are in use
+@functools.lru_cache(maxsize=64)
 def _cached_constant(
-    values: tuple, dtype: torch.dtype, device: torch.device
+    key: str, values: tuple, dtype: torch.dtype, device: torch.device
 ) -> Shaped[torch.Tensor, "..."]:
-    """Build a constant tensor once per process, see :func:`device_constant`."""
+    """Build a constant tensor once per process, see :func:`device_constant`.
+
+    ``key`` is the repr of ``values``. Equal floats do not share it: 0.0 and -0.0 differ, and so
+    do NaN values, which never compare equal.
+    """
     # A tensor made in inference mode cannot be saved for backward, so the cache never holds one
     with torch.inference_mode(False):
         return torch.tensor(values, dtype=dtype, device=device)
@@ -38,8 +43,8 @@ def device_constant(
     """Return a small constant tensor on the device, made once per process outside tracing.
 
     Building it in every call copies it from the host, and a copy from pageable host memory waits
-    for all queued GPU work. A tensor made while tracing belongs to that trace, so the export
-    tracer gets a fresh one.
+    for all queued GPU work. A tensor made while TorchScript tracing belongs to that trace, so the
+    trace gets a fresh one. torch.export takes the cached tensor.
 
     Args:
         values: Values of the constant, nested tuples for more than one dimension.
@@ -51,4 +56,4 @@ def device_constant(
     """
     if torch.jit.is_tracing():
         return torch.tensor(values, dtype=dtype, device=device)
-    return _cached_constant(values, dtype, device)
+    return _cached_constant(repr(values), values, dtype, device)
