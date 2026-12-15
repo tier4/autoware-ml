@@ -136,13 +136,13 @@ def test_point3d_rope_dot_product_depends_only_on_relative_position() -> None:
 
 
 def _build_rope_seg3d_head() -> PTv3Seg3DDecoderHead:
-    """Return a decoder head for the LitePT fixture encoder with a RoPE block in ``dec1``."""
+    """Return a decoder head for the LitePT fixture encoder with a RoPE block per stage."""
     return PTv3Seg3DDecoderHead(
         num_classes=3,
         ignore_index=-1,
         order=("z",),
         enc_channels=(12, 24, 24),
-        dec_depths=(0, 1),
+        dec_depths=(1, 1),
         dec_channels=(12, 24),
         dec_num_head=(1, 2),
         dec_patch_size=(2, 2),
@@ -233,12 +233,12 @@ class TestRoPELookup(unittest.TestCase):
         self.assertEqual(export_rope.cos_table.shape[0], 2 * (export_rope.chunk // 2 + 1))
         self.assertIsNone(live_rope.cos_table)
 
-    def test_seg3d_head_export_module_bounds_its_block_stage_only(self) -> None:
+    def test_seg3d_head_export_module_bounds_each_stage_of_its_copy(self) -> None:
         """
-        Input: the export module of a seg head with a RoPE block in ``dec1``, on
+        Input: the export module of a seg head with a RoPE block in ``dec0`` and ``dec1``, on
         ``SPARSE_SHAPE``.
-        Expected: the export copy's RoPE has a table for the largest axis of the grid pooled
-        once, 11, and the live head still has none.
+        Expected: each stage of the export copy has a table for the largest axis of its own
+        grid, 21 unpooled and 11 pooled once, and the live head still has none.
         """
         seg3d_head = _build_rope_seg3d_head()
 
@@ -246,10 +246,11 @@ class TestRoPELookup(unittest.TestCase):
             seg3d_head, ("z",), torch.tensor(self.SPARSE_SHAPE), self.STRIDE
         )
 
-        export_rope = export_module.seg3d_head.dec._modules["dec1"]._modules["block0"].attn.rope
-        live_rope = seg3d_head.dec._modules["dec1"]._modules["block0"].attn.rope
-        self.assertEqual(export_rope.cos_table.shape[0], 11 * (export_rope.chunk // 2 + 1))
-        self.assertIsNone(live_rope.cos_table)
+        for stage, extent in (("dec0", 21), ("dec1", 11)):
+            export_rope = export_module.seg3d_head.dec._modules[stage]._modules["block0"].attn.rope
+            live_rope = seg3d_head.dec._modules[stage]._modules["block0"].attn.rope
+            self.assertEqual(export_rope.cos_table.shape[0], extent * (export_rope.chunk // 2 + 1))
+            self.assertIsNone(live_rope.cos_table)
 
     @REQUIRES_SPARSE_CUDA
     def test_exported_graphs_have_no_sin_or_cos(self) -> None:
