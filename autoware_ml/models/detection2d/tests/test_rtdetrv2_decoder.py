@@ -271,6 +271,23 @@ class TestRTDETRv2Decoder(unittest.TestCase):
 
                     self.assertEqual(torch.allclose(a, b), same)
 
+    def test_rejects_an_eval_spatial_size_not_a_multiple_of_every_stride(self) -> None:
+        """Test that an eval_spatial_size some stride does not divide is refused.
+
+        Input: strides 8, 16 and 32, with ``eval_spatial_size`` 1000 x 1000 and 640 x 650,
+            which 16 and 32 do not divide; the encoder gives 63 x 63 and 32 x 32 levels at
+            1000, while the cache would hold 62 x 62 and 31 x 31.
+        Expected: each refused at construction, naming the strides, instead of a cache that
+            never matches.
+        Check: the ValueError and its message.
+        """
+        for size in ((1000, 1000), (640, 650)):
+            with (
+                self.subTest(size=size),
+                self.assertRaisesRegex(ValueError, r"multiple of every stride \[8, 16, 32\]"),
+            ):
+                self._decoder(eval_spatial_size=size)
+
     def test_runs_in_bfloat16_with_and_without_the_cached_anchors(self) -> None:
         """Test that a bfloat16 decoder runs wherever its anchors come from.
 
