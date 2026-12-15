@@ -45,8 +45,6 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
     PTv3Seg3DHeadExportModule,
     split_block_parameters,
 )
-from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 
 
 class PTv3Segmentation3DModel(PTv3BaseModel):
@@ -115,7 +113,7 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
 
         Every voxel is supervised once by the label reduced from the points it holds.
         Quality metrics (mIoU, accuracy) are produced at epoch end by the
-        configured metrics through :meth:`build_eval_output`, not here.
+        configured metrics from the decoded predictions, not here.
 
         Args:
             batch_inputs: Model inputs with the voxels and the point labels.
@@ -126,20 +124,6 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
         """
         return segmentation3d_point_loss(
             self.seg3d_head, outputs.segmentation3d().logits, batch_inputs
-        )
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode the point predictions and pair them with ground truth for metrics.
-
-        Args:
-            batch: Model inputs of the evaluation step.
-            outputs: Segmentation head outputs returned by :meth:`forward`.
-
-        Returns:
-            The eval output with the segmentation frames the suites consume.
-        """
-        return EvalOutput(
-            segmentation3d=segmentation3d_eval_output(self.decode_outputs(batch, outputs), batch)
         )
 
     def decode_outputs(
