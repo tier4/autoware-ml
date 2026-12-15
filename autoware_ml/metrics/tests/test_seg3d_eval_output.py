@@ -17,6 +17,7 @@
 import unittest
 
 import torch
+from pydantic import ValidationError
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaBatch
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
@@ -277,6 +278,27 @@ class TestSegmentation3DFramesEvalOutput(unittest.TestCase):
                 2,
                 _batch_inputs(num_frames=1),
             )
+
+    def test_half_precision_scores_are_refused(self) -> None:
+        """Test that the frame refuses scores a half precision softmax computed.
+
+        Input: the points of one frame, with bf16 scores.
+        Expected: ValidationError naming ``scores``.
+        Check: the fields the error is about.
+        """
+        with self.assertRaises(ValidationError) as caught:
+            segmentation3d_frames_eval_output(
+                coord=torch.zeros((2, 3)),
+                pred_labels=torch.tensor([0, 1]),
+                target_labels=torch.tensor([0, 1]),
+                scores=torch.full((2, 2), 0.5, dtype=torch.bfloat16),
+                frame_ids=torch.tensor([0, 0]),
+                num_frames=1,
+                batch_inputs=_batch_inputs(num_frames=1),
+            )
+
+        fields = {error["loc"][0] for error in caught.exception.errors()}
+        self.assertEqual(fields, {"scores"})
 
 
 if __name__ == "__main__":
