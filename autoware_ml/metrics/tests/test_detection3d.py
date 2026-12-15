@@ -397,6 +397,8 @@ def test_metric_eval_mixin_logs_val_map() -> None:
 class _DecodingDetection3DModel(_DummyDetection3DModel):
     """A model whose raw outputs are the box centers of every frame, decoded into predictions."""
 
+    num_decoded_batches = 0
+
     def decode_outputs(
         self,
         batch: _Batch,
@@ -412,6 +414,7 @@ class _DecodingDetection3DModel(_DummyDetection3DModel):
             The predictions of every frame.
         """
         del batch
+        self.num_decoded_batches += 1
         return [
             _prediction(centers, [0.9] * len(centers), [0] * len(centers)) for centers in outputs
         ]
@@ -425,8 +428,8 @@ class TestEvalStepDecodesTheOutputs(unittest.TestCase):
 
         Input: a test batch whose raw outputs are the center of one box, which is the ground
             truth box, on a model that decodes centers into predictions.
-        Expected: the box is scored as a prediction, a perfect mAP.
-        Check: the logged test mAP.
+        Expected: the batch is decoded once and the box is scored as a prediction, a perfect mAP.
+        Check: the number of decoded batches and the logged test mAP.
         """
         model = _DecodingDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
         model.on_test_epoch_start()
@@ -440,7 +443,12 @@ class TestEvalStepDecodesTheOutputs(unittest.TestCase):
         )
         model.on_test_epoch_end()
 
+        self.assertEqual(model.num_decoded_batches, 1)
         self.assertAlmostEqual(model.logged_metrics[-1]["test/det3d/mAP"], 1.0)
+
+
+class TestDecodeOutputsIsRequired(unittest.TestCase):
+    """The mixin scores the predictions of a model, so the model has to decode its outputs."""
 
     def test_a_class_without_a_decoding_is_refused_by_name(self) -> None:
         """Test that the mixin alone does not decode, and says which class has to.
