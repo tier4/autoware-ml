@@ -152,7 +152,9 @@ class MaskEgoVehicleTestCase(PinholeCameraTestCase):
         frame_meta = (
             None
             if scene_token is None
-            else FrameMetaSample(ego2global=torch.eye(4), scene_token=scene_token, timestamp=0.0)
+            else FrameMetaSample(
+                ego2global=torch.eye(4), scene_token=scene_token, timestamp=0.0, key_frame=True
+            )
         )
         return self.build_sample(camera_image_data)._replace(frame_meta=frame_meta)
 

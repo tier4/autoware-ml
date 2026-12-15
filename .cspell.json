@@ -191,6 +191,7 @@
     "KRSC",
     "ksize",
     "LAPACK",
+    "libcudart",
     "lidarseg",
     "litept",
     "lovasz",
