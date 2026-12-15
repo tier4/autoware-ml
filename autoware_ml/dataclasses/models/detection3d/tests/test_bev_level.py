@@ -44,3 +44,20 @@ class TestBEVLevel(unittest.TestCase):
         expected = torch.tensor([[1.0, 10.0], [2.0, 20.0], [1.5, 15.0], [0.0, 0.0]])
         self.assertEqual(sampled.shape, (1, 1, 4, 2))
         self.assertTrue(torch.allclose(sampled[0, 0], expected))
+
+    def test_sample_reads_each_sample_from_its_own_map(self) -> None:
+        """
+        Input: two samples whose maps hold 1 and 5 in every cell, and one keypoint at the center of
+        cell (x 0, y 0) of each sample.
+        Expected: the first sample reads 1 and the second reads 5 in both channels, shape
+        (2, 1, 1, 2).
+        """
+        feat = torch.stack([torch.full((2, 2, 2), 1.0), torch.full((2, 2, 2), 5.0)])
+        level = BEVLevel(feat, grid_origin=(0.0, 0.0), cell_size=1.0)
+        key_points = torch.tensor([[[[0.5, 0.5, 0.0]]], [[[0.5, 0.5, 0.0]]]])
+
+        sampled = level.sample(key_points)
+
+        expected = torch.tensor([[[[1.0, 1.0]]], [[[5.0, 5.0]]]])
+        self.assertEqual(sampled.shape, (2, 1, 1, 2))
+        self.assertTrue(torch.allclose(sampled, expected))
