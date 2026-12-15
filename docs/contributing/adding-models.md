@@ -158,7 +158,9 @@ record and returns them as a `ModelGTSample`.
 ### Data Flow
 
 ```text
-get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward() -> compute_metrics() / decode_outputs() -> build_eval_output()
+get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward()
+forward() -> compute_metrics()                        # losses
+forward() -> decode_outputs() -> build_eval_output()  # predictions, then the metric suites
 ```
 
 1. `get_data_sample()`: return the sensor file paths, calibration and annotations of a record
