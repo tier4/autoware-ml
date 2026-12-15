@@ -454,8 +454,7 @@ data_preprocessor:
     the data they change replaced.
 
 Output-side shaping (logits -> probabilities, decoder scatter, voxel-to-point mapping, etc.) belongs
-**inside the model** - in `forward()`, `compute_metrics()`, `build_eval_output()` or
-`decode_outputs()`.
+**inside the model** - in `forward()`, `compute_metrics()` or `decode_outputs()`.
 
 ## Step 6: Train and Deploy
 

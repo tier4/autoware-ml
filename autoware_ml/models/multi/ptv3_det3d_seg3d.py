@@ -283,7 +283,7 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
     def build_eval_output(
         self, batch: ModelBatchInputs, predictions: ModelPredictions
     ) -> EvalOutput:
-        """Pair the boxes of the detection-annotated frames and the point labels with the ground truth.
+        """Pair the boxes of the detection-annotated frames and the point labels with their targets.
 
         Frames without detection supervision contribute empty predictions and
         their (already empty) ground truth instead of being dropped: the
@@ -303,8 +303,7 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             ValueError: If the predictions miss one of the two tasks.
         """
         detection3d = predictions.detection3d_predictions
-        segmentation3d = predictions.segmentation3d_predictions
-        if detection3d is None or segmentation3d is None:
+        if detection3d is None or predictions.segmentation3d_predictions is None:
             raise ValueError(
                 "The eval output requires the 3D detection and 3D segmentation predictions."
             )
@@ -323,7 +322,7 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             detection3d=detection3d_eval_output(
                 ModelPredictions(detection3d_predictions=scored_detection3d), batch
             ),
-            segmentation3d=segmentation3d_eval_output(segmentation3d, batch),
+            segmentation3d=segmentation3d_eval_output(predictions, batch),
         )
 
     def decode_outputs(

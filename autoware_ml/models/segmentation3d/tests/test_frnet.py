@@ -299,11 +299,11 @@ class TestFRNetDecodeOutputs(unittest.TestCase):
         ):
             _make_frnet().decode_outputs(_make_batch(num_points=4), outputs)
 
-    def test_the_label_is_the_largest_logit_when_the_probabilities_tie(self) -> None:
-        """Test that the label follows the logits, also where float32 rounds the softmax to a tie.
+    def test_the_label_is_the_first_class_when_the_probabilities_tie(self) -> None:
+        """Test that the label is the argmax of the probabilities, as an exported head computes it.
 
         Input: one point whose second logit is larger by less than float32 resolves after softmax.
-        Expected: label 1, the class of the larger logit, with equal probabilities.
+        Expected: label 0, the first of the two classes with equal probabilities.
         Check: the label and the two probabilities.
         """
         logits = torch.tensor([[0.0, 1e-9, -5.0]])
@@ -313,4 +313,4 @@ class TestFRNetDecodeOutputs(unittest.TestCase):
 
         segmentation = predictions.segmentation3d_predictions
         self.assertEqual(segmentation.pred_probs[0, 0], segmentation.pred_probs[0, 1])
-        self.assertEqual(segmentation.pred_labels.tolist(), [1])
+        self.assertEqual(segmentation.pred_labels.tolist(), [0])

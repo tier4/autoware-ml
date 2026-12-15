@@ -1413,8 +1413,10 @@ class ModelA(ModuleBaseModel):
     def build_eval_output(self, batch, predictions):
         scored = ...  # the boxes the detection suite should read
         return EvalOutput(
-            detection3d=detection3d_eval_output(scored, batch),
-            segmentation3d=segmentation3d_eval_output(predictions.segmentation3d_predictions, batch),
+            detection3d=detection3d_eval_output(
+                ModelPredictions(detection3d_predictions=scored), batch
+            ),
+            segmentation3d=segmentation3d_eval_output(predictions, batch),
         )
 ```
 

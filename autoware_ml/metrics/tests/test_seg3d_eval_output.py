@@ -69,6 +69,21 @@ class TestSegmentation3DEvalOutput(unittest.TestCase):
         self.points = points
         self.batch_inputs = build_batch_inputs(point_cloud=point_cloud, segmentation=labels)
 
+    @staticmethod
+    def _predictions_of_every_point() -> ModelPredictions:
+        """Build predictions for the five points of the batch.
+
+        Returns:
+            Predictions of class 0 with equal probabilities for every point.
+        """
+        return ModelPredictions(
+            segmentation3d_predictions=Segmentation3DPredictions(
+                pred_labels=torch.zeros(5, dtype=torch.int64),
+                pred_probs=torch.full((5, 2), 0.5),
+                point_mask=torch.ones(5, dtype=torch.bool),
+            )
+        )
+
     def test_pairs_the_predicted_points_with_their_labels_per_frame(self) -> None:
         """Test that only the points the mask selects are scored, in their own frame.
 
@@ -83,7 +98,9 @@ class TestSegmentation3DEvalOutput(unittest.TestCase):
             point_mask=torch.tensor([True, False, True, False, True]),
         )
 
-        first, second = segmentation3d_eval_output(predictions, self.batch_inputs).frames
+        first, second = segmentation3d_eval_output(
+            ModelPredictions(segmentation3d_predictions=predictions), self.batch_inputs
+        ).frames
 
         self.assertEqual(first.target.tolist(), [0, 2])
         self.assertEqual(second.target.tolist(), [4])
@@ -107,7 +124,9 @@ class TestSegmentation3DEvalOutput(unittest.TestCase):
             point_mask=torch.tensor([False, False, False, True, True]),
         )
 
-        frames = segmentation3d_eval_output(predictions, self.batch_inputs).frames
+        frames = segmentation3d_eval_output(
+            ModelPredictions(segmentation3d_predictions=predictions), self.batch_inputs
+        ).frames
 
         self.assertEqual([frame.pred.shape[0] for frame in frames], [0, 2])
 
@@ -118,17 +137,37 @@ class TestSegmentation3DEvalOutput(unittest.TestCase):
         Expected: ValueError naming the points and their labels.
         Check: the error message.
         """
-        predictions = Segmentation3DPredictions(
-            pred_labels=torch.zeros(5, dtype=torch.int64),
-            pred_probs=torch.full((5, 2), 0.5),
-            point_mask=torch.ones(5, dtype=torch.bool),
-        )
         unlabelled = build_batch_inputs(point_cloud=build_point_cloud_batch([self.points]))
 
         with self.assertRaisesRegex(
             ValueError, "requires the points of the batch and their labels"
         ):
-            segmentation3d_eval_output(predictions, unlabelled)
+            segmentation3d_eval_output(self._predictions_of_every_point(), unlabelled)
+
+    def test_refuses_a_batch_without_points(self) -> None:
+        """Test that predictions cannot be scored on a batch that carries no point cloud.
+
+        Input: predictions and a batch with labels but no point cloud.
+        Expected: ValueError naming the points and their labels.
+        Check: the error message.
+        """
+        labels = self.batch_inputs.multi_task_gt_batch.segmentation3d_gt_batch
+        without_points = build_batch_inputs(segmentation=labels)
+
+        with self.assertRaisesRegex(
+            ValueError, "requires the points of the batch and their labels"
+        ):
+            segmentation3d_eval_output(self._predictions_of_every_point(), without_points)
+
+    def test_refuses_predictions_without_segmentation(self) -> None:
+        """Test that predictions of another task cannot be paired with the point labels.
+
+        Input: predictions that carry no 3D segmentation and a labelled batch.
+        Expected: ValueError naming the 3D segmentation predictions.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(ValueError, "requires 3D segmentation predictions"):
+            segmentation3d_eval_output(ModelPredictions(), self.batch_inputs)
 
 
 class TestDefaultBuildEvalOutput(unittest.TestCase):

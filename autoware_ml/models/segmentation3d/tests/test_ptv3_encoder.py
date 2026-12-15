@@ -19,11 +19,10 @@ from __future__ import annotations
 import itertools
 import math
 from types import SimpleNamespace
+import unittest
 from unittest.mock import patch
 
 import pytest
-import unittest
-
 import torch
 import torch.nn as nn
 
@@ -33,6 +32,7 @@ from autoware_ml.utils.point_cloud.structures import pooled_sparse_shape
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
@@ -638,9 +638,10 @@ def test_point_loss_and_eval_output_work_at_the_point_level() -> None:
     assert set(metrics) == {"loss", "loss_ce", "loss_lovasz"}
     assert metrics["loss"] > 0
 
-    (frame,) = segmentation3d_eval_output(
-        segmentation3d_predict_outputs(voxel_logits, batch), batch
-    ).frames
+    predictions = ModelPredictions(
+        segmentation3d_predictions=segmentation3d_predict_outputs(voxel_logits, batch)
+    )
+    (frame,) = segmentation3d_eval_output(predictions, batch).frames
     assert torch.equal(frame.pred, torch.tensor([0, 1]))
     assert torch.equal(frame.target, torch.tensor([0, 1]))
     assert torch.equal(frame.coord, points[:2, :3])
@@ -792,9 +793,10 @@ def test_points_outside_the_voxel_grid_are_excluded_from_loss_and_eval() -> None
     expected = segmentation3d_point_loss(head, voxel_logits, reference)
     assert torch.allclose(metrics["loss"], expected["loss"])
 
-    (frame,) = segmentation3d_eval_output(
-        segmentation3d_predict_outputs(voxel_logits, batch), batch
-    ).frames
+    predictions = ModelPredictions(
+        segmentation3d_predictions=segmentation3d_predict_outputs(voxel_logits, batch)
+    )
+    (frame,) = segmentation3d_eval_output(predictions, batch).frames
     assert torch.equal(frame.pred, torch.tensor([0, 1]))
     assert torch.equal(frame.target, torch.tensor([0, 1]))
 
@@ -1437,12 +1439,12 @@ def test_export_folds_the_cpe_linear_layer_into_the_convolution(monkeypatch) -> 
 class TestPredictOutputsLabels(unittest.TestCase):
     """Unit tests for the labels of the PTv3 point predictions."""
 
-    def test_the_label_is_the_largest_logit_when_the_probabilities_tie(self) -> None:
-        """Test that the label follows the logits, also where float32 rounds the softmax to a tie.
+    def test_the_label_is_the_first_class_when_the_probabilities_tie(self) -> None:
+        """Test that the label is the argmax of the probabilities, as the exported head computes it.
 
         Input: one voxel whose second logit is larger by less than float32 resolves after
             softmax, and one current-frame point in it.
-        Expected: label 1, the class of the larger logit, with equal probabilities.
+        Expected: label 0, the first of the two classes with equal probabilities.
         Check: the label and the two probabilities.
         """
         voxel_logits = torch.tensor([[0.0, 1e-9]], dtype=torch.float32)
@@ -1451,4 +1453,4 @@ class TestPredictOutputsLabels(unittest.TestCase):
         predictions = segmentation3d_predict_outputs(voxel_logits, batch)
 
         self.assertEqual(predictions.pred_probs[0, 0], predictions.pred_probs[0, 1])
-        self.assertEqual(predictions.pred_labels.tolist(), [1])
+        self.assertEqual(predictions.pred_labels.tolist(), [0])

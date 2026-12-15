@@ -629,9 +629,9 @@ def segmentation3d_predict_outputs(
     point_voxel_indices = voxels_data.point_voxel_indices
     current = current_frame_mask(point_batch.points, point_batch.timestamp_difference_dim)
     scored = current & assigned_point_mask(point_voxel_indices)
-    point_logits = gather_point_logits(seg3d_logits, point_voxel_indices, scored)
+    point_probs = torch.softmax(
+        gather_point_logits(seg3d_logits, point_voxel_indices, scored), dim=1
+    )
     return Segmentation3DPredictions(
-        pred_labels=point_logits.argmax(dim=1),
-        pred_probs=torch.softmax(point_logits, dim=1),
-        point_mask=scored,
+        pred_labels=point_probs.argmax(dim=1), pred_probs=point_probs, point_mask=scored
     )

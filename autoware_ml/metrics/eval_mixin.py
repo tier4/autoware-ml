@@ -37,6 +37,7 @@ from typing import Any
 import torch.nn as nn
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.metrics.base import EvalStage, MetricSuite
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
@@ -136,6 +137,27 @@ class MetricEvalMixin:
         clone.bind_stage(stage)
         return clone
 
+    def decode_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
+    ) -> ModelPredictions:
+        """Convert the raw outputs of a batch into the predictions the metrics score.
+
+        ``ModuleBaseModel`` requires every model to implement it.
+
+        Args:
+            multi_task_batch_inputs: Batch the outputs were computed from.
+            outputs: Raw outputs of the model's ``forward()``.
+
+        Returns:
+            Task-level predictions.
+
+        Raises:
+            NotImplementedError: If the model does not implement it.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} must implement decode_outputs() to evaluate its outputs."
+        )
+
     def build_eval_output(
         self, batch: ModelBatchInputs, predictions: ModelPredictions
     ) -> EvalOutput:
@@ -153,7 +175,6 @@ class MetricEvalMixin:
         Returns:
             The eval output the attached metric suites read.
         """
-        segmentation3d = predictions.segmentation3d_predictions
         return EvalOutput(
             detection3d=(
                 None
@@ -162,8 +183,8 @@ class MetricEvalMixin:
             ),
             segmentation3d=(
                 None
-                if segmentation3d is None
-                else segmentation3d_eval_output(segmentation3d, batch)
+                if predictions.segmentation3d_predictions is None
+                else segmentation3d_eval_output(predictions, batch)
             ),
         )
 

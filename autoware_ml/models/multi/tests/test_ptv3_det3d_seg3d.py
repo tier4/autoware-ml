@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import unittest
 
 import torch
 
@@ -235,6 +236,31 @@ def test_build_eval_output_without_flagged_frames_keeps_neutral_entries() -> Non
     assert len(eval_out.segmentation3d.frames) == 1
     (frame,) = eval_out.detection3d.frames
     assert frame.predictions.bboxes_3d.shape == (0, 9)
+
+
+class TestBuildEvalOutputRequiresBothTasks(unittest.TestCase):
+    """The eval output of the joint model needs the predictions of both of its tasks."""
+
+    def test_refuses_predictions_that_miss_a_task(self) -> None:
+        """Test that predictions of one task only are refused, whichever task is missing.
+
+        Input: a two-frame batch and the decoded predictions with the segmentation removed,
+            then with the detection removed.
+        Expected: ValueError naming the two tasks, both times.
+        Check: the error message.
+        """
+        model = _make_eval_model()
+        batch = _make_inputs([False, True])
+        predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, _make_outputs(batch_size=2))
+
+        for incomplete in (
+            ModelPredictions(detection3d_predictions=predictions.detection3d_predictions),
+            ModelPredictions(segmentation3d_predictions=predictions.segmentation3d_predictions),
+        ):
+            with self.assertRaisesRegex(
+                ValueError, "requires the 3D detection and 3D segmentation predictions"
+            ):
+                PTv3Det3DSeg3DModel.build_eval_output(model, batch, incomplete)
 
 
 def test_seg3d_head_loss_returns_connected_zero_when_all_targets_ignored() -> None:

@@ -297,11 +297,11 @@ class FRNet(ModuleBaseModel):
             those points, which selects all of them.
         """
         points = _point_cloud_batch(multi_task_batch_inputs).points
-        point_logits = outputs.segmentation3d().logits
+        pred_probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
-                pred_labels=point_logits.argmax(dim=1),
-                pred_probs=torch.softmax(point_logits, dim=1),
+                pred_labels=pred_probs.argmax(dim=1),
+                pred_probs=pred_probs,
                 point_mask=torch.ones(points.shape[0], dtype=torch.bool, device=points.device),
             )
         )
