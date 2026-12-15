@@ -307,6 +307,48 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertAlmostEqual(losses[name].item(), value, delta=1e-6)
 
+    def test_loss_rejects_counts_other_than_those_of_forward(self) -> None:
+        """Test that the loss refuses box counts the outputs were not built from.
+
+        Input: a decoder in training run with 3 and 1 boxes, scored with the counts 1 and 1,
+        and with the counts 3 and 6 on ground truth 5 columns wide.
+        Expected: a ValueError naming the image and both counts for the first, and one
+        naming the counts and the width for the second, instead of losses that push the
+        denoising queries of a dropped box to background while still regressing them to it.
+        Check: the raised errors and their messages.
+        """
+        decoder = self._decoder().train()
+        labels, boxes, counts = self._ground_truth((3, 1))
+        outputs = decoder(self._feats(), labels, boxes, counts)
+
+        with self.assertRaisesRegex(ValueError, "Image 0 has 12 .* 4 groups, but 1 valid"):
+            decoder.loss(outputs, labels, boxes, torch.tensor([1, 1], dtype=torch.int32))
+        with self.assertRaisesRegex(ValueError, r"\[3, 6\] exceeds the 5 columns"):
+            decoder.loss(outputs, labels, boxes, torch.tensor([3, 6], dtype=torch.int32))
+
+    def test_loss_ignores_the_values_of_the_padded_boxes(self) -> None:
+        """Test that the padded boxes take no part in the losses, whatever their values.
+
+        Input: the outputs of a decoder in training on three images with 3, 0 and 1 boxes,
+        scored once with zero padding and once with NaN padding.
+        Expected: the same finite losses, as the background queries of the image without
+        boxes gather a padded box.
+        Check: every loss of the NaN padding against that of the zero padding, exactly.
+        """
+        decoder = self._decoder().train()
+        labels, boxes, counts = self._ground_truth((3, 0, 1))
+        outputs = decoder(self._feats(batch_size=3), labels, boxes, counts)
+        nan_boxes = boxes.clone()
+        nan_boxes[torch.arange(boxes.shape[1]) >= counts.unsqueeze(1)] = torch.nan
+
+        zero_padded = decoder.loss(outputs, labels, boxes, counts)
+        nan_padded = decoder.loss(outputs, labels, nan_boxes, counts)
+
+        for name, value in zero_padded.items():
+            with self.subTest(name=name):
+                self.assertTrue(torch.isfinite(nan_padded[name]))
+                torch.testing.assert_close(nan_padded[name], value, rtol=0, atol=0)
+
     def test_loss_without_boxes_trains_the_background_only(self) -> None:
         """Test that a batch without boxes gives finite losses that reach every parameter.
 

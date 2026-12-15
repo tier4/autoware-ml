@@ -683,21 +683,37 @@ class RTDETRv2Decoder(nn.Module):
             outputs: Outputs of :meth:`forward` for the same ground truth.
             gt_labels: Class index of every box of every image, padded past the valid count.
             gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
-                size, padded past the valid count.
-            num_valid_boxes: Number of valid boxes of every image.
+                size, padded past the valid count; the padded values are ignored.
+            num_valid_boxes: Number of valid boxes of every image, the counts given to
+                :meth:`forward`.
 
         Returns:
             The weighted losses by name.
+
+        Raises:
+            ValueError: If a count exceeds the padded width of the ground truth, or differs
+                from the box count the denoising queries of ``outputs`` were built from.
         """
+        counts = num_valid_boxes.tolist()
+        if max(counts, default=0) > gt_labels.shape[1]:
+            raise ValueError(
+                f"num_valid_boxes {counts} exceeds the {gt_labels.shape[1]} columns of the "
+                "ground truth."
+            )
         labels = gt_labels.long()
         boxes = gt_boxes.float()
         if labels.shape[1] == 0:
+            # The gather of the assigned boxes in _losses cannot index a width-0 dimension;
+            # one padded column, never valid, gives it a box to gather for the background.
             labels = labels.new_full((labels.shape[0], 1), -1)
             boxes = boxes.new_zeros((boxes.shape[0], 1, 4))
         valid = torch.arange(labels.shape[1], device=labels.device) < num_valid_boxes.to(
             labels.device
         ).unsqueeze(1)
         labels = torch.where(valid, labels, -1)
+        # The background queries gather a padded box whose losses are cancelled by a product
+        # with 0, which needs the box to be finite whatever the collate pads with.
+        boxes = torch.where(valid.unsqueeze(-1), boxes, 0.0)
         # Averaged over the ranks and floored on its sum (see reduce_mean_count); evaluation
         # averages no gradient, so it uses the count of the rank.
         local_count = valid.sum().float()
@@ -741,7 +757,10 @@ class RTDETRv2Decoder(nn.Module):
         if outputs.denoising is not None:
             denoising = outputs.denoising
             gt_inds = self._denoising_assignment(
-                denoising.positive_indices, denoising.num_groups, denoising.cls_scores.shape[2]
+                denoising.positive_indices,
+                denoising.num_groups,
+                denoising.cls_scores.shape[2],
+                counts,
             )
             for layer in range(denoising.cls_scores.shape[0]):
                 losses.update(
@@ -782,8 +801,8 @@ class RTDETRv2Decoder(nn.Module):
         # the matching as in RT-DETR. The boxes are normalized, so the image is 1 x 1.
         boxes_xyxy = BaseBBoxes2D.from_cxcywh(boxes.reshape(-1, 4)).bbox_params.view(boxes.shape)
         return self.assigner.assign(
-            bbox_pred=bbox_preds.float(),
-            cls_pred=logits.float(),
+            bbox_pred=bbox_preds.detach().float(),
+            cls_pred=logits.detach().float(),
             pred_centers2d=None,
             gt_bboxes=boxes_xyxy,
             gt_labels=labels,
@@ -798,6 +817,7 @@ class RTDETRv2Decoder(nn.Module):
         positive_indices: Sequence[Int[Tensor, " num_positives"]],
         num_groups: int,
         num_queries: int,
+        num_valid_boxes: Sequence[int],
     ) -> Int[Tensor, "batch_size num_queries"]:
         """Assign every positive denoising query to the box it was built from.
 
@@ -806,14 +826,24 @@ class RTDETRv2Decoder(nn.Module):
                 and box by box within a group.
             num_groups: Number of denoising groups.
             num_queries: Number of denoising queries of every image.
+            num_valid_boxes: Number of valid boxes of every image given to the loss.
 
         Returns:
             The 1-based index of the box of every denoising query, 0 for the negatives.
+
+        Raises:
+            ValueError: If the positives of an image are not ``num_groups`` per valid box,
+                that is the queries were built from other counts than the loss got.
         """
         device = positive_indices[0].device
         gt_inds = torch.zeros((len(positive_indices), num_queries), dtype=torch.long, device=device)
-        for image, indices in enumerate(positive_indices):
-            num_boxes = indices.numel() // num_groups
+        for image, (indices, num_boxes) in enumerate(zip(positive_indices, num_valid_boxes)):
+            if indices.numel() != num_boxes * num_groups:
+                raise ValueError(
+                    f"Image {image} has {indices.numel()} positive denoising queries in "
+                    f"{num_groups} groups, but {num_boxes} valid boxes in the loss; pass the "
+                    "counts given to forward()."
+                )
             box_index = torch.arange(num_boxes, device=device).repeat(num_groups)
             gt_inds[image, indices] = box_index + 1
         return gt_inds

@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Hungarian assigner of the dense 2D proposals of an image-plane head."""
+"""Hungarian assigner of 2D proposals: the dense proposals of an image-plane head or the
+queries of a DETR-style decoder."""
 
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ from autoware_ml.models.detection3d.task_modules.match_costs import Classificati
 
 @dataclass(frozen=True)
 class AssignResult2D:
-    """Assignment of the dense proposals of a batch of images to their ground truth.
+    """Assignment of the 2D proposals of a batch of images to their ground truth.
 
     Attributes:
         num_gts: Number of ground-truth boxes of every image.
@@ -49,7 +50,11 @@ class AssignResult2D:
 
 @dataclass(frozen=True)
 class HungarianAssigner2D:
-    """One-to-one assignment between dense 2D proposals and ground truth, image by image.
+    """One-to-one assignment between 2D proposals and ground truth, image by image.
+
+    The proposals are the dense predictions of an image-plane head such as
+    :class:`FocalHead2D`, or the queries of a DETR-style decoder such as
+    :class:`RTDETRv2Decoder`.
 
     The costs of every image of a batch are computed in one call, as in
     :class:`HungarianAssigner3D`; only the Hungarian solver runs per image. The default cost
