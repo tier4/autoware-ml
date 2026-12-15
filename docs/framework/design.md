@@ -394,13 +394,15 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     ) -> MappingProxyType[str, Float32[torch.Tensor, " num_losses"]]:
         ...  # abstract, returns at least "loss"
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
-        ...  # the typed eval output the metric suites read, empty by default
-
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
-        ...  # abstract, used by the predict step
+        ...  # abstract, the predictions of the predict step and of the metric suites
+
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
+        ...  # pairs the predictions with the ground truth for the metric suites
 
     def get_log_batch_size(self, multi_task_batch_inputs: ModelBatchInputs) -> int | None:
         ...
@@ -437,8 +439,9 @@ The base class handles:
 - **Unified step logic** - All models share the same training, validation, test, and predict execution path
 - **Runtime data preprocessing** - Applies the `DataPreprocessor` of the model after batch transfer
 - **Metric logging** - Logs every entry of `compute_metrics()` under the stage prefix per epoch,
-  additionally per training step when `log_dict_configs` asks for it, and feeds
-  `build_eval_output()` into the attached metric suites at validation and test
+  additionally per training step when `log_dict_configs` asks for it, and at validation and
+  test decodes the outputs with `decode_outputs()` and feeds `build_eval_output()` into the
+  attached metric suites
 - **Predict step** - Runs forward and formats predictions via `decode_outputs()`
 - **Export contract** - Derives one export specification per declared graph by running
   `deployment_forward()` once on the model inputs

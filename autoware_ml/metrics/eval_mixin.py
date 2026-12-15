@@ -16,8 +16,9 @@
 
 ``MetricEvalMixin`` is mixed into ``BaseModel`` and drives the validation and
 test metric lifecycle for a list of :class:`~autoware_ml.metrics.base.MetricSuite`
-objects. A model only implements ``build_eval_output``, returning the typed
-:class:`~autoware_ml.metrics.eval_output.EvalOutput`. The mixin checks every
+objects. The mixin decodes the raw outputs of a batch with the model's ``decode_outputs`` and
+pairs the predictions with the ground truth in ``build_eval_output``, which gives the typed
+:class:`~autoware_ml.metrics.eval_output.EvalOutput`. It checks every
 suite's requirements against the first batch, resets each suite at epoch start,
 calls ``update`` per batch, and ``result`` at epoch end, logging under
 ``{split}/{prefix}/{key}``.
@@ -36,8 +37,11 @@ from typing import Any
 import torch.nn as nn
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.metrics.base import EvalStage, MetricSuite
+from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.metrics.report import MetricReport
 
 logger = logging.getLogger(__name__)
@@ -132,20 +136,36 @@ class MetricEvalMixin:
         clone.bind_stage(stage)
         return clone
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
-        """Map raw forward outputs and the batch to the typed eval output the metrics read.
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
+        """Pair the predictions of a batch with its ground truth for the metric suites.
 
-        Override in a model that attaches metrics. The default produces an empty
-        output, which is correct for a model with no metrics.
+        The default pairs the 3D detection and the 3D segmentation predictions the model
+        decoded, each with the ground truth of its task. Override in a model whose
+        evaluation differs from its predictions, such as one that scores a task on the
+        annotated frames only.
 
         Args:
             batch: Model inputs as fed to the model.
-            outputs: Raw forward outputs.
+            predictions: Predictions :meth:`decode_outputs` gave for the batch.
 
         Returns:
             The eval output the attached metric suites read.
         """
-        return EvalOutput()
+        segmentation3d = predictions.segmentation3d_predictions
+        return EvalOutput(
+            detection3d=(
+                None
+                if predictions.detection3d_predictions is None
+                else detection3d_eval_output(predictions, batch)
+            ),
+            segmentation3d=(
+                None
+                if segmentation3d is None
+                else segmentation3d_eval_output(segmentation3d, batch)
+            ),
+        )
 
     def _stage_suites(self, stage: EvalStage) -> nn.ModuleList:
         return self._suites_by_stage[stage.value]
@@ -203,7 +223,7 @@ class MetricEvalMixin:
             if isinstance(outputs, Mapping) and "model_outputs" in outputs
             else outputs
         )
-        eval_output = self.build_eval_output(batch, raw_outputs)
+        eval_output = self.build_eval_output(batch, self.decode_outputs(batch, raw_outputs))
         if batch_idx == 0:
             self._check_requirements(list(suites), eval_output)
         for suite in suites:

@@ -208,7 +208,8 @@ def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_fr
     outputs = _make_outputs(batch_size=2)
     batch = _make_inputs([False, True])
 
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, outputs)
+    predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, outputs)
+    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 2
@@ -227,7 +228,8 @@ def test_build_eval_output_without_flagged_frames_keeps_neutral_entries() -> Non
     outputs = _make_outputs(batch_size=1)
     batch = _make_inputs([False])
 
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, outputs)
+    predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, outputs)
+    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 1

@@ -30,7 +30,42 @@ from __future__ import annotations
 import torch
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
 from autoware_ml.metrics.eval_output import Segmentation3DEvalFrame, Segmentation3DEvalOutput
+
+
+def segmentation3d_eval_output(
+    predictions: Segmentation3DPredictions, batch_inputs: ModelBatchInputs
+) -> Segmentation3DEvalOutput:
+    """Pair the point predictions of a batch with its labels for the segmentation suites.
+
+    Args:
+        predictions: Decoded predictions of the batch and the mask of the points they are for.
+        batch_inputs: Batch inputs holding the points and their labels.
+
+    Returns:
+        One frame per sample of the batch, with the predicted points of the sample.
+
+    Raises:
+        ValueError: If the batch carries no point cloud or no segmentation labels.
+    """
+    gt_batch = batch_inputs.multi_task_gt_batch
+    point_batch = gt_batch.point_cloud_gt_batch
+    label_batch = gt_batch.segmentation3d_gt_batch
+    if point_batch is None or label_batch is None:
+        raise ValueError(
+            "The segmentation eval output requires the points of the batch and their labels."
+        )
+    mask = predictions.point_mask
+    return segmentation3d_frames_eval_output(
+        coord=point_batch.points[mask, :3],
+        pred_labels=predictions.pred_labels,
+        target_labels=label_batch.gt_semantic_masks.long()[mask],
+        scores=predictions.pred_probs,
+        frame_ids=point_batch.batch_indices.long()[mask],
+        num_frames=point_batch.batch_size,
+        batch_inputs=batch_inputs,
+    )
 
 
 def segmentation3d_frames_eval_output(
@@ -122,21 +157,3 @@ def segmentation3d_frames_eval_output(
             for index in range(num_frames)
         )
     )
-
-
-def concat_frame_ids(offset: torch.Tensor, point_to_batch: torch.Tensor) -> torch.Tensor:
-    """Frame index per point from the batch ``offset`` (inclusive cumulative lengths).
-
-    ``point_to_batch`` maps each point to its position in the batch-concatenated
-    primary space: the point's own index for directly-concatenated points, or
-    the ``inverse`` mapping for original-resolution points scattered from the
-    sampled space.
-
-    Args:
-        offset: Inclusive cumulative frame lengths ``(B,)``.
-        point_to_batch: Point to batch-concatenated position mapping.
-
-    Returns:
-        The frame index per point.
-    """
-    return torch.searchsorted(offset.to(point_to_batch.device), point_to_batch, right=True)

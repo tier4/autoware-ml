@@ -44,13 +44,13 @@ from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentat
 from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.ptv3 import PTv3Det3DBEVNeck, PTv3Det3DHeadExportModule
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
     PTv3Seg3DDecoderHead,
-    segmentation3d_eval_output,
     segmentation3d_point_loss,
     segmentation3d_predict_outputs,
 )
@@ -280,8 +280,10 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
         metrics.update({f"det3d_{name}": value for name, value in det3d_metrics.items()})
         return metrics
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Produce the detection and the current frame segmentation eval data.
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
+        """Pair the boxes of the detection-annotated frames and the point labels with the ground truth.
 
         Frames without detection supervision contribute empty predictions and
         their (already empty) ground truth instead of being dropped: the
@@ -289,12 +291,25 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
         every rank, or torchmetrics' per-element list-state ``all_gather``
         deadlocks under DDP when ranks see different seg/det frame mixes.
         Empty prediction + empty ground truth is metric-neutral.
+
+        Args:
+            batch: Model inputs of the evaluation step.
+            predictions: Predictions :meth:`decode_outputs` gave for the batch.
+
+        Returns:
+            The detection frames and the segmentation frames of the batch.
+
+        Raises:
+            ValueError: If the predictions miss one of the two tasks.
         """
+        detection3d = predictions.detection3d_predictions
+        segmentation3d = predictions.segmentation3d_predictions
+        if detection3d is None or segmentation3d is None:
+            raise ValueError(
+                "The eval output requires the 3D detection and 3D segmentation predictions."
+            )
         det3d_mask = self._detection3d_frame_mask(self._detection3d_gt_batch(batch))
-        predictions = list(
-            self.bbox_head.decode_outputs(outputs=outputs.detection3d()).detection3d_predictions
-        )
-        predictions = [
+        scored_detection3d = [
             prediction
             if flagged
             else Detection3DSamplePredictions(
@@ -302,13 +317,13 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
                 scores_3d=prediction.scores_3d[:0],
                 labels_3d=prediction.labels_3d[:0],
             )
-            for prediction, flagged in zip(predictions, det3d_mask.tolist())
+            for prediction, flagged in zip(detection3d, det3d_mask.tolist())
         ]
         return EvalOutput(
             detection3d=detection3d_eval_output(
-                ModelPredictions(detection3d_predictions=predictions), batch
+                ModelPredictions(detection3d_predictions=scored_detection3d), batch
             ),
-            segmentation3d=segmentation3d_eval_output(outputs.segmentation3d().logits, batch),
+            segmentation3d=segmentation3d_eval_output(segmentation3d, batch),
         )
 
     def decode_outputs(

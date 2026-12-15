@@ -298,3 +298,19 @@ class TestFRNetDecodeOutputs(unittest.TestCase):
             ValueError, "point_mask selects 4 points, pred_labels describe 3"
         ):
             _make_frnet().decode_outputs(_make_batch(num_points=4), outputs)
+
+    def test_the_label_is_the_largest_logit_when_the_probabilities_tie(self) -> None:
+        """Test that the label follows the logits, also where float32 rounds the softmax to a tie.
+
+        Input: one point whose second logit is larger by less than float32 resolves after softmax.
+        Expected: label 1, the class of the larger logit, with equal probabilities.
+        Check: the label and the two probabilities.
+        """
+        logits = torch.tensor([[0.0, 1e-9, -5.0]])
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+        predictions = _make_frnet().decode_outputs(_make_batch(num_points=1), outputs)
+
+        segmentation = predictions.segmentation3d_predictions
+        self.assertEqual(segmentation.pred_probs[0, 0], segmentation.pred_probs[0, 1])
+        self.assertEqual(segmentation.pred_labels.tolist(), [1])

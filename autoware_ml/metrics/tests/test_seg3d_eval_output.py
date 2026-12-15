@@ -20,13 +20,18 @@ import torch
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaBatch
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
+from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
+from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
+from autoware_ml.metrics.eval_mixin import MetricEvalMixin
 from autoware_ml.metrics.segmentation3d.eval_output import (
-    concat_frame_ids,
+    segmentation3d_eval_output,
     segmentation3d_frames_eval_output,
 )
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
     build_detection3d_gt_batch,
+    build_point_cloud_batch,
 )
 
 
@@ -51,19 +56,125 @@ def _batch_inputs(
     return batch_inputs.replace(multi_task_gt_batch=gt_batch)
 
 
-class TestConcatFrameIds(unittest.TestCase):
-    """The frame index of every point follows the cumulative point offsets."""
+class TestSegmentation3DEvalOutput(unittest.TestCase):
+    """The point predictions of a batch are paired with the labels of the points they are for."""
 
-    def test_buckets_points_by_offset(self) -> None:
+    def setUp(self) -> None:
+        """Build two frames of three and two points, each point labelled with its own index."""
+        points = torch.arange(20, dtype=torch.float32).reshape(5, 4)
+        point_cloud = build_point_cloud_batch([points[:3], points[3:]])
+        labels = Segmentation3DGTBatch(
+            gt_semantic_masks=torch.arange(5), batch_indices=point_cloud.batch_indices
+        )
+        self.points = points
+        self.batch_inputs = build_batch_inputs(point_cloud=point_cloud, segmentation=labels)
+
+    def test_pairs_the_predicted_points_with_their_labels_per_frame(self) -> None:
+        """Test that only the points the mask selects are scored, in their own frame.
+
+        Input: predictions for points 0, 2 and 4 of a batch of two frames (points 0-2 and 3-4).
+        Expected: the first frame holds points 0 and 2, the second point 4, each with its
+            coordinates, its label and its predicted row.
+        Check: the targets, coordinates, predictions and scores of both frames.
         """
-        Input: two frames with 3 and 2 sampled points, so the offset is [3, 5], and the inverse
-        mapping of six original points into the sampled indices.
-        Expected: every original point resolves to the frame of the sampled point it maps to.
-        Check: the frame ids.
+        predictions = Segmentation3DPredictions(
+            pred_labels=torch.tensor([1, 0, 1]),
+            pred_probs=torch.tensor([[0.2, 0.8], [0.9, 0.1], [0.25, 0.75]]),
+            point_mask=torch.tensor([True, False, True, False, True]),
+        )
+
+        first, second = segmentation3d_eval_output(predictions, self.batch_inputs).frames
+
+        self.assertEqual(first.target.tolist(), [0, 2])
+        self.assertEqual(second.target.tolist(), [4])
+        self.assertTrue(torch.equal(first.coord, self.points[[0, 2], :3]))
+        self.assertTrue(torch.equal(second.coord, self.points[[4], :3]))
+        self.assertEqual(first.pred.tolist(), [1, 0])
+        self.assertEqual(second.pred.tolist(), [1])
+        self.assertIsNotNone(second.scores)
+        self.assertEqual(second.scores.tolist(), [[0.25, 0.75]])
+
+    def test_a_frame_without_predicted_points_keeps_its_entry(self) -> None:
+        """Test that a frame none of whose points are predicted for stays in the output, empty.
+
+        Input: predictions for the two points of the second frame only.
+        Expected: two frames, the first with no points.
+        Check: the number of frames and the number of points of each.
         """
-        offset = torch.tensor([3, 5])
-        inverse = torch.tensor([0, 2, 2, 3, 4, 4])
-        self.assertEqual(concat_frame_ids(offset, inverse).tolist(), [0, 0, 0, 1, 1, 1])
+        predictions = Segmentation3DPredictions(
+            pred_labels=torch.tensor([0, 1]),
+            pred_probs=torch.full((2, 2), 0.5),
+            point_mask=torch.tensor([False, False, False, True, True]),
+        )
+
+        frames = segmentation3d_eval_output(predictions, self.batch_inputs).frames
+
+        self.assertEqual([frame.pred.shape[0] for frame in frames], [0, 2])
+
+    def test_refuses_a_batch_without_labels(self) -> None:
+        """Test that predictions cannot be scored on a batch that carries no labels.
+
+        Input: predictions and a batch with points but no segmentation ground truth.
+        Expected: ValueError naming the points and their labels.
+        Check: the error message.
+        """
+        predictions = Segmentation3DPredictions(
+            pred_labels=torch.zeros(5, dtype=torch.int64),
+            pred_probs=torch.full((5, 2), 0.5),
+            point_mask=torch.ones(5, dtype=torch.bool),
+        )
+        unlabelled = build_batch_inputs(point_cloud=build_point_cloud_batch([self.points]))
+
+        with self.assertRaisesRegex(
+            ValueError, "requires the points of the batch and their labels"
+        ):
+            segmentation3d_eval_output(predictions, unlabelled)
+
+
+class TestDefaultBuildEvalOutput(unittest.TestCase):
+    """The default eval output pairs the tasks the predictions carry."""
+
+    def test_pairs_the_segmentation_predictions_and_leaves_detection_unset(self) -> None:
+        """Test that a model that only segments gets segmentation frames and no detection frames.
+
+        Input: segmentation predictions for the four points of a one-frame labelled batch.
+        Expected: one segmentation frame of four points, and no detection output.
+        Check: the detection output is None and the frame holds four predictions.
+        """
+        points = torch.zeros((4, 4))
+        point_cloud = build_point_cloud_batch([points])
+        labels = Segmentation3DGTBatch(
+            gt_semantic_masks=torch.zeros(4, dtype=torch.int64),
+            batch_indices=point_cloud.batch_indices,
+        )
+        predictions = ModelPredictions(
+            segmentation3d_predictions=Segmentation3DPredictions(
+                pred_labels=torch.zeros(4, dtype=torch.int64),
+                pred_probs=torch.full((4, 2), 0.5),
+                point_mask=torch.ones(4, dtype=torch.bool),
+            )
+        )
+
+        eval_output = MetricEvalMixin().build_eval_output(
+            build_batch_inputs(point_cloud=point_cloud, segmentation=labels), predictions
+        )
+
+        self.assertIsNone(eval_output.detection3d)
+        self.assertIsNotNone(eval_output.segmentation3d)
+        (frame,) = eval_output.segmentation3d.frames
+        self.assertEqual(frame.pred.shape[0], 4)
+
+    def test_predictions_of_neither_task_give_an_empty_output(self) -> None:
+        """Test that predictions without detection and segmentation pair nothing.
+
+        Input: empty predictions and a batch without ground truth.
+        Expected: an eval output with both tasks unset.
+        Check: both parts are None.
+        """
+        eval_output = MetricEvalMixin().build_eval_output(build_batch_inputs(), ModelPredictions())
+
+        self.assertIsNone(eval_output.detection3d)
+        self.assertIsNone(eval_output.segmentation3d)
 
 
 class TestSegmentation3DFramesEvalOutput(unittest.TestCase):

@@ -35,7 +35,6 @@ from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
     PTv3Seg3DDecoderHead,
-    segmentation3d_eval_output,
     segmentation3d_point_loss,
     segmentation3d_predict_outputs,
 )
@@ -46,7 +45,6 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
     PTv3Seg3DHeadExportModule,
     split_block_parameters,
 )
-from autoware_ml.metrics.eval_output import EvalOutput
 
 
 class PTv3Segmentation3DModel(PTv3BaseModel):
@@ -126,20 +124,6 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
         """
         return segmentation3d_point_loss(
             self.seg3d_head, outputs.segmentation3d().logits, batch_inputs
-        )
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Gather the voxel predictions of the current frame points for the metrics.
-
-        Args:
-            batch: Model inputs of the evaluation step.
-            outputs: Segmentation head outputs returned by :meth:`forward`.
-
-        Returns:
-            The eval output with the segmentation frames the suites consume.
-        """
-        return EvalOutput(
-            segmentation3d=segmentation3d_eval_output(outputs.segmentation3d().logits, batch)
         )
 
     def decode_outputs(
