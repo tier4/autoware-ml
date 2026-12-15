@@ -369,7 +369,7 @@ def _drop_noop_input_casts(model: Any) -> int:
         if node.op_type == "Cast"
         and node.input[0] in float_inputs
         and node.output[0] not in graph_outputs
-        and onnx.helper.get_node_attr_value(node, "to") == onnx.TensorProto.FLOAT
+        and helper.get_node_attr_value(node, "to") == onnx.TensorProto.FLOAT
     ]
     for cast in noop_casts:
         for node in model.graph.node:
@@ -680,12 +680,20 @@ def _raise_fp32_nodes(
 
 
 def _remove_dead_nodes(model: Any) -> None:
-    """Drop the nodes whose outputs nothing reads, e.g. casts the raise bypassed."""
+    """Drop the nodes with outputs that nothing reads, e.g. casts the raise bypassed.
+
+    The sweep covers the whole graph, so it also drops nodes that were dead in the export
+    already. Nodes without outputs are kept, they have no value that could be unread.
+    """
     graph = model.graph
     outputs = {output.name for output in graph.output}
     while True:
         read = {name for node in graph.node for name in node.input} | outputs
-        dead = [node for node in graph.node if not any(out in read for out in node.output)]
+        dead = [
+            node
+            for node in graph.node
+            if node.output and not any(out in read for out in node.output)
+        ]
         if not dead:
             return
         for node in dead:

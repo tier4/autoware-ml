@@ -38,6 +38,7 @@ from autoware_ml.utils.onnx_precision import (
     convert_onnx_precision,
     declared_fp32,
     _mixed_type_nodes,
+    _remove_dead_nodes,
     _node_in_scopes,
     _sort_nodes,
     declared_onnx_precisions,
@@ -571,3 +572,17 @@ class TestGraphChecks(unittest.TestCase):
         model.graph.node[0].input[1] = "missing"
         with self.assertRaisesRegex(ValueError, "missing"):
             _sort_nodes(model)
+
+
+class TestRemoveDeadNodes(unittest.TestCase):
+    def test_a_dead_node_goes_and_a_node_without_outputs_stays(self) -> None:
+        """
+        Input: a graph with a node whose output nothing reads and a node without outputs.
+        Expected: the unread node is removed, the node without outputs is kept, as no value of it
+          can be unread. Before the fix both were removed, as any() of no outputs is False.
+        """
+        model = _add_graph(TensorProto.FLOAT)
+        model.graph.node.append(helper.make_node("Identity", ["x"], ["unread"], name="dead"))
+        model.graph.node.append(helper.make_node("Identity", ["x"], [], name="no_outputs"))
+        _remove_dead_nodes(model)
+        self.assertEqual([node.name for node in model.graph.node], ["add", "no_outputs"])
