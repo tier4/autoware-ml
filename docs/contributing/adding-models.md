@@ -131,19 +131,20 @@ class MyModel(ModuleBaseModel):
    `on_predict_epoch_start`) call `super()` first; the validation and test hooks of the base
    model reset the metric suites.
    A head that starts from anchors derived from the data, such as k-means anchors of the
-   training boxes, takes them as a submodule deriving `AnchorBase`
-   (`autoware_ml.datamodule.anchors.anchor_base`) and reads its `anchors` tensor:
-   - The anchor module derives the anchors from the records the dataset tasks read, so it works
-     on every database with those tasks. It reads the training split unless its `split` argument
-     names another one.
+   training boxes, takes them as an `Anchors` submodule (`autoware_ml.models.common.anchors`)
+   and reads its `anchors` tensor:
    - Trainable anchors are a parameter of the module and the others a buffer, so weights and
-     checkpoints carry them either way.
-   - `ModuleBaseModel.prepare_data()` builds the anchors still empty into `anchors/` of the
-     cache directory, apart from the record tables, keyed by the anchor settings, the split, the
-     splitter and the data. `configure_model()` fills them on every rank.
-   - Weights load while the model is built, before `configure_model()`, so the `ready` flag of
-     each anchor module tells whether the weights filled it. Anchors filled by weights read no
-     cache, and weights holding the anchors without their flag, or the reverse, fail to load.
+     checkpoints carry them either way. The `ready` flag of the module tells whether they are
+     filled, and weights holding the anchors without their flag, or the reverse, fail to load.
+   - An `AnchorBuilder` (`autoware_ml.anchors.anchor_builder`) derives the anchors from bound
+     datasets through their dataset tasks. It knows no model and no trainer.
+   - The `AnchorFilling` callback (`autoware_ml.callbacks.anchor_filling`) maps the module path
+     of every `Anchors` of the model to its builder. Before training it builds the anchors still
+     empty from the training split into `anchors/` of the cache directory, keyed by the builder
+     settings, the split, the splitter and the data, and fills them on every rank, before a
+     weight averaging callback listed after it copies the model. Anchors filled by weights read
+     no data. A resumed run takes its anchors from the checkpoint, so the callback config passes
+     `resume_checkpoint: ${oc.select:resume_checkpoint,null}`.
 
 ## Step 2: Choose the Data
 

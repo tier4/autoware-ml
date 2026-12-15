@@ -35,7 +35,6 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
-from autoware_ml.datamodule.anchors.anchor_base import AnchorBase
 from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
 from autoware_ml.deployment.graphs import (
@@ -177,56 +176,6 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
                 "datamodule must stream scene-contiguous frames; use a StreamingDataModule, "
                 f"got {found}."
             )
-
-    def pending_anchors(self) -> list[AnchorBase]:
-        """Anchor modules still empty, filled neither from the cache nor from weights."""
-        return [
-            module
-            for module in self.modules()
-            if isinstance(module, AnchorBase) and not bool(module.ready)
-        ]
-
-    def anchor_datamodule(self) -> DataModule:
-        """Datamodule whose splits the anchors read.
-
-        Raises:
-            ValueError: If the trainer runs without a DataModule.
-        """
-        datamodule = self.trainer.datamodule
-        if not isinstance(datamodule, DataModule):
-            raise ValueError(
-                f"{type(self).__name__} derives anchors from the data, so the trainer needs a "
-                f"DataModule, got {type(datamodule).__name__}."
-            )
-        return datamodule
-
-    def prepare_data(self) -> None:
-        """Build the anchors the heads still lack into the anchor cache.
-
-        Lightning calls it once per node, after the datamodule built its record tables.
-        """
-        super().prepare_data()
-        pending = self.pending_anchors()
-        if not pending:
-            return
-        datamodule = self.anchor_datamodule()
-        for anchors in pending:
-            anchors.prepare(datamodule)
-
-    def configure_model(self) -> None:
-        """Fill the anchors the heads still lack from the anchor cache.
-
-        Lightning calls it on every rank before the strategy wraps the model and the weight
-        averaging copies it. Loaded weights carry their anchors, so those are skipped. A resumed
-        run fills them from the cache too, the checkpoint restore then overwrites them.
-        """
-        super().configure_model()
-        pending = self.pending_anchors()
-        if not pending:
-            return
-        datamodule = self.anchor_datamodule()
-        for anchors in pending:
-            anchors.fill(datamodule)
 
     def transfer_batch_to_device(
         self, batch: ModelGTBatch, device: torch.device, dataloader_idx: int

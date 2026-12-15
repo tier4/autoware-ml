@@ -522,8 +522,8 @@ class TestDataModuleSources(MultiSourceTestCase):
     def test_split_datasets_pair_every_database_with_its_bound_dataset(self) -> None:
         """
         Input: two sources, asked for the datasets of the training split before any setup.
-        Expected: the anchors read a split before Lightning sets it up, so the split is built
-            on demand, each database next to the dataset bound to its records.
+        Expected: the split is built on demand, each database next to the dataset bound to its
+            records.
         Check: the databases in declaration order, each beside its bound dataset.
         """
         data_module = self.build_data_module(
