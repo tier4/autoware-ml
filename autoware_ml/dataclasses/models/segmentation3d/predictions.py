@@ -33,7 +33,8 @@ class Segmentation3DPredictions(BaseModel):
       pred_labels: Predicted class of every point ``point_mask`` selects.
       pred_probs: Class probabilities of every point ``point_mask`` selects.
       point_mask: The points of the batch the predictions are for, in batch order: one row of
-        ``pred_labels`` and ``pred_probs`` per selected point.
+        ``pred_labels`` and ``pred_probs`` per selected point. It has one entry per point of
+        the batch, on the device of the batch the model decoded.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)

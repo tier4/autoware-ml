@@ -282,3 +282,19 @@ class TestFRNetDecodeOutputs(unittest.TestCase):
         segmentation = predictions.segmentation3d_predictions
         self.assertEqual(segmentation.pred_labels.tolist(), [0, 1, 2, 0])
         self.assertEqual(segmentation.point_mask.tolist(), [True] * 4)
+
+    def test_logits_of_fewer_points_than_the_batch_are_refused(self) -> None:
+        """Test that the mask covers the points of the batch, not the rows of the logits.
+
+        Input: the logits of three points and a batch of four points.
+        Expected: ValueError naming the four points of the mask and the three predictions.
+        Check: the error message.
+        """
+        outputs = ModelOutputs(
+            segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=torch.zeros((3, 3)))
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "point_mask selects 4 points, pred_labels describe 3"
+        ):
+            _make_frnet().decode_outputs(_make_batch(num_points=4), outputs)
