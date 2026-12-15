@@ -74,7 +74,8 @@ class MyModel(ModuleBaseModel):
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
         points = multi_task_batch_inputs.multi_task_gt_batch.point_cloud_gt_batch.points
-        probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
+        # The metrics decode outside autocast, where the softmax would keep half precision.
+        probs = torch.softmax(outputs.segmentation3d().logits, dim=1, dtype=torch.float32)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
                 pred_labels=probs.argmax(dim=1),
@@ -157,7 +158,9 @@ record and returns them as a `ModelGTSample`.
 ### Data Flow
 
 ```text
-get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward() -> compute_metrics() / decode_outputs() -> build_eval_output()
+get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward()
+forward() -> compute_metrics()                        # losses
+forward() -> decode_outputs() -> build_eval_output()  # predictions, then the metric suites
 ```
 
 1. `get_data_sample()`: return the sensor file paths, calibration and annotations of a record
