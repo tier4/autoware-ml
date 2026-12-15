@@ -254,13 +254,14 @@ and the same scene in the next epoch draw new ones. The experiment `seed` has to
 
 The flag only changes the transforms that support it. These draw once per scene:
 
-| Transform                  | Alike in every frame of a scene                                    |
-| -------------------------- | ------------------------------------------------------------------ |
-| `GlobalRotScaleTrans`      | yaw, scale and translation                                         |
-| `RandomRotateTargetAngle`  | yaw                                                                |
-| `GlobalBEVRandomFlip`      | horizontal and vertical flip                                       |
-| `ResizeCropFlipRotImage`   | resize, crop, flip and rotation of every camera                    |
-| their `probability`        | whether the transform is applied, decided for the whole scene      |
+| Transform                     | Alike in every frame of a scene                               |
+| ----------------------------- | ------------------------------------------------------------- |
+| `GlobalRotScaleTrans`         | yaw, scale and translation                                    |
+| `RandomRotateTargetAngle`     | yaw                                                           |
+| `GlobalBEVRandomFlip`         | horizontal and vertical flip                                  |
+| `ResizeCropFlipRotImage`      | resize, crop, flip and rotation of every camera               |
+| `CoverResizeCropFlipRotImage` | crop, flip and rotation of every camera                       |
+| their `probability`           | whether the transform is applied, decided for the whole scene |
 
 These draw for every frame on its own, with the flag on as well:
 
@@ -281,16 +282,35 @@ These draw for every frame on its own, with the flag on as well:
 
 Every other transform draws nothing. `CalibrationMisalignment` therefore gives every frame of a
 scene another miscalibration, which a real drive does not have. `ShuffleCameraOrder` has to run
-after a per-camera `ResizeCropFlipRotImage` in a consistent stream: the image augmentation of a
-camera belongs to its position in the camera order, which the shuffle changes from frame to frame.
+after a per-camera `ResizeCropFlipRotImage` or `CoverResizeCropFlipRotImage` in a consistent
+stream: the image augmentation of a camera belongs to its position in the camera order, which the
+shuffle changes from frame to frame.
 
-`ResizeCropFlipRotImage` has `per_camera_augmentation`, true by default, to choose whether the
-cameras of one frame draw their own augmentation or share one. It holds with and without the flag:
+`ResizeCropFlipRotImage` and `CoverResizeCropFlipRotImage` have `per_camera_augmentation`, true by
+default, to choose whether the cameras of one frame draw their own augmentation or share one. It
+holds with and without the flag:
 
 |                       | `per_camera_augmentation: true`                        | `per_camera_augmentation: false`           |
 | --------------------- | ------------------------------------------------------ | ------------------------------------------ |
 | **No stream**         | every camera of every frame draws its own              | one draw per frame, shared by its cameras  |
 | **Consistent stream** | every camera has its own draw, alike over the scene    | one draw for all cameras of the scene      |
+
+`CoverResizeCropFlipRotImage` places its crop in validation as `validation_vertical_crop_position`
+(`center`, `top` or `bottom`) and `validation_horizontal_crop_position` (`center`, `left` or
+`right`) ask. Both take a member of their enum and reject a plain string, so a config builds the
+member:
+
+```yaml
+- _target_: autoware_ml.transforms.camera.resize.CoverResizeCropFlipRotImage
+  target_size: [256, 704]
+  training: false
+  validation_vertical_crop_position:
+    _target_: autoware_ml.transforms.camera.resize.ValidationVerticalCropPosition
+    _args_: [top]
+  validation_horizontal_crop_position:
+    _target_: autoware_ml.transforms.camera.resize.ValidationHorizontalCropPosition
+    _args_: [center]
+```
 
 A transform supports it by setting `stream_consistent` and implementing `transform_in_stream`,
 which draws from the random state it is given instead of the global one of NumPy:
