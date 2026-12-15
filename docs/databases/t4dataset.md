@@ -22,7 +22,7 @@ This module implements the database layer for the **T4** annotation format, buil
 | Module                      | Role                                                                                                                                           | Depends on                                                                              |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `t4scenarios.py`            | `T4Scenarios` extends `Scenarios`: reads scenario YAML files and builds per-split scenario data                                                | `scenarios`                                                                             |
-| `t4records_generator.py`    | `T4RecordsGenerator` reads T4 annotations via `t4-devkit` and builds `T4SampleRecord` per sample                                               | `scenarios`, `schemas`, `t4-devkit`                                                     |
+| `t4records_generator.py`    | `T4RecordsGenerator` reads T4 annotations via `t4-devkit` and builds one `T4SampleRecord` per sample, or per lidar frame with `non_key_frames` | `scenarios`, `schemas`, `t4-devkit`                                                     |
 | `t4v1_records_generator.py` | `T4V1RecordsGenerator` does the same through a `t4-devkit` that reads T4dataset 1.0, see [T4dataset 1.0 scenes](design.md#t4dataset-10-scenes) | `t4records_generator`, `t4channel`                                                      |
 | `t4sample_records.py`       | `T4SampleRecord` holds intermediate per-sample data and converts to the unified dataset row model                                              | `schemas`                                                                               |
 | `t4dataset.py`              | `T4Dataset` extends `BaseDatabase`: orchestrates parallel record generation across scenarios                                                   | `base_database`, `t4scenarios`, `t4records_generator`, `scenarios`, `schemas`, `polars` |
@@ -103,7 +103,7 @@ classDiagram
     T4Dataset --> polars : writes Parquet via DataFrame
 
     T4RecordsGenerator --> T4Scenarios : reads ScenarioData
-    T4RecordsGenerator --> T4SampleRecord : builds per sample
+    T4RecordsGenerator --> T4SampleRecord : builds per sample or lidar frame
     T4RecordsGenerator --> schemas : uses FrameBasicMetadata, LidarFrameDataModel, ...
     T4RecordsGenerator --> t4_devkit : reads T4 annotations
 

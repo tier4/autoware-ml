@@ -63,7 +63,8 @@ def assert_deployment_reproduces_forward(
 
     ``forward()`` and ``deployment_forward()`` compose the same modules twice; this check is
     what keeps the two compositions equal. The runs share the weights, so the tolerances only
-    have to cover kernel-selection noise.
+    have to cover kernel-selection noise. Each run starts a sequence: the deployment is reset
+    before it.
 
     Args:
         model: Model in eval mode declaring ``deployment_graphs()`` and ``deployment_forward()``;
@@ -85,9 +86,11 @@ def assert_deployment_reproduces_forward(
     case = unittest.TestCase()
     deployment = model.deployment_declaration()
     case.assertIsNotNone(deployment, f"{type(model).__name__} declares no deployment graphs.")
+    deployment.reset()
     with torch.no_grad():
         forward_outputs = model(multi_task_batch_inputs)
     reference = forward_tensors(forward_outputs)
+    deployment.reset()
     outputs = run_deployment_in_torch(deployment, multi_task_batch_inputs, device)
     case.assertEqual(
         sorted(reference),

@@ -69,7 +69,7 @@ class CalibrationStatusClassifier(ModuleBaseModel):
             head: Classification head that computes logits, predictions, and losses.
             log_dict_configs: Logging configuration for training and validation.
             **kwargs: Keyword arguments forwarded to :class:`ModuleBaseModel`, such as the
-                data preprocessor, the optimizer and the metrics.
+                data preprocessor, the optimizer and the metric suites.
         """
         super().__init__(log_dict_configs=log_dict_configs, **kwargs)
 
