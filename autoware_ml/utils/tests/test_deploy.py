@@ -21,6 +21,7 @@ from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf
 import re
+import unittest
 
 import onnx
 import pytest
@@ -83,13 +84,17 @@ def test_configured_names_are_refused_when_the_config_is_read() -> None:
             validate_onnx_names_not_configured(OmegaConf.create(cfg))
 
 
-def _identity_spec(dynamic_axes: dict[str, dict[int, str]] | None = None) -> ExportSpec:
+def _identity_spec(
+    dynamic_axes: dict[str, dict[int, str]] | None = None,
+    fp32_inputs: tuple[str, ...] = (),
+) -> ExportSpec:
     return ExportSpec(
         module=torch.nn.Identity(),
         args=(torch.ones(2, 3),),
         input_names=["input"],
         output_names=["output"],
         dynamic_axes=dynamic_axes,
+        fp32_inputs=fp32_inputs,
     )
 
 
@@ -133,6 +138,24 @@ def test_export_spec_refuses_dynamic_axes_of_unknown_tensors() -> None:
     """The TorchScript exporter only warns about such an axis and exports it static."""
     with pytest.raises(ValueError, match=r"for \['inputs'\], which are not among"):
         _identity_spec({"input": {0: "batch"}, "inputs": {0: "batch"}})
+
+
+class TestExportSpecFp32Inputs(unittest.TestCase):
+    def test_an_fp32_input_the_spec_lacks_is_refused(self) -> None:
+        """
+        Input: an export spec keeping ``weights`` in fp32 while its only input is ``input``.
+        Expected: building the spec raises a ValueError naming the unknown fp32 input, instead of
+          the declaration being dropped and the input converted to fp16 without an error.
+        """
+        with self.assertRaisesRegex(ValueError, r"keeps \['weights'\] in fp32"):
+            _identity_spec(fp32_inputs=("weights",))
+
+    def test_an_fp32_input_of_the_spec_is_accepted(self) -> None:
+        """
+        Input: an export spec keeping its input ``input`` in fp32.
+        Expected: the spec is built and reports the fp32 input.
+        """
+        self.assertEqual(_identity_spec(fp32_inputs=("input",)).fp32_inputs, ("input",))
 
 
 def test_export_spec_names_every_input_and_some_output() -> None:
