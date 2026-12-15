@@ -94,35 +94,41 @@ class TestRTDETRv2HeadOutputs(unittest.TestCase):
 
     def build(
         self,
-        num_box_queries: int = 5,
-        encoder: bool = True,
-        num_encoder_classes: int = 3,
-        num_denoising_layers: int = 2,
+        box_shape: tuple[int, ...] = (2, 4, 5, 4),
+        encoder_cls_shape: tuple[int, ...] | None = (4, 5, 3),
+        encoder_bbox_shape: tuple[int, ...] = (4, 5, 4),
+        denoising_cls_shape: tuple[int, ...] = (2, 4, 6, 3),
+        denoising_bbox_shape: tuple[int, ...] = (2, 4, 6, 4),
         num_positive_images: int = 4,
     ) -> RTDETRv2HeadOutputs:
         """Build the outputs of 2 layers, 4 images, 5 queries, 3 classes and 6 denoising queries.
 
+        The logits of every layer are ``(2, 4, 5, 3)``; the other tensors take the given shapes.
+
         Args:
-            num_box_queries: Query count of the boxes of every layer.
-            encoder: Whether the query selection logits are given.
-            num_encoder_classes: Class count of the query selection logits.
-            num_denoising_layers: Layer count of the denoising predictions.
+            box_shape: Shape of the boxes of every layer.
+            encoder_cls_shape: Shape of the query selection logits, None to leave them out.
+            encoder_bbox_shape: Shape of the query selection boxes.
+            denoising_cls_shape: Shape of the denoising logits.
+            denoising_bbox_shape: Shape of the denoising boxes.
             num_positive_images: Image count of the denoising positive indices.
 
         Returns:
             The outputs; the defaults give valid ones.
         """
         denoising = RTDETRv2DenoisingOutputs(
-            cls_scores=torch.zeros(num_denoising_layers, 4, 6, 3),
-            bbox_preds=torch.zeros(num_denoising_layers, 4, 6, 4),
+            cls_scores=torch.zeros(denoising_cls_shape),
+            bbox_preds=torch.zeros(denoising_bbox_shape),
             positive_indices=tuple(torch.tensor([0, 3]) for _ in range(num_positive_images)),
             num_groups=1,
         )
         return RTDETRv2HeadOutputs(
             all_cls_scores=torch.zeros(2, 4, 5, 3),
-            all_bbox_preds=torch.zeros(2, 4, num_box_queries, 4),
-            encoder_cls_scores=torch.zeros(4, 5, num_encoder_classes) if encoder else None,
-            encoder_bbox_preds=torch.zeros(4, 5, 4),
+            all_bbox_preds=torch.zeros(box_shape),
+            encoder_cls_scores=(
+                torch.zeros(encoder_cls_shape) if encoder_cls_shape is not None else None
+            ),
+            encoder_bbox_preds=torch.zeros(encoder_bbox_shape),
             denoising=denoising,
         )
 
@@ -139,35 +145,42 @@ class TestRTDETRv2HeadOutputs(unittest.TestCase):
     def test_inconsistent_predictions_are_refused(self) -> None:
         """Test that inconsistent RT-DETRv2 predictions are refused.
 
-        Input: five outputs, each with one field that does not fit: boxes of 4 queries for
-        logits of 5; query selection boxes without logits; query selection logits of 2
-        classes instead of 3; denoising predictions of 1 layer instead of 2; positives of
-        3 images instead of 4.
+        Input: outputs of 2 layers, 4 images, 5 queries and 3 classes, each with one field
+            that does not fit, as the case names say: of the matching predictions, the query
+            selection and the denoising predictions.
         Expected: the predictions of a query are read at the same index of every tensor, so
-        each is rejected when the outputs are built.
+            each is rejected when the outputs are built.
         Check: a ValidationError is raised for each.
         """
-        for num_box_queries, encoder, num_encoder_classes, num_denoising_layers, num_positives in (
-            (4, True, 3, 2, 4),
-            (5, False, 3, 2, 4),
-            (5, True, 2, 2, 4),
-            (5, True, 3, 1, 4),
-            (5, True, 3, 2, 3),
-        ):
-            with (
-                self.subTest(
-                    num_box_queries=num_box_queries,
-                    encoder=encoder,
-                    num_encoder_classes=num_encoder_classes,
-                    num_denoising_layers=num_denoising_layers,
-                    num_positive_images=num_positives,
+        cases = (
+            ("boxes of 4 queries", lambda: self.build(box_shape=(2, 4, 4, 4))),
+            ("query selection boxes without logits", lambda: self.build(encoder_cls_shape=None)),
+            (
+                "query selection logits of 2 classes",
+                lambda: self.build(encoder_cls_shape=(4, 5, 2)),
+            ),
+            (
+                "query selection boxes of 4 queries",
+                lambda: self.build(encoder_bbox_shape=(4, 4, 4)),
+            ),
+            ("denoising boxes of 7 queries", lambda: self.build(denoising_bbox_shape=(2, 4, 7, 4))),
+            (
+                "denoising of 1 layer",
+                lambda: self.build(
+                    denoising_cls_shape=(1, 4, 6, 3), denoising_bbox_shape=(1, 4, 6, 4)
                 ),
-                self.assertRaises(ValidationError),
-            ):
-                self.build(
-                    num_box_queries=num_box_queries,
-                    encoder=encoder,
-                    num_encoder_classes=num_encoder_classes,
-                    num_denoising_layers=num_denoising_layers,
-                    num_positive_images=num_positives,
-                )
+            ),
+            (
+                "denoising of 3 images",
+                lambda: self.build(
+                    denoising_cls_shape=(2, 3, 6, 3),
+                    denoising_bbox_shape=(2, 3, 6, 4),
+                    num_positive_images=3,
+                ),
+            ),
+            ("denoising logits of 2 classes", lambda: self.build(denoising_cls_shape=(2, 4, 6, 2))),
+            ("positives of 3 images", lambda: self.build(num_positive_images=3)),
+        )
+        for name, build in cases:
+            with self.subTest(case=name), self.assertRaises(ValidationError):
+                build()
