@@ -61,7 +61,12 @@ def kmeans(
 
     Returns:
         Tuple of centroids ``(num_clusters, D)`` and assignments ``(N,)``.
+
+    Raises:
+        ValueError: If there is no iteration, the assignments would not be the nearest centroids.
     """
+    if iterations < 1:
+        raise ValueError(f"k-means needs at least one iteration, got {iterations}.")
     generator = torch.Generator(device=points.device).manual_seed(seed)
     initial = torch.randperm(points.shape[0], generator=generator, device=points.device)
     centroids = points[initial[:num_clusters]].clone()
