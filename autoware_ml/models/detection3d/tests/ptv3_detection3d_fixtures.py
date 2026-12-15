@@ -160,6 +160,8 @@ def build_seg3d_model(
     point_cloud_range: Sequence[float] = POINT_CLOUD_RANGE,
     voxel_encoder_type: type[VoxelFeatureEncoder] = SweepSplitVoxelFeatureEncoder,
     patch_sizes: Sequence[int] = (4, 4),
+    enc_channels: Sequence[int] = (8, 16),
+    dec_depths: Sequence[int] = (1,),
 ) -> PTv3Segmentation3DModel:
     """Return a small PTv3 segmentation model for tests.
 
@@ -167,6 +169,8 @@ def build_seg3d_model(
         point_cloud_range: Range the export geometry is derived from.
         voxel_encoder_type: Voxel feature encoder feeding the embedding stem.
         patch_sizes: Attention window of every level, the input level first.
+        enc_channels: Width of every encoder level.
+        dec_depths: Blocks of every decoder level.
 
     Returns:
         The segmentation model on the CPU.
@@ -174,9 +178,11 @@ def build_seg3d_model(
     return PTv3Segmentation3DModel(
         log_dict_configs=LogDictConfigs(prog_bar=False),
         data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
-        encoder=build_ptv3_encoder(voxel_encoder_type.out_channels, patch_sizes),
+        encoder=build_ptv3_encoder(voxel_encoder_type.out_channels, patch_sizes, enc_channels),
         voxel_encoder=voxel_encoder_type(),
-        seg3d_head=build_seg3d_head(patch_sizes=patch_sizes),
+        seg3d_head=build_seg3d_head(
+            dec_depths=dec_depths, patch_sizes=patch_sizes, enc_channels=enc_channels
+        ),
         optimizer=lambda params: torch.optim.AdamW(params, lr=1e-3),
         grid_size=1.0,
         point_cloud_range=list(point_cloud_range),
