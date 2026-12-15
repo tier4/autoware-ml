@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
+import unittest
 
 import pytest
 import torch
@@ -31,9 +32,14 @@ from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentat
 from autoware_ml.deployment.graphs import GraphTensor, run_deployment_in_torch
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
+    assert_same_detection3d_predictions,
+    assert_same_segmentation3d_predictions,
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
-from autoware_ml.models.detection3d.tests.head_output_fixtures import build_transfusion_outputs
+from autoware_ml.models.detection3d.tests.head_output_fixtures import (
+    build_transfusion_outputs,
+    random_transfusion_branches,
+)
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
     build_detection3d_gt_batch,
@@ -41,7 +47,10 @@ from autoware_ml.models.tests.batch_inputs_fixtures import (
 )
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
+from autoware_ml.models.detection3d.task_modules.bbox_coders import ScoreThresholdConfig
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
+    CLASS_NAMES,
+    SCORE_THRESHOLD_CONFIGS,
     build_bev_neck,
     build_inputs,
     build_ptv3_encoder,
@@ -270,11 +279,16 @@ def _save_detection3d_checkpoint(
     return checkpoint_path
 
 
-def _build_det3d_seg3d_model(patch_sizes: Sequence[int] = (4, 4)) -> PTv3Det3DSeg3DModel:
+def _build_det3d_seg3d_model(
+    patch_sizes: Sequence[int] = (4, 4),
+    score_threshold_configs: Sequence[ScoreThresholdConfig] | None = SCORE_THRESHOLD_CONFIGS,
+) -> PTv3Det3DSeg3DModel:
     """Return a small joint PTv3 model over the test encoder.
 
     Args:
         patch_sizes: Attention window of every level, the input level first.
+        score_threshold_configs: Score thresholds of the box coder, ``None`` to keep every
+            proposal.
 
     Returns:
         The joint model on the CPU.
@@ -286,7 +300,7 @@ def _build_det3d_seg3d_model(patch_sizes: Sequence[int] = (4, 4)) -> PTv3Det3DSe
         voxel_encoder=SweepSplitVoxelFeatureEncoder(),
         seg3d_head=build_seg3d_head(patch_sizes=patch_sizes),
         bev_neck=build_bev_neck(),
-        bbox_head=build_transfusion_head(),
+        bbox_head=build_transfusion_head(score_threshold_configs=score_threshold_configs),
         grid_size=1.0,
         point_cloud_range=[0.0, 0.0, -2.0, 8.0, 8.0, 2.0],
     )
@@ -428,3 +442,48 @@ def test_ptv3_det3d_seg3d_seg3d_logits_invariant_to_det3d_branch_pass() -> None:
         seg3d_only_logits = model.seg3d_head(point)
 
     torch.testing.assert_close(joint_logits, seg3d_only_logits)
+
+
+class TestJointDeployedPredictions(unittest.TestCase):
+    """The outputs of the two deployed heads are decoded as forward()'s are."""
+
+    def test_deployed_predictions_equal_the_predictions_of_the_typed_outputs(self) -> None:
+        """Test that the named outputs of both heads give the predictions the typed ones give.
+
+        Input: random detection head outputs of a head that keeps every proposal and random
+            voxel logits, typed as forward() returns them and under the names of the two
+            deployed head graphs.
+        Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
+            gives: the same boxes, and the same labels and probabilities for the same points.
+        Check: every tensor of the detection sample and of the segmentation predictions,
+            exactly.
+        """
+        torch.manual_seed(0)
+        model = _build_det3d_seg3d_model(score_threshold_configs=None).eval()
+        batch = build_inputs()
+        det3d_outputs = build_transfusion_outputs(
+            random_transfusion_branches(len(CLASS_NAMES), model.bbox_head.num_proposals)
+        )
+        logits = torch.randn(batch.voxels_data.voxels.shape[0], 3)
+        reference = model.decode_outputs(
+            batch,
+            ModelOutputs(
+                detection3d_head_outputs=Detection3DHeadOutputs(
+                    center_head_outputs=None, transfusion_head_outputs=det3d_outputs
+                ),
+                segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits),
+            ),
+        )
+        names = model.bbox_head.export_output_names
+        probs = logits.softmax(dim=1)
+        deployed_outputs = {"pred_labels": probs.argmax(dim=1), "pred_probs": probs}
+        deployed_outputs.update(zip(names, det3d_outputs.export_tensors(names)))
+
+        deployed = model.decode_deployed_outputs(batch, deployed_outputs)
+
+        (sample,) = deployed.detection3d_predictions
+        (expected,) = reference.detection3d_predictions
+        assert_same_detection3d_predictions(sample, expected)
+        assert_same_segmentation3d_predictions(
+            deployed.segmentation3d_predictions, reference.segmentation3d_predictions
+        )

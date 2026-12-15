@@ -35,13 +35,16 @@ from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
-from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
+from autoware_ml.dataclasses.models.detection3d.head_outputs import (
+    Detection3DHeadOutputs,
+    TransFusionHeadOutputs,
+)
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
-from autoware_ml.deployment.graphs import DeploymentGraph
+from autoware_ml.deployment.graphs import DeploymentGraph, GraphTensor
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
@@ -52,10 +55,12 @@ from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
     PTv3Seg3DDecoderHead,
     segmentation3d_point_loss,
+    segmentation3d_predict_deployed_outputs,
     segmentation3d_predict_outputs,
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.segmentation3d.ptv3_base import (
+    SEG3D_HEAD_OUTPUT_NAMES,
     PTv3BaseModel,
     PTv3EncoderExportModule,
     PTv3Seg3DHeadExportModule,
@@ -375,4 +380,37 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             PTv3Det3DHeadExportModule(
                 self.bev_neck, self.bbox_head, len(self.encoder.stride) + 1
             ).build_deployment_graph(),
+        )
+
+    def decode_deployed_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> ModelPredictions:
+        """Decode the outputs of the two deployed heads as :meth:`decode_outputs` decodes
+        ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from.
+            outputs: The segmentation head's ``pred_labels`` and ``pred_probs`` and the
+                detection head's outputs, as :meth:`deployment_forward` returned them.
+
+        Returns:
+            The decoded boxes of every sample and the label of every original point.
+
+        Raises:
+            KeyError: If ``outputs`` misses an output of one of the two heads.
+        """
+        pred_labels_name, pred_probs_name = SEG3D_HEAD_OUTPUT_NAMES
+        detection3d_predictions = self.bbox_head.decode_outputs(
+            Detection3DHeadOutputs(
+                center_head_outputs=None,
+                transfusion_head_outputs=TransFusionHeadOutputs.from_export_tensors(
+                    outputs, self.bbox_head.export_output_names
+                ),
+            )
+        )
+        return ModelPredictions(
+            detection3d_predictions=detection3d_predictions.detection3d_predictions,
+            segmentation3d_predictions=segmentation3d_predict_deployed_outputs(
+                outputs[pred_labels_name], outputs[pred_probs_name], multi_task_batch_inputs
+            ),
         )

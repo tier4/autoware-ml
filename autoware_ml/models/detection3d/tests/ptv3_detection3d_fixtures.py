@@ -196,12 +196,25 @@ def build_bev_neck() -> PTv3Det3DBEVNeck:
 
 
 CLASS_NAMES = ("car", "pedestrian")
+SCORE_THRESHOLD_CONFIGS = (
+    ScoreThresholdConfig(class_names=list(CLASS_NAMES), score_threshold=0.1),
+)
 
 
 def build_transfusion_head(
     point_cloud_range: Sequence[float] = POINT_CLOUD_RANGE,
+    score_threshold_configs: Sequence[ScoreThresholdConfig] | None = SCORE_THRESHOLD_CONFIGS,
 ) -> TransFusionHead:
-    """Return a lightweight TransFusion head for PTv3 tests."""
+    """Return a lightweight TransFusion head for PTv3 tests.
+
+    Args:
+        point_cloud_range: Range of the BEV canvas the head decodes on.
+        score_threshold_configs: Score thresholds of the box coder, ``None`` to keep every
+            proposal.
+
+    Returns:
+        The head on the CPU.
+    """
     return TransFusionHead(
         num_proposals=8,
         auxiliary=False,
@@ -221,9 +234,7 @@ def build_transfusion_head(
         bbox_coder=TransFusionBBoxCoder(
             pc_range=list(point_cloud_range[:2]),
             class_names=list(CLASS_NAMES),
-            score_threshold_configs=[
-                ScoreThresholdConfig(class_names=list(CLASS_NAMES), score_threshold=0.1)
-            ],
+            score_threshold_configs=score_threshold_configs,
             out_size_factor=1,
             voxel_size=[1.0, 1.0],
             post_center_range=[
@@ -259,6 +270,7 @@ def build_trans_model(
     point_cloud_range: Sequence[float] = POINT_CLOUD_RANGE,
     voxel_encoder_type: type[VoxelFeatureEncoder] = SweepSplitVoxelFeatureEncoder,
     patch_sizes: Sequence[int] = (4, 4),
+    score_threshold_configs: Sequence[ScoreThresholdConfig] | None = SCORE_THRESHOLD_CONFIGS,
 ) -> PTv3Detection3DModel:
     """Return a PTv3 + TransFusionHead detection model for tests.
 
@@ -267,6 +279,8 @@ def build_trans_model(
         point_cloud_range: Range of the BEV canvas and of the export geometry.
         voxel_encoder_type: Voxel feature encoder feeding the embedding stem.
         patch_sizes: Attention window of every level, the input level first.
+        score_threshold_configs: Score thresholds of the box coder, ``None`` to keep every
+            proposal.
 
     Returns:
         The detection model on the CPU.
@@ -277,7 +291,7 @@ def build_trans_model(
         encoder=build_ptv3_encoder(voxel_encoder_type.out_channels, patch_sizes),
         voxel_encoder=voxel_encoder_type(),
         bev_neck=build_bev_neck(),
-        bbox_head=build_transfusion_head(point_cloud_range),
+        bbox_head=build_transfusion_head(point_cloud_range, score_threshold_configs),
         freeze_encoder=freeze_encoder,
         grid_size=1.0,
         point_cloud_range=list(point_cloud_range),
