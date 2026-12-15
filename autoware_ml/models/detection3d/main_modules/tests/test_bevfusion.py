@@ -38,6 +38,7 @@ from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.deployment.graphs import GraphTensor
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
+    assert_same_detection3d_predictions,
     assert_specs_export_onnx_with_the_declared_io,
 )
 from autoware_ml.models.detection3d.encoders.bev_middle_encoder import BEVMiddleEncoder
@@ -727,11 +728,7 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
             )
         (sample,) = deployed.detection3d_predictions
         (expected,) = reference.detection3d_predictions
-        self.assertGreater(len(sample.scores_3d), 0)
-        for name in ("bboxes_3d", "scores_3d", "labels_3d"):
-            torch.testing.assert_close(
-                getattr(sample, name), getattr(expected, name), rtol=0, atol=0, msg=name
-            )
+        assert_same_detection3d_predictions(sample, expected)
 
     def test_specs_export_onnx_with_the_declared_io(self) -> None:
         """Test that the lidar graph's spec exports an ONNX with the declared inputs and outputs.

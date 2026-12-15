@@ -599,6 +599,9 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
 
         Returns:
             The detections of the sample.
+
+        Raises:
+            KeyError: If ``outputs`` misses ``bbox_pred``, ``score`` or ``label_pred``.
         """
         del multi_task_batch_inputs
         return decode_exported_detection3d_outputs(
