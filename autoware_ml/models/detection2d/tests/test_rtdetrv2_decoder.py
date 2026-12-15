@@ -410,6 +410,26 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             ):
                 self._decoder(feat_strides=feat_strides, eval_idx=eval_idx)
 
+    def test_rejects_more_or_fewer_feature_maps_than_levels(self) -> None:
+        """Test that a feature map count other than the level count is refused.
+
+        Input: a 3-level decoder given the 3 test maps plus a fourth, and the first 2 maps,
+            in training and at inference.
+        Expected: each refused naming both counts, instead of the fourth map dropped and the
+            decoder running on 3 levels.
+        Check: the ValueError and its message.
+        """
+        feats = self._feats()
+        extra = torch.zeros(2, HIDDEN_DIM, 1, 2)
+        for name, maps in (("4 maps", [*feats, extra]), ("2 maps", feats[:2])):
+            for training in (True, False):
+                decoder = self._decoder(num_denoising=0).train(training)
+                with (
+                    self.subTest(case=name, training=training),
+                    self.assertRaisesRegex(ValueError, f"per level \\(3\\), got {len(maps)}"),
+                ):
+                    decoder(maps)
+
     def test_initial_scores_are_1_percent_and_boxes_start_at_their_reference(self) -> None:
         """Test that the initial scores are 1% and the boxes start at their reference.
 
