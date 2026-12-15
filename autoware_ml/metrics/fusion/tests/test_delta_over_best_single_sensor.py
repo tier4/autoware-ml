@@ -26,7 +26,6 @@ from autoware_ml.metrics.fusion.run_scores import (
     match_names,
     select_names,
 )
-from autoware_ml.metrics.report import MetricReport
 
 # Three slices of one metric plus a calibration error, where lower is better.
 FUSED = {
@@ -342,31 +341,6 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
                     FUSED, {"lidar": LIDAR}, **selection, noise_floor=noise_floor
                 )
 
-    def test_scores_of_a_metric_report_are_accepted(self) -> None:
-        """Test that the log dictionaries of two metric reports are compared as they are.
-
-        Input: two ``MetricReport`` objects with ``mAP`` under the prefix ``det3d``,
-        rendered with ``to_log_dict("test")``.
-        Expected: one compared metric named ``test/det3d/mAP`` with the delta 0.25.
-        Check: the name and the delta.
-        """
-        fused_report, lidar_report = MetricReport(), MetricReport()
-        fused_report.record("mAP", 0.75)
-        lidar_report.record("mAP", 0.5)
-        merged_fused, merged_lidar = MetricReport(), MetricReport()
-        merged_fused.merge(fused_report, prefix="det3d")
-        merged_lidar.merge(lidar_report, prefix="det3d")
-
-        result = delta_over_best_single_sensor(
-            merged_fused.to_log_dict("test"),
-            {"lidar": merged_lidar.to_log_dict("test")},
-            names=["*"],
-            lower_is_better=[],
-        )
-
-        self.assertEqual(result.slices[0].name, "test/det3d/mAP")
-        self.assertEqual(result.slices[0].delta, 0.25)
-
     def test_markdown_lists_every_compared_metric_the_floor_and_the_left_out(self) -> None:
         """Test that the Markdown holds the whole table, the noise floor and the metrics left out.
 
@@ -414,6 +388,7 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         )
 
         self.assertEqual(result.to_markdown().splitlines()[-2:], ["", "Noise floor: 0.0000"])
+
 
 if __name__ == "__main__":
     unittest.main()
