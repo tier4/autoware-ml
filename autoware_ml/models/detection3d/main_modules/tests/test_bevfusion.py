@@ -707,6 +707,32 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
         )
         self.assertEqual(list(check.deployment_outputs), ["bbox_pred", "score", "label_pred"])
 
+    def test_deployed_predictions_equal_the_predictions_of_forward(self) -> None:
+        """Test that the packed runtime tensors are decoded as forward()'s head outputs are.
+
+        Input: forward()'s head outputs of a single-sample batch, packed by
+            ``export_detection3d_outputs``, so the two decodings start from the same proposals.
+        Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
+            gives: the same boxes, scores and labels.
+        Check: the number of samples, that the sample holds boxes, and every tensor of the
+            sample, exactly.
+        """
+        self.model.eval()
+        batch_inputs = self._build_single_sample_batch_inputs()
+        with torch.no_grad():
+            forward_outputs = self.model(batch_inputs)
+            reference = self.model.decode_outputs(batch_inputs, forward_outputs)
+            deployed = self.model.decode_deployed_outputs(
+                batch_inputs, self._runtime_tensors(forward_outputs)
+            )
+        (sample,) = deployed.detection3d_predictions
+        (expected,) = reference.detection3d_predictions
+        self.assertGreater(len(sample.scores_3d), 0)
+        for name in ("bboxes_3d", "scores_3d", "labels_3d"):
+            torch.testing.assert_close(
+                getattr(sample, name), getattr(expected, name), rtol=0, atol=0, msg=name
+            )
+
     def test_specs_export_onnx_with_the_declared_io(self) -> None:
         """Test that the lidar graph's spec exports an ONNX with the declared inputs and outputs.
 
