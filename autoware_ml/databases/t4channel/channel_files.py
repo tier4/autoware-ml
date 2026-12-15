@@ -48,9 +48,9 @@ class LidarColumn(StrEnum):
     """
     Column of the lidar file of a T4dataset 1.0 channel.
 
-    The schema of T4dataset 1.0 fixes the names, so no configuration declares them. The members
-    are listed in the storage order of the 0.x point matrix, which a reader rebuilds by taking
-    the leading ones.
+    These are the names T4dataset 1.0 gives the fields of the 0.x point file. A channel file
+    lists the columns it holds, so no configuration declares them. The members are in the
+    storage order of the 0.x point matrix, which a reader rebuilds by taking the leading ones.
 
     Attributes:
       X: X coordinate of the point.
