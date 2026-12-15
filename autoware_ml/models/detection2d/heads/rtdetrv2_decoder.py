@@ -199,7 +199,6 @@ class RTDETRv2RefinementDecoder(nn.Module):
                 f"eval_idx must select one of the {num_layers} layers, got {eval_idx}."
             )
         self.layers = nn.ModuleList([copy.deepcopy(decoder_layer) for _ in range(num_layers)])
-        self.num_layers = num_layers
         self.eval_idx = eval_idx if eval_idx >= 0 else num_layers + eval_idx
 
     def forward(
@@ -345,13 +344,10 @@ class RTDETRv2Decoder(nn.Module):
         if num_denoising < 0:
             raise ValueError(f"num_denoising must be 0 or positive, got {num_denoising}.")
 
-        self.hidden_dim = hidden_dim
         self.feat_strides = [int(s) for s in feat_strides]
-        self.num_levels = len(feat_channels)
         self.num_classes = num_classes
         self.num_queries = num_queries
         self.anchor_border_margin = anchor_border_margin
-        self.num_layers = num_layers
 
         self.input_proj = nn.ModuleList(
             nn.Sequential(
@@ -366,7 +362,7 @@ class RTDETRv2Decoder(nn.Module):
         )
 
         decoder_layer = RTDETRv2DecoderLayer(
-            hidden_dim, num_heads, dim_feedforward, dropout, self.num_levels, num_points
+            hidden_dim, num_heads, dim_feedforward, dropout, len(feat_channels), num_points
         )
         self.decoder = RTDETRv2RefinementDecoder(decoder_layer, num_layers, eval_idx)
 
