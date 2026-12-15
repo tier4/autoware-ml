@@ -43,11 +43,8 @@ def outside_camera_planes(
     The image spans ``[0, size]`` in pixels by default, as it does for the 2D boxes projected from
     the 3D boxes (:mod:`autoware_ml.transforms.camera.annotations2d`). A ``pixel_offset`` moves the
     span to ``[-pixel_offset, size - pixel_offset]``: 0.5 is the span of an image whose pixel
-    centers sit on the integer pixel coordinates, the one the frustum of
-    :class:`~autoware_ml.models.detection3d.view_transforms.depth_lss.DepthLSSTransform` covers,
-    which runs from pixel 0 to pixel ``size - 1``. The span is closed: a point on a plane is inside.
-    The projection is a pinhole projection that ignores the distortion coefficients, so the images
-    must be undistorted.
+    centers sit on the integer pixel coordinates. The projection is a pinhole projection that
+    ignores the distortion coefficients, so the images must be undistorted.
 
     The two spans along the width of an image 4 pixels wide, and five boxes in front of the
     camera, each drawn as the extent of its eight corners along ``u``. The height behaves the
@@ -73,11 +70,6 @@ def outside_camera_planes(
     D    between pixel 3.5 and pixel 4      kept               filtered out
     E    right of both spans                filtered out       filtered out
     ==== ================================== ================== ====================
-
-    :func:`boxes_in_camera_views` filters a box out only when all its corners are outside the
-    same plane, so C, which reaches into both spans, is kept either way. B and D are the boxes
-    the offset decides: 0.5 keeps the half pixel left of pixel 0 and gives up the half pixel
-    right of pixel ``size - 0.5``.
 
     Args:
         points: Points in the lidar frame.
