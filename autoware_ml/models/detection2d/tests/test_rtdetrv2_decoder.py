@@ -164,28 +164,33 @@ class TestRTDETRv2Decoder(unittest.TestCase):
     def test_inference_returns_the_eval_idx_layer_of_training(self) -> None:
         """Test that inference returns the eval_idx layer of training.
 
-        Input: a 3-layer decoder with ``eval_idx=1``, run in training with denoising and at
-        inference. Its input projection batch norms stay in eval mode in both.
+        Input: a 3-layer decoder with ``eval_idx=1``, and one with ``eval_idx=-2``, which
+            counts from the end to the same layer; each run in training with denoising and at
+            inference. Its input projection batch norms stay in eval mode in both.
         Expected: inference returns only the second layer, equal to the second layer of
-        training. This holds because the denoising queries do not reach the matching
-        queries, and the cached anchors equal the generated ones.
+            training. This holds because the denoising queries do not reach the matching
+            queries, and the cached anchors equal the generated ones.
         Check: the inference shapes, the absent training outputs, and the predictions
-        against the training ones.
+            against the training ones.
         """
-        decoder = self._decoder(eval_idx=1)
         feats = self._feats()
-        decoder.train()
-        decoder.input_proj.eval()
-        with torch.no_grad():
-            trained = decoder(feats, *self._ground_truth())
+        for eval_idx in (1, -2):
+            with self.subTest(eval_idx=eval_idx):
+                decoder = self._decoder(eval_idx=eval_idx)
+                decoder.train()
+                decoder.input_proj.eval()
+                with torch.no_grad():
+                    trained = decoder(feats, *self._ground_truth())
 
-            inferred = decoder.eval()(feats)
+                    inferred = decoder.eval()(feats)
 
-        self.assertEqual(tuple(inferred.all_cls_scores.shape), (1, 2, NUM_QUERIES, NUM_CLASSES))
-        self.assertIsNone(inferred.encoder_cls_scores)
-        self.assertIsNone(inferred.denoising)
-        torch.testing.assert_close(inferred.all_cls_scores[0], trained.all_cls_scores[1])
-        torch.testing.assert_close(inferred.all_bbox_preds[0], trained.all_bbox_preds[1])
+                self.assertEqual(
+                    tuple(inferred.all_cls_scores.shape), (1, 2, NUM_QUERIES, NUM_CLASSES)
+                )
+                self.assertIsNone(inferred.encoder_cls_scores)
+                self.assertIsNone(inferred.denoising)
+                torch.testing.assert_close(inferred.all_cls_scores[0], trained.all_cls_scores[1])
+                torch.testing.assert_close(inferred.all_bbox_preds[0], trained.all_bbox_preds[1])
 
     def test_seeded_outputs_match_the_official_code(self) -> None:
         """Test that a seeded decoder reproduces the outputs of the official code.
@@ -454,6 +459,23 @@ class TestRTDETRv2Decoder(unittest.TestCase):
 
                     self.assertEqual(torch.allclose(a, b), same)
 
+    def test_rejects_an_eval_spatial_size_not_a_multiple_of_every_stride(self) -> None:
+        """Test that an eval_spatial_size some stride does not divide is refused.
+
+        Input: strides 8, 16 and 32, with ``eval_spatial_size`` 1000 x 1000 and 640 x 650,
+            which 16 and 32 do not divide; the encoder gives 63 x 63 and 32 x 32 levels at
+            1000, while the cache would hold 62 x 62 and 31 x 31.
+        Expected: each refused at construction, naming the strides, instead of a cache that
+            never matches.
+        Check: the ValueError and its message.
+        """
+        for size in ((1000, 1000), (640, 650)):
+            with (
+                self.subTest(size=size),
+                self.assertRaisesRegex(ValueError, r"multiple of every stride \[8, 16, 32\]"),
+            ):
+                self._decoder(eval_spatial_size=size)
+
     def test_runs_in_bfloat16_with_and_without_the_cached_anchors(self) -> None:
         """Test that a bfloat16 decoder runs wherever its anchors come from.
 
@@ -583,20 +605,52 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertIsNone(out.denoising)
         self.assertIsNotNone(out.encoder_cls_scores)
 
-    def test_rejects_mismatched_levels_and_an_eval_idx_beyond_the_layers(self) -> None:
-        """Test that mismatched levels and an eval_idx beyond the layers are refused.
+    def test_rejects_mismatched_levels_a_negative_denoising_count_and_a_bad_eval_idx(
+        self,
+    ) -> None:
+        """Test that mismatched levels, a negative denoising count and a bad eval_idx are refused.
 
-        Input: three channel counts with two strides; and ``eval_idx=3`` and ``eval_idx=-4`` with 3
-        layers.
-        Expected: each is refused at construction.
-        Check: a ValueError is raised for each.
+        Input: three channel counts with two strides; ``num_denoising=-1``, which would
+            otherwise train without denoising; and ``eval_idx=3`` and ``eval_idx=-4`` with 3
+            layers.
+        Expected: each is refused at construction, naming the argument.
+        Check: the ValueError and its message.
         """
-        for feat_strides, eval_idx in (((8, 16), -1), (STRIDES, 3), (STRIDES, -4)):
+        for feat_strides, num_denoising, eval_idx, message in (
+            ((8, 16), 12, -1, "feat_channels and feat_strides"),
+            (STRIDES, -1, -1, "num_denoising must be 0 or positive, got -1"),
+            (STRIDES, 12, 3, "eval_idx"),
+            (STRIDES, 12, -4, "eval_idx"),
+        ):
             with (
-                self.subTest(feat_strides=feat_strides, eval_idx=eval_idx),
-                self.assertRaises(ValueError),
+                self.subTest(
+                    feat_strides=feat_strides, num_denoising=num_denoising, eval_idx=eval_idx
+                ),
+                self.assertRaisesRegex(ValueError, message),
             ):
-                self._decoder(feat_strides=feat_strides, eval_idx=eval_idx)
+                self._decoder(
+                    feat_strides=feat_strides, num_denoising=num_denoising, eval_idx=eval_idx
+                )
+
+    def test_rejects_more_or_fewer_feature_maps_than_levels(self) -> None:
+        """Test that a feature map count other than the level count is refused.
+
+        Input: a 3-level decoder given the 3 test maps plus a fourth, and the first 2 maps,
+            in training and at inference.
+        Expected: each refused naming both counts, instead of the fourth map dropped and the
+            decoder running on 3 levels.
+        Check: the ValueError and its message.
+        """
+        feats = self._feats()
+        extra = torch.zeros(2, HIDDEN_DIM, 1, 2)
+        for name, maps in (("4 maps", [*feats, extra]), ("2 maps", feats[:2])):
+            for training in (True, False):
+                decoder = self._decoder(num_denoising=0).train(training)
+                with (
+                    self.subTest(case=name, training=training),
+                    self.assertRaisesRegex(ValueError, f"per level \\(3\\), got {len(maps)}"),
+                ):
+                    decoder(maps)
 
     def test_initial_scores_are_1_percent_and_boxes_start_at_their_reference(self) -> None:
         """Test that the initial scores are 1% and the boxes start at their reference.

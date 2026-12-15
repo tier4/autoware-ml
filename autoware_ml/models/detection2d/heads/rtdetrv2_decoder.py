@@ -205,7 +205,6 @@ class RTDETRv2RefinementDecoder(nn.Module):
                 f"eval_idx must select one of the {num_layers} layers, got {eval_idx}."
             )
         self.layers = nn.ModuleList([copy.deepcopy(decoder_layer) for _ in range(num_layers)])
-        self.num_layers = num_layers
         self.eval_idx = eval_idx if eval_idx >= 0 else num_layers + eval_idx
 
     def forward(
@@ -341,9 +340,9 @@ class RTDETRv2Decoder(nn.Module):
             box_noise_scale: Box noise of the denoising queries, relative to half the box
                 size.
             eval_spatial_size: Input ``(height, width)`` whose anchors are cached for
-                inference, a multiple of the largest stride: the cache is used when the levels
-                are ``eval_spatial_size / stride`` large, so other sizes, and training,
-                generate the anchors on the fly instead.
+                inference, a multiple of every stride: the cache is used when the levels are
+                ``eval_spatial_size / stride`` large, so other sizes, and training, generate
+                the anchors on the fly instead.
             eval_idx: Decoder layer whose prediction inference returns; negative values count
                 from the end.
             anchor_border_margin: Anchors closer than this to the image border, in normalized
@@ -359,8 +358,9 @@ class RTDETRv2Decoder(nn.Module):
                 varifocal loss.
 
         Raises:
-            ValueError: If ``feat_channels`` and ``feat_strides`` differ in length, or
-                ``eval_idx`` selects no layer.
+            ValueError: If ``feat_channels`` and ``feat_strides`` differ in length,
+                ``num_denoising`` is negative, ``eval_spatial_size`` is not a multiple of every
+                stride, or ``eval_idx`` selects no layer.
         """
         super().__init__()
         if len(feat_channels) != len(feat_strides):
@@ -368,10 +368,10 @@ class RTDETRv2Decoder(nn.Module):
                 "feat_channels and feat_strides must describe the same levels, got "
                 f"{list(feat_channels)} and {list(feat_strides)}."
             )
+        if num_denoising < 0:
+            raise ValueError(f"num_denoising must be 0 or positive, got {num_denoising}.")
 
-        self.hidden_dim = hidden_dim
         self.feat_strides = [int(s) for s in feat_strides]
-        self.num_levels = len(feat_channels)
         self.num_classes = num_classes
         self.num_queries = num_queries
         self.anchor_border_margin = anchor_border_margin
@@ -380,7 +380,6 @@ class RTDETRv2Decoder(nn.Module):
         self.loss_vfl_weight = loss_vfl_weight
         self.loss_bbox_weight = loss_bbox_weight
         self.loss_giou_weight = loss_giou_weight
-        self.num_layers = num_layers
 
         self.input_proj = nn.ModuleList(
             nn.Sequential(
@@ -395,7 +394,7 @@ class RTDETRv2Decoder(nn.Module):
         )
 
         decoder_layer = RTDETRv2DecoderLayer(
-            hidden_dim, num_heads, dim_feedforward, dropout, self.num_levels, num_points
+            hidden_dim, num_heads, dim_feedforward, dropout, len(feat_channels), num_points
         )
         self.decoder = RTDETRv2RefinementDecoder(decoder_layer, num_layers, eval_idx)
 
@@ -429,8 +428,15 @@ class RTDETRv2Decoder(nn.Module):
         self._anchor_spatial_shapes: list[list[int]] | None = None
         if eval_spatial_size is not None:
             eval_height, eval_width = eval_spatial_size
+            # Otherwise the cached level sizes, rounded down, never match the encoder output
+            # and the cache is silently unused.
+            if any(eval_height % s or eval_width % s for s in self.feat_strides):
+                raise ValueError(
+                    f"eval_spatial_size must be a multiple of every stride {self.feat_strides}, "
+                    f"got {list(eval_spatial_size)}."
+                )
             self._anchor_spatial_shapes = [
-                [int(eval_height / s), int(eval_width / s)] for s in self.feat_strides
+                [eval_height // s, eval_width // s] for s in self.feat_strides
             ]
             anchors, valid_mask = self._generate_anchors(self._anchor_spatial_shapes)
             self.register_buffer("anchors", anchors, persistent=False)
@@ -465,10 +471,17 @@ class RTDETRv2Decoder(nn.Module):
         Returns:
             The tokens of every level, flattened row by row and concatenated level by level,
             and the ``(height, width)`` of each level.
+
+        Raises:
+            ValueError: If ``feats`` does not hold one map per level.
         """
+        if len(feats) != len(self.input_proj):
+            raise ValueError(
+                f"feats must hold one map per level ({len(self.input_proj)}), got {len(feats)}."
+            )
         feat_flatten = []
         spatial_shapes = []
-        for proj, feat in zip(self.input_proj, feats):
+        for proj, feat in zip(self.input_proj, feats, strict=True):
             feat = proj(feat)
             spatial_shapes.append(list(feat.shape[2:]))
             feat_flatten.append(feat.flatten(2).permute(0, 2, 1))
@@ -508,7 +521,7 @@ class RTDETRv2Decoder(nn.Module):
         anchors = torch.concat(anchors, dim=1)
         margin = self.anchor_border_margin
         valid_mask = ((anchors > margin) * (anchors < 1 - margin)).all(-1, keepdim=True)
-        anchors = torch.log(anchors / (1 - anchors))
+        anchors = inverse_sigmoid(anchors, eps=INVERSE_SIGMOID_EPS)
         anchors = torch.where(valid_mask, anchors, torch.inf)
         return anchors, valid_mask
 
@@ -586,8 +599,8 @@ class RTDETRv2Decoder(nn.Module):
         """Predict the boxes and class logits of the queries.
 
         Args:
-            feats: Encoder output of every level of ``feat_channels``, exactly one per level
-                and with at least ``num_queries`` tokens in all (neither is checked).
+            feats: Encoder output of every level of ``feat_channels``, exactly one per level,
+                with at least ``num_queries`` tokens in all (the token count is not checked).
             gt_labels: Class index of every box of every image, padded past the valid count;
                 required in training with denoising.
             gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
@@ -600,7 +613,8 @@ class RTDETRv2Decoder(nn.Module):
             queries in training; of the ``eval_idx`` layer only at inference.
 
         Raises:
-            ValueError: If the ground truth is missing in training with denoising.
+            ValueError: If ``feats`` does not hold one map per level, or the ground truth is
+                missing in training with denoising.
         """
         memory, spatial_shapes = self._get_encoder_input(feats)
 
