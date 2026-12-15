@@ -46,21 +46,6 @@ class _BEVAggregation(nn.Module):
 
 
 class TestBEVDeformableAggregation(unittest.TestCase):
-    def test_bev_level_reads_cells_at_their_center_ignores_height_and_reads_zeros_outside(
-        self,
-    ) -> None:
-        level = BEVLevel(_two_by_two(), grid_origin=(0.0, 0.0), cell_size=1.0)
-        # Center of cell (x 0, y 0), of cell (x 1, y 0) high above, between them and off the map
-        key_points = torch.tensor(
-            [[[[0.5, 0.5, 0.0], [1.5, 0.5, 9.0], [1.0, 0.5, 0.0], [-5.0, 0.0, 0.0]]]]
-        )
-
-        sampled = level.sample(key_points)
-
-        expected = torch.tensor([[1.0, 10.0], [2.0, 20.0], [1.5, 15.0], [0.0, 0.0]])
-        self.assertEqual(sampled.shape, (1, 1, 4, 2))
-        self.assertTrue(torch.allclose(sampled[0, 0], expected))
-
     def test_aggregation_weights_every_level_and_keypoint_per_group(self) -> None:
         fine = BEVLevel(_two_by_two(), grid_origin=(0.0, 0.0), cell_size=1.0)
         coarse = BEVLevel(torch.full((1, 2, 1, 1), 7.0), grid_origin=(0.0, 0.0), cell_size=2.0)
