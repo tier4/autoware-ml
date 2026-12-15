@@ -33,8 +33,6 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
-from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.utils.deploy import ExportSpec
 
@@ -281,20 +279,6 @@ class FRNet(ModuleBaseModel):
 
         metrics["loss"] = total_loss
         return metrics
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode the point predictions and pair them with ground truth for metrics.
-
-        Args:
-            batch: Model inputs as fed to the model.
-            outputs: Raw forward outputs.
-
-        Returns:
-            The eval output with the per-frame segmentation frames the suites read.
-        """
-        return EvalOutput(
-            segmentation3d=segmentation3d_eval_output(self.decode_outputs(batch, outputs), batch)
-        )
 
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs

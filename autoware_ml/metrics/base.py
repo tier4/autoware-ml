@@ -201,8 +201,8 @@ class MetricFilter(ABC):
         """
         if frame_meta is None:
             raise ValueError(
-                f"Filter {self.name!r} reads the frame metadata, the model's "
-                "build_eval_output must attach it."
+                f"Filter {self.name!r} reads the frame metadata, which the eval output "
+                "copies from the batch: the dataset must supply it."
             )
         return frame_meta
 

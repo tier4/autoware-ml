@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the segmentation eval-output builders."""
+"""Tests for the segmentation eval-output builders and the default ``build_eval_output``."""
 
 import unittest
 
@@ -23,6 +23,7 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
+from autoware_ml.metrics.eval_mixin import MetricEvalMixin
 from autoware_ml.metrics.segmentation3d.eval_output import (
     segmentation3d_eval_output,
     segmentation3d_frames_eval_output,
@@ -175,6 +176,71 @@ class TestSegmentation3DEvalOutput(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValueError, "requires 3D segmentation predictions"):
             segmentation3d_eval_output(ModelPredictions(), self.batch_inputs)
+
+
+class _PredictingModel(MetricEvalMixin):
+    """A model whose raw outputs are its decoded predictions."""
+
+    def decode_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelPredictions
+    ) -> ModelPredictions:
+        """Give the outputs back.
+
+        Args:
+            multi_task_batch_inputs: Batch of the outputs, unused.
+            outputs: The predictions of the batch.
+
+        Returns:
+            The predictions as they are.
+        """
+        del multi_task_batch_inputs
+        return outputs
+
+
+class TestDefaultBuildEvalOutput(unittest.TestCase):
+    """The default eval output pairs the tasks the predictions carry."""
+
+    def test_pairs_the_segmentation_predictions_and_leaves_detection_unset(self) -> None:
+        """Test that a model that only segments gets segmentation frames and no detection frames.
+
+        Input: segmentation predictions for the four points of a one-frame labelled batch.
+        Expected: one segmentation frame of four points, and no detection output.
+        Check: the detection output is None and the frame holds four predictions.
+        """
+        points = torch.zeros((4, 4))
+        point_cloud = build_point_cloud_batch([points])
+        labels = Segmentation3DGTBatch(
+            gt_semantic_masks=torch.zeros(4, dtype=torch.int64),
+            batch_indices=point_cloud.batch_indices,
+        )
+        predictions = ModelPredictions(
+            segmentation3d_predictions=Segmentation3DPredictions(
+                pred_labels=torch.zeros(4, dtype=torch.int64),
+                pred_probs=torch.full((4, 2), 0.5),
+                point_mask=torch.ones(4, dtype=torch.bool),
+            )
+        )
+
+        eval_output = _PredictingModel().build_eval_output(
+            build_batch_inputs(point_cloud=point_cloud, segmentation=labels), predictions
+        )
+
+        self.assertIsNone(eval_output.detection3d)
+        self.assertIsNotNone(eval_output.segmentation3d)
+        (frame,) = eval_output.segmentation3d.frames
+        self.assertEqual(frame.pred.shape[0], 4)
+
+    def test_predictions_of_neither_task_give_an_empty_output(self) -> None:
+        """Test that predictions without detection and segmentation pair nothing.
+
+        Input: empty predictions and a batch without ground truth.
+        Expected: an eval output with both tasks unset.
+        Check: both parts are None.
+        """
+        eval_output = _PredictingModel().build_eval_output(build_batch_inputs(), ModelPredictions())
+
+        self.assertIsNone(eval_output.detection3d)
+        self.assertIsNone(eval_output.segmentation3d)
 
 
 class TestSegmentation3DFramesEvalOutput(unittest.TestCase):
