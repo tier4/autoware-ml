@@ -157,6 +157,11 @@ def _aggregation_gradients(
 
 class TestSparseDeformableAggregation(unittest.TestCase):
     def test_aggregation_matches_the_plugin_contract(self) -> None:
+        """The aggregation agrees with the plugin loop with autograd on and off.
+
+        Input: two float64 levels, keypoints past the grid on every side, and softmaxed weights.
+        Expected: the features match the reference loop on the forward path and under no_grad.
+        """
         torch.manual_seed(0)
         levels = [
             _random_level((6, 5, 4), voxel_size=0.5, num_voxels=40, channels=4),
@@ -201,6 +206,12 @@ class TestSparseDeformableAggregation(unittest.TestCase):
             self.assertTrue(torch.allclose(gradient.cpu(), expected_gradient))
 
     def test_export_emits_one_aggregation_node_with_the_level_attributes(self) -> None:
+        """
+        Input: a TorchScript export of two levels with an int32 grid each, for one sample.
+        Expected: one autoware::SparseDeformableAggregation node that takes the inputs in order,
+        with the grid dims, voxel sizes, origin and occupancy floor as attributes, and outputs
+        features of shape (1, 5, 8).
+        """
         names = ["key_points", "weights", "feat_fine", "feat_coarse", "grid_fine", "grid_coarse"]
         inputs = (
             torch.rand(1, 5, 3, 3),
