@@ -124,6 +124,22 @@ class TestPointLossSupervision(unittest.TestCase):
 
         torch.testing.assert_close(between, alone)
 
+    def test_a_batch_without_a_supervised_frame_gives_a_zero_loss_that_backpropagates(self) -> None:
+        """
+        Input: two padding slots, so no frame is supervised.
+        Expected: a finite loss of zero cross entropy that backpropagates to the logits.
+        Check: the loss and the cross entropy, and the gradient of the logits.
+        """
+        logits = self.logits[:2].clone().requires_grad_()
+        metrics = segmentation3d_point_loss(
+            self.head, logits, _batch([(1, True, True), (2, True, True)])
+        )
+
+        self.assertTrue(torch.isfinite(metrics["loss"]))
+        self.assertEqual(float(metrics["loss_ce"]), 0.0)
+        metrics["loss"].backward()
+        self.assertIsNotNone(logits.grad)
+
 
 if __name__ == "__main__":
     unittest.main()
