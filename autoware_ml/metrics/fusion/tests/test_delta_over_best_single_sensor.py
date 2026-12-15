@@ -367,27 +367,53 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         self.assertEqual(result.slices[0].name, "test/det3d/mAP")
         self.assertEqual(result.slices[0].delta, 0.25)
 
-    def test_markdown_table_lists_every_compared_metric(self) -> None:
-        """Test that the Markdown table holds a header and one row per compared metric.
+    def test_markdown_lists_every_compared_metric_the_floor_and_the_left_out(self) -> None:
+        """Test that the Markdown holds the whole table, the noise floor and the metrics left out.
 
-        Input: the comparison of one metric, fused 0.75 against LiDAR 0.5 and camera 0.25.
-        Expected: a header row, an alignment row and one row with the values to four
-        decimals, the signed delta and the two flags.
+        Input: fused 0.75 and 0.1 against LiDAR 0.5 and 0.5 and camera 0.25 and 0.25, with a
+        noise floor of 0.3, and a third metric the camera run does not report.
+        Expected: the header, the alignment row and one row per compared metric with the
+        values to four decimals, the signed delta and the two flags, which differ between the
+        rows; then the noise floor and the left-out metric with its reason.
         Check: the rendered lines.
         """
         result = delta_over_best_single_sensor(
-            {"mAP": 0.75},
-            {"lidar": {"mAP": 0.5}, "camera": {"mAP": 0.25}},
+            {"mAP": 0.75, "NDS": 0.1, "ATE": 0.3},
+            {"lidar": {"mAP": 0.5, "NDS": 0.5, "ATE": 0.4}, "camera": {"mAP": 0.25, "NDS": 0.25}},
             names=["*"],
-            lower_is_better=[],
+            lower_is_better=["ATE"],
+            noise_floor=0.3,
         )
 
-        lines = result.to_markdown().splitlines()
+        self.assertEqual(
+            result.to_markdown().splitlines(),
+            [
+                "| Metric | Fused | Best single sensor | Best single-sensor model | Delta "
+                "| Fused is better | Above noise floor |",
+                "| --- | ---: | ---: | --- | ---: | --- | --- |",
+                "| mAP | 0.7500 | 0.5000 | lidar | +0.2500 | yes | no |",
+                "| NDS | 0.1000 | 0.5000 | lidar | -0.4000 | no | yes |",
+                "",
+                "Noise floor: 0.3000",
+                "",
+                "Not compared:",
+                "",
+                "- ATE: not reported by camera",
+            ],
+        )
 
-        self.assertEqual(len(lines), 3)
-        self.assertTrue(lines[0].startswith("| Metric | Fused | Best single sensor |"))
-        self.assertEqual(lines[2], "| mAP | 0.7500 | 0.5000 | lidar | +0.2500 | yes | yes |")
+    def test_markdown_without_left_out_metrics_ends_at_the_floor(self) -> None:
+        """Test that the Markdown has no list of left-out metrics when every metric compared.
 
+        Input: one metric every run reports, with no noise floor.
+        Expected: the table, then the noise floor as the last line.
+        Check: the last two rendered lines.
+        """
+        result = delta_over_best_single_sensor(
+            {"mAP": 0.75}, {"lidar": {"mAP": 0.5}}, names=["*"], lower_is_better=[]
+        )
+
+        self.assertEqual(result.to_markdown().splitlines()[-2:], ["", "Noise floor: 0.0000"])
 
 if __name__ == "__main__":
     unittest.main()

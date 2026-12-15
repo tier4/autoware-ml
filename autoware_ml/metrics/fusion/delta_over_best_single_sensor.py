@@ -88,10 +88,11 @@ class DeltaOverBestSingleSensor(BaseModel):
 
     def to_markdown(self) -> str:
         """
-        Render the compared metrics as a Markdown table, one row per metric.
+        Render the result in Markdown: a table with one row per compared metric, then the noise
+        floor and the metrics left out with their reasons.
 
         Returns:
-          str: The table.
+          str: The table and the lines below it.
         """
         lines = [
             "| Metric | Fused | Best single sensor | Best single-sensor model | Delta "
@@ -106,6 +107,10 @@ class DeltaOverBestSingleSensor(BaseModel):
                 f"| {'yes' if slice_delta.fused_is_better else 'no'} "
                 f"| {'yes' if slice_delta.above_noise_floor else 'no'} |"
             )
+        lines += ["", f"Noise floor: {self.noise_floor:.4f}"]
+        if self.not_compared:
+            lines += ["", "Not compared:", ""]
+            lines += [f"- {item.name}: {item.reason}" for item in self.not_compared]
         return "\n".join(lines)
 
 
