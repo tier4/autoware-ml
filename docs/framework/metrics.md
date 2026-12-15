@@ -1471,7 +1471,8 @@ print(result.to_markdown())
 
 Both mappings list the same levels in the same order, from the clean input to the most
 degraded one. The gain is the plain difference, so for a metric where lower is better a negative
-gain favours the fused model.
+gain favours the fused model. A metric missing or not finite at any level of either model gets
+no curve: `to_markdown` lists it below the table with its reason.
 
 A level is one evaluation run with the degradation in the test pipeline. The degradation reads
 its strength from a config variable, since Hydra replaces a list wholesale and a pipeline cannot

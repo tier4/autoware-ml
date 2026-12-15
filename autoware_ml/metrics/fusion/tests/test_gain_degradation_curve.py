@@ -193,6 +193,30 @@ class TestGainDegradationCurve(unittest.TestCase):
         self.assertEqual(lines[3], "| mAP_car | +0.0000 | +0.1250 | +0.3750 | +0.3750 |")
         self.assertEqual(len(lines), 4)
 
+    def test_markdown_lists_the_metrics_left_out(self) -> None:
+        """Test that the Markdown table is followed by the metrics left out and their reasons.
+
+        Input: the three-level curves with ``mAP_car`` missing from the LiDAR-only run at
+        ``dropout 0.9``.
+        Expected: the ``mAP`` row, then an empty line, ``Not compared:``, an empty line and
+        ``mAP_car`` with the model and the level that lack it.
+        Check: the last five rendered lines.
+        """
+        lidar = {**LIDAR, "dropout 0.9": {"mAP": 0.125}}
+
+        lines = gain_degradation_curve(FUSED, lidar, names=["*"]).to_markdown().splitlines()
+
+        self.assertEqual(
+            lines[-5:],
+            [
+                "| mAP | +0.1250 | +0.2500 | +0.3750 | +0.2500 |",
+                "",
+                "Not compared:",
+                "",
+                "- mAP_car: not reported by the single-sensor model at dropout 0.9",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

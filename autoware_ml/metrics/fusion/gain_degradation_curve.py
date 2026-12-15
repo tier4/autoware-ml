@@ -103,7 +103,7 @@ class GainDegradationCurves(BaseModel):
 
         Returns:
           str: The table, the last column being the change of the gain from the first to the
-          last level.
+          last level, followed by the metrics left out with their reasons, if any.
         """
         lines = [
             "| Metric | " + " | ".join(f"Gain at {level}" for level in self.levels) + " | Change |",
@@ -112,6 +112,9 @@ class GainDegradationCurves(BaseModel):
         for curve in self.curves:
             gains = " | ".join(f"{point.gain:+.4f}" for point in curve.points)
             lines.append(f"| {curve.name} | {gains} | {curve.gain_change:+.4f} |")
+        if self.not_compared:
+            lines += ["", "Not compared:", ""]
+            lines += [f"- {item.name}: {item.reason}" for item in self.not_compared]
         return "\n".join(lines)
 
 
