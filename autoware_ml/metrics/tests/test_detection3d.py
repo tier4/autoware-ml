@@ -400,7 +400,9 @@ def test_metric_eval_mixin_rejects_a_missing_eval_output_part() -> None:
 
     model = _BadModel(metric_suites=[_suite(thresholds=(0.5,))])
     model.on_validation_epoch_start()
-    with pytest.raises(ValueError, match="detection3d frames"):
+    with pytest.raises(
+        ValueError, match="detection3d frames.*in the predictions of _BadModel nor in the batch"
+    ):
         model.on_validation_batch_end(
             {"model_outputs": [_prediction([(0.0, 0.0)], [0.9], [0])]},
             {"gt_boxes": [_boxes([(0.0, 0.0)])], "gt_labels": [torch.tensor([0])]},
