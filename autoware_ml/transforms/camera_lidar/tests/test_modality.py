@@ -20,7 +20,7 @@ import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTSample
-from autoware_ml.geometry.cameras.base_images import BaseImages
+from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
 from autoware_ml.geometry.points.lidar_points import LiDARPoints
 from autoware_ml.transforms.camera_lidar.depth import LiDARDepthSparseTransform
 from autoware_ml.transforms.camera_lidar.modality import MaskSensorModalities, PointMasking
@@ -71,8 +71,6 @@ def build_sample(
             [[FOCAL_LENGTH, 0.0, WIDTH / 2], [0.0, FOCAL_LENGTH, HEIGHT / 2], [0.0, 0.0, 1.0]],
             dtype=torch.float32,
         ).repeat(num_cameras, 1, 1)
-        homogeneous_intrinsics = torch.eye(4, dtype=torch.float32).repeat(num_cameras, 1, 1)
-        homogeneous_intrinsics[:, :3, :3] = camera_intrinsics
         lidar2cams = torch.eye(4, dtype=torch.float32).repeat(num_cameras, 1, 1)
         # Camera index + 1 in every pixel: 1.0, 2.0 and 3.0.
         images = torch.arange(1, num_cameras + 1, dtype=torch.float32).view(-1, 1, 1, 1)
@@ -81,12 +79,14 @@ def build_sample(
             timestamps=torch.zeros(num_cameras, dtype=torch.float64),
             camera_intrinsics=camera_intrinsics,
             camera_names=list(CAMERA_NAMES),
-            lidar2images=homogeneous_intrinsics @ lidar2cams,
+            lidar2images=compose_lidar2images(camera_intrinsics, lidar2cams),
             lidar2cams=lidar2cams,
             distortion_models=["plumb_bob"] * num_cameras,
             distortion_coefficients=[torch.zeros(5) for _ in range(num_cameras)],
             augmented_camera_intrinsics=camera_intrinsics.clone(),
-            image_augmentation_matrices=torch.eye(4).repeat(num_cameras, 1, 1),
+            image_augmentation_matrices=BaseImages.identity_image_augmentation_matrices(
+                camera_intrinsics
+            ),
         )
     segmentation3d_gt_sample = None
     if with_labels:
@@ -157,6 +157,24 @@ class TestMaskSensorModalities(unittest.TestCase):
         self.assertEqual(len(output.point_cloud_data.point_feature_names), 4)
         self.assertEqual(tuple(output.segmentation3d_gt_sample.gt_semantic_mask.shape), (0,))
 
+    def test_masking_an_empty_point_cloud_keeps_it_empty(self) -> None:
+        """Test that zeroing or removing the points of an empty cloud leaves it empty.
+
+        Input: a sample whose point cloud of four features holds no point, as after a range
+        filter on a sparse frame, with ``zero`` and with ``remove``.
+        Expected: the cloud stays a (0, 4) tensor with its four feature names.
+        Check: the shape and the feature names for each masking.
+        """
+        for point_masking in (PointMasking.ZERO, PointMasking.REMOVE):
+            with self.subTest(point_masking=point_masking):
+                sample = build_sample(with_cameras=False)
+                sample.point_cloud_data.remove_points(torch.zeros(3, dtype=torch.bool))
+
+                output = MaskSensorModalities(point_masking=point_masking)(sample)
+
+                self.assertEqual(tuple(output.point_cloud_data.points.shape), (0, 4))
+                self.assertEqual(len(output.point_cloud_data.point_feature_names), 4)
+
     def test_masked_points_zero_the_depth_maps(self) -> None:
         """Test that the LiDAR depth maps of the cameras are zeroed with the points.
 
@@ -199,6 +217,9 @@ class TestMaskSensorModalities(unittest.TestCase):
         sample = build_sample()
         before = sample.camera_image_data
         images_before = before.images.clone()
+        lidar2cams_before = before.lidar2cams.clone()
+        lidar2images_before = before.lidar2images.clone()
+        intrinsics_before = before.camera_intrinsics.clone()
         points_before = sample.point_cloud_data.points.clone()
 
         output = MaskSensorModalities(masked_camera_names=["CAM_BACK", "CAM_FRONT"])(sample)
@@ -208,25 +229,32 @@ class TestMaskSensorModalities(unittest.TestCase):
         self.assertTrue(torch.equal(after.images[1], images_before[1]))
         self.assertEqual(int((after.images[2] != 0.0).sum()), 0)
         self.assertEqual(list(after.camera_names), list(CAMERA_NAMES))
-        self.assertTrue(torch.equal(after.lidar2cams, before.lidar2cams))
-        self.assertTrue(torch.equal(after.lidar2images, before.lidar2images))
-        self.assertTrue(torch.equal(after.camera_intrinsics, before.camera_intrinsics))
+        self.assertTrue(torch.equal(after.lidar2cams, lidar2cams_before))
+        self.assertTrue(torch.equal(after.lidar2images, lidar2images_before))
+        self.assertTrue(torch.equal(after.camera_intrinsics, intrinsics_before))
         self.assertTrue(torch.equal(output.point_cloud_data.points, points_before))
         self.assertTrue(torch.equal(before.images, images_before))
 
     def test_mask_all_cameras_turns_every_image_black(self) -> None:
-        """Test that every image is zeroed without naming the cameras.
+        """Test that every image is zeroed without naming the cameras, and the LiDAR input stays.
 
-        Input: three cameras with non-zero images and ``mask_all_cameras``.
-        Expected: an image tensor of the same shape holding only zeros.
-        Check: the shape and the number of non-zero pixels.
+        Input: three cameras with non-zero images and the depth maps that
+        ``LiDARDepthSparseTransform`` built from the three points, with ``mask_all_cameras``.
+        Expected: an image tensor of the same shape holding only zeros, while the depth maps
+        and the points, the LiDAR input of a "LiDAR only" run, are unchanged.
+        Check: the shape and the number of non-zero pixels, and the depth maps and points
+        against copies taken before the call.
         """
-        sample = build_sample(with_points=False)
+        sample = LiDARDepthSparseTransform()(build_sample())
+        depth_before = sample.camera_image_data.depth_maps.clone()
+        points_before = sample.point_cloud_data.points.clone()
 
         output = MaskSensorModalities(mask_all_cameras=True)(sample)
 
         self.assertEqual(tuple(output.camera_image_data.images.shape), (3, 3, HEIGHT, WIDTH))
         self.assertEqual(int((output.camera_image_data.images != 0.0).sum()), 0)
+        self.assertTrue(torch.equal(output.camera_image_data.depth_maps, depth_before))
+        self.assertTrue(torch.equal(output.point_cloud_data.points, points_before))
 
     def test_both_sensors_can_be_masked_at_once(self) -> None:
         """Test that the points and the cameras are masked by one transform.
@@ -256,13 +284,16 @@ class TestMaskSensorModalities(unittest.TestCase):
     def test_invalid_arguments_raise(self) -> None:
         """Test that contradicting or unknown arguments fail when the transform is built.
 
-        Input: ``mask_all_cameras`` together with camera names, and the point masking
-        ``blank``, which is not a value of ``PointMasking``.
+        Input: ``mask_all_cameras`` together with camera names, a single camera name given
+        as a string instead of a list, as a Hydra override without brackets gives it, and the
+        point masking ``blank``, which is not a value of ``PointMasking``.
         Expected: a ValueError for each.
         Check: the exceptions.
         """
         with self.assertRaisesRegex(ValueError, "leave masked_camera_names empty"):
             MaskSensorModalities(masked_camera_names=["CAM_FRONT"], mask_all_cameras=True)
+        with self.assertRaisesRegex(ValueError, "takes a list of names"):
+            MaskSensorModalities(masked_camera_names="CAM_LEFT")
         with self.assertRaises(ValueError):
             MaskSensorModalities(point_masking="blank")
 
