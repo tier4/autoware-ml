@@ -143,28 +143,33 @@ class TestRTDETRv2Decoder(unittest.TestCase):
     def test_inference_returns_the_eval_idx_layer_of_training(self) -> None:
         """Test that inference returns the eval_idx layer of training.
 
-        Input: a 3-layer decoder with ``eval_idx=1``, run in training with denoising and at
-        inference. Its input projection batch norms stay in eval mode in both.
+        Input: a 3-layer decoder with ``eval_idx=1``, and one with ``eval_idx=-2``, which
+            counts from the end to the same layer; each run in training with denoising and at
+            inference. Its input projection batch norms stay in eval mode in both.
         Expected: inference returns only the second layer, equal to the second layer of
-        training. This holds because the denoising queries do not reach the matching
-        queries, and the cached anchors equal the generated ones.
+            training. This holds because the denoising queries do not reach the matching
+            queries, and the cached anchors equal the generated ones.
         Check: the inference shapes, the absent training outputs, and the predictions
-        against the training ones.
+            against the training ones.
         """
-        decoder = self._decoder(eval_idx=1)
         feats = self._feats()
-        decoder.train()
-        decoder.input_proj.eval()
-        with torch.no_grad():
-            trained = decoder(feats, *self._ground_truth())
+        for eval_idx in (1, -2):
+            with self.subTest(eval_idx=eval_idx):
+                decoder = self._decoder(eval_idx=eval_idx)
+                decoder.train()
+                decoder.input_proj.eval()
+                with torch.no_grad():
+                    trained = decoder(feats, *self._ground_truth())
 
-            inferred = decoder.eval()(feats)
+                    inferred = decoder.eval()(feats)
 
-        self.assertEqual(tuple(inferred.all_cls_scores.shape), (1, 2, NUM_QUERIES, NUM_CLASSES))
-        self.assertIsNone(inferred.encoder_cls_scores)
-        self.assertIsNone(inferred.denoising)
-        torch.testing.assert_close(inferred.all_cls_scores[0], trained.all_cls_scores[1])
-        torch.testing.assert_close(inferred.all_bbox_preds[0], trained.all_bbox_preds[1])
+                self.assertEqual(
+                    tuple(inferred.all_cls_scores.shape), (1, 2, NUM_QUERIES, NUM_CLASSES)
+                )
+                self.assertIsNone(inferred.encoder_cls_scores)
+                self.assertIsNone(inferred.denoising)
+                torch.testing.assert_close(inferred.all_cls_scores[0], trained.all_cls_scores[1])
+                torch.testing.assert_close(inferred.all_bbox_preds[0], trained.all_bbox_preds[1])
 
     def test_seeded_outputs_match_the_official_code(self) -> None:
         """Test that a seeded decoder reproduces the outputs of the official code.
