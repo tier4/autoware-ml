@@ -49,20 +49,55 @@ class NotCompared(BaseModel):
     reason: str
 
 
-def select_names(scores: RunScores, patterns: Sequence[str]) -> tuple[str, ...]:
+def select_names(runs: Mapping[str, RunScores], patterns: Sequence[str]) -> tuple[str, ...]:
     """
-    The metric names of a run that match at least one pattern, in the order of the run.
+    The metric names any run reports that match at least one pattern.
+
+    A name only some runs report is selected too, so the comparison can list it with the run
+    that lacks it instead of leaving it out unseen.
 
     Args:
-      scores: The run whose names are selected.
-      patterns: Shell-style patterns, matched case-sensitively against the whole name, for
-        example ``test/det3d/mAP*``.
+      runs: Display name of every run to its scores.
+      patterns: Shell-style patterns, matched case-sensitively against the whole name with
+        :func:`fnmatch.fnmatchcase`, where ``*`` also matches ``/``: ``test/*/mAP`` selects
+        ``test/det3d/mAP`` and every ``test/det3d/<filter>/mAP`` alike.
 
     Returns:
-      tuple[str, ...]: The selected names.
+      tuple[str, ...]: The selected names, in the order the runs first report them.
+
+    Raises:
+      ValueError: If no pattern is given, or a pattern matches no reported name.
     """
+    if not patterns:
+        raise ValueError("Select at least one metric name pattern.")
+    reported = tuple(dict.fromkeys(name for scores in runs.values() for name in scores))
+    return match_names(reported, patterns, "names")
+
+
+def match_names(names: Sequence[str], patterns: Sequence[str], argument: str) -> tuple[str, ...]:
+    """
+    The names that match at least one pattern, each pattern required to match one.
+
+    A pattern that matches nothing is most likely a typo, and would otherwise change the
+    outcome unseen: a misspelled lower-is-better pattern turns an error metric into one where
+    higher is better.
+
+    Args:
+      names: The names to match, in the order to keep.
+      patterns: Shell-style patterns, matched as in :func:`select_names`.
+      argument: Name of the argument the patterns come from, for the error message.
+
+    Returns:
+      tuple[str, ...]: The matching names, in the order of ``names``.
+
+    Raises:
+      ValueError: If a pattern matches none of the names.
+    """
+    for pattern in patterns:
+        if not any(fnmatch.fnmatchcase(name, pattern) for name in names):
+            raise ValueError(f"The {argument} pattern {pattern!r} matches no metric name.")
     return tuple(
-        name for name in scores if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+        name for name in names if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
     )
 
 

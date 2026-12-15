@@ -26,7 +26,6 @@ metric log name names one slice (filter, range window, class) in all of them.
 
 from __future__ import annotations
 
-import fnmatch
 from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict
@@ -35,6 +34,7 @@ from autoware_ml.metrics.fusion.run_scores import (
     NotCompared,
     RunScores,
     comparison_gap,
+    match_names,
     select_names,
 )
 
@@ -73,7 +73,8 @@ class DeltaOverBestSingleSensor(BaseModel):
     The delta of a fused model over its best single-sensor model on every compared metric.
 
     Attributes:
-      slices: One entry per compared metric, in the order the fused run reports them.
+      slices: One entry per compared metric, in the order the runs first report them, the
+        fused run first.
       not_compared: The selected metrics left out, each with its reason.
       noise_floor: The noise floor the deltas were held against.
     """
@@ -125,11 +126,13 @@ def delta_over_best_single_sensor(
       fused: Scores of the fused model.
       single_sensor: Model name to the scores of each single-sensor model, for example
         ``{"lidar": ..., "camera": ...}``.
-      names: Shell-style patterns selecting the metric names to compare. Every metric of
-        the fused run by default.
+      names: Shell-style patterns selecting the metric names to compare, matched as in
+        :func:`~autoware_ml.metrics.fusion.run_scores.select_names` against the names any
+        run reports. Every metric by default.
       lower_is_better: Shell-style patterns of the metric names where a lower value is
         better, such as a calibration error. The best single-sensor model of these is the
-        one with the lowest value. Every other metric counts as higher is better.
+        one with the lowest value. Every other metric counts as higher is better. Each
+        pattern has to match a selected name.
       noise_floor: Size a delta has to exceed to count as above the noise, in the unit of the
         compared metrics: the difference two evaluations of one unchanged setup show.
 
@@ -137,7 +140,8 @@ def delta_over_best_single_sensor(
       DeltaOverBestSingleSensor: The delta of every compared metric and the metrics left out.
 
     Raises:
-      ValueError: If no single-sensor model is given or the noise floor is negative.
+      ValueError: If no single-sensor model is given, the noise floor is negative or a
+        pattern matches no metric name.
     """
     if not single_sensor:
         raise ValueError("A delta over the best single sensor needs a single-sensor model.")
@@ -147,12 +151,14 @@ def delta_over_best_single_sensor(
     runs: dict[str, RunScores] = {_FUSED_RUN_NAME: fused, **single_sensor}
     slices: list[SliceDelta] = []
     not_compared: list[NotCompared] = []
-    for name in select_names(fused, names):
+    selected = select_names(runs, names)
+    lower_names = set(match_names(selected, lower_is_better, "lower_is_better"))
+    for name in selected:
         gap = comparison_gap(name, runs)
         if gap is not None:
             not_compared.append(NotCompared(name=name, reason=gap))
             continue
-        lower = any(fnmatch.fnmatchcase(name, pattern) for pattern in lower_is_better)
+        lower = name in lower_names
         values = {model: float(scores[name]) for model, scores in single_sensor.items()}
         # min and max return the first of equal values, so the first model given wins a tie.
         pick_best = min if lower else max

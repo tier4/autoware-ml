@@ -20,7 +20,12 @@ import unittest
 from autoware_ml.metrics.fusion.delta_over_best_single_sensor import (
     delta_over_best_single_sensor,
 )
-from autoware_ml.metrics.fusion.run_scores import NotCompared, comparison_gap, select_names
+from autoware_ml.metrics.fusion.run_scores import (
+    NotCompared,
+    comparison_gap,
+    match_names,
+    select_names,
+)
 from autoware_ml.metrics.report import MetricReport
 
 # Three slices of one metric plus a calibration error, where lower is better.
@@ -47,26 +52,53 @@ CAMERA = {
 class TestRunScores(unittest.TestCase):
     """Unit tests for the helpers that read the scores of a run."""
 
-    def test_select_names_keeps_the_order_of_the_run(self) -> None:
-        """Test that the selection keeps the matching names in the order of the run.
+    def test_select_names_keeps_the_order_of_the_runs(self) -> None:
+        """Test that the selection keeps the matching names in the order the runs report them.
 
-        Input: the four fused scores and two patterns, the second listed first in the run.
-        Expected: the names one of the patterns matches, in the order of the run, and the
-        whole-name match leaves ``mAP_0m_50m`` out of the pattern ``test/det3d/mAP``.
+        Input: the four fused scores, a second run that also reports ``test/det3d/nds``, and
+        two patterns, the second listed first in the runs.
+        Expected: the names one of the patterns matches, in the order the runs first report
+        them, a name of the second run only included, and the whole-name match leaves
+        ``mAP_0m_50m`` out of the pattern ``test/det3d/mAP``.
         Check: the returned tuple.
         """
-        selected = select_names(FUSED, ["test/det3d/ece", "test/det3d/mAP"])
+        runs = {"fused": FUSED, "lidar": {**LIDAR, "test/det3d/nds": 0.6}}
 
-        self.assertEqual(selected, ("test/det3d/mAP", "test/det3d/ece"))
+        selected = select_names(runs, ["test/det3d/[en]*", "test/det3d/mAP"])
 
-    def test_select_names_matches_case_sensitively(self) -> None:
-        """Test that a pattern in another letter case selects nothing.
+        self.assertEqual(selected, ("test/det3d/mAP", "test/det3d/ece", "test/det3d/nds"))
 
-        Input: the fused scores and the pattern ``test/det3d/map*``, lower case.
-        Expected: no name, since ``mAP`` differs from ``map``.
-        Check: the returned tuple is empty.
+    def test_select_names_star_also_matches_a_slash(self) -> None:
+        """Test that ``*`` matches across a ``/``, unlike in a shell.
+
+        Input: a run with ``test/det3d/mAP`` and ``test/det3d/region_road/mAP``, and the
+        pattern ``test/*/mAP``.
+        Expected: both names.
+        Check: the returned tuple.
         """
-        self.assertEqual(select_names(FUSED, ["test/det3d/map*"]), ())
+        runs = {"fused": {"test/det3d/mAP": 0.7, "test/det3d/region_road/mAP": 0.6}}
+
+        self.assertEqual(
+            select_names(runs, ["test/*/mAP"]),
+            ("test/det3d/mAP", "test/det3d/region_road/mAP"),
+        )
+
+    def test_a_pattern_that_matches_nothing_raises(self) -> None:
+        """Test that a pattern without a match, or no pattern at all, fails.
+
+        Input: the pattern ``test/det3d/map*`` in another letter case than ``mAP``, an empty
+        list of patterns, and a ``lower_is_better`` pattern no name matches.
+        Expected: a ValueError naming the argument and the pattern, and one asking for a
+        pattern.
+        Check: the exception and its message.
+        """
+        runs = {"fused": FUSED}
+        with self.assertRaisesRegex(ValueError, "names pattern 'test/det3d/map\\*' matches no"):
+            select_names(runs, ["test/det3d/map*"])
+        with self.assertRaisesRegex(ValueError, "at least one metric name pattern"):
+            select_names(runs, [])
+        with self.assertRaisesRegex(ValueError, "lower_is_better pattern 'ECE' matches no"):
+            match_names(tuple(FUSED), ["ECE"], "lower_is_better")
 
     def test_comparison_gap_names_the_first_run_without_a_value(self) -> None:
         """Test that the gap names a run that lacks the metric, or holds a NaN or an infinity.
@@ -169,6 +201,22 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         self.assertAlmostEqual(slice_delta.delta, -0.01, places=12)
         self.assertTrue(slice_delta.fused_is_better)
 
+    def test_misspelled_lower_is_better_pattern_raises(self) -> None:
+        """Test that a ``lower_is_better`` pattern that matches no selected metric fails.
+
+        Input: the calibration error selected, declared with the pattern ``test/det3d/ECE``
+        in upper case.
+        Expected: a ValueError, rather than the error counting as higher is better.
+        Check: the exception and its message.
+        """
+        with self.assertRaisesRegex(ValueError, "lower_is_better pattern 'test/det3d/ECE'"):
+            delta_over_best_single_sensor(
+                FUSED,
+                {"lidar": LIDAR},
+                names=["test/det3d/ece"],
+                lower_is_better=["test/det3d/ECE"],
+            )
+
     def test_first_model_wins_a_tie(self) -> None:
         """Test that the first single-sensor model given is reported on equal values.
 
@@ -193,14 +241,21 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         """Test that a metric a run lacks, or holds as NaN, is left out with its reason.
 
         Input: a fused run with four metrics. The LiDAR run lacks one, the camera run holds
-        a NaN for another and the fused run itself holds a NaN for a third.
-        Expected: only the complete metric is compared. The three others are listed with
-        the run that has no usable value, in the order of the fused run.
+        a NaN for another and the fused run itself holds a NaN for a third. Both
+        single-sensor runs report a fifth metric the fused run lacks.
+        Expected: only the complete metric is compared. The four others are listed with
+        the run that has no usable value, in the order the runs first report them.
         Check: the compared names and the ``not_compared`` entries.
         """
         fused = {"complete": 0.7, "no_lidar": 0.6, "nan_camera": 0.5, "nan_fused": math.nan}
-        lidar = {"complete": 0.6, "nan_camera": 0.4, "nan_fused": 0.3}
-        camera = {"complete": 0.5, "no_lidar": 0.4, "nan_camera": math.nan, "nan_fused": 0.2}
+        lidar = {"complete": 0.6, "nan_camera": 0.4, "nan_fused": 0.3, "no_fused": 0.2}
+        camera = {
+            "complete": 0.5,
+            "no_lidar": 0.4,
+            "nan_camera": math.nan,
+            "nan_fused": 0.2,
+            "no_fused": 0.1,
+        }
 
         result = delta_over_best_single_sensor(fused, {"lidar": lidar, "camera": camera})
 
@@ -211,6 +266,7 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
                 NotCompared(name="no_lidar", reason="not reported by lidar"),
                 NotCompared(name="nan_camera", reason="not finite in camera"),
                 NotCompared(name="nan_fused", reason="not finite in the fused model"),
+                NotCompared(name="no_fused", reason="not reported by the fused model"),
             ),
         )
 
