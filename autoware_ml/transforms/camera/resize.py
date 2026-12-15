@@ -468,6 +468,10 @@ class PadMultiViewImage(ImageSpaceTransform):
         )
 
 
+# TODO(KSeangTan): Replace the ``training`` flag with a deterministic class and a ``Random...``
+# subclass that only overrides ``sample_augmentation``, as torchvision pairs ``CenterCrop`` with
+# ``RandomCrop``, so the pipeline of every split names its class instead of passing a mode. It
+# applies to CoverResizeCropFlipRotImage as well.
 class ResizeCropFlipRotImage(ImageSpaceTransform):
     """Resize, crop, flip, and rotate every camera image to the target size.
 
