@@ -14,8 +14,8 @@
 
 """Assertions the deployed models' tests share.
 
-The deployment reproduces ``forward()``, and every spec derived from the graphs exports an ONNX
-that carries its graph's names and dynamic axes.
+The deployment reproduces ``forward()``, every spec derived from the graphs exports an ONNX
+that carries its graph's names and dynamic axes, and two sets of decoded predictions are equal.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.deployment.graphs import GraphTensor, run_deployment_in_torch
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
+from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.utils.deploy import export_to_onnx
 
@@ -162,4 +163,19 @@ def assert_same_detection3d_predictions(
     for name in ("bboxes_3d", "scores_3d", "labels_3d"):
         torch.testing.assert_close(
             getattr(sample, name), getattr(expected, name), rtol=0, atol=0, msg=name
+        )
+
+
+def assert_same_segmentation3d_predictions(
+    predictions: Segmentation3DPredictions, expected: Segmentation3DPredictions
+) -> None:
+    """Assert that the point predictions of a batch equal other ones exactly.
+
+    Args:
+        predictions: The predictions to check.
+        expected: The predictions they have to equal: labels, probabilities and point mask.
+    """
+    for name in ("pred_labels", "pred_probs", "point_mask"):
+        torch.testing.assert_close(
+            getattr(predictions, name), getattr(expected, name), rtol=0, atol=0, msg=name
         )

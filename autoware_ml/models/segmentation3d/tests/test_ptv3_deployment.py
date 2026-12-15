@@ -28,6 +28,7 @@ from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentat
 from autoware_ml.deployment.graphs import GraphTensor
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
+    assert_same_segmentation3d_predictions,
     assert_same_detection3d_predictions,
     assert_specs_export_onnx_with_the_declared_io,
 )
@@ -184,8 +185,8 @@ class TestSeg3dDeployedPredictions(unittest.TestCase):
     def test_deployed_predictions_equal_the_predictions_of_the_logits(self) -> None:
         """Test that the deployed labels and probabilities give the predictions the logits give.
 
-        Input: random voxel logits as forward()'s outputs, and their argmax and softmax under
-            the deployed names.
+        Input: random voxel logits as forward()'s outputs, and their softmax and its argmax
+            under the deployed names, as the exported head computes them.
         Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
             gives, without the sweep point of the fixture: 7 of its 8 points.
         Check: the number of points, and the labels, probabilities and point mask, exactly.
@@ -198,14 +199,12 @@ class TestSeg3dDeployedPredictions(unittest.TestCase):
             batch,
             ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits)),
         ).segmentation3d_predictions
+        probs = logits.softmax(dim=1)
         deployed = model.decode_deployed_outputs(
-            batch, {"pred_labels": logits.argmax(dim=1), "pred_probs": logits.softmax(dim=1)}
+            batch, {"pred_labels": probs.argmax(dim=1), "pred_probs": probs}
         ).segmentation3d_predictions
         self.assertEqual(deployed.pred_labels.shape[0], 7)
-        for name in ("pred_labels", "pred_probs", "point_mask"):
-            torch.testing.assert_close(
-                getattr(deployed, name), getattr(reference, name), rtol=0, atol=0, msg=name
-            )
+        assert_same_segmentation3d_predictions(deployed, reference)
 
     def test_every_point_takes_the_label_and_the_scores_of_its_own_voxel(self) -> None:
         """Test that the labels and scores are gathered through each point's voxel.
@@ -238,6 +237,35 @@ class TestSeg3dDeployedPredictions(unittest.TestCase):
         torch.testing.assert_close(deployed.pred_labels, voxel_rows, rtol=0, atol=0)
         torch.testing.assert_close(deployed.pred_probs, pred_probs[voxel_rows], rtol=0, atol=0)
 
+    def test_points_outside_the_voxel_grid_get_no_deployed_prediction(self) -> None:
+        """Test that a point no voxel holds is left out of the deployed predictions.
+
+        Input: the fixture batch with its first point assigned to no voxel (index -1), and for
+            voxel ``v`` the label ``v``.
+        Expected: predictions for the 6 points that are neither that point nor the sweep
+            point, each with the label of its own voxel.
+        Check: the mask of the first point, the number of predicted points and their labels.
+        """
+        model = build_seg3d_model().eval()
+        batch = build_inputs()
+        point_voxel_indices = batch.voxels_data.point_voxel_indices.clone()
+        point_voxel_indices[0] = -1
+        batch = batch.model_copy(
+            update={
+                "voxels_data": batch.voxels_data._replace(point_voxel_indices=point_voxel_indices)
+            }
+        )
+        pred_labels = torch.arange(batch.voxels_data.voxels.shape[0])
+        pred_probs = pred_labels[:, None] + torch.tensor([0.0, 0.25, 0.5])
+        deployed = model.decode_deployed_outputs(
+            batch, {"pred_labels": pred_labels, "pred_probs": pred_probs}
+        ).segmentation3d_predictions
+        self.assertFalse(deployed.point_mask[0])
+        self.assertEqual(deployed.pred_labels.shape[0], 6)
+        torch.testing.assert_close(
+            deployed.pred_labels, point_voxel_indices[deployed.point_mask], rtol=0, atol=0
+        )
+
 
 class TestDet3dDeployedPredictions(unittest.TestCase):
     """The deployed detection head outputs are decoded as forward()'s are."""
@@ -255,7 +283,9 @@ class TestDet3dDeployedPredictions(unittest.TestCase):
         torch.manual_seed(0)
         model = build_trans_model(score_threshold_configs=None).eval()
         batch = build_inputs()
-        head_outputs = build_transfusion_outputs(random_transfusion_branches(2, 8))
+        head_outputs = build_transfusion_outputs(
+            random_transfusion_branches(len(CLASS_NAMES), model.bbox_head.num_proposals)
+        )
         names = model.bbox_head.export_output_names
         self.assertIn("vel", names)
         reference = model.decode_outputs(
@@ -369,28 +399,38 @@ class TestDeploymentReproducesForward(unittest.TestCase):
             model, self.batch, self.device, self._seg3d_tensors, rtol=1e-5, atol=1e-5
         )
 
-    def test_det3d_deployed_predictions_equal_the_predictions_of_forward(self) -> None:
-        """Test that the deployed detection head outputs are decoded as forward()'s are.
+    def test_det3d_deployed_predictions_match_the_predictions_of_forward(self) -> None:
+        """Test that the outputs of a deployed run decode into forward()'s predictions.
 
-        Input: forward()'s own head outputs under the det3d head graph's names, so the two
-            decodings start from identical tensors; the head keeps every proposal.
-        Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
-            gives: the same boxes, scores and labels.
-        Check: the number of samples, that the sample holds boxes, and every tensor of the
-            sample, exactly.
+        Input: a detection model that keeps every proposal, whose window at every level is
+            that level's voxel count, and one batch run through forward() and the deployment.
+        Expected: ``decode_deployed_outputs()`` of the deployment's outputs gives the boxes
+            ``decode_outputs()`` gives of forward()'s: the same labels, and boxes and scores
+            within 1e-4.
+        Check: that the sample holds boxes, the labels exactly, the boxes and the scores.
         """
         # The untrained head scores below the fixture's threshold, which would leave no box.
-        model = build_trans_model(score_threshold_configs=None).cuda().eval()
+        model = build_trans_model(patch_sizes=self.patch_sizes, score_threshold_configs=None)
+        model = model.cuda().eval()
         names = model.bbox_head.export_output_names
-        with torch.no_grad():
-            forward_outputs = model(self.batch)
-            reference = model.decode_outputs(self.batch, forward_outputs)
-            deployed = model.decode_deployed_outputs(
-                self.batch, self._det3d_tensors(forward_outputs, names)
-            )
-        (sample,) = deployed.detection3d_predictions
-        (expected,) = reference.detection3d_predictions
-        assert_same_detection3d_predictions(sample, expected)
+        check = assert_deployment_reproduces_forward(
+            model,
+            self.batch,
+            self.device,
+            partial(self._det3d_tensors, names=names),
+            rtol=1e-5,
+            atol=1e-5,
+        )
+        (expected,) = model.decode_outputs(
+            self.batch, check.forward_outputs
+        ).detection3d_predictions
+        (sample,) = model.decode_deployed_outputs(
+            self.batch, check.deployment_outputs
+        ).detection3d_predictions
+        self.assertGreater(len(sample.scores_3d), 0)
+        self.assertTrue(torch.equal(sample.labels_3d, expected.labels_3d))
+        torch.testing.assert_close(sample.bboxes_3d, expected.bboxes_3d, rtol=1e-4, atol=1e-4)
+        torch.testing.assert_close(sample.scores_3d, expected.scores_3d, rtol=1e-4, atol=1e-4)
 
     def test_det3d_deployment_reproduces_forward(self) -> None:
         """Test that the detection deployment reproduces forward().

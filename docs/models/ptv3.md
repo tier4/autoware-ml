@@ -195,8 +195,9 @@ autoware-ml deploy \
 ```
 
 The exported ONNX model returns both `pred_labels` and `pred_probs`. The
-probability output is produced by a final softmax layer. Training and evaluation
-of the Lightning model use the logits; `decode_deployed_outputs()` gathers these
+probability output is produced by a final softmax layer, and the label is its
+argmax. Training of the Lightning model uses the logits, and `decode_outputs()`
+takes the label from the same softmax; `decode_deployed_outputs()` gathers the
 two outputs for the current-frame points, so a deployed run gives the same
 predictions `decode_outputs()` gives.
 

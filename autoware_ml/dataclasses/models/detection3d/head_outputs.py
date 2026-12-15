@@ -171,7 +171,9 @@ class TransFusionHeadOutputs(BaseModel):
         Build the outputs from the tensors :meth:`export_tensors` gave, by name.
 
         Args:
-            tensors: The exported tensors by name. Names outside ``names`` are ignored.
+            tensors: The exported tensors by name. ``dense_heatmap``, ``query_heatmap_score``
+                and ``query_labels`` are always read; a per-proposal branch only when
+                ``names`` lists it.
             names: The exported output names. ``vel`` is unset when they leave it out; every
                 other per-proposal branch is required.
 

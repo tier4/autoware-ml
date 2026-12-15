@@ -27,6 +27,7 @@ from autoware_ml.dataclasses.batch.detection3d import (
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
+    assert_same_detection3d_predictions,
     assert_specs_export_onnx_with_the_declared_io,
 )
 from autoware_ml.models.detection3d.main_modules.centerpoint import (
@@ -449,11 +450,7 @@ class TestCenterPointDetection3DModel(unittest.TestCase):
                 for sample, expected in zip(
                     samples, reference.detection3d_predictions, strict=True
                 ):
-                    self.assertGreater(len(sample.scores_3d), 0)
-                    for name in ("bboxes_3d", "scores_3d", "labels_3d"):
-                        torch.testing.assert_close(
-                            getattr(sample, name), getattr(expected, name), rtol=0, atol=0
-                        )
+                    assert_same_detection3d_predictions(sample, expected)
 
     def test_deployed_predictions_of_a_velocity_head_need_the_velocity_map(self) -> None:
         """Test that a head with a velocity branch does not decode deployed maps without ``vel``.

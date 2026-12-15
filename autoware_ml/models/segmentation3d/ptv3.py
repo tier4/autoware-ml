@@ -178,6 +178,9 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
 
         Returns:
             The predicted labels and probabilities.
+
+        Raises:
+            KeyError: If ``outputs`` misses ``pred_labels`` or ``pred_probs``.
         """
         pred_labels_name, pred_probs_name = SEG3D_HEAD_OUTPUT_NAMES
         return ModelPredictions(

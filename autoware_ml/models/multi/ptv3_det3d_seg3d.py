@@ -395,6 +395,9 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
 
         Returns:
             The decoded boxes of every sample and the label of every original point.
+
+        Raises:
+            KeyError: If ``outputs`` misses an output of one of the two heads.
         """
         pred_labels_name, pred_probs_name = SEG3D_HEAD_OUTPUT_NAMES
         detection3d_predictions = self.bbox_head.decode_outputs(

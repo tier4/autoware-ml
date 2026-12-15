@@ -31,8 +31,9 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.deployment.graphs import GraphTensor, run_deployment_in_torch
 from autoware_ml.deployment.tests.deployment_assertions import (
-    assert_same_detection3d_predictions,
     assert_deployment_reproduces_forward,
+    assert_same_detection3d_predictions,
+    assert_same_segmentation3d_predictions,
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.detection3d.tests.head_output_fixtures import (
@@ -48,6 +49,7 @@ from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSa
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.models.detection3d.task_modules.bbox_coders import ScoreThresholdConfig
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
+    CLASS_NAMES,
     SCORE_THRESHOLD_CONFIGS,
     build_bev_neck,
     build_inputs,
@@ -459,7 +461,9 @@ class TestJointDeployedPredictions(unittest.TestCase):
         torch.manual_seed(0)
         model = _build_det3d_seg3d_model(score_threshold_configs=None).eval()
         batch = build_inputs()
-        det3d_outputs = build_transfusion_outputs(random_transfusion_branches(2, 8))
+        det3d_outputs = build_transfusion_outputs(
+            random_transfusion_branches(len(CLASS_NAMES), model.bbox_head.num_proposals)
+        )
         logits = torch.randn(batch.voxels_data.voxels.shape[0], 3)
         reference = model.decode_outputs(
             batch,
@@ -471,10 +475,8 @@ class TestJointDeployedPredictions(unittest.TestCase):
             ),
         )
         names = model.bbox_head.export_output_names
-        deployed_outputs = {
-            "pred_labels": logits.argmax(dim=1),
-            "pred_probs": logits.softmax(dim=1),
-        }
+        probs = logits.softmax(dim=1)
+        deployed_outputs = {"pred_labels": probs.argmax(dim=1), "pred_probs": probs}
         deployed_outputs.update(zip(names, det3d_outputs.export_tensors(names)))
 
         deployed = model.decode_deployed_outputs(batch, deployed_outputs)
@@ -482,11 +484,6 @@ class TestJointDeployedPredictions(unittest.TestCase):
         (sample,) = deployed.detection3d_predictions
         (expected,) = reference.detection3d_predictions
         assert_same_detection3d_predictions(sample, expected)
-        for name in ("pred_labels", "pred_probs", "point_mask"):
-            torch.testing.assert_close(
-                getattr(deployed.segmentation3d_predictions, name),
-                getattr(reference.segmentation3d_predictions, name),
-                rtol=0,
-                atol=0,
-                msg=name,
-            )
+        assert_same_segmentation3d_predictions(
+            deployed.segmentation3d_predictions, reference.segmentation3d_predictions
+        )

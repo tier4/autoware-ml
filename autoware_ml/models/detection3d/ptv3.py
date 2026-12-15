@@ -532,6 +532,9 @@ class PTv3Detection3DModel(PTv3BaseModel):
 
         Returns:
             Decoded detector predictions for the current batch.
+
+        Raises:
+            KeyError: If ``outputs`` misses one of the head's exported outputs.
         """
         del multi_task_batch_inputs
         return self.bbox_head.decode_outputs(
