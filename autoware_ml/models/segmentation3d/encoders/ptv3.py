@@ -30,7 +30,7 @@ from typing import Any
 import spconv.pytorch as spconv
 import torch
 import torch.nn as nn
-from jaxtyping import Float
+from jaxtyping import Float, Int64
 from torch.onnx.operators import shape_as_tensor
 
 from autoware_ml.models.common.activation_checkpointing import (
@@ -507,6 +507,8 @@ class Point3DRoPE(nn.Module):
     def tables(self, grid_coord: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Build full-width cosine/sine tables for one set of voxel positions.
 
+        After ``bound_to_grid`` the values are looked up instead of computed.
+
         Args:
             grid_coord: Integer voxel coordinates of shape ``(N, 3)``.
 
@@ -514,7 +516,7 @@ class Point3DRoPE(nn.Module):
             Cosine and sine tensors of shape ``(N, 1, head_dim)``, broadcastable
             over the head axis.
         """
-        if self.cos_table is not None and self.sin_table is not None:
+        if self.cos_table is not None:
             # TensorRT fuses Sin/Cos into the rotation and evaluates them for every head;
             # one gather per channel from a flat constant table costs a load instead.
             width = self.inv_freq.numel() + 1
@@ -1521,7 +1523,7 @@ class PointTransformerV3Encoder(PointModule):
         self.order = list(order)
         set_block_serialization_order(self.enc, len(self.order))
 
-    def bound_rope_to_grid(self, sparse_shape: torch.Tensor) -> None:
+    def bound_rope_to_sparse_shape(self, sparse_shape: Int64[torch.Tensor, " 3"]) -> None:
         """Bound the rotary embedding of every stage to that stage's grid.
 
         Args:

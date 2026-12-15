@@ -644,7 +644,7 @@ class PTv3EncoderExportModule(ExportModule):
         """
         super().__init__()
         self.encoder = encoder.prepare_for_export(serialization_orders)
-        self.encoder.bound_rope_to_grid(sparse_shape)
+        self.encoder.bound_rope_to_sparse_shape(sparse_shape)
         self.voxel_encoder = voxel_encoder
         self.register_buffer("_sparse_shape", sparse_shape.to(dtype=torch.long), persistent=False)
         self.register_buffer("_serialized_depth", serialized_depth, persistent=False)
