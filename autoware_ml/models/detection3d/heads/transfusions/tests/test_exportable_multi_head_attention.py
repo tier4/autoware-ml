@@ -60,6 +60,16 @@ class TestExportableMultiheadAttention(unittest.TestCase):
             attention.out_proj.bias.normal_()
         return attention.eval()
 
+    def _build_identity_attention(self, embed_dims: int) -> nn.MultiheadAttention:
+        """Build a single-head MultiheadAttention whose projections are all the identity."""
+        attention = nn.MultiheadAttention(embed_dims, 1, batch_first=True).to(self.device).eval()
+        with torch.no_grad():
+            attention.in_proj_weight.copy_(torch.eye(embed_dims).repeat(3, 1))
+            attention.in_proj_bias.zero_()
+            attention.out_proj.weight.copy_(torch.eye(embed_dims))
+            attention.out_proj.bias.zero_()
+        return attention
+
     def _build_tokens(
         self, sequence_length: int
     ) -> Float32[torch.Tensor, "batch_size sequence_length embed_dims"]:
@@ -222,25 +232,45 @@ class TestExportableMultiheadAttention(unittest.TestCase):
 
     def test_a_masked_key_far_above_the_others_stays_hidden(self) -> None:
         """Test that a masked key logit 2e4 above the others stays hidden as in PyTorch."""
-        embed_dims = 8
-        attention = nn.MultiheadAttention(embed_dims, 1, batch_first=True).to(self.device).eval()
-        with torch.no_grad():
-            attention.in_proj_weight.copy_(torch.eye(embed_dims).repeat(3, 1))
-            attention.in_proj_bias.zero_()
-            attention.out_proj.weight.copy_(torch.eye(embed_dims))
-            attention.out_proj.bias.zero_()
-        exportable_attention = ExportableMultiheadAttention(attention).eval()
-        query = torch.ones(1, 1, embed_dims, device=self.device)
+        attention = self._build_identity_attention(embed_dims=8)
+        query = torch.ones(1, 1, 8, device=self.device)
         # With identity projections the scaled logit of key 2 is 2e4, the other keys get 0
-        key = torch.zeros(1, 4, embed_dims, device=self.device)
-        key[0, 2] = 2e4 / embed_dims**0.5
-        value = torch.arange(4.0, device=self.device)[:, None].repeat(1, embed_dims)[None]
+        key = torch.zeros(1, 4, 8, device=self.device)
+        key[0, 2] = 2e4 / 8**0.5
+        value = torch.arange(4.0, device=self.device)[:, None].repeat(1, 8)[None]
         key_padding_mask = torch.tensor([[False, False, True, True]], device=self.device)
 
         expected, _ = attention(query, key, value, key_padding_mask=key_padding_mask)
+        exportable_attention = ExportableMultiheadAttention(attention).eval()
         attended, _ = exportable_attention(query, key, value, key_padding_mask=key_padding_mask)
 
         torch.testing.assert_close(attended, expected)
+
+    def test_a_hidden_key_stays_hidden_below_very_negative_visible_logits(self) -> None:
+        """
+        Test that a hidden key stays hidden when the visible logits are below any finite fill
+        value, where a constant fill would let the hidden key win the softmax.
+        """
+        attention = self._build_identity_attention(embed_dims=8)
+        query = torch.ones(1, 1, 8, device=self.device)
+        # The scaled logits are -2e4 for key 0 and -3e4 for key 2, below the hidden key 1 at 0
+        key = torch.zeros(1, 3, 8, device=self.device)
+        key[0, 0] = -2e4 / 8**0.5
+        key[0, 2] = -3e4 / 8**0.5
+        value = torch.arange(3.0, device=self.device)[:, None].repeat(1, 8)[None]
+        key_padding_mask = torch.tensor([[False, True, False]], device=self.device)
+
+        expected, _ = attention(query, key, value, key_padding_mask=key_padding_mask)
+        for fuse_attention in (False, True):
+            with self.subTest(fuse_attention=fuse_attention):
+                exportable_attention = ExportableMultiheadAttention(
+                    attention, fuse_attention=fuse_attention
+                ).eval()
+                attended, _ = exportable_attention(
+                    query, key, value, key_padding_mask=key_padding_mask
+                )
+
+                torch.testing.assert_close(attended, expected)
 
     def test_follows_the_device_and_dtype_of_the_source_attention(self) -> None:
         """Test that the copied module lands on the same device and dtype as its source."""
