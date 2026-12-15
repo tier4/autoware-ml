@@ -294,6 +294,23 @@ holds with and without the flag:
 | **No stream**         | every camera of every frame draws its own              | one draw per frame, shared by its cameras  |
 | **Consistent stream** | every camera has its own draw, alike over the scene    | one draw for all cameras of the scene      |
 
+`CoverResizeCropFlipRotImage` places its crop in validation as `validation_vertical_crop_position`
+(`center`, `top` or `bottom`) and `validation_horizontal_crop_position` (`center`, `left` or
+`right`) ask. Both take a member of their enum and reject a plain string, so a config builds the
+member:
+
+```yaml
+- _target_: autoware_ml.transforms.camera.resize.CoverResizeCropFlipRotImage
+  target_size: [256, 704]
+  training: false
+  validation_vertical_crop_position:
+    _target_: autoware_ml.transforms.camera.resize.ValidationVerticalCropPosition
+    _args_: [top]
+  validation_horizontal_crop_position:
+    _target_: autoware_ml.transforms.camera.resize.ValidationHorizontalCropPosition
+    _args_: [center]
+```
+
 A transform supports it by setting `stream_consistent` and implementing `transform_in_stream`,
 which draws from the random state it is given instead of the global one of NumPy:
 

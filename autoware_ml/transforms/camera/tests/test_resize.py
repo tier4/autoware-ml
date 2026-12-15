@@ -31,6 +31,8 @@ from autoware_ml.transforms.camera.resize import (
     PadMultiViewImage,
     ResizeCropFlipRotImage,
     ResizeMultiviewImages,
+    ValidationHorizontalCropPosition,
+    ValidationVerticalCropPosition,
 )
 
 
@@ -823,8 +825,8 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         transform = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         parameters = transform.sample_augmentation(self.image_height, self.image_width)
@@ -840,8 +842,8 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         transform = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         parameters = transform.sample_augmentation(self.image_height, self.image_width)
@@ -857,8 +859,8 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         transform = CoverResizeCropFlipRotImage(
             target_size=[29, 64],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         parameters = transform.sample_augmentation(7, 70)
@@ -877,16 +879,16 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         transform = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
             random_horizontal_flip=True,
             rotation_range=[-10.0, 10.0],
         )
         tall = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         parameters = transform.sample_augmentation(self.image_height, self.image_width)
@@ -914,20 +916,20 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         top = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=False,
-            validation_vertical_crop_position="top",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.TOP,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
         bottom = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=False,
-            validation_vertical_crop_position="bottom",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.BOTTOM,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
         center = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         top_parameters = top.sample_augmentation(self.image_height, self.image_width)
@@ -962,20 +964,20 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         left = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="left",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.LEFT,
         )
         right = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="right",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.RIGHT,
         )
         center = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=False,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         left_parameters = left.sample_augmentation(self.image_height, self.image_width)
@@ -1005,14 +1007,14 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         bottom = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=True,
-            validation_vertical_crop_position="bottom",
-            validation_horizontal_crop_position="right",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.BOTTOM,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.RIGHT,
         )
         center = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=True,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         bottom_parameters = bottom.sample_augmentation(
@@ -1024,25 +1026,26 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
 
         self.assertEqual(bottom_parameters, center_parameters)
 
-    def test_unknown_validation_crop_position_raises(self) -> None:
-        """Test that a crop position of the other axis is rejected.
+    def test_crop_position_that_is_not_a_member_of_its_enum_raises(self) -> None:
+        """Test that a crop position is accepted only as a member of the enum of its axis.
 
-        Input: a vertical crop position of ``left``, then a horizontal one of ``top``.
-        Expected: a ValueError at construction for both.
+        Input: a vertical crop position given as the string ``center``, then a horizontal
+            one given as a member of the vertical enum.
+        Expected: a TypeError at construction for both.
         """
-        with self.assertRaises(ValueError):
-            CoverResizeCropFlipRotImage(
-                target_size=[10, 20],
-                training=False,
-                validation_vertical_crop_position="left",
-                validation_horizontal_crop_position="center",
-            )
-        with self.assertRaises(ValueError):
+        with self.assertRaises(TypeError):
             CoverResizeCropFlipRotImage(
                 target_size=[10, 20],
                 training=False,
                 validation_vertical_crop_position="center",
-                validation_horizontal_crop_position="top",
+                validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+            )
+        with self.assertRaises(TypeError):
+            CoverResizeCropFlipRotImage(
+                target_size=[10, 20],
+                training=False,
+                validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+                validation_horizontal_crop_position=ValidationVerticalCropPosition.TOP,
             )
 
     def test_crop_is_placed_at_random_inside_the_resized_image_in_training(self) -> None:
@@ -1056,14 +1059,14 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         wide = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=True,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
         tall = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=True,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         wide_draws = [
@@ -1090,16 +1093,16 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         augmenting = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=True,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
             random_horizontal_flip=True,
             rotation_range=[-10.0, 10.0],
         )
         plain = CoverResizeCropFlipRotImage(
             target_size=[10, 20],
             training=True,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         augmenting_draws = [
@@ -1130,8 +1133,8 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         transform = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=True,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
             random_horizontal_flip=True,
             rotation_range=[-10.0, 10.0],
         )
@@ -1162,15 +1165,15 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
         shared = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=True,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
             per_camera_augmentation=False,
         )
         per_camera = CoverResizeCropFlipRotImage(
             target_size=[20, 10],
             training=True,
-            validation_vertical_crop_position="center",
-            validation_horizontal_crop_position="center",
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
         )
 
         shared_output = shared(self.build_multi_task_gt_sample())

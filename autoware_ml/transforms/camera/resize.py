@@ -794,8 +794,8 @@ class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
         self,
         target_size: Sequence[int],
         training: bool,
-        validation_vertical_crop_position: str,
-        validation_horizontal_crop_position: str,
+        validation_vertical_crop_position: ValidationVerticalCropPosition,
+        validation_horizontal_crop_position: ValidationHorizontalCropPosition,
         random_horizontal_flip: bool = False,
         rotation_range: Sequence[float] | None = None,
         per_camera_augmentation: bool = True,
@@ -806,17 +806,19 @@ class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
             target_size: Output image size ``[height, width]``.
             training: Whether to sample stochastic augmentation parameters.
             validation_vertical_crop_position: Part of the resized image the crop keeps
-                along the height in validation: ``center``, ``top`` or ``bottom``. Training
-                ignores it.
+                along the height in validation. Training ignores it.
             validation_horizontal_crop_position: Part of the resized image the crop keeps
-                along the width in validation: ``center``, ``left`` or ``right``. Training
-                ignores it.
+                along the width in validation. Training ignores it.
             random_horizontal_flip: Whether the images can be flipped along their width.
             rotation_range: Minimum and maximum in-plane rotation in degrees, None to
                 never rotate.
             per_camera_augmentation: Whether every camera of a frame draws its own
                 augmentation, False to apply one draw to all the cameras of a frame. It holds
                 inside a stream and outside of one.
+
+        Raises:
+            TypeError: If a crop position is not a member of its enum. A plain string is
+                rejected too, so a config has to build the member.
         """
         # TODO: `resize_range` and `bottom_crop_ratio_range` are not read by this class, which
         # overrides `sample_augmentation` in full. Another pull request redesigns the two
@@ -831,12 +833,8 @@ class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
             rotation_range=rotation_range,
             per_camera_augmentation=per_camera_augmentation,
         )
-        self.validation_vertical_crop_position = ValidationVerticalCropPosition(
-            validation_vertical_crop_position
-        )
-        self.validation_horizontal_crop_position = ValidationHorizontalCropPosition(
-            validation_horizontal_crop_position
-        )
+        self.validation_vertical_crop_position = validation_vertical_crop_position
+        self.validation_horizontal_crop_position = validation_horizontal_crop_position
 
     def sample_augmentation(
         self,
