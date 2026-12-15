@@ -15,7 +15,8 @@
 """Axis-aligned 2D boxes on the image plane.
 
 The auxiliary 2D head of camera 3D detectors (Focal-PETR-style) matches and supervises its
-proposals with these boxes: box format conversion and IoU / GIoU overlaps.
+proposals with these boxes: box format conversion and IoU / GIoU overlaps. The image-space
+transforms and the 3D-to-2D projection share the clipping of boxes to the image.
 
 torchvision ships ``box_convert``, ``box_iou`` and ``generalized_box_iou``, but none of them
 computes aligned (element-wise) overlaps, and without an ``eps`` a zero-area pair gives NaN

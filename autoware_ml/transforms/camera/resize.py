@@ -68,9 +68,10 @@ from autoware_ml.types.geometry import Box2DFieldIndex
 class ImageSpaceTransform(BaseTransform):
     """Base class of the transforms that only remap the pixels of the camera images.
 
-    It holds the image-space affine builders and the composition of an image-space
-    affine into the camera image data, so every subclass only has to build the affine
-    matching the pixel remapping it applies.
+    It holds the image-space affine builders and the composition of an image-space affine into
+    the camera image data and the 2D boxes of the sample, so every subclass only has to build
+    the affine matching the pixel remapping it applies and pass it, with the remapped images,
+    to :meth:`apply_image_transform_to_sample`, which moves both.
     """
 
     @staticmethod
@@ -197,9 +198,13 @@ class ImageSpaceTransform(BaseTransform):
             labels.
 
         Raises:
-            ValueError: If the boxes describe another number of cameras than the affines, from
-                the strict pairing of the cameras.
+            ValueError: If the boxes describe another number of cameras than the affines.
         """
+        if len(detection2d_gt_sample.gt_bboxes_2d) != len(image_transforms):
+            raise ValueError(
+                f"The 2D boxes describe {len(detection2d_gt_sample.gt_bboxes_2d)} cameras but "
+                f"the image-space transform has {len(image_transforms)} affines."
+            )
         size = torch.tensor([width, height], dtype=torch.float32)
         all_bboxes, all_labels = [], []
         for bboxes, labels, image_transform in zip(
@@ -337,7 +342,8 @@ class CropAndScale(ImageSpaceTransform):
             model_gt_sample: ModelGTSample instance containing `camera_image_data`.
 
         Returns:
-            Updated ModelGTSample instance with a cropped and scaled `camera_image_data`.
+            Updated ModelGTSample instance with a cropped and scaled `camera_image_data` and its
+            2D boxes, when it has some, moved along.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -433,7 +439,8 @@ class ResizeMultiviewImages(ImageSpaceTransform):
             model_gt_sample: ModelGTSample instance containing `camera_image_data`.
 
         Returns:
-            Updated ModelGTSample instance with a resized `camera_image_data`.
+            Updated ModelGTSample instance with a resized `camera_image_data` and its 2D boxes,
+            when it has some, moved along.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -503,7 +510,8 @@ class PadMultiViewImage(ImageSpaceTransform):
             model_gt_sample: ModelGTSample instance containing `camera_image_data`.
 
         Returns:
-            Updated ModelGTSample instance with a padded `camera_image_data`.
+            Updated ModelGTSample instance with a padded `camera_image_data` and its 2D boxes,
+            when it has some, moved along.
 
         Raises:
             ValueError: If the images are larger than the size they are padded to.
@@ -656,7 +664,8 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             model_gt_sample: ModelGTSample instance containing `camera_image_data`.
 
         Returns:
-            Updated ModelGTSample instance with an augmented `camera_image_data`.
+            Updated ModelGTSample instance with an augmented `camera_image_data` and its 2D
+            boxes, when it has some, moved along.
         """
         return self._draw_and_augment(model_gt_sample, None)
 
@@ -673,7 +682,8 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             random_state: Random state seeded by the stream, the same for every frame of it.
 
         Returns:
-            Updated ModelGTSample instance with an augmented `camera_image_data`.
+            Updated ModelGTSample instance with an augmented `camera_image_data` and its 2D
+            boxes, when it has some, moved along.
         """
         return self._draw_and_augment(model_gt_sample, random_state)
 
@@ -688,7 +698,8 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
                 global one of NumPy.
 
         Returns:
-            Updated ModelGTSample instance with an augmented `camera_image_data`.
+            Updated ModelGTSample instance with an augmented `camera_image_data` and its 2D
+            boxes, when it has some, moved along.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (

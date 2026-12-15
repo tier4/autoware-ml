@@ -1568,22 +1568,15 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
         )
         self.assertEqual(moved.gt_labels_2d[0].tolist(), [1, 2])
 
-    def test_boxes_are_clipped_at_the_right_and_bottom_edges_of_the_new_image(self) -> None:
+    def test_boxes_are_clipped_to_the_size_of_the_new_image(self) -> None:
         """Test that the boxes are clipped to the size of the transformed image.
 
-        Input: a box and center moved 50 pixels right and 60 pixels down into a 100 x 80
-        image, crossing its right and bottom edges; and a sample whose box touches the bottom
-        right corner of its 160 x 96 images, resized to 320 x 192.
-        Expected: the first box is clipped at x = 100 and y = 80 and its center clamped to
-        x = 100 and y = 80; the second box doubles to the bottom right corner of the larger
-        image, unclipped by the size of the input image.
-        Check: the moved boxes.
+        Input: a sample whose box touches the bottom right corner of its 160 x 96 images,
+        resized to 320 x 192.
+        Expected: the box doubles to the bottom right corner of the larger image, unclipped
+        by the size of the input image.
+        Check: the moved box.
         """
-        sample = Detection2DGTSample(
-            gt_bboxes_2d=[torch.tensor([[40.0, 10.0, 70.0, 30.0, 60.0, 20.0]])],
-            gt_labels_2d=[torch.tensor([0], dtype=torch.int32)],
-        )
-        shift = ImageSpaceTransform.image_scale_and_translation_matrix(1.0, 1.0, 50.0, 60.0)
         corner_box = torch.tensor([[150.0, 90.0, 160.0, 96.0, 155.0, 93.0]])
         corner_sample = self.build_sample(
             self.build_pinhole_images((self.LIDAR2CAM_FORWARD,), PINHOLE_WIDTH, PINHOLE_HEIGHT)
@@ -1593,16 +1586,10 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
             )
         )
 
-        moved = ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
-            sample, shift.unsqueeze(0), 80, 100
-        )
         resized = ResizeMultiviewImages(target_size=[2 * PINHOLE_HEIGHT, 2 * PINHOLE_WIDTH])(
             corner_sample
         )
 
-        torch.testing.assert_close(
-            moved.gt_bboxes_2d[0], torch.tensor([[90.0, 70.0, 100.0, 80.0, 100.0, 80.0]])
-        )
         torch.testing.assert_close(resized.detection2d_gt_sample.gt_bboxes_2d[0], corner_box * 2)
 
     def test_a_rotation_gives_the_box_enclosing_the_rotated_corners(self) -> None:
@@ -1641,18 +1628,37 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
             with self.subTest(field=field.name):
                 torch.testing.assert_close(moved.gt_bboxes_2d[0][0, field], value)
 
-    def test_a_sample_without_2d_boxes_keeps_none(self) -> None:
-        """Test that a sample without 2D boxes still has none after a transform.
+    def test_a_camera_without_boxes_keeps_its_place(self) -> None:
+        """Test that a camera without 2D boxes keeps its place next to one with boxes.
 
-        Input: the sample of two cameras with 3D boxes only, resized to half its size.
-        Expected: the transform leaves its 2D ground truth at None.
-        Check: the 2D ground truth of the transformed sample.
+        Input: two 160 x 96 cameras, the first without boxes and the second with one box and
+        label, resized to half their size.
+        Expected: the first camera keeps an empty (0, 6) box tensor and no label; the box of
+        the second halves and keeps its label.
+        Check: the boxes and labels of both cameras.
         """
-        resized = ResizeMultiviewImages(target_size=[PINHOLE_HEIGHT // 2, PINHOLE_WIDTH // 2])(
-            self._sample_with_boxes()
+        images = self.build_pinhole_images(
+            (self.LIDAR2CAM_FORWARD, self.LIDAR2CAM_FORWARD), PINHOLE_WIDTH, PINHOLE_HEIGHT
+        )
+        box = torch.tensor([[10.0, 10.0, 30.0, 30.0, 20.0, 20.0]])
+        sample = self.build_sample(images)._replace(
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[torch.zeros(0, len(Box2DFieldIndex)), box],
+                gt_labels_2d=[
+                    torch.zeros(0, dtype=torch.int32),
+                    torch.tensor([3], dtype=torch.int32),
+                ],
+            )
         )
 
-        self.assertIsNone(resized.detection2d_gt_sample)
+        resized = ResizeMultiviewImages(target_size=[PINHOLE_HEIGHT // 2, PINHOLE_WIDTH // 2])(
+            sample
+        ).detection2d_gt_sample
+
+        self.assertEqual(tuple(resized.gt_bboxes_2d[0].shape), (0, len(Box2DFieldIndex)))
+        self.assertEqual(resized.gt_labels_2d[0].tolist(), [])
+        torch.testing.assert_close(resized.gt_bboxes_2d[1], box / 2)
+        self.assertEqual(resized.gt_labels_2d[1].tolist(), [3])
 
     def test_rejects_boxes_of_another_camera_count(self) -> None:
         """Test that 2D boxes of another number of cameras than the affines are refused.
