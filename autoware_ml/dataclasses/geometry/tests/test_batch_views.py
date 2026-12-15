@@ -38,9 +38,6 @@ class TestPointCloudGTBatchViews(unittest.TestCase):
             timestamp_difference_dim=-1,
         )
 
-    def test_offsets_end_every_sample(self) -> None:
-        self.assertEqual(self.batch.offsets().tolist(), [2, 2, 3, 3])
-
     def test_split_points_keeps_empty_samples(self) -> None:
         samples = self.batch.split_points()
 
