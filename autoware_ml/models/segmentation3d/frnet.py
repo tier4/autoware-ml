@@ -313,8 +313,9 @@ class FRNet(ModuleBaseModel):
             those points, which selects all of them.
         """
         points = _point_cloud_batch(multi_task_batch_inputs).points
-        # The metrics decode outside autocast, where the softmax would keep the dtype of the logits.
-        pred_probs = torch.softmax(outputs.segmentation3d().logits.float(), dim=1)
+        # The metrics decode outside autocast, where the softmax would keep half precision,
+        # whose rows miss a sum of one by more than the point cloud suite accepts.
+        pred_probs = torch.softmax(outputs.segmentation3d().logits, dim=1, dtype=torch.float32)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
                 pred_labels=pred_probs.argmax(dim=1),

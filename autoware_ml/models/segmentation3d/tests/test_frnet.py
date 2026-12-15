@@ -239,23 +239,26 @@ def test_frnet_with_preprocessing_runs_shared_step_end_to_end() -> None:
     assert "train/loss" in model.log_dict.call_args.args[0]
 
 
-def test_frnet_eval_output_holds_float32_probabilities_for_half_precision_logits() -> None:
-    """Test that the metrics read exact probabilities when the model ran under bf16 autocast.
+class TestFRNetEvalOutput(unittest.TestCase):
+    """The metrics read the float32 probabilities of FRNet's points."""
 
-    Input: bf16 logits of three classes for the 64 points of a batch.
-    Expected: float32 scores that sum to one, and the class of the largest logit as the label.
-    Check: the dtype and the row sums of the scores, and the predicted labels.
-    """
-    generator = torch.Generator().manual_seed(0)
-    logits = torch.randn((64, 3), generator=generator).to(torch.bfloat16)
-    outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+    def test_half_precision_logits_give_float32_probabilities(self) -> None:
+        """Test that the metrics read exact probabilities when the model ran under bf16 autocast.
 
-    eval_output = _make_frnet().build_eval_output(_make_batch(num_points=64), outputs)
+        Input: bf16 logits of three classes for the 64 points of a batch.
+        Expected: float32 scores that sum to one, and the class of the largest logit as the label.
+        Check: the dtype and the row sums of the scores, and the predicted labels.
+        """
+        generator = torch.Generator().manual_seed(0)
+        logits = torch.randn((64, 3), generator=generator).to(torch.bfloat16)
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
 
-    (frame,) = eval_output.segmentation3d.frames
-    assert frame.scores.dtype == torch.float32
-    torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
-    assert torch.equal(frame.pred, logits.argmax(dim=1))
+        eval_output = _make_frnet().build_eval_output(_make_batch(num_points=64), outputs)
+
+        (frame,) = eval_output.segmentation3d.frames
+        self.assertEqual(frame.scores.dtype, torch.float32)
+        torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
+        self.assertEqual(frame.pred.tolist(), logits.argmax(dim=1).tolist())
 
 
 def test_frnet_export_spec_declares_the_point_axes() -> None:
