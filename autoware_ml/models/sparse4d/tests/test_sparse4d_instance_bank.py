@@ -22,14 +22,12 @@ import unittest
 import numpy as np
 import torch
 
-from autoware_ml.models.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 from autoware_ml.models.sparse4d.sparse4d_head import InstanceBank
+from autoware_ml.models.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
 
 
 NUM_TEMP = 4
-
-
 BANK_ANCHORS = 8
 
 
@@ -92,7 +90,10 @@ def _cache_frame(
 
 class TestSparse4DInstanceBank(unittest.TestCase):
     def test_instance_bank_warps_static_object_across_frames(self) -> None:
-        """A static object's cached anchor must land on the object in the next frame."""
+        """
+        Input: a static object cached in one frame, read 0.1 s later in a frame with another pose.
+        Expected: the warped anchor lands on the object in the second frame, and the gap is 0.1 s.
+        """
         bank = _make_bank()
         global_point = torch.tensor([10.0, 4.0, 1.0, 1.0], dtype=torch.float64)
         pose1 = _pose(yaw=0.3, translation=(5.0, 2.0, 0.0))
@@ -133,6 +134,10 @@ class TestSparse4DInstanceBank(unittest.TestCase):
         torch.testing.assert_close(warped.double().cpu(), reference, atol=1e-4, rtol=0.0)
 
     def test_instance_bank_warp_advances_by_instance_velocity(self) -> None:
+        """
+        Input: a cached instance at x = 2 m moving at 3 m/s, read 0.5 s later at the same pose.
+        Expected: the warped anchor sits at x = 2 + 3 * 0.5 m.
+        """
         bank = _make_bank()
         pose = _pose(yaw=0.0, translation=(0.0, 0.0, 0.0))
         timestamp1 = torch.tensor([10.0], dtype=torch.float64)
@@ -207,6 +212,12 @@ class TestSparse4DInstanceBank(unittest.TestCase):
             bank.get(2, timestamp, pose, ["scene"])
 
     def test_instance_bank_resets_on_scene_change_and_time_gap(self) -> None:
+        """
+        Input: a cached frame, then a frame of another scene, then a frame after a gap above
+          the maximum and one after a gap below the minimum.
+        Expected: each of the three frames restarts the stream, with zero cached features and
+          the default time interval.
+        """
         bank = _make_bank()
         pose = _pose(yaw=0.0, translation=(0.0, 0.0, 0.0))
         timestamp = torch.tensor([10.0], dtype=torch.float64)
@@ -265,6 +276,10 @@ class TestSparse4DInstanceBank(unittest.TestCase):
         )
 
     def test_instance_bank_drops_the_query_index_of_another_batch_size(self) -> None:
+        """
+        Input: a cached frame of one lane, then a frame of two lanes of the same scene.
+        Expected: no query index is kept and no lane continues its stream.
+        """
         bank = _make_bank()
         pose = _pose(yaw=0.0, translation=(0.0, 0.0, 0.0))
         timestamp = torch.tensor([10.0], dtype=torch.float64)
@@ -305,6 +320,10 @@ class TestSparse4DInstanceBank(unittest.TestCase):
         self.assertIs(bank.carried_query_index, first)
 
     def test_instance_bank_rejects_settings_that_do_not_go_together(self) -> None:
+        """
+        Input: time gates that are empty or inverted, and temporal sizes outside the anchors.
+        Expected: a ValueError for every case, naming the setting that does not fit.
+        """
         anchors = np.zeros((BANK_ANCHORS, NORMALIZED_BOX3D_DIM), dtype=np.float32)
         cases = [
             (NUM_TEMP, 0.0, 2.0, "time gate"),
