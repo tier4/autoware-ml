@@ -16,8 +16,9 @@
 
 The suite groups the frames of every stream in time order and matches the tracked boxes to the
 ground truth of the same class by BEV center distance, keeping last frame's pairs while they
-stay in reach (CLEAR MOT). It reports MOTA, MOTP, ID switches and fragmentations overall and per
-class at the track score threshold, and the best MOTA over a sweep of score thresholds.
+stay in reach (CLEAR MOT). It reports MOTA, MOTP and ID switches overall and per class and
+fragmentations overall at the track score threshold, and the best MOTA over a sweep of score
+thresholds.
 """
 
 from __future__ import annotations

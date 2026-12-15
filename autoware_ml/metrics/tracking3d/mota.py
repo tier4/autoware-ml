@@ -30,7 +30,7 @@ from autoware_ml.utils.arithmetic import safe_division
 
 
 class Mota(Metric[TrackingState]):
-    """MOTA, MOTP, ID switches and fragmentations, overall and per class.
+    """MOTA, MOTP and ID switches overall and per class, fragmentations overall.
 
     MOTP is the mean BEV center distance of the matches in meters. A metric is NaN where the count
     it divides by is zero.
