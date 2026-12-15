@@ -189,8 +189,8 @@ class BBoxesCameraVisibleFilter(BaseTransform):
                 when the filter runs. Pick the convention of what reads the images. The
                 default 0.0 puts the pixel centers at the half pixel coordinates, the span of
                 the 2D boxes of ``LoadAnnotations2DFromBoxes3D``. 0.5 puts them at the integer
-                pixel coordinates, the span of ``DepthLSSTransform``, whose frustum runs from
-                pixel 0 to pixel ``size - 1``.
+                pixel coordinates, the convention of ``DepthLSSTransform``, whose frustum
+                samples run from pixel 0 to pixel ``size - 1``.
         """
         super().__init__(probability=None)
         # A NaN would switch the planes off, and an infinite value would drop every box

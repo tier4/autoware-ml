@@ -47,8 +47,9 @@ def outside_camera_planes(
     ignores the distortion coefficients, so the images must be undistorted.
 
     The two spans along the width of an image 4 pixels wide, and five boxes in front of the
-    camera, each drawn as the extent of its eight corners along ``u``. The height behaves the
-    same way::
+    camera, each drawn as the extent of its eight corners along ``u``.
+    :func:`boxes_in_camera_views` filters out a box whose eight corners are all outside the same
+    plane. The height behaves the same way::
 
         u in pixels             -0.5 0         1         2         3    3.5  4
                                 :    |         |         |         |    :    |
