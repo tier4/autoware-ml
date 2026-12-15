@@ -239,6 +239,27 @@ def test_frnet_with_preprocessing_runs_shared_step_end_to_end() -> None:
     assert "train/loss" in model.log_dict.call_args.args[0]
 
 
+def test_frnet_eval_output_holds_float32_probabilities_for_half_precision_logits() -> None:
+    """Test that the metrics read exact probabilities when the model ran under bf16 autocast.
+
+    Input: bf16 logits of three classes for the 64 points of a batch.
+    Expected: float32 scores that sum to one, and the class of the largest logit as the label.
+    Check: the dtype and the row sums of the scores, and the predicted labels.
+    """
+    generator = torch.Generator().manual_seed(0)
+    logits = torch.randn((64, 3), generator=generator).to(torch.bfloat16)
+    outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+    model = _make_frnet()
+    batch = _make_batch(num_points=64)
+    predictions = model.decode_outputs(batch, outputs)
+
+    (frame,) = model.build_eval_output(batch, predictions).segmentation3d.frames
+    assert frame.scores.dtype == torch.float32
+    torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
+    assert torch.equal(frame.pred, logits.argmax(dim=1))
+
+
 def test_frnet_export_spec_declares_the_point_axes() -> None:
     """
     Input: a batch of five points over two range-view cells.

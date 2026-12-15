@@ -645,9 +645,11 @@ def segmentation3d_predict_outputs(
     """
     point_batch, voxels_data, _ = voxelized_points(batch_inputs)
     predicted = _predicted_point_mask(point_batch, voxels_data)
-    point_probs = torch.softmax(
-        gather_voxel_rows(seg3d_logits, voxels_data.point_voxel_indices, predicted), dim=1
-    )
+    # The metrics decode outside autocast, where the softmax would keep the dtype of the logits.
+    point_logits = gather_voxel_rows(
+        seg3d_logits, voxels_data.point_voxel_indices, predicted
+    ).float()
+    point_probs = torch.softmax(point_logits, dim=1)
     return Segmentation3DPredictions(
         pred_labels=point_probs.argmax(dim=1), pred_probs=point_probs, point_mask=predicted
     )
