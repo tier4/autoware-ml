@@ -127,7 +127,7 @@ def segmentation3d_frames_eval_output(
                 f"{name} carries {tensor.shape[0]} rows for {frame_ids.numel()} frame ids, "
                 "every per-point array must describe the same points."
             )
-    # frame_ids come from cumulative point offsets, so they are non-decreasing.
+    # frame_ids are the batch indices of the concatenated points, so they are non-decreasing.
     # One split then replaces a full O(frames x N) equality scan per frame.
     if frame_ids.numel() and not bool((frame_ids[1:] >= frame_ids[:-1]).all()):
         raise ValueError("frame_ids must be non-decreasing (per-frame point blocks).")

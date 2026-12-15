@@ -164,7 +164,8 @@ class MetricEvalMixin:
         """Pair the predictions of a batch with its ground truth for the metric suites.
 
         The default pairs the 3D detection and the 3D segmentation predictions the model
-        decoded, each with the ground truth of its task. Override in a model whose
+        decoded, each with the ground truth of its task, which the batch has to carry for
+        every task the model predicts. Override in a model whose
         evaluation differs from its predictions, such as one that scores a task on the
         annotated frames only.
 

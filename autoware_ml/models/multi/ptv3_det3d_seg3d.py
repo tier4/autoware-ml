@@ -300,7 +300,8 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             The detection frames and the segmentation frames of the batch.
 
         Raises:
-            ValueError: If the predictions miss one of the two tasks.
+            ValueError: If the predictions miss one of the two tasks, or hold another number
+                of detection samples than the batch.
         """
         detection3d = predictions.detection3d_predictions
         if detection3d is None or predictions.segmentation3d_predictions is None:
@@ -316,7 +317,7 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
                 scores_3d=prediction.scores_3d[:0],
                 labels_3d=prediction.labels_3d[:0],
             )
-            for prediction, flagged in zip(detection3d, det3d_mask.tolist())
+            for prediction, flagged in zip(detection3d, det3d_mask.tolist(), strict=True)
         ]
         return EvalOutput(
             detection3d=detection3d_eval_output(

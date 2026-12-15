@@ -262,6 +262,25 @@ class TestBuildEvalOutputRequiresBothTasks(unittest.TestCase):
             ):
                 PTv3Det3DSeg3DModel.build_eval_output(model, batch, incomplete)
 
+    def test_refuses_more_detection_samples_than_the_batch_holds(self) -> None:
+        """Test that detection predictions of more samples than the batch are not cut short.
+
+        Input: a two-frame batch and predictions that hold the boxes of three samples.
+        Expected: ValueError, instead of an eval output of the first two samples.
+        Check: that the call raises.
+        """
+        model = _make_eval_model()
+        batch = _make_inputs([False, True])
+        predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, _make_outputs(batch_size=2))
+        detection3d = list(predictions.detection3d_predictions)
+        too_many = ModelPredictions(
+            detection3d_predictions=[*detection3d, detection3d[0]],
+            segmentation3d_predictions=predictions.segmentation3d_predictions,
+        )
+
+        with self.assertRaises(ValueError):
+            PTv3Det3DSeg3DModel.build_eval_output(model, batch, too_many)
+
 
 def test_seg3d_head_loss_returns_connected_zero_when_all_targets_ignored() -> None:
     """A batch can carry zero seg supervision (e.g. seg-masked det-val frames);
