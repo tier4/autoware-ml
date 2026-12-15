@@ -36,7 +36,7 @@ def bev_deformable_aggregation(
     Args:
         key_points: Metric keypoints ``(B, N, P, 3)``.
         weights: Softmaxed sampling weights ``(B, N, L * P, G)``, level major.
-        levels: Sampled BEV levels, finest first.
+        levels: Sampled BEV levels, in the level order of ``weights``.
 
     Returns:
         Aggregated features ``(B, N, C)``.
