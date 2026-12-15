@@ -205,6 +205,23 @@ class TestStreamContinuity(unittest.TestCase):
 
         self.assertEqual(prev_exists.tolist(), [1.0, 0.0])
 
+    def test_keeps_a_gap_at_the_longest_bound_within_the_tolerance(self) -> None:
+        """Test that the longest stream gap has a slack of ``STREAM_GAP_TOLERANCE``.
+
+        Input: two lanes with a longest stream gap of 1 s whose next frames come 0.0005 s and
+        0.002 s after the bound.
+        Expected: the lane within the slack keeps its stream, the other starts a new one.
+        Check: the ``prev_exists`` flags of the second call.
+        """
+        continuity = StreamContinuity(max_stream_gap=1.0)
+        continuity(["a", "b"], torch.zeros(2, dtype=torch.float64))
+
+        prev_exists = continuity(
+            ["a", "b"], torch.tensor([1.0005, 1.002], dtype=torch.float64)
+        ).prev_exists
+
+        self.assertEqual(prev_exists.tolist(), [1.0, 0.0])
+
     def test_keeps_the_shortest_gap_and_every_gap(self) -> None:
         """Test that ``min_stream_gap`` bounds a stream from below and every gap is reported.
 
