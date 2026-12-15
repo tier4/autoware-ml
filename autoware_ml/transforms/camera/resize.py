@@ -782,9 +782,10 @@ class ValidationHorizontalCropPosition(StrEnum):
 # ResizeCropFlipRotImage, since the cover resize draws nothing:
 #
 # - ``CoverResize(target_size)`` in the pipeline of every split.
-# - ``RandomCrop(target_size)`` in training, with the random flip and rotation as steps of
-#   their own, and ``Crop(target_size, vertical_position, horizontal_position)`` in validation
-#   and test.
+# - ``RandomCrop(target_size)`` in training and ``Crop(target_size, vertical_position,
+#   horizontal_position)`` in validation and test.
+# - ``RandomHorizontalFlipImage(probability)`` then ``RandomRotateImage(rotation_range)`` after
+#   the crop, in training only. Validation and test list neither.
 class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
     """Resize every camera image to just cover the target size, then crop, flip, and rotate.
 
