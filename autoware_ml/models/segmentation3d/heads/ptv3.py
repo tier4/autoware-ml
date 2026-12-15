@@ -678,6 +678,7 @@ def segmentation3d_predict_deployed_outputs(
     point_voxel_indices = voxels_data.point_voxel_indices
     return Segmentation3DPredictions(
         pred_labels=gather_voxel_rows(pred_labels, point_voxel_indices, predicted),
-        pred_probs=gather_voxel_rows(pred_probs, point_voxel_indices, predicted),
+        # A half precision engine returns its probabilities in half precision.
+        pred_probs=gather_voxel_rows(pred_probs, point_voxel_indices, predicted).float(),
         point_mask=predicted,
     )
