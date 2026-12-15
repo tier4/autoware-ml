@@ -389,13 +389,33 @@ class TestFp32Conversion(unittest.TestCase):
           and the setting, as folding renames the parameter and the conversion would round it.
         """
         module = _AnchorModule()
-        for cfg in ({"precision": "fp16", "do_constant_folding": True}, {"precision": "fp16"}):
+        for cfg in (
+            {"precision": "fp16", "dynamo": False, "do_constant_folding": True},
+            {"precision": "fp16", "dynamo": False},
+        ):
             with self.subTest(cfg=cfg):
                 with self.assertRaisesRegex(ValueError, r"\['anchor'\].*do_constant_folding"):
                     validate_module_onnx_precision(module, OmegaConf.create(cfg))
         for cfg in (
-            {"precision": "fp16", "do_constant_folding": False},
+            {"precision": "fp16", "dynamo": False, "do_constant_folding": False},
             {"precision": "fp32", "do_constant_folding": True},
         ):
             with self.subTest(cfg=cfg):
                 validate_module_onnx_precision(module, OmegaConf.create(cfg))
+
+    def test_an_fp16_export_with_fp32_scopes_or_parameters_needs_the_torchscript_exporter(
+        self,
+    ) -> None:
+        """
+        Input: a module with an fp32 scope and one with an fp32 parameter, validated for an fp16
+          export with the default torch.export exporter, and a plain module validated the same way.
+        Expected: both declaring modules are refused, naming their scope or parameter and
+          dynamo: false, as the torch.export node names do not match the scopes. The plain module
+          passes.
+        """
+        cfg = OmegaConf.create({"precision": "fp16"})
+        with self.assertRaisesRegex(ValueError, r"\['0'\].*dynamo: false"):
+            validate_module_onnx_precision(nn.Sequential(Fp32Sequential(nn.Linear(2, 2))), cfg)
+        with self.assertRaisesRegex(ValueError, r"\['anchor'\].*dynamo: false"):
+            validate_module_onnx_precision(_AnchorModule(), cfg)
+        validate_module_onnx_precision(nn.Sequential(nn.Linear(2, 2)), cfg)

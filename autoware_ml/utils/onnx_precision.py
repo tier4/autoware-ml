@@ -112,9 +112,10 @@ def validate_module_onnx_precision(module: Any, onnx_cfg: Any) -> None:
     """Reject export modules whose declared precision needs another export config.
 
     Raises:
-      ValueError: If a submodule requires another precision, or an fp16 export of a module that
-        declares fp32 parameters folds constants. Folding renames the parameters it folds, so the
-        conversion could no longer find them and would round them to fp16.
+      ValueError: If a submodule requires another precision, or an fp16 export declares fp32
+        scopes or parameters under the torch.export exporter (dynamo), whose node names do not
+        match the scopes, or with constant folding, which renames the fp32 parameters. Without
+        this refusal the declared values would silently round to fp16.
     """
     actual = resolve_onnx_precision(onnx_cfg)
     for declared in declared_onnx_precisions(module):
@@ -124,12 +125,22 @@ def validate_module_onnx_precision(module: Any, onnx_cfg: Any) -> None:
                 f"but the effective module config uses '{actual}'. Align the model's export "
                 "options with deploy.onnx.precision."
             )
-    parameters = declared_fp32(module, ()).parameters
-    if actual == OnnxPrecision.FP16 and parameters and onnx_cfg.get("do_constant_folding", True):
-        raise ValueError(
-            f"The fp32 parameters {list(parameters)} keep fp32 in an fp16 export only without "
-            "constant folding, which renames them. Export with do_constant_folding: false."
-        )
+    if actual != OnnxPrecision.FP16:
+        return
+    declaration = declared_fp32(module, ())
+    if declaration.scopes or declaration.parameters:
+        if onnx_cfg.get("dynamo", True):
+            raise ValueError(
+                f"The fp32 scopes {list(declaration.scopes)} and parameters "
+                f"{list(declaration.parameters)} need the TorchScript exporter in an fp16 export. "
+                "Export with dynamo: false."
+            )
+        if onnx_cfg.get("do_constant_folding", True):
+            raise ValueError(
+                f"The fp32 parameters {list(declaration.parameters)} keep fp32 in an fp16 export "
+                "only without constant folding, which renames them. Export with "
+                "do_constant_folding: false."
+            )
 
 
 class Fp32Module(nn.Module):
