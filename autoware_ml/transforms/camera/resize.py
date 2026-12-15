@@ -827,6 +827,10 @@ class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
             per_camera_augmentation: Whether every camera of a frame draws its own
                 augmentation, False to apply one draw to all the cameras of a frame. It holds
                 inside a stream and outside of one.
+
+        Raises:
+            TypeError: If a crop position is not a member of its enum. A plain string is
+                rejected too, so a config has to build the member.
         """
         # `resize_range` and `bottom_crop_ratio_range` are not read by this class, which
         # overrides `sample_augmentation` in full. The TODO above the class removes them.
