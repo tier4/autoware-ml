@@ -321,18 +321,26 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         self.assertFalse(exact.slices[0].above_noise_floor)
 
     def test_invalid_arguments_raise(self) -> None:
-        """Test that a call without a single-sensor model or with a negative floor fails.
+        """Test that a call without a usable single-sensor model or noise floor fails.
 
-        Input: an empty mapping of single-sensor models, and a noise floor of -0.1.
+        Input: an empty mapping of single-sensor models, a single-sensor model named like the
+        fused run, and noise floors of -0.1, NaN and infinity.
         Expected: a ValueError for each.
         Check: the exception and its message.
         """
+        selection = {"names": ["*"], "lower_is_better": []}
         with self.assertRaisesRegex(ValueError, "needs a single-sensor model"):
-            delta_over_best_single_sensor(FUSED, {}, names=["*"], lower_is_better=[])
-        with self.assertRaisesRegex(ValueError, "noise_floor must not be negative"):
-            delta_over_best_single_sensor(
-                FUSED, {"lidar": LIDAR}, names=["*"], lower_is_better=[], noise_floor=-0.1
-            )
+            delta_over_best_single_sensor(FUSED, {}, **selection)
+        with self.assertRaisesRegex(ValueError, "must not be named 'the fused model'"):
+            delta_over_best_single_sensor(FUSED, {"the fused model": LIDAR}, **selection)
+        for noise_floor in (-0.1, math.nan, math.inf):
+            with (
+                self.subTest(noise_floor=noise_floor),
+                self.assertRaisesRegex(ValueError, "noise_floor must be finite and not negative"),
+            ):
+                delta_over_best_single_sensor(
+                    FUSED, {"lidar": LIDAR}, **selection, noise_floor=noise_floor
+                )
 
     def test_scores_of_a_metric_report_are_accepted(self) -> None:
         """Test that the log dictionaries of two metric reports are compared as they are.

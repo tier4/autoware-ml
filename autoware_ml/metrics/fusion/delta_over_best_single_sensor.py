@@ -26,6 +26,7 @@ metric log name names one slice (filter, range window, class) in all of them.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict
@@ -126,7 +127,8 @@ def delta_over_best_single_sensor(
     Args:
       fused: Scores of the fused model.
       single_sensor: Model name to the scores of each single-sensor model, for example
-        ``{"lidar": ..., "camera": ...}``.
+        ``{"lidar": ..., "camera": ...}``. No model may be named "the fused model", the name
+        the fused run has in the reasons of the metrics left out.
       names: Shell-style patterns selecting the metric names to compare, matched as in
         :func:`~autoware_ml.metrics.fusion.run_scores.select_names` against the names any
         run reports, for example ``["*"]`` for every metric.
@@ -143,13 +145,16 @@ def delta_over_best_single_sensor(
       DeltaOverBestSingleSensor: The delta of every compared metric and the metrics left out.
 
     Raises:
-      ValueError: If no single-sensor model is given, the noise floor is negative or a
-        pattern matches no metric name.
+      ValueError: If no single-sensor model is given, a single-sensor model has the name of
+        the fused run, the noise floor is negative or not finite, or a pattern matches no
+        metric name.
     """
     if not single_sensor:
         raise ValueError("A delta over the best single sensor needs a single-sensor model.")
-    if noise_floor < 0.0:
-        raise ValueError(f"noise_floor must not be negative, got {noise_floor}.")
+    if _FUSED_RUN_NAME in single_sensor:
+        raise ValueError(f"A single-sensor model must not be named {_FUSED_RUN_NAME!r}.")
+    if not math.isfinite(noise_floor) or noise_floor < 0.0:
+        raise ValueError(f"noise_floor must be finite and not negative, got {noise_floor}.")
 
     runs: dict[str, RunScores] = {_FUSED_RUN_NAME: fused, **single_sensor}
     slices: list[SliceDelta] = []
