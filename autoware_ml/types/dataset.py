@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Enumerations of dataset splits, sweep directions and point cloud file formats."""
+"""Enumerations of dataset splits, sweep directions, point cloud file formats and map supervision."""
 
 from enum import Enum, StrEnum, auto
 
@@ -94,3 +94,16 @@ class PCDFileFormat(StrEnum):
     AUTO = auto()
     BIN = auto()
     T4PACK = auto()
+
+
+class MissingMaps(StrEnum):
+    """
+    What the online map task does with a scene that ships no lanelet2 map.
+
+    Attributes:
+      SUPERVISED: Every scene needs its map, a missing one raises.
+      UNSUPERVISED: The frames of a scene without a map train every task but the online map.
+    """
+
+    SUPERVISED = auto()
+    UNSUPERVISED = auto()
