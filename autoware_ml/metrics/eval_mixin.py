@@ -166,9 +166,8 @@ class MetricEvalMixin:
 
         The default pairs the 3D detection and the 3D segmentation predictions the model
         decoded, each with the ground truth of its task, which the batch has to carry for
-        every task the model predicts. Override in a model whose
-        evaluation differs from its predictions, such as one that scores a task on the
-        annotated frames only.
+        every task the model predicts. Override in a model whose evaluation differs from its
+        predictions, such as one that scores a task on the annotated frames only.
 
         Args:
             batch: Model inputs as fed to the model.

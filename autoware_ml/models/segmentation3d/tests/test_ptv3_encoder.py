@@ -32,7 +32,9 @@ from autoware_ml.utils.point_cloud.structures import pooled_sparse_shape
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
+from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
@@ -646,6 +648,31 @@ def test_point_loss_and_eval_output_work_at_the_point_level() -> None:
     assert torch.equal(frame.target, torch.tensor([0, 1]))
     assert torch.equal(frame.coord, points[:2, :3])
     assert frame.scores is not None and frame.scores.shape == (2, 3)
+
+
+def test_eval_output_holds_float32_probabilities_for_half_precision_logits() -> None:
+    """Test that the metrics read exact probabilities when the model ran under bf16 autocast.
+
+    Input: bf16 logits of four classes for 64 voxels that hold one labelled point each.
+    Expected: float32 scores that sum to one, and the class of the largest logit as the label.
+    Check: the dtype and the row sums of the scores, and the predicted labels.
+    """
+    generator = torch.Generator().manual_seed(0)
+    logits = torch.randn((64, 4), generator=generator).to(torch.bfloat16)
+    batch = _seg3d_processed(
+        [torch.zeros((64, 5))],
+        torch.arange(64),
+        segment_frames=[torch.zeros(64, dtype=torch.long)],
+    )
+    outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+    model = build_seg3d_model()
+    predictions = model.decode_outputs(batch, outputs)
+    (frame,) = model.build_eval_output(batch, predictions).segmentation3d.frames
+
+    assert frame.scores.dtype == torch.float32
+    torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
+    assert torch.equal(frame.pred, logits.argmax(dim=1))
 
 
 def test_voxel_supervision_takes_the_majority_of_the_voxel_outside_training() -> None:

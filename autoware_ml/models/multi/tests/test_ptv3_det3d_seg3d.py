@@ -309,6 +309,28 @@ class TestBuildEvalOutputRequiresBothTasks(unittest.TestCase):
                 model.build_eval_output(batch, misaligned)
 
 
+class TestBuildEvalOutputKeepsThePredictions(unittest.TestCase):
+    """The eval output of the joint model is built beside the predictions, not in them."""
+
+    def test_the_boxes_of_an_unannotated_frame_stay_in_the_predictions(self) -> None:
+        """Test that emptying the boxes of a frame for the metrics leaves the predictions alone.
+
+        Input: the decoded predictions of two frames with two boxes each, the first frame
+            without detection annotation.
+        Expected: the metrics read no box of the first frame, the predictions still hold two.
+        Check: the number of boxes per frame in the eval output and in the predictions.
+        """
+        model = _make_eval_model()
+        batch = _make_inputs([False, True])
+        predictions = model.decode_outputs(batch, _make_outputs(batch_size=2))
+
+        frames = model.build_eval_output(batch, predictions).detection3d.frames
+
+        self.assertEqual([len(frame.predictions.scores_3d) for frame in frames], [0, 2])
+        samples = predictions.detection3d_predictions
+        self.assertEqual([len(sample.scores_3d) for sample in samples], [2, 2])
+
+
 def test_seg3d_head_loss_returns_connected_zero_when_all_targets_ignored() -> None:
     """A batch can carry zero seg supervision (e.g. seg-masked det-val frames);
     CE over zero valid targets is nan, so the head must short-circuit to a
