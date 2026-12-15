@@ -810,6 +810,7 @@ def test_predict_outputs_reconstructs_current_frame_point_predictions() -> None:
     assert predictions.pred_probs.shape == (3, 2)
     expected_probs = torch.softmax(voxel_logits, dim=1)[point_voxel_indices[:3]]
     assert torch.allclose(predictions.pred_probs, expected_probs)
+    assert predictions.point_mask.tolist() == [True, True, True, False]
 
 
 def test_point_serialization_accepts_explicit_depth_override() -> None:

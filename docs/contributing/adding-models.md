@@ -76,7 +76,10 @@ class MyModel(ModuleBaseModel):
         probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
-                pred_labels=probs.argmax(dim=1), pred_probs=probs
+                pred_labels=probs.argmax(dim=1),
+                pred_probs=probs,
+                # This model predicts for every point of the batch.
+                point_mask=torch.ones(probs.shape[0], dtype=torch.bool, device=probs.device),
             )
         )
 ```
