@@ -65,8 +65,9 @@ def deformable_attention_core(
     num_queries = sampling_locations.shape[1]
 
     # Slices rather than Tensor.split: the dynamo ONNX exporter cannot lower
-    # split_with_sizes below opset 18, and TensorRT 8.5 and 8.6 need opset 17. The legacy
-    # exporter handles split at any opset.
+    # split_with_sizes below opset 18, the task deploy configs export at opset 16 or 17, and
+    # TensorRT 8.5 and 8.6 read at most opset 17. The legacy exporter handles split at any
+    # opset.
     value_starts = [0, *itertools.accumulate(h * w for h, w in value_spatial_shapes)]
     # The slices drop values past the last level, where Tensor.split raised. While tracing,
     # value.shape[1] is a tensor and the comparison would add a TracerWarning to every export.
