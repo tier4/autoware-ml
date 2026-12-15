@@ -339,7 +339,9 @@ A model whose deployed run is decoded into predictions also overrides
 `decode_deployed_outputs(multi_task_batch_inputs, outputs)`. It converts the
 outputs `deployment_forward()` returned, by name, into the `ModelPredictions`
 `decode_outputs()` gives for `forward()`, so whatever reads predictions reads both
-alike. The default raises `NotImplementedError`.
+alike. The default raises `NotImplementedError`. The
+[evaluation](#evaluating-the-export) of an export needs it; CenterPoint, the PTv3
+models and lidar-only BEVFusion implement it.
 
 A model that declares no graphs keeps the hand-written path: it overrides
 `build_export_spec()` and returns one `end_to_end` export module plus example
@@ -376,8 +378,8 @@ outputs = runner.run(batch)  # the model outputs by name
 The engine's tensor names are the graph's declared `input_names` and
 `output_names`, so an engine built elsewhere (with `trtexec` from the exported
 ONNX, say) loads the same way; `plugin_libraries` lists the plugin libraries it
-was built with. The runner is a Python API for now: the CLI does not verify or
-evaluate an export yet.
+was built with. The [evaluation](#evaluating-the-export) of the deploy command
+runs the engines with this runner.
 
 ## Optional Graph Modification
 
@@ -397,6 +399,65 @@ deploy:
 Use for operator replacement, shape inference fixes, or custom plugin insertion.
 Modifiers run before the precision conversion and the metadata stamp, so the
 shipped file reflects them.
+
+## Evaluating the Export
+
+The evaluation scores the export on ground truth: it runs the model's
+`deployment_forward()` over a split with its graphs in PyTorch and on the
+TensorRT engines and reports the metrics of both. It is the last step of the
+deploy, disabled by default:
+
+```yaml
+deploy:
+  tensorrt:
+    enabled: true
+  evaluation:
+    enabled: true
+    split: test        # or val
+    num_samples: -1    # the whole split; a positive number for a quick check
+```
+
+The split is run once per backend: first with every graph on its PyTorch
+module (`deployed_torch`), then with every graph on its engine (`tensorrt`),
+each pass between two deployment resets. A model that keeps a state between
+frames is so scored on its own sequence, and the split is loaded twice. The
+model decodes the outputs of both passes with `decode_deployed_outputs()`, pairs
+the predictions with the ground truth in `build_eval_output()` as a test run
+does, and copies of its own metric suites score them, so the two results differ
+only by what ran the graphs. The split is loaded one sample per batch, not at
+the batch size of its dataloader settings, as the deployed functions and the
+Autoware nodes run. The engines are loaded with the plugin libraries the build
+loaded, `deploy.tensorrt.plugin_libraries`. `num_samples` counts the scored
+samples: key frames that pad no lane.
+
+`deployed_torch` is the deployed function, not the model's `forward()`: it runs
+the exported graph modules and decodes their outputs as the TensorRT pass does.
+A difference between the two backends is what the engines change; a difference
+between `deployed_torch` and a test run of the checkpoint is what the export
+wrappers change.
+
+The evaluation runs the engines on autoware-ml's preprocessing and scores them
+with the model's own Python post-processing. It measures how far the engines
+move the metrics, not what the Autoware nodes output: the nodes apply their own
+thresholds, NMS, class remapping and label mapping. It measures no latency: a
+Python wall time on the training host matches neither `trtexec` nor the node on
+the target.
+
+The log ends with the headline metrics of the suites (`mAP` and
+`map_based_nds` for detection, `mIoU` and `fwIoU` for segmentation, in every
+range window, filter and view), one column per backend; a metric without a
+value on either backend is left out. Every metric is logged to the deploy run
+as `{split}/{backend}/{suite}/{metric}`, for example
+`test/tensorrt/det3d/mAP_0m_121m`. `evaluation.json`, next to the exports, holds
+the same metric names and the settings the scores depend on: the batch size,
+the GPU and the TensorRT version.
+
+The config is checked before the deploy run exists: an unknown key under
+`deploy.evaluation`, a limit of zero samples, the step enabled with
+`deploy.tensorrt` disabled, a model without `deployment_graphs()` or without
+`decode_deployed_outputs()`, a model without a metric suite for the split, and
+a split without dataloader settings or without a dataset source each stop the
+deploy.
 
 ## Overriding at Runtime
 

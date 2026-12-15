@@ -37,6 +37,8 @@ from autoware_ml.builders.tests.conftest import (
     clear_hydra_runtime,
     seed_hydra_runtime,
 )
+from autoware_ml.deployment.deployment_export import DeploymentExportOutputs
+from autoware_ml.deployment.evaluation.report import EvaluationBackend, EvaluationResult
 from autoware_ml.loggers.mlflow_logger import MLFLOW_PARENT_RUN_ID
 from autoware_ml.loggers.run import (
     CONFIG_ARTIFACTS_DIRNAME,
@@ -44,6 +46,8 @@ from autoware_ml.loggers.run import (
     resolve_deploy_lineage,
     resolve_experiment_name,
 )
+from autoware_ml.metrics.base import EvalStage
+from autoware_ml.metrics.report import MetricKey, MetricReport
 from autoware_ml.scripts.cli import deploy as deploy_script
 
 CONFIG_NAME = "detection3d/tiny/tiny_b1_1e_corpus"
@@ -437,6 +441,201 @@ def test_run_deploy_without_logger_exports_into_the_experiment_run_dir(
     assert kwargs["tracker"] is None
     assert kwargs["run_id"] is None
     assert not (tmp_path / "mlruns" / "mlflow.db").exists()
+
+
+def _evaluation_results(num_class_metrics: int) -> list[EvaluationResult]:
+    """Build the results of an evaluation: the mAP and per-class values of the two backends.
+
+    Args:
+        num_class_metrics: How many per-class values each backend reports besides the mAP.
+
+    Returns:
+        The result of the graphs in PyTorch, mAP 0.5, then the TensorRT result, mAP 0.25.
+    """
+    results = []
+    for backend, value in (
+        (EvaluationBackend.DEPLOYED_TORCH, 0.5),
+        (EvaluationBackend.TENSORRT, 0.25),
+    ):
+        metrics = MetricReport()
+        headline = MetricKey(name="mAP", prefix="det3d")
+        metrics.add(headline, value)
+        for index in range(num_class_metrics):
+            metrics.add(MetricKey(name=f"mAP_class{index}", prefix="det3d"), value)
+        results.append(
+            EvaluationResult(
+                backend=backend,
+                split=EvalStage.TEST,
+                num_samples=4,
+                metrics=metrics,
+                headline_keys=(headline,),
+            )
+        )
+    return results
+
+
+class TestDeployEvaluation(unittest.TestCase):
+    """The deploy command evaluates the export as its last step, when enabled."""
+
+    def setUp(self) -> None:
+        """Create the temporary directory and seed the Hydra runtime of the deploy."""
+        self.tmp_path = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp_path)
+        seed_hydra_runtime(self.tmp_path)
+        self.addCleanup(clear_hydra_runtime)
+        self.cfg = _deploy_cfg(self.tmp_path)
+        self.cfg.deploy.tensorrt = {"enabled": True}
+        self.cfg.deploy.evaluation = {"enabled": True}
+        self.checkpoint_path = _checkpoint(self.tmp_path)
+
+    def test_evaluation_without_engines_is_refused_before_the_run_exists(self) -> None:
+        """Test that the evaluation enabled without the TensorRT export stops the deploy early.
+
+        Input: MLflow enabled, ``deploy.evaluation.enabled`` with ``deploy.tensorrt`` disabled.
+        Expected: the deploy fails before the checkpoints are resolved, the model is built or
+            the MLflow run is created.
+        Check: the raised error, that nothing after the config checks ran, and the absence of
+            the SQLite store.
+        """
+        self.cfg.deploy.tensorrt = {"enabled": False}
+        with (
+            patch.object(deploy_script, "build_weight_checkpoint_paths") as checkpoint_paths_mock,
+            patch.object(deploy_script, "_export") as export_mock,
+            self.assertRaisesRegex(ValueError, "deploy.evaluation.*deploy.tensorrt is disabled"),
+        ):
+            deploy_script.run_deploy(self.cfg)
+
+        checkpoint_paths_mock.assert_not_called()
+        export_mock.assert_not_called()
+        self.assertFalse((self.tmp_path / "mlruns" / "mlflow.db").exists())
+
+    def test_a_model_without_graphs_is_refused_before_the_run_exists(self) -> None:
+        """Test that the evaluation of a model without deployment graphs stops the deploy early.
+
+        Input: MLflow enabled, the evaluation enabled and a built model whose
+            ``deployment_declaration()`` returns ``None``.
+        Expected: the deploy fails after the model is built but before the MLflow run is
+            created, so no FAILED run is left behind.
+        Check: the raised error, the export not running and the absence of the SQLite store.
+        """
+        built = _built()
+        built[1].deployment_declaration.return_value = None
+        with (
+            patch.object(
+                deploy_script,
+                "build_weight_checkpoint_paths",
+                return_value=([self.checkpoint_path], self.checkpoint_path),
+            ),
+            patch.object(deploy_script, "_build", return_value=built),
+            patch.object(deploy_script, "_export") as export_mock,
+            self.assertRaisesRegex(ValueError, "deploy.evaluation needs the deployment graphs"),
+        ):
+            deploy_script.run_deploy(self.cfg)
+
+        export_mock.assert_not_called()
+        self.assertFalse((self.tmp_path / "mlruns" / "mlflow.db").exists())
+
+    def test_the_export_is_evaluated_only_when_enabled(self) -> None:
+        """Test that the evaluation runs after the export when enabled and its results return.
+
+        Input: ``deploy()`` with the export and the evaluation stubbed, once with the
+            evaluation enabled and once disabled.
+        Expected: the enabled deploy evaluates the output directory with the model, the data
+            module and the configured plugin libraries after the export and returns the
+            results; the disabled one returns none.
+        Check: the order of the calls, the arguments of the evaluation and the returned lists.
+        """
+        datamodule, model, export_specs = _built()
+        enabled = deploy_script.EvaluationConfig(enabled=True, num_samples=4)
+        plugin_library = self.tmp_path / "plugins.so"
+        plugin_library.touch()
+        results = _evaluation_results(num_class_metrics=0)
+        calls: list[str] = []
+        returned = []
+
+        def export() -> DeploymentExportOutputs:
+            """Record the export and give no paths.
+
+            Returns:
+                The outputs of an export that wrote nothing.
+            """
+            calls.append("export")
+            return DeploymentExportOutputs(onnx_exported_paths=[], tensorrt_exported_paths=[])
+
+        def evaluate(*args: object) -> list[EvaluationResult]:
+            """Record the evaluation and give the results.
+
+            Args:
+                *args: The arguments of ``evaluate_export()``, checked on the mock.
+
+            Returns:
+                The results.
+            """
+            calls.append("evaluate")
+            return results
+
+        for evaluation_cfg in (enabled, deploy_script.EvaluationConfig()):
+            with (
+                patch.object(deploy_script, "DeploymentExport") as exporter_mock,
+                patch.object(
+                    deploy_script, "evaluate_export", side_effect=evaluate
+                ) as evaluate_mock,
+            ):
+                exporter_mock.return_value.export.side_effect = export
+                returned.append(
+                    deploy_script.deploy(
+                        deploy_cfg=OmegaConf.create(
+                            {"tensorrt": {"plugin_libraries": [str(plugin_library)]}}
+                        ),
+                        output_dir=self.tmp_path,
+                        model=model,
+                        export_specs=export_specs,
+                        datamodule=datamodule,
+                        evaluation_cfg=evaluation_cfg,
+                        config_name=CONFIG_NAME,
+                        release=None,
+                    )
+                )
+            if evaluation_cfg.enabled:
+                evaluate_mock.assert_called_once_with(
+                    enabled, model, datamodule, self.tmp_path, (str(plugin_library),)
+                )
+
+        self.assertEqual(calls, ["export", "evaluate", "export"])
+        self.assertEqual(returned, [results, []])
+
+    def test_the_evaluation_is_logged_to_the_deploy_run(self) -> None:
+        """Test that every metric of the evaluation lands in the deploy run.
+
+        Input: MLflow enabled, the evaluation enabled, and a deploy that returns the results
+            of the two backends with 1201 metrics each, more than one MLflow call takes.
+        Expected: the run holds every metric under ``test/<backend>/`` and ends FINISHED.
+        Check: the number of metrics of the run read back from the store, four of them, and
+            the run status.
+        """
+        with (
+            patch.object(
+                deploy_script,
+                "build_weight_checkpoint_paths",
+                return_value=([self.checkpoint_path], self.checkpoint_path),
+            ),
+            patch.object(deploy_script, "_build", return_value=_built()),
+            patch.object(deploy_script, "check_export_can_be_evaluated") as check_mock,
+            patch.object(deploy_script, "deploy", return_value=_evaluation_results(1200)),
+        ):
+            deploy_script.run_deploy(self.cfg)
+
+        check_mock.assert_called_once()
+        run = _only_run(self.cfg)
+        self.assertEqual(len(run.data.metrics), 2 * 1201)
+        expected = {
+            "test/deployed_torch/det3d/mAP": 0.5,
+            "test/tensorrt/det3d/mAP": 0.25,
+            "test/deployed_torch/det3d/mAP_class1199": 0.5,
+            "test/tensorrt/det3d/mAP_class0": 0.25,
+        }
+        self.assertEqual({name: run.data.metrics[name] for name in expected}, expected)
+        self.assertEqual(run.info.status, RunStatus.to_string(RunStatus.FINISHED))
 
 
 def test_module_entrypoint_runs_hydra_main() -> None:
