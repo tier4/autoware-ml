@@ -832,6 +832,16 @@ class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
             TypeError: If a crop position is not a member of its enum. A plain string is
                 rejected too, so a config has to build the member.
         """
+        if not isinstance(validation_vertical_crop_position, ValidationVerticalCropPosition):
+            raise TypeError(
+                "validation_vertical_crop_position must be a ValidationVerticalCropPosition, "
+                f"got {validation_vertical_crop_position!r}."
+            )
+        if not isinstance(validation_horizontal_crop_position, ValidationHorizontalCropPosition):
+            raise TypeError(
+                "validation_horizontal_crop_position must be a "
+                f"ValidationHorizontalCropPosition, got {validation_horizontal_crop_position!r}."
+            )
         # `resize_range` and `bottom_crop_ratio_range` are not read by this class, which
         # overrides `sample_augmentation` in full. The TODO above the class removes them.
         super().__init__(
