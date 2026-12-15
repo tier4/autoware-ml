@@ -637,7 +637,9 @@ def _raise_fp32_nodes(
             if types.get(output) == TensorProto.FLOAT16:
                 types[output] = TensorProto.FLOAT
 
-    fp32_inputs = {declared.op_type: set(declared.indices) for declared in op_inputs}
+    fp32_inputs: dict[str, set[int]] = collections.defaultdict(set)
+    for declared in op_inputs:
+        fp32_inputs[declared.op_type].update(declared.indices)
     down: dict[str, str] = {}
     for node in graph.node:
         if node.name in fp32_nodes:

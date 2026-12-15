@@ -340,6 +340,32 @@ class TestFp32Conversion(unittest.TestCase):
         for value in (*model.graph.input, *model.graph.output):
             self.assertEqual(value.type.tensor_type.elem_type, TensorProto.FLOAT)
 
+    def test_op_inputs_declared_in_several_entries_merge_per_op_type(self) -> None:
+        """
+        Input: the same positions graph with the two fp32 inputs of ``Plug`` declared as two
+          entries, (0,) and (1,), instead of one (0, 1).
+        Expected: the same node types as the single declaration, so the fp32 move reaches ``Plug``
+          with no cast in between. Before the merge the second entry replaced the first, and the
+          move reached ``Plug`` in fp16.
+        """
+        split = Fp32Declaration(
+            scopes=self.DECLARATION.scopes,
+            inputs=self.DECLARATION.inputs,
+            op_inputs=(OpFp32Inputs("Plug", (0,)), OpFp32Inputs("Plug", (1,))),
+        )
+        model = self._convert(split)
+        graph = onnx.shape_inference.infer_shapes(model).graph
+        types = {
+            value.name: value.type.tensor_type.elem_type
+            for value in (*graph.value_info, *graph.input, *graph.output)
+        }
+        types.update({init.name: init.data_type for init in model.graph.initializer})
+        plug = {node.name: node for node in graph.node}["/Plug"]
+        self.assertEqual(
+            [types[value] for value in plug.input],
+            [TensorProto.FLOAT, TensorProto.FLOAT, TensorProto.FLOAT16],
+        )
+
     def test_a_declared_input_the_graph_lacks_is_refused(self) -> None:
         """
         Input: a declaration naming an fp32 input the graph does not have.
