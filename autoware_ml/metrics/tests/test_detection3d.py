@@ -829,3 +829,35 @@ class TestGtKeepMask(unittest.TestCase):
         )
 
         self.assertEqual(keep.tolist(), [True, False, False, False])
+
+
+class TestCloneMetrics(unittest.TestCase):
+    """The copies of a model's suites an evaluation outside the Lightning loop fills."""
+
+    def test_the_clones_are_empty_and_leave_the_suites_of_the_model_alone(self) -> None:
+        """Test that clone_metrics() gives empty copies whose updates stay out of the model's.
+
+        Input: a model whose test suite accumulated one frame, and the clones of its test
+            suites, one of them updated with another frame.
+        Expected: one clone, empty before its update; afterwards it holds one frame and
+            reports its mAP, and the model's suite still holds its own single frame.
+        Check: ``frames_seen`` of the clone and of the model's suite, and the clone's mAP.
+        """
+        model = _DummyDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
+        batch = {"gt_boxes": [_boxes([(0.0, 0.0)])], "gt_labels": [torch.tensor([0])]}
+        model.on_test_epoch_start()
+        model.on_test_batch_end([_prediction([(0.0, 0.0)], [0.9], [0])], batch, batch_idx=0)
+
+        (clone,) = model.clone_metrics(EvalStage.TEST)
+        self.assertEqual(int(clone.frames_seen), 0)
+        _update(
+            clone,
+            predictions=[_prediction([(0.0, 0.0)], [0.9], [0])],
+            gt_boxes=batch["gt_boxes"],
+            gt_labels=batch["gt_labels"],
+        )
+
+        (own,) = model._stage_suites(EvalStage.TEST)
+        self.assertEqual((int(clone.frames_seen), int(own.frames_seen)), (1, 1))
+        result = clone.result(EvalStage.TEST)
+        self.assertAlmostEqual(result.metric_value(MetricKey(name="mAP")), 1.0)
