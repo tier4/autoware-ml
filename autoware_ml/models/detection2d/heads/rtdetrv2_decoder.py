@@ -434,10 +434,17 @@ class RTDETRv2Decoder(nn.Module):
         Returns:
             The tokens of every level, flattened row by row and concatenated level by level,
             and the ``(height, width)`` of each level.
+
+        Raises:
+            ValueError: If ``feats`` does not hold one map per level.
         """
+        if len(feats) != len(self.input_proj):
+            raise ValueError(
+                f"feats must hold one map per level ({len(self.input_proj)}), got {len(feats)}."
+            )
         feat_flatten = []
         spatial_shapes = []
-        for proj, feat in zip(self.input_proj, feats):
+        for proj, feat in zip(self.input_proj, feats, strict=True):
             feat = proj(feat)
             spatial_shapes.append(list(feat.shape[2:]))
             feat_flatten.append(feat.flatten(2).permute(0, 2, 1))
@@ -555,8 +562,8 @@ class RTDETRv2Decoder(nn.Module):
         """Predict the boxes and class logits of the queries.
 
         Args:
-            feats: Encoder output of every level of ``feat_channels``, exactly one per level
-                and with at least ``num_queries`` tokens in all (neither is checked).
+            feats: Encoder output of every level of ``feat_channels``, exactly one per level,
+                with at least ``num_queries`` tokens in all (the token count is not checked).
             gt_labels: Class index of every box of every image, padded past the valid count;
                 required in training with denoising.
             gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
@@ -569,7 +576,8 @@ class RTDETRv2Decoder(nn.Module):
             queries in training; of the ``eval_idx`` layer only at inference.
 
         Raises:
-            ValueError: If the ground truth is missing in training with denoising.
+            ValueError: If ``feats`` does not hold one map per level, or the ground truth is
+                missing in training with denoising.
         """
         memory, spatial_shapes = self._get_encoder_input(feats)
 
