@@ -486,7 +486,7 @@ class RTDETRv2Decoder(nn.Module):
         anchors = torch.concat(anchors, dim=1)
         margin = self.anchor_border_margin
         valid_mask = ((anchors > margin) * (anchors < 1 - margin)).all(-1, keepdim=True)
-        anchors = torch.log(anchors / (1 - anchors))
+        anchors = inverse_sigmoid(anchors, eps=INVERSE_SIGMOID_EPS)
         anchors = torch.where(valid_mask, anchors, torch.inf)
         return anchors, valid_mask
 
