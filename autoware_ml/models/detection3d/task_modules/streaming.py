@@ -55,9 +55,9 @@ class StreamContinuity:
     later when they are set, each bound with a slack of ``STREAM_GAP_TOLERANCE``. A lane
     without a previous frame, one that moved to another scene, one whose frame is not later
     than the previous one (the streaming sampler ends a shorter lane with a padding slot that
-    repeats its last frame) and one whose gap leaves the bounds start a new stream, so a temporal model resets its memory there. Every temporal head that
-    carries a memory across batches makes this same check; the frames are remembered for
-    the next call.
+    repeats its last frame) and one whose gap leaves the bounds start a new stream, so a
+    temporal model resets its memory there. Every temporal head that carries a memory across
+    batches makes this same check; the frames are remembered for the next call.
 
     Args:
         max_stream_gap: Longest gap in seconds a stream survives, ``None`` for any gap.
