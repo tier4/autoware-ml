@@ -185,7 +185,7 @@ class BoxAnchorBuilder(AnchorBuilder):
         boxes = np.concatenate(
             [
                 load_gt_boxes(
-                    dataset.dataset_records_dataframe,
+                    dataset.dataset_tasks[TaskType.DETECTION3D].dataset_records_dataframe,
                     self.taxonomy,
                     self.point_cloud_range,
                 )

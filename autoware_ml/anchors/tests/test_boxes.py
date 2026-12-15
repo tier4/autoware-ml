@@ -27,6 +27,7 @@ from autoware_ml.anchors.boxes import BoxAnchorBuilder, cluster_boxes, load_gt_b
 from autoware_ml.databases.schemas.box3d_schemas import Box3DDatasetSchema
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
+from autoware_ml.types.tasks import TaskType
 
 _CAR_TAXONOMY = LabelTaxonomy(LabelVocabulary({"car": "car"}), ["car"], {"car": "car"}, -1)
 _RANGE = [-10.0, -10.0, -5.0, 10.0, 10.0, 5.0]
@@ -98,8 +99,12 @@ def _split(*records: object, unsupervised: object | None = None) -> list[SimpleN
     """Datasets whose box supervised ones serve the given records."""
 
     def source(dataset_records: object, supervised: bool) -> SimpleNamespace:
+        # The builder reads the records through the detection task, the dataset holds none
+        task = SimpleNamespace(dataset_records_dataframe=dataset_records)
         return SimpleNamespace(
-            dataset_records_dataframe=dataset_records, det3d_supervised=supervised
+            dataset_records_dataframe=None,
+            dataset_tasks={TaskType.DETECTION3D: task},
+            det3d_supervised=supervised,
         )
 
     datasets = [source(dataset_records, True) for dataset_records in records]
