@@ -224,6 +224,11 @@ def declared_fp32(module: nn.Module, fp32_inputs: Sequence[str]) -> Fp32Declarat
     Returns:
       The :class:`Fp32Module` submodules, the fp32 graph inputs and parameters and the fp32
       inputs of the custom ops.
+
+    Raises:
+      TypeError: If a submodule's ``fp32_parameters`` is a bare string instead of a tuple.
+      ValueError: If a declared parameter is not a parameter of its submodule, which would
+        otherwise leave the parameter in fp16 without an error.
     """
     scopes: list[str] = []
     parameters: list[str] = []
@@ -232,7 +237,21 @@ def declared_fp32(module: nn.Module, fp32_inputs: Sequence[str]) -> Fp32Declarat
         if isinstance(submodule, Fp32Module):
             scopes.append(name)
         prefix = f"{name}." if name else ""
-        parameters.extend(prefix + p for p in getattr(submodule, "fp32_parameters", ()))
+        declared_parameters = getattr(submodule, "fp32_parameters", ())
+        if isinstance(declared_parameters, str):
+            raise TypeError(
+                f"{type(submodule).__name__}.fp32_parameters must be a tuple of names, not the "
+                f"string {declared_parameters!r}."
+            )
+        for parameter in declared_parameters:
+            try:
+                module.get_parameter(prefix + parameter)
+            except AttributeError:
+                raise ValueError(
+                    f"{type(submodule).__name__} declares the fp32 parameter '{parameter}', "
+                    "which it does not have as an nn.Parameter."
+                ) from None
+            parameters.append(prefix + parameter)
         for declared in getattr(submodule, "onnx_fp32_op_inputs", ()):
             if declared not in op_inputs:
                 op_inputs.append(declared)

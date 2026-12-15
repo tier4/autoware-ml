@@ -419,3 +419,42 @@ class TestFp32Conversion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"\['anchor'\].*dynamo: false"):
             validate_module_onnx_precision(_AnchorModule(), cfg)
         validate_module_onnx_precision(nn.Sequential(nn.Linear(2, 2)), cfg)
+
+
+class _Undeclared(nn.Module):
+    """Declares a parameter name the module does not have."""
+
+    fp32_parameters = ("antchor",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.anchor = nn.Parameter(torch.ones(3))
+
+    def forward(self, feat: torch.Tensor) -> torch.Tensor:
+        return self.anchor + feat
+
+
+class _BareStringDeclaration(_AnchorModule):
+    """Declares its fp32 parameter as a bare string instead of a tuple."""
+
+    fp32_parameters = "anchor"
+
+
+class TestDeclaredFp32(unittest.TestCase):
+    def test_a_declared_parameter_the_module_lacks_is_refused(self) -> None:
+        """
+        Input: a module declaring 'antchor' while its parameter is 'anchor'.
+        Expected: declared_fp32 raises a ValueError naming the misspelled parameter, instead of
+          leaving the real parameter in fp16 without an error.
+        """
+        with self.assertRaisesRegex(ValueError, "'antchor'"):
+            declared_fp32(_Undeclared(), ())
+
+    def test_a_bare_string_declaration_is_refused(self) -> None:
+        """
+        Input: a module whose fp32_parameters is the string 'anchor', not a tuple.
+        Expected: declared_fp32 raises a TypeError, as a string would otherwise be read one
+          character at a time.
+        """
+        with self.assertRaisesRegex(TypeError, "must be a tuple"):
+            declared_fp32(_BareStringDeclaration(), ())
