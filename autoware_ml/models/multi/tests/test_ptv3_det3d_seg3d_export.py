@@ -172,8 +172,15 @@ def test_ptv3_seg3d_split_export_supports_decoder_blocks() -> None:
 
 
 def test_ptv3_det3d_seg3d_eval_output_scatters_segmentation3d_to_original_points() -> None:
-    model = _build_det3d_seg3d_model()
-    model.bbox_head = _DummyBBoxHead()
+    """Test that every point gets the segmentation prediction of the voxel it lies in.
+
+    Input: four labelled points in two voxels of different classes, and a detection head that
+        predicts no box.
+    Expected: one segmentation frame with the class of its voxel per point, next to the labels
+        and coordinates of the points in their order, and one detection frame.
+    Check: the fields of the segmentation frame and the number of detection frames.
+    """
+    model = _build_det3d_seg3d_model(bbox_head=_DummyBBoxHead())
     det3d_outputs = build_transfusion_outputs(
         {
             name: torch.zeros((1, channels, 8))
@@ -264,11 +271,14 @@ def _save_detection3d_checkpoint(
     return checkpoint_path
 
 
-def _build_det3d_seg3d_model(patch_sizes: Sequence[int] = (4, 4)) -> PTv3Det3DSeg3DModel:
+def _build_det3d_seg3d_model(
+    patch_sizes: Sequence[int] = (4, 4), bbox_head: torch.nn.Module | None = None
+) -> PTv3Det3DSeg3DModel:
     """Return a small joint PTv3 model over the test encoder.
 
     Args:
         patch_sizes: Attention window of every level, the input level first.
+        bbox_head: Detection head of the model, ``None`` for a small TransFusion head.
 
     Returns:
         The joint model on the CPU.
@@ -280,7 +290,7 @@ def _build_det3d_seg3d_model(patch_sizes: Sequence[int] = (4, 4)) -> PTv3Det3DSe
         voxel_encoder=SweepSplitVoxelFeatureEncoder(),
         seg3d_head=build_seg3d_head(patch_sizes=patch_sizes),
         bev_neck=build_bev_neck(),
-        bbox_head=build_transfusion_head(),
+        bbox_head=build_transfusion_head() if bbox_head is None else bbox_head,
         grid_size=1.0,
         point_cloud_range=[0.0, 0.0, -2.0, 8.0, 8.0, 2.0],
     )
