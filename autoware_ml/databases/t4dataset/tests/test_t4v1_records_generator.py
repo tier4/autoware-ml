@@ -43,6 +43,7 @@ from autoware_ml.databases.t4pack.tests.t4pack_fixtures import random_lidar_fram
 from autoware_ml.types.sensor import LidarChannel
 
 _CHANNEL_FILE = "data/LIDAR_CONCAT/LIDAR_CONCAT.parquet"
+_LABEL_FILE = "annotation/lidarseg/LIDAR_CONCAT.parquet"
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,14 @@ class _SampleData:
     filename: str = _CHANNEL_FILE
     frame_index: int | None = None
     sensor_token: str = "lidar"
+
+
+@dataclass(frozen=True)
+class _LidarSeg:
+    """1.0 lidarseg record: one per labelled lidar frame, naming the file of its labels."""
+
+    sample_data_token: str
+    filename: str = _LABEL_FILE
 
 
 @dataclass(frozen=True)
@@ -84,10 +93,12 @@ class _Devkit:
         sample_data: list[_SampleData],
         sample: list[_Sample] | None = None,
         sensor: list[_Sensor] | None = None,
+        lidarseg: list[_LidarSeg] | None = None,
     ) -> None:
         self.sample_data = sample_data
         self.sample = sample or []
         self.sensor = sensor or []
+        self.lidarseg = lidarseg or []
         self._tables = {
             "sample_data": {record.token: record for record in sample_data},
             "sensor": {record.token: record for record in self.sensor},
@@ -175,39 +186,28 @@ def test_only_the_samples_with_a_lidar_key_frame_are_annotated(tmp_path: Path) -
     assert generator._previous_annotated_sample(annotated[0]) is None
 
 
-def test_the_labelled_frames_of_a_1_0_scene_come_from_the_label_column(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    _write_manifest(scene_root)
-    rng = np.random.default_rng(0)
-    write_channel_file(
-        scene_root / _CHANNEL_FILE,
-        [random_channel_frame(rng, 3) for _ in range(3)],
-        labels=[None, [1, 2, 3], None],
-    )
+def test_the_labelled_frames_come_from_the_lidarseg_table(tmp_path: Path) -> None:
+    # A 1.0 scene names the label file of the channel on every labelled frame, a 0.x scene the
+    # mask file of the frame
     devkit = _Devkit(
-        sample_data=[_SampleData(f"sd{i}", frame_index=i) for i in range(3)]
-        # A camera frame of the scene is not a lidar channel file
-        + [_SampleData("cam", filename="data/CAM_FRONT/CAM_FRONT.mp4", frame_index=0)]
+        sample_data=[_SampleData(f"sd{i}", frame_index=i) for i in range(3)],
+        lidarseg=[_LidarSeg("sd1"), _LidarSeg("sd2", "lidarseg/annotation/a.bin")],
     )
 
-    assert _generator(scene_root, devkit)._index_lidarseg() == {"sd1": _CHANNEL_FILE}
+    assert _generator(tmp_path / "scene", devkit)._index_lidarseg() == {
+        "sd1": _LABEL_FILE,
+        "sd2": "lidarseg/annotation/a.bin",
+    }
 
 
-def test_the_labelled_frames_of_a_0_x_scene_come_from_the_lidarseg_table(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    (scene_root / "annotation").mkdir(parents=True)
-    records = [{"sample_data_token": "sd1", "filename": "lidarseg/annotation/a.bin"}]
-    (scene_root / "annotation" / "lidarseg.json").write_text(json.dumps(records))
-    generator = _generator(scene_root, _Devkit(sample_data=[_SampleData("sd1")]))
+def test_several_lidarseg_records_of_a_frame_are_rejected(tmp_path: Path) -> None:
+    devkit = _Devkit(sample_data=[_SampleData("sd1")], lidarseg=[_LidarSeg("sd1")] * 2)
 
-    assert generator._index_lidarseg() == {"sd1": "lidarseg/annotation/a.bin"}
-
-    (scene_root / "annotation" / "lidarseg.json").write_text(json.dumps(records * 2))
     with pytest.raises(ValueError, match="several lidarseg records"):
-        _generator(scene_root, _Devkit(sample_data=[]))._index_lidarseg()
+        _generator(tmp_path / "scene", devkit)._index_lidarseg()
 
 
-def test_a_0_x_scene_without_point_labels_has_no_labelled_frame(tmp_path: Path) -> None:
+def test_a_scene_without_point_labels_has_no_labelled_frame(tmp_path: Path) -> None:
     generator = _generator(tmp_path / "scene", _Devkit(sample_data=[_SampleData("sd0")]))
 
     assert generator._index_lidarseg() == {}

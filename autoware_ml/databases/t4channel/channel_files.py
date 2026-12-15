@@ -21,12 +21,16 @@ addresses a frame by the path of the channel file and the index of the frame ins
 The lidar file names its columns, where the 0.x point file is a headerless float32 matrix.
 The readers here rebuild that matrix, so everything downstream of loading sees the same
 points whichever format the scene is stored in.
+
+The point labels of a channel are a Parquet file of their own, laid out like the lidar file:
+the row group of a frame holds one label per point of the frame, in the order of the points.
 """
 
 from __future__ import annotations
 
 import os
 import threading
+from enum import StrEnum
 from functools import lru_cache
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -36,19 +40,73 @@ import pyarrow.parquet as pq
 from jaxtyping import Float32, UInt8
 
 if TYPE_CHECKING:
+    # PyAV is not part of the project environment, so it is imported for the annotations only
     import av.container
 
-PARQUET_SUFFIX = ".parquet"
 
-# Columns of the 0.x point matrix in storage order, under their T4dataset 1.0 names. The ring
-# of a point is the "channel" column.
-POINT_MATRIX_COLUMNS = ("x", "y", "z", "intensity", "channel", "return_type", "time_stamp")
-RING_COLUMN = "channel"
+class LidarColumn(StrEnum):
+    """
+    Column of the lidar file of a T4dataset 1.0 channel.
+
+    The schema of T4dataset 1.0 fixes the names, so no configuration declares them. The members
+    are listed in the storage order of the 0.x point matrix, which a reader rebuilds by taking
+    the leading ones.
+
+    Attributes:
+      X: X coordinate of the point.
+      Y: Y coordinate of the point.
+      Z: Z coordinate of the point.
+      INTENSITY: Intensity of the point.
+      RING: Ring index of the point, which T4dataset 1.0 names the channel of the point.
+      RETURN_TYPE: Return type of the point.
+      TIMESTAMP: Time stamp of the point.
+    """
+
+    X = "x"
+    Y = "y"
+    Z = "z"
+    INTENSITY = "intensity"
+    RING = "channel"
+    RETURN_TYPE = "return_type"
+    TIMESTAMP = "time_stamp"
+
+    @classmethod
+    def point_matrix(cls, num_features: int) -> tuple[LidarColumn, ...]:
+        """
+        Columns of the 0.x point matrix with a number of features, in storage order.
+
+        Args:
+          num_features: Number of features of the matrix.
+
+        Returns:
+          tuple[LidarColumn, ...]: The leading columns of the 0.x layout.
+
+        Raises:
+          ValueError: If the 0.x layout has no matrix of that many features.
+        """
+
+        columns = tuple(cls)
+        if not 0 < num_features <= len(columns):
+            raise ValueError(f"A point matrix has 1 to {len(columns)} features.")
+        return columns[:num_features]
+
+
+class PointLabelColumn(StrEnum):
+    """
+    Column of the point label file of a T4dataset 1.0 channel.
+
+    Attributes:
+      SEMANTIC: Category index of the point.
+      INSTANCE: Instance index of the point, -1 for a point of no object.
+    """
+
+    SEMANTIC = "label"
+    INSTANCE = "instance"
+
+
 # The 0.x converter writes -1 on every point when the lidar driver records no ring. The
 # migration to 1.0 drops such a column, and the matrix gets it back.
 RING_NOT_RECORDED = -1.0
-
-SEMANTIC_LABEL_COLUMN = "label"
 
 
 def _file_version(path: str) -> tuple[int, int]:
@@ -63,8 +121,17 @@ def _file_version(path: str) -> tuple[int, int]:
 
 
 def is_channel_file(path: str) -> bool:
-    """Whether a lidar path is the Parquet file of a channel, not the file of one frame."""
-    return path.endswith(PARQUET_SUFFIX)
+    """
+    Whether a path names the Parquet file of a lidar channel, not the file of one frame.
+
+    Args:
+      path: Path of the points or of the point labels of a lidar frame.
+
+    Returns:
+      bool: True for the file holding every frame of the channel.
+    """
+
+    return path.endswith(".parquet")
 
 
 @lru_cache(maxsize=32)
@@ -127,47 +194,6 @@ def channel_frame_point_count(path: str, frame_index: int) -> int:
     return _row_group(path, frame_index).num_rows
 
 
-def channel_frame_has_column(path: str, frame_index: int, column: str) -> bool:
-    """
-    Whether one frame of a lidar channel file carries values in a column.
-
-    A Parquet file has the same columns in every frame, so a frame without labels stores the
-    label columns as null on every point. The footer statistics tell the two apart without
-    reading the frame.
-
-    Args:
-      path: Absolute path of the channel file.
-      frame_index: Index of the frame.
-      column: Column name.
-
-    Returns:
-      bool: True when the frame holds a value in the column on every point. False when the
-        file has no such column, the frame holds only nulls in it, or the frame has no points.
-
-    Raises:
-      IndexError: If the file holds no frame at the index.
-      ValueError: If the footer carries no null count of the column, or the frame holds a
-        value on some of its points only.
-    """
-
-    names = channel_frame_columns(path)
-    if column not in names:
-        return False
-    row_group = _row_group(path, frame_index)
-    # A frame without points has no statistics, and nothing to read values for
-    if row_group.num_rows == 0:
-        return False
-    statistics = row_group.column(names.index(column)).statistics
-    if statistics is None or not statistics.has_null_count:
-        raise ValueError(f"{path}: column {column} carries no null count statistics.")
-    if 0 < statistics.null_count < row_group.num_rows:
-        raise ValueError(
-            f"{path}: frame {frame_index} holds column {column} on "
-            f"{row_group.num_rows - statistics.null_count} of {row_group.num_rows} points."
-        )
-    return statistics.null_count == 0
-
-
 def read_channel_frame_columns(
     path: str, frame_index: int, columns: Sequence[str]
 ) -> dict[str, np.ndarray]:
@@ -183,6 +209,7 @@ def read_channel_frame_columns(
       dict[str, np.ndarray]: One array of shape (num_points,) per column.
 
     Raises:
+      IndexError: If the file holds no frame at the index.
       ValueError: If a column holds nulls in the frame, for example the labels of a frame
         the dataset does not annotate.
     """
@@ -214,15 +241,14 @@ def read_channel_frame(
 
     Raises:
       IndexError: If the file holds no frame at the index.
-      ValueError: If the file lacks one of the requested columns. Only an absent ring is
-        filled, with the value the 0.x files carry for a ring that was not recorded.
+      ValueError: If the 0.x layout has no matrix of that many features, or the file lacks
+        one of its columns. Only an absent ring is filled, with the value the 0.x files carry
+        for a ring that was not recorded.
     """
 
-    if not 0 < num_features <= len(POINT_MATRIX_COLUMNS):
-        raise ValueError(f"A point matrix has 1 to {len(POINT_MATRIX_COLUMNS)} features.")
-    wanted = POINT_MATRIX_COLUMNS[:num_features]
+    wanted = LidarColumn.point_matrix(num_features)
     stored = set(channel_frame_columns(path))
-    missing = [name for name in wanted if name not in stored and name != RING_COLUMN]
+    missing = [name.value for name in wanted if name not in stored and name is not LidarColumn.RING]
     if missing:
         raise ValueError(f"{path}: no column {missing} for a {num_features} feature matrix.")
     columns = read_channel_frame_columns(
@@ -232,6 +258,26 @@ def read_channel_frame(
     for position, name in enumerate(wanted):
         points[:, position] = columns[name] if name in columns else RING_NOT_RECORDED
     return points
+
+
+def read_point_labels(path: str, frame_index: int) -> UInt8[np.ndarray, " num_points"]:
+    """
+    Read the semantic label of every point of one frame from the point label file of a channel.
+
+    Args:
+      path: Absolute path of the point label file.
+      frame_index: Index of the frame, which the lidar file and the label file share.
+
+    Returns:
+      UInt8[np.ndarray, " num_points"]: Category index per point, in the order of the points.
+
+    Raises:
+      IndexError: If the file holds no frame at the index.
+      ValueError: If the frame has no labels, which the file stores as null on every point.
+    """
+
+    column = PointLabelColumn.SEMANTIC
+    return read_channel_frame_columns(path, frame_index, [column])[column]
 
 
 @lru_cache(maxsize=32)
@@ -293,16 +339,16 @@ def read_video_frame(path: str, frame_index: int) -> UInt8[np.ndarray, "height w
 
 
 __all__ = [
-    "POINT_MATRIX_COLUMNS",
     "RING_NOT_RECORDED",
-    "SEMANTIC_LABEL_COLUMN",
+    "LidarColumn",
+    "PointLabelColumn",
     "channel_frame_columns",
     "channel_frame_count",
-    "channel_frame_has_column",
     "channel_frame_point_count",
     "is_channel_file",
     "open_channel_file",
     "read_channel_frame",
     "read_channel_frame_columns",
+    "read_point_labels",
     "read_video_frame",
 ]

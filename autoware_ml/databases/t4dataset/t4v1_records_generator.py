@@ -24,8 +24,8 @@ installed. What differs from the 0.x records:
 - sample lists every frame of the recording. The samples the dataset annotates are the ones
   whose lidar frame is a key frame, which are the samples of a 0.x scene.
 - A migrated scene keeps the frames of a channel in one file (Parquet for lidar, AV1 video
-  for a camera) and addresses a frame by its index. The point labels are columns of the
-  lidar file, null on the frames without labels, and there is no lidarseg table.
+  for a camera) and addresses a frame by its index. The point labels of a lidar channel are
+  one Parquet file as well, which the lidarseg record of every labelled frame names.
 """
 
 from collections.abc import Mapping, Sequence
@@ -40,12 +40,7 @@ from jaxtyping import Float32
 
 from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
 from autoware_ml.databases.schemas.lidar_sources import LidarSourceDataModel
-from autoware_ml.databases.t4channel.channel_files import (
-    SEMANTIC_LABEL_COLUMN,
-    channel_frame_has_column,
-    is_channel_file,
-    read_channel_frame,
-)
+from autoware_ml.databases.t4channel.channel_files import is_channel_file, read_channel_frame
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
 from autoware_ml.databases.t4pack.t4pack_frame import T4PackFrame
 from autoware_ml.types.sensor import Modality
@@ -153,43 +148,6 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
 
         index = self._annotated_index[sample.token]
         return self._annotated[index - 1] if index > 0 else None
-
-    def _index_lidarseg(self) -> Mapping[str, str]:
-        """
-        File holding the point labels of every labelled lidar frame, keyed by the sample data
-        token of the frame.
-
-        Returns:
-          Mapping[str, str]: The file relative to the scene: the Parquet file of the lidar
-            channel for a 1.0 scene, the mask file of the frame for a 0.x scene.
-        """
-
-        filenames: dict[str, str] = {}
-        lidarseg_path = self.scene_root_path / "annotation" / "lidarseg.json"
-        if self.manifest is None:
-            # The devkit reads the point labels of a 0.x scene only while it migrates it
-            records = json.loads(lidarseg_path.read_text()) if lidarseg_path.is_file() else []
-            for record in records:
-                sample_data_token = record["sample_data_token"]
-                if sample_data_token in filenames:
-                    raise ValueError(
-                        f"Scenario {self.scenario_data.scenario_id} holds several lidarseg "
-                        f"records for sample data {sample_data_token}."
-                    )
-                filenames[sample_data_token] = record["filename"]
-            return filenames
-        for sample_data_record in self.t4_devkit_dataset.sample_data:
-            if sample_data_record.frame_index is None or not is_channel_file(
-                sample_data_record.filename
-            ):
-                continue
-            if channel_frame_has_column(
-                str(self.scene_root_path / sample_data_record.filename),
-                sample_data_record.frame_index,
-                SEMANTIC_LABEL_COLUMN,
-            ):
-                filenames[sample_data_record.token] = sample_data_record.filename
-        return filenames
 
     def _calibration_record(self, sample_data_record: Any) -> Any:
         """

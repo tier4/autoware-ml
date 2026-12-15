@@ -24,10 +24,7 @@ import numpy as np
 import polars as pl
 
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
-from autoware_ml.databases.t4channel.tests.channel_file_fixtures import (
-    random_channel_frame,
-    write_channel_file,
-)
+from autoware_ml.databases.t4channel.tests.channel_file_fixtures import write_point_label_file
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
 from autoware_ml.datamodule.t4dataset.segmentation3d import T4Segmentation3DTask
 
@@ -40,8 +37,8 @@ TAXONOMY = LabelTaxonomy(
 
 # The record stores the mask path relative to the database root, the task joins it onto the root
 MASK_RELATIVE_PATH = "db_v1/scene/dataset_v1/data/lidar_token/0.bin"
-# A T4dataset 1.0 scene keeps the labels in the Parquet file of the lidar channel
-CHANNEL_FILE_RELATIVE_PATH = "db_v1/scene/1/data/LIDAR_TOP/LIDAR_TOP.parquet"
+# A T4dataset 1.0 scene keeps the labels of a lidar channel in one Parquet file
+LABEL_FILE_RELATIVE_PATH = "db_v1/scene/1/annotation/lidarseg/LIDAR_TOP.parquet"
 
 
 def build_records_dataframe(
@@ -103,19 +100,14 @@ class TestT4Segmentation3DTask(unittest.TestCase):
             taxonomy=TAXONOMY,
         )
 
-    def _write_channel_file(self) -> None:
-        """Write a T4dataset 1.0 lidar file whose second frame carries the labels 2, 0, 1, 3."""
-        rng = np.random.default_rng(0)
-        write_channel_file(
-            self.root / CHANNEL_FILE_RELATIVE_PATH,
-            [random_channel_frame(rng, 4), random_channel_frame(rng, 4)],
-            labels=[None, [2, 0, 1, 3]],
-        )
+    def _write_label_file(self) -> None:
+        """Write a T4dataset 1.0 label file whose second frame carries the labels 2, 0, 1, 3."""
+        write_point_label_file(self.root / LABEL_FILE_RELATIVE_PATH, [4, [2, 0, 1, 3]])
 
-    def test_reads_the_label_column_of_the_frame_of_a_channel_file(self) -> None:
-        self._write_channel_file()
+    def test_reads_the_labels_of_the_frame_from_the_label_file_of_a_channel(self) -> None:
+        self._write_label_file()
         task = self._build_task(
-            mask_path=CHANNEL_FILE_RELATIVE_PATH,
+            mask_path=LABEL_FILE_RELATIVE_PATH,
             frame_index=1,
             car=0,
             police_car=1,
@@ -128,9 +120,9 @@ class TestT4Segmentation3DTask(unittest.TestCase):
         assert sample.segmentation3d_gt_sample is not None
         self.assertEqual(sample.segmentation3d_gt_sample.gt_semantic_mask.tolist(), [1, 0, 0, -1])
 
-    def test_a_channel_file_mask_without_a_frame_index_is_rejected(self) -> None:
-        self._write_channel_file()
-        task = self._build_task(mask_path=CHANNEL_FILE_RELATIVE_PATH, car=0)
+    def test_a_label_file_mask_without_a_frame_index_is_rejected(self) -> None:
+        self._write_label_file()
+        task = self._build_task(mask_path=LABEL_FILE_RELATIVE_PATH, car=0)
 
         with self.assertRaisesRegex(ValueError, "without a frame index"):
             task.get_data_sample(0)

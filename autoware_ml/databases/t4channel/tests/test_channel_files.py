@@ -25,6 +25,7 @@ from autoware_ml.databases.t4channel.tests.channel_file_fixtures import (
     random_channel_frame,
     write_channel_file,
     write_channel_video,
+    write_point_label_file,
 )
 
 
@@ -78,34 +79,38 @@ def test_a_frame_index_past_the_last_frame_is_rejected(tmp_path: Path) -> None:
         channel_files.read_channel_frame(str(path), -1, num_features=5)
 
 
-def test_a_frame_without_labels_is_told_apart_from_the_footer(tmp_path: Path) -> None:
+def test_the_labels_of_a_frame_are_read_from_the_label_file_of_the_channel(
+    tmp_path: Path,
+) -> None:
     path = tmp_path / "LIDAR_CONCAT.parquet"
-    write_channel_file(path, _frames(3, 3), labels=[[4, 0, 9], None])
+    write_point_label_file(path, [[4, 0, 9], 2, []])
 
-    assert channel_files.channel_frame_has_column(str(path), 0, "label")
-    assert not channel_files.channel_frame_has_column(str(path), 1, "label")
-    assert not channel_files.channel_frame_has_column(str(path), 0, "instance")
-    labels = channel_files.read_channel_frame_columns(str(path), 0, ["label"])["label"]
+    labels = channel_files.read_point_labels(str(path), 0)
+
+    assert labels.dtype == np.uint8
     assert labels.tolist() == [4, 0, 9]
+    # A frame without points has no label to miss
+    assert channel_files.read_point_labels(str(path), 2).tolist() == []
+    with pytest.raises(IndexError):
+        channel_files.read_point_labels(str(path), 3)
+
+
+def test_a_frame_without_labels_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "LIDAR_CONCAT.parquet"
+    write_point_label_file(path, [[4, 0, 9], 2])
+
     with pytest.raises(ValueError, match="nulls"):
-        channel_files.read_channel_frame_columns(str(path), 1, ["label"])
+        channel_files.read_point_labels(str(path), 1)
 
 
-def test_a_frame_without_points_carries_no_labels(tmp_path: Path) -> None:
-    # A row group without rows has no footer statistics to tell labels from nulls
-    path = tmp_path / "LIDAR_CONCAT.parquet"
-    write_channel_file(path, _frames(0, 3), labels=[[], [1, 2, 3]])
+def test_the_point_matrix_takes_the_leading_columns_of_the_0_x_layout() -> None:
+    columns = channel_files.LidarColumn.point_matrix(5)
 
-    assert not channel_files.channel_frame_has_column(str(path), 0, "label")
-    assert channel_files.channel_frame_has_column(str(path), 1, "label")
-
-
-def test_a_frame_labelled_on_some_points_only_is_rejected(tmp_path: Path) -> None:
-    path = tmp_path / "LIDAR_CONCAT.parquet"
-    write_channel_file(path, _frames(3), labels=[[1, None, 3]])
-
-    with pytest.raises(ValueError, match="on 2 of 3 points"):
-        channel_files.channel_frame_has_column(str(path), 0, "label")
+    assert columns == ("x", "y", "z", "intensity", "channel")
+    with pytest.raises(ValueError, match="1 to 7 features"):
+        channel_files.LidarColumn.point_matrix(8)
+    with pytest.raises(ValueError, match="1 to 7 features"):
+        channel_files.LidarColumn.point_matrix(0)
 
 
 def test_a_rewritten_file_is_read_again(tmp_path: Path) -> None:

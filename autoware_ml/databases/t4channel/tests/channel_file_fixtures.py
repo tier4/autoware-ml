@@ -42,12 +42,7 @@ def random_channel_frame(rng: np.random.Generator, num_points: int) -> np.ndarra
     return points
 
 
-def write_channel_file(
-    path: Path,
-    frames: list[np.ndarray],
-    labels: list[list[int] | None] | None = None,
-    with_ring: bool = True,
-) -> None:
+def write_channel_file(path: Path, frames: list[np.ndarray], with_ring: bool = True) -> None:
     """
     Write lidar frames the way the T4dataset 1.0 migration does: one row group per frame,
     intensity as uint8, the ring as the ``channel`` column.
@@ -55,8 +50,6 @@ def write_channel_file(
     Args:
       path: Path of the Parquet file to write.
       frames: Frames as float32 (num_points, 5) matrices.
-      labels: Semantic label of every point per frame, None for a frame without labels. No
-        label column is written when the argument is None.
       with_ring: Whether to write the ring column, which the migration drops when the lidar
         driver recorded none.
     """
@@ -69,23 +62,43 @@ def write_channel_file(
     ]
     if with_ring:
         fields.append(("channel", pa.uint16()))
-    if labels is not None:
-        fields.append(("label", pa.uint8()))
     schema = pa.schema(fields)
     path.parent.mkdir(parents=True, exist_ok=True)
     with pq.ParquetWriter(path, schema) as writer:
-        for position, frame in enumerate(frames):
+        for frame in frames:
             columns = [pa.array(frame[:, column], schema.field(column).type) for column in range(4)]
             if with_ring:
                 columns.append(pa.array(frame[:, 4].astype(np.uint16), pa.uint16()))
-            if labels is not None:
-                frame_labels = labels[position]
-                columns.append(
-                    pa.nulls(len(frame), pa.uint8())
-                    if frame_labels is None
-                    else pa.array(frame_labels, pa.uint8())
-                )
             writer.write_table(pa.table(columns, schema=schema), row_group_size=max(len(frame), 1))
+
+
+def write_point_label_file(path: Path, labels: list[list[int] | int]) -> None:
+    """
+    Write the point labels of a lidar channel the way the T4dataset 1.0 migration does: one row
+    group per frame of the channel, the columns ``label`` and ``instance`` null on every point
+    of a frame without labels.
+
+    Args:
+      path: Path of the Parquet file to write.
+      labels: Per frame, the semantic label of every point, or the number of points of a frame
+        without labels.
+    """
+
+    schema = pa.schema([("label", pa.uint8()), ("instance", pa.int16())])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with pq.ParquetWriter(path, schema) as writer:
+        for frame_labels in labels:
+            if isinstance(frame_labels, int):
+                columns = [pa.nulls(frame_labels, field.type) for field in schema]
+            else:
+                # The migration of a 0.x scene, whose labels are semantic only, writes no object
+                columns = [
+                    pa.array(frame_labels, pa.uint8()),
+                    pa.array([-1] * len(frame_labels), pa.int16()),
+                ]
+            writer.write_table(
+                pa.table(columns, schema=schema), row_group_size=max(len(columns[0]), 1)
+            )
 
 
 def write_channel_video(

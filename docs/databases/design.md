@@ -247,8 +247,13 @@ file and addresses a frame by its index:
 | Data         | T4dataset 0.x                     | T4dataset 1.0                                             |
 | ------------ | --------------------------------- | --------------------------------------------------------- |
 | LiDAR frame  | `data/<channel>/<n>.pcd.bin`      | row group `n` of `data/<channel>/<channel>.parquet`       |
-| Point labels | `lidarseg/annotation/<token>.bin` | `label` column of the LiDAR file, null without labels     |
+| Point labels | `lidarseg/annotation/<token>.bin` | row group `n` of `annotation/lidarseg/<channel>.parquet`  |
 | Camera frame | `data/<channel>/<n>.jpg`          | frame `n` of the AV1 video `data/<channel>/<channel>.mp4` |
+
+The point labels are a file of their own, laid out like the LiDAR file: the `label` column of
+row group `n` holds one category index per point of frame `n`, null on every point of a frame
+without labels. The `lidarseg` table has a record for every labelled frame, which names the
+file.
 
 The records carry the index in `lidar_pointcloud_frame_index` and `image_frame_index`, and the
 path columns name the file of the channel. The frames then load through the same transforms and
@@ -257,8 +262,8 @@ give the same data as the 0.x scene they were migrated from:
 - `LoadPointsFromFile` and `LoadMultiSweepPointsFromFile` rebuild the float32 point matrix of
   the 0.x layout from the named columns of the row group. The migration drops a ring column
   that holds `-1` on every point; the matrix gets it back.
-- `T4Segmentation3DTask` reads the `label` column when the record names the LiDAR file as the
-  semantic mask of the frame.
+- `T4Segmentation3DTask` reads the `label` column of the frame when the record names the
+  label file of the channel as the semantic mask of the frame.
 - `LoadImagesFromFile` decodes the indexed frame of the video. Every frame is a keyframe, so a
   frame decodes on its own. The video is lossy, so the pixels differ slightly from the 0.x image.
 
