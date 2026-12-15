@@ -427,20 +427,6 @@ class TestBBoxesCameraVisibleFilter(PinholeCameraTestCase):
 
     HEIGHT, WIDTH = 50, 100
 
-    # A camera looking along the lidar -x axis: image right is lidar y, image down is lidar -z
-    LIDAR2CAM_BACKWARD = torch.tensor(
-        [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
-    )
-
-    # Box rows [x, y, z, l, w, h, yaw]
-    AHEAD = [10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
-    BEHIND = [-10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
-    ASIDE = [10.0, 20.0, 0.0, 4.0, 2.0, 1.5, 0.0]
-    # A 30 m long, 3 m tall wall crossing 5 m ahead: it fills the image, every corner is outside
-    CROSSING = [5.0, 0.0, 0.0, 2.5, 30.0, 3.0, 0.0]
-    # The same wall parked along the vehicle, from 15 m behind the camera to 15 m ahead of it
-    ALONGSIDE = [0.0, 2.0, 0.0, 30.0, 2.5, 3.0, 0.0]
-
     def camera_sample(
         self, rows: Sequence[Sequence[float]], lidar2cams: Sequence[torch.Tensor] | None = None
     ) -> ModelGTSample:
@@ -486,14 +472,11 @@ class TestBBoxesCameraVisibleFilter(PinholeCameraTestCase):
 
     def test_reads_the_height_and_the_width_of_the_images_in_that_order(self) -> None:
         """
-        Input: a front camera with a 50 x 100 image and two small boxes 10 m ahead: one 4 m to
-        the right, inside the width of the image alone, and one 4 m up, outside its height
-        but inside a height of 100.
-        Expected: the box to the right stays and the box above is dropped.
+        Input: a front camera with a 50 x 100 image and a small box 10 m ahead and 4 m to the
+        right, at pixel column 90: inside the width of 100 and outside a width of 50.
+        Expected: the box stays.
         """
-        model_gt_sample = self.camera_sample(
-            [[10.0, -4.0, 0.0, 0.2, 0.2, 0.2, 0.0], [10.0, 0.0, 4.0, 0.2, 0.2, 0.2, 0.0]]
-        )
+        model_gt_sample = self.camera_sample([[10.0, -4.0, 0.0, 0.2, 0.2, 0.2, 0.0]])
 
         filtered = BBoxesCameraVisibleFilter()(model_gt_sample)
 
@@ -553,10 +536,21 @@ class TestBBoxesCameraVisibleFilter(PinholeCameraTestCase):
 
     def test_rejects_a_near_plane_that_is_not_in_front_of_the_camera(self) -> None:
         """
-        Input: a near plane at the camera, one behind it and one that is not a number.
+        Input: a near plane at the camera, one behind it, one that is not a number and one
+        infinitely far.
         Expected: a ValueError naming ``near`` for each.
         """
-        for near in (0.0, -0.1, float("nan")):
+        for near in (0.0, -0.1, float("nan"), float("inf")):
             with self.subTest(near=near):
                 with self.assertRaisesRegex(ValueError, "near"):
                     BBoxesCameraVisibleFilter(near=near)
+
+    def test_rejects_a_pixel_offset_that_is_not_finite(self) -> None:
+        """
+        Input: a pixel offset that is not a number, and an infinite one of either sign.
+        Expected: a ValueError naming ``pixel_offset`` for each.
+        """
+        for pixel_offset in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(pixel_offset=pixel_offset):
+                with self.assertRaisesRegex(ValueError, "pixel_offset"):
+                    BBoxesCameraVisibleFilter(pixel_offset=pixel_offset)

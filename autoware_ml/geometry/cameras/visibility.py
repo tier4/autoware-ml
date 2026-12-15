@@ -24,8 +24,10 @@ plane where its pixel would be far off or mirrored.
 The image spans ``[0, size]`` in pixels by default, as it does for the 2D boxes projected from
 the 3D boxes (:mod:`autoware_ml.transforms.camera.annotations2d`). A ``pixel_offset`` moves the
 span to ``[-pixel_offset, size - pixel_offset]``: 0.5 is the span of an image whose pixel centers
-sit on the integer pixel coordinates, the one a model sampling the image features that way
-reads. The projection is a pinhole projection that ignores the distortion coefficients, so the
+sit on the integer pixel coordinates, the one the frustum of
+:class:`~autoware_ml.models.detection3d.view_transforms.depth_lss.DepthLSSTransform` covers,
+which runs from pixel 0 to pixel ``size - 1``. The span is closed: a point on a plane is
+inside. The projection is a pinhole projection that ignores the distortion coefficients, so the
 images must be undistorted.
 """
 

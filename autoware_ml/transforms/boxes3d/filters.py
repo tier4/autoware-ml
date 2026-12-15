@@ -20,6 +20,8 @@ https://github.com/open-mmlab/mmdetection3d/blob/main/mmdet3d/datasets/transform
 """
 
 from collections.abc import Sequence
+import math
+
 import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
@@ -182,16 +184,20 @@ class BBoxesCameraVisibleFilter(BaseTransform):
         Args:
             near: Distance in meters of the near plane from the camera center. A part of a box
                 nearer to the camera than this is not seen.
-            pixel_offset: Offset in pixels of the image span, which is
-                ``[-pixel_offset, size - pixel_offset]``. The default is the span of the 2D
-                boxes projected from the 3D boxes. 0.5 is the span of an image whose pixel
-                centers sit on the integer pixel coordinates, for a model that samples the
-                image features that way.
+            pixel_offset: Offset of the image span, which is
+                ``[-pixel_offset, size - pixel_offset]``, in pixels of the images as they are
+                when the filter runs. Pick the convention of what reads the images. The
+                default 0.0 puts the pixel centers at the half pixel coordinates, the span of
+                the 2D boxes of ``LoadAnnotations2DFromBoxes3D``. 0.5 puts them at the integer
+                pixel coordinates, the span of ``DepthLSSTransform``, whose frustum runs from
+                pixel 0 to pixel ``size - 1``.
         """
         super().__init__(probability=None)
-        # Written to reject NaN too, which would switch the near plane off
-        if not near > 0.0:
-            raise ValueError("near must be > 0.")
+        # A NaN would switch the planes off, and an infinite value would drop every box
+        if not (math.isfinite(near) and near > 0.0):
+            raise ValueError("near must be finite and > 0.")
+        if not math.isfinite(pixel_offset):
+            raise ValueError("pixel_offset must be finite.")
         self.near = float(near)
         self.pixel_offset = float(pixel_offset)
 

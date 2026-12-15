@@ -29,17 +29,6 @@ from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import Pinhole
 # Height, width of the images
 IMAGE_SIZE = (50, 100)
 
-# Box rows [x, y, z, l, w, h, yaw]
-AHEAD = [10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
-BEHIND = [-10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
-ASIDE = [10.0, 20.0, 0.0, 4.0, 2.0, 1.5, 0.0]
-# Next to the camera, across its image plane: every corner is left of the view
-BESIDE = [0.0, 3.0, 0.0, 4.0, 2.0, 1.5, 0.0]
-# A 30 m long, 3 m tall wall crossing 5 m ahead: it fills the image, every corner is outside
-CROSSING = [5.0, 0.0, 0.0, 2.5, 30.0, 3.0, 0.0]
-# The same wall parked along the vehicle, from 15 m behind the camera to 15 m ahead of it
-ALONGSIDE = [0.0, 2.0, 0.0, 30.0, 2.5, 3.0, 0.0]
-
 # Order of the planes in the flags of outside_camera_planes
 NEAR, LEFT, RIGHT, TOP, BOTTOM = range(5)
 
@@ -52,10 +41,8 @@ class CameraVisibilityTestCase(PinholeCameraTestCase):
     [-5, 5] and z in [-2.5, 2.5].
     """
 
-    # A camera looking along the lidar -x axis: image right is lidar y, image down is lidar -z
-    LIDAR2CAM_BACKWARD = torch.tensor(
-        [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
-    )
+    # A box row next to the camera, across its image plane: every corner is left of the view
+    BESIDE = [0.0, 3.0, 0.0, 4.0, 2.0, 1.5, 0.0]
 
     def lidar2images(self, lidar2cams: Sequence[torch.Tensor]) -> torch.Tensor:
         """Lidar to image matrices of the cameras."""
@@ -145,6 +132,44 @@ class TestOutsideCameraPlanes(CameraVisibilityTestCase):
         )
         self.assertEqual(with_offset[0].nonzero().tolist(), [[1, RIGHT], [3, BOTTOM]])
 
+    def test_the_pixel_offset_moves_the_right_and_the_bottom_edge_too(self) -> None:
+        """
+        Input: a front camera and, 10 m ahead of it, a point 0.3 pixels inside the right edge
+        and one 0.3 pixels inside the bottom edge of the ``[0, size]`` image, at pixel column
+        99.7 and pixel row 49.7, tested with no pixel offset and with an offset of 0.5.
+        Expected: with no offset both points are outside no plane. With the offset the first
+        is outside the right plane alone and the second outside the bottom plane alone.
+        """
+        points = torch.tensor([[10.0, -4.97, 0.0], [10.0, 0.0, -2.47]], dtype=torch.float64)
+
+        without = outside_camera_planes(points, self.front(), IMAGE_SIZE)
+        with_offset = outside_camera_planes(points, self.front(), IMAGE_SIZE, pixel_offset=0.5)
+
+        self.assertFalse(without.any())
+        self.assertEqual(with_offset[0].nonzero().tolist(), [[0, RIGHT], [1, BOTTOM]])
+
+    def test_a_point_on_a_plane_is_inside(self) -> None:
+        """
+        Input: a front camera with the near plane at 0.5 m and five points that lie on a
+        plane each: 0.5 m ahead on the optical axis, and 10 m ahead at pixel column 0, pixel
+        column 100, pixel row 0 and pixel row 50.
+        Expected: no point is outside a plane, the image span and the near bound are closed.
+        """
+        points = torch.tensor(
+            [
+                [0.5, 0.0, 0.0],  # on the near plane
+                [10.0, 5.0, 0.0],  # on the left plane
+                [10.0, -5.0, 0.0],  # on the right plane
+                [10.0, 0.0, 2.5],  # on the top plane
+                [10.0, 0.0, -2.5],  # on the bottom plane
+            ],
+            dtype=torch.float64,
+        )
+
+        outside = outside_camera_planes(points, self.front(), IMAGE_SIZE, near=0.5)
+
+        self.assertFalse(outside.any())
+
     def test_a_point_behind_the_camera_is_outside_though_its_pixel_is_in_the_image(self) -> None:
         """
         Input: a front camera and a point 10 m straight behind it. Divided by its negative
@@ -194,7 +219,9 @@ class TestBoxesInCameraViews(CameraVisibilityTestCase):
         its outer side.
         """
         seen = boxes_in_camera_views(
-            self.corners([AHEAD, BEHIND, ASIDE, BESIDE]), self.front(), IMAGE_SIZE
+            self.corners([self.AHEAD, self.BEHIND, self.ASIDE, self.BESIDE]),
+            self.front(),
+            IMAGE_SIZE,
         )
 
         self.assertEqual(seen.tolist(), [True, False, False, False])
@@ -206,7 +233,7 @@ class TestBoxesInCameraViews(CameraVisibilityTestCase):
         Expected: every corner of the crossing wall is outside a plane, and both walls are
         seen.
         """
-        box_corners = self.corners([CROSSING, ALONGSIDE])
+        box_corners = self.corners([self.CROSSING, self.ALONGSIDE])
 
         corner_outside = outside_camera_planes(box_corners, self.front(), IMAGE_SIZE).any(dim=-1)
 
@@ -223,7 +250,9 @@ class TestBoxesInCameraViews(CameraVisibilityTestCase):
         """
         cameras = self.lidar2images([self.LIDAR2CAM_FORWARD, self.LIDAR2CAM_BACKWARD])
 
-        seen = boxes_in_camera_views(self.corners([AHEAD, BEHIND, ASIDE]), cameras, IMAGE_SIZE)
+        seen = boxes_in_camera_views(
+            self.corners([self.AHEAD, self.BEHIND, self.ASIDE]), cameras, IMAGE_SIZE
+        )
 
         self.assertEqual(seen.tolist(), [True, True, False])
 
@@ -265,7 +294,8 @@ class TestBoxesInCameraViews(CameraVisibilityTestCase):
         no_camera = torch.zeros((0, 4, 4), dtype=torch.float64)
 
         self.assertEqual(
-            boxes_in_camera_views(self.corners([AHEAD]), no_camera, IMAGE_SIZE).tolist(), [False]
+            boxes_in_camera_views(self.corners([self.AHEAD]), no_camera, IMAGE_SIZE).tolist(),
+            [False],
         )
         self.assertEqual(
             boxes_in_camera_views(torch.zeros((0, 8, 3)), self.front(), IMAGE_SIZE).shape, (0,)
