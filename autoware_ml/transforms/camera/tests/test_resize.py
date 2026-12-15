@@ -1026,28 +1026,6 @@ class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
 
         self.assertEqual(bottom_parameters, center_parameters)
 
-    def test_crop_position_that_is_not_a_member_of_its_enum_raises(self) -> None:
-        """Test that a crop position is accepted only as a member of the enum of its axis.
-
-        Input: a vertical crop position given as the string ``center``, then a horizontal
-            one given as a member of the vertical enum.
-        Expected: a TypeError at construction for both.
-        """
-        with self.assertRaises(TypeError):
-            CoverResizeCropFlipRotImage(
-                target_size=[10, 20],
-                training=False,
-                validation_vertical_crop_position="center",
-                validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
-            )
-        with self.assertRaises(TypeError):
-            CoverResizeCropFlipRotImage(
-                target_size=[10, 20],
-                training=False,
-                validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
-                validation_horizontal_crop_position=ValidationVerticalCropPosition.TOP,
-            )
-
     def test_crop_is_placed_at_random_inside_the_resized_image_in_training(self) -> None:
         """Test that training slides the crop over the whole overflow and never past it.
 

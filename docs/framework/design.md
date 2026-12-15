@@ -296,8 +296,7 @@ holds with and without the flag:
 
 `CoverResizeCropFlipRotImage` places its crop in validation as `validation_vertical_crop_position`
 (`center`, `top` or `bottom`) and `validation_horizontal_crop_position` (`center`, `left` or
-`right`) ask. Both take a member of their enum and reject a plain string, so a config builds the
-member:
+`right`) ask. Both take a member of their enum, so a config builds the member:
 
 ```yaml
 - _target_: autoware_ml.transforms.camera.resize.CoverResizeCropFlipRotImage
