@@ -37,7 +37,9 @@ from autoware_ml.utils.onnx_precision import (
     OpFp32Inputs,
     convert_onnx_precision,
     declared_fp32,
+    _mixed_type_nodes,
     _node_in_scopes,
+    _sort_nodes,
     declared_onnx_precisions,
     resolve_onnx_precision,
     should_convert_precision,
@@ -532,3 +534,40 @@ class TestNodeInScopes(unittest.TestCase):
           module segment, so the nodes of a root Fp32Module stayed fp16.
         """
         self.assertTrue(_node_in_scopes("/0/Gemm", [""]))
+
+
+def _add_graph(weight_type: int) -> onnx.ModelProto:
+    """An fp32 Add of the input ``x`` and an initializer ``w`` of the given element type."""
+    weight = numpy_helper.from_array(
+        np.ones(2, dtype=np.float16 if weight_type == 10 else np.float32), "w"
+    )
+    graph = helper.make_graph(
+        [helper.make_node("Add", ["x", "w"], ["y"], name="add")],
+        "add_graph",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [2])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [2])],
+        initializer=[weight],
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+
+
+class TestGraphChecks(unittest.TestCase):
+    def test_an_add_of_fp32_and_fp16_values_is_mixed(self) -> None:
+        """
+        Input: an Add of an fp32 input and an fp16 initializer, then the same Add with an fp32
+          initializer.
+        Expected: the fp16 Add is reported by name, the fp32 one is not.
+        """
+        self.assertEqual(_mixed_type_nodes(_add_graph(TensorProto.FLOAT16)), ["add"])
+        self.assertEqual(_mixed_type_nodes(_add_graph(TensorProto.FLOAT)), [])
+
+    def test_a_node_reading_a_value_no_node_provides_is_refused(self) -> None:
+        """
+        Input: an Add reading ``missing``, which is neither an input, an initializer nor a node
+          output.
+        Expected: sorting the graph raises a ValueError naming the value.
+        """
+        model = _add_graph(TensorProto.FLOAT)
+        model.graph.node[0].input[1] = "missing"
+        with self.assertRaisesRegex(ValueError, "missing"):
+            _sort_nodes(model)
