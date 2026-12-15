@@ -33,12 +33,13 @@ _CAR_TAXONOMY = LabelTaxonomy(LabelVocabulary({"car": "car"}), ["car"], {"car": 
 _RANGE = [-10.0, -10.0, -5.0, 10.0, 10.0, 5.0]
 
 
-def _car_records(rows: list[list[float]]) -> pl.DataFrame:
+def _records(entries: list[tuple[str, bool, list[float]]]) -> pl.DataFrame:
     """
-    One record holding a valid car box per row.
+    One record holding a box per entry.
 
     Args:
-      rows: Box parameters of every box, as the record table stores them.
+      entries: Label name, valid flag and box parameters of every box, as the record table
+        stores them.
 
     Returns:
       pl.DataFrame: The record.
@@ -48,13 +49,13 @@ def _car_records(rows: list[list[float]]) -> pl.DataFrame:
             DatasetTableSchema.BOXES_3D.name: [
                 [
                     {
-                        Box3DDatasetSchema.BOX3D_PARAMS.name: row,
-                        Box3DDatasetSchema.BOX3D_LABEL_NAME.name: "car",
-                        Box3DDatasetSchema.BOX3D_VALID.name: True,
+                        Box3DDatasetSchema.BOX3D_PARAMS.name: params,
+                        Box3DDatasetSchema.BOX3D_LABEL_NAME.name: label,
+                        Box3DDatasetSchema.BOX3D_VALID.name: valid,
                         Box3DDatasetSchema.BOX3D_NUM_LIDAR_POINTS.name: 1,
                         Box3DDatasetSchema.BOX3D_INSTANCE_ID.name: f"box{index}",
                     }
-                    for index, row in enumerate(rows)
+                    for index, (label, valid, params) in enumerate(entries)
                 ]
             ]
         },
@@ -72,6 +73,19 @@ def _car_records(rows: list[list[float]]) -> pl.DataFrame:
             )
         },
     )
+
+
+def _car_records(rows: list[list[float]]) -> pl.DataFrame:
+    """
+    One record holding a valid car box per row.
+
+    Args:
+      rows: Box parameters of every box, as the record table stores them.
+
+    Returns:
+      pl.DataFrame: The record.
+    """
+    return _records([("car", True, row) for row in rows])
 
 
 def _builder(num_anchors: int, max_samples: int = 10) -> BoxAnchorBuilder:
@@ -150,6 +164,73 @@ class TestBoxAnchors(unittest.TestCase):
         boxes = load_gt_boxes(_car_records(rows), _CAR_TAXONOMY, _RANGE)
 
         np.testing.assert_array_equal(boxes, np.asarray([rows[0][:7]], dtype=np.float32))
+
+    def test_invalid_boxes_and_boxes_of_untrained_labels_are_not_loaded(self) -> None:
+        """
+        Input: a valid car box, an invalid car box and a valid pedestrian box, the pedestrian
+          label mapped to no trained class.
+        Expected: only the valid car box is loaded.
+        """
+        taxonomy = LabelTaxonomy(
+            LabelVocabulary({"car": "car", "pedestrian": "pedestrian"}),
+            ["car"],
+            {"car": "car", "pedestrian": None},
+            -1,
+        )
+        car = [1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0, 0.0]
+        records = _records([("car", True, car), ("car", False, car), ("pedestrian", True, car)])
+
+        boxes = load_gt_boxes(records, taxonomy, _RANGE)
+
+        np.testing.assert_array_equal(boxes, np.asarray([car[:7]], dtype=np.float32))
+
+    def test_an_empty_cluster_takes_the_mean_log_size_of_every_box(self) -> None:
+        """
+        Input: two boxes at one center, of sizes 1 and 4, clustered into two anchors, so the
+          second cluster stays empty.
+        Expected: both anchors sit at the center with the mean log size of the boxes, log 2 per
+          dimension, the empty one included.
+        """
+        boxes = np.asarray(
+            [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0], [0.0, 0.0, 0.0, 4.0, 4.0, 4.0, 0.0]],
+            dtype=np.float32,
+        )
+
+        anchors = cluster_boxes(boxes, 2, iterations=3, seed=0)
+
+        np.testing.assert_allclose(anchors[:, 3:6], np.full((2, 3), np.log(2.0)), rtol=1e-6)
+
+    def test_the_builder_refuses_a_malformed_point_cloud_range(self) -> None:
+        """
+        Input: a point cloud range of five values.
+        Expected: ValueError naming the six values the range needs.
+        """
+        with self.assertRaisesRegex(ValueError, "must have 6 values"):
+            BoxAnchorBuilder(
+                taxonomy=_CAR_TAXONOMY,
+                num_anchors=1,
+                point_cloud_range=_RANGE[:5],
+                max_samples=10,
+                iterations=1,
+                seed=0,
+            )
+
+    def test_the_builder_settings_tell_the_cache_key_apart(self) -> None:
+        """
+        Input: two builders with equal settings and one with another seed.
+        Expected: equal canonical text for the equal builders, other text for the other seed.
+        """
+        other_seed = BoxAnchorBuilder(
+            taxonomy=_CAR_TAXONOMY,
+            num_anchors=2,
+            point_cloud_range=_RANGE,
+            max_samples=10,
+            iterations=5,
+            seed=1,
+        )
+
+        self.assertEqual(_builder(2).hash_repr(), _builder(2).hash_repr())
+        self.assertNotEqual(_builder(2).hash_repr(), other_seed.hash_repr())
 
     def test_the_anchors_cluster_the_boxes_in_range_of_every_source(self) -> None:
         """
