@@ -1,0 +1,148 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for the Sparse4D decoder blocks."""
+
+from __future__ import annotations
+
+import math
+import unittest
+
+import torch
+import torch.nn as nn
+
+from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
+from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
+    SparseDeformableAggregation,
+)
+from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
+from autoware_ml.models.detection3d.heads.sparse4d.refinement import SparseBox3DRefinementModule
+from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import SparseLevelGrid
+
+
+EMBED_DIMS = 32
+
+
+class TestSparse4DBlocks(unittest.TestCase):
+    def test_keypoints_follow_anchor_yaw(self) -> None:
+        generator = SparseBox3DKeyPointsGenerator(
+            embed_dims=EMBED_DIMS,
+            fix_scale=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
+            num_learnable_pts=0,
+        )
+        anchor = torch.zeros((1, 1, NORMALIZED_BOX3D_DIM))
+        anchor[..., 0] = 10.0  # x
+        anchor[..., 3:6] = torch.log(torch.tensor([4.0, 2.0, 1.5]))
+        anchor[..., 6] = 1.0  # sin yaw (90 degrees)
+        anchor[..., 7] = 0.0  # cos yaw
+        key_points = generator(anchor, torch.zeros((1, 1, EMBED_DIMS)))
+        center, front = key_points[0, 0]
+        self.assertTrue(torch.allclose(center, torch.tensor([10.0, 0.0, 0.0]), atol=1e-5))
+        # +x half-length offset rotated by 90 degrees points along +y.
+        self.assertTrue(torch.allclose(front, torch.tensor([10.0, 2.0, 0.0]), atol=1e-5))
+
+    def test_the_velocity_refinement_divides_the_step_by_the_frame_gap(self) -> None:
+        """
+        Input: a refinement whose regression returns a fixed step, on two samples 0.5 s and 0.1 s
+          after their previous frames.
+        Expected: every channel moves by its step, except the velocity, which moves by the step
+          over the frame gap of its sample.
+        """
+        refine = SparseBox3DRefinementModule(embed_dims=8, num_classes=3)
+        step = torch.tensor([0.1, -0.2, 0.3, 0.05, 0.0, -0.05, 0.02, -0.01, 0.2, -0.1])
+        nn.init.zeros_(refine.refine_layers[-1].weight)
+        with torch.no_grad():
+            refine.refine_layers[-1].bias.copy_(step)
+        anchor = torch.randn(2, 4, NORMALIZED_BOX3D_DIM)
+        time_interval = torch.tensor([0.5, 0.1])
+
+        refined = refine(torch.randn(2, 4, 8), anchor, torch.randn(2, 4, 8), time_interval).anchor
+
+        torch.testing.assert_close(refined[..., :8], anchor[..., :8] + step[:8])
+        torch.testing.assert_close(
+            refined[..., 8:], anchor[..., 8:] + step[8:] / time_interval[:, None, None]
+        )
+
+    def test_level_sampling_interpolates_and_reads_zeros_off_the_voxels(self) -> None:
+        grid = SparseLevelGrid([0.0, 0.0, 0.0, 4.0, 4.0, 4.0], grid_size=1.0, feature_stride=1)
+        feat = torch.tensor([[2.0, -4.0]], requires_grad=True)
+        level = grid(feat, torch.tensor([[1, 1, 1]]), torch.tensor([1]))
+        # The voxel center, halfway to the empty neighbour, an empty cell and outside the grid
+        key_points = torch.tensor(
+            [[[[1.5, 1.5, 1.5], [2.0, 1.5, 1.5], [3.5, 3.5, 3.5], [-5.0, 0, 0]]]]
+        )
+
+        sampled, occupancy = level.sample(key_points)
+        sampled.sum().backward()
+
+        self.assertEqual(level.index_grid.dtype, torch.int32)
+        expected = torch.tensor([[2.0, -4.0], [1.0, -2.0], [0.0, 0.0], [0.0, 0.0]])
+        self.assertTrue(torch.allclose(sampled[0, 0], expected))
+        self.assertTrue(torch.allclose(occupancy[0, 0], torch.tensor([1.0, 0.5, 0.0, 0.0])))
+        self.assertTrue(torch.allclose(feat.grad, torch.tensor([[1.5, 1.5]])))
+
+    def test_level_sampling_reads_the_voxels_of_each_sample(self) -> None:
+        """
+        Input: two samples with one voxel each at the same cell, keypoints at that cell in both.
+        Expected: every sample reads its own voxel.
+        """
+        grid = SparseLevelGrid([0.0, 0.0, 0.0, 4.0, 4.0, 4.0], grid_size=1.0, feature_stride=1)
+        level = grid(
+            torch.tensor([[1.0, 1.0], [5.0, 5.0]]),
+            torch.tensor([[1, 1, 1], [1, 1, 1]]),
+            torch.tensor([1, 2]),
+        )
+
+        sampled, occupancy = level.sample(torch.full((2, 1, 1, 3), 1.5))
+
+        self.assertEqual(sampled[:, 0, 0].tolist(), [[1.0, 1.0], [5.0, 5.0]])
+        self.assertEqual(occupancy[:, 0, 0].tolist(), [1.0, 1.0])
+
+    def test_a_voxel_outside_the_grid_is_refused(self) -> None:
+        """
+        Input: a 4 m grid of 1 m voxels and a stage voxel at x index 4.
+        Expected: ValueError, the voxel would land in another cell of the dense lookup.
+        """
+        grid = SparseLevelGrid([0.0, 0.0, 0.0, 4.0, 4.0, 2.0], grid_size=1.0, feature_stride=1)
+        for coord in ([4, 0, 0], [0, -1, 0], [0, 0, 2]):
+            with self.subTest(coord=coord), self.assertRaisesRegex(ValueError, "outside the grid"):
+                grid(torch.ones((1, 2)), torch.tensor([coord]), torch.tensor([1]))
+
+    def test_keypoints_in_empty_space_do_not_dilute_the_aggregated_features(self) -> None:
+        aggregation = SparseDeformableAggregation(
+            embed_dims=4,
+            num_groups=1,
+            num_levels=2,
+            kps_generator=SparseBox3DKeyPointsGenerator(
+                embed_dims=4, fix_scale=((0.0, 0.0, 0.0), (0.45, 0.0, 0.0)), num_learnable_pts=0
+            ),
+        ).eval()
+        nn.init.eye_(aggregation.output_proj.weight)
+        nn.init.zeros_(aggregation.output_proj.bias)
+        grid = SparseLevelGrid([0.0, 0.0, 0.0, 8.0, 8.0, 8.0], grid_size=1.0, feature_stride=1)
+        feat = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+        occupied = grid(feat, torch.tensor([[4, 4, 4]]), torch.tensor([1]))
+        empty = grid(feat, torch.tensor([[0, 0, 0]]), torch.tensor([1]))
+        # A tiny box at the occupied voxel center, every keypoint reads that voxel
+        anchor = torch.zeros((1, 1, NORMALIZED_BOX3D_DIM))
+        anchor[..., :3] = 4.5
+        anchor[..., 3:6] = math.log(0.01)
+        anchor[..., 7] = 1.0
+        zeros = torch.zeros((1, 1, 4))
+
+        with torch.no_grad():
+            both = aggregation(zeros, anchor, zeros, [occupied, empty])
+
+        # Half the keypoints sample the empty stage, the feature still reads at full strength
+        self.assertTrue(torch.allclose(both[0, 0], feat[0], atol=1e-5))
