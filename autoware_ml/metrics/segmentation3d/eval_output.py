@@ -50,6 +50,8 @@ def segmentation3d_eval_output(
     Raises:
         ValueError: If the predictions carry no 3D segmentation, or the batch no point cloud
             or no segmentation labels.
+        IndexError: If the point mask of the predictions has not one entry per point of the
+            batch.
     """
     segmentation3d = predictions.segmentation3d_predictions
     if segmentation3d is None:

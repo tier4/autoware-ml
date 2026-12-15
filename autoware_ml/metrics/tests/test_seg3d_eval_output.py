@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the shared ``seg3d_frames`` eval-output builder."""
+"""Tests for the segmentation eval-output builders and the default ``build_eval_output``."""
 
 import unittest
 
@@ -112,23 +112,31 @@ class TestSegmentation3DEvalOutput(unittest.TestCase):
         self.assertEqual(second.scores.tolist(), [[0.25, 0.75]])
 
     def test_a_frame_without_predicted_points_keeps_its_entry(self) -> None:
-        """Test that a frame none of whose points are predicted for stays in the output, empty.
+        """Test that every sample of the batch gives one frame, also without predicted points.
 
-        Input: predictions for the two points of the second frame only.
-        Expected: two frames, the first with no points.
-        Check: the number of frames and the number of points of each.
+        Input: predictions for the points of the second frame only, of the first frame only,
+            and for no point at all.
+        Expected: two frames each time, the ones without a prediction with no points.
+        Check: the number of points of each frame.
         """
-        predictions = Segmentation3DPredictions(
-            pred_labels=torch.tensor([0, 1]),
-            pred_probs=torch.full((2, 2), 0.5),
-            point_mask=torch.tensor([False, False, False, True, True]),
-        )
+        for mask, num_points in (
+            ([False, False, False, True, True], [0, 2]),
+            ([True, True, False, False, False], [2, 0]),
+            ([False] * 5, [0, 0]),
+        ):
+            with self.subTest(mask=mask):
+                num_predictions = sum(mask)
+                predictions = Segmentation3DPredictions(
+                    pred_labels=torch.zeros(num_predictions, dtype=torch.int64),
+                    pred_probs=torch.full((num_predictions, 2), 0.5),
+                    point_mask=torch.tensor(mask),
+                )
 
-        frames = segmentation3d_eval_output(
-            ModelPredictions(segmentation3d_predictions=predictions), self.batch_inputs
-        ).frames
+                frames = segmentation3d_eval_output(
+                    ModelPredictions(segmentation3d_predictions=predictions), self.batch_inputs
+                ).frames
 
-        self.assertEqual([frame.pred.shape[0] for frame in frames], [0, 2])
+                self.assertEqual([frame.pred.shape[0] for frame in frames], num_points)
 
     def test_refuses_a_batch_without_labels(self) -> None:
         """Test that predictions cannot be scored on a batch that carries no labels.
