@@ -335,7 +335,11 @@ class FRNet(ModuleBaseModel):
         pred_probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
-                pred_labels=pred_probs.argmax(dim=1), pred_probs=pred_probs
+                pred_labels=pred_probs.argmax(dim=1),
+                pred_probs=pred_probs,
+                point_mask=torch.ones(
+                    pred_probs.shape[0], dtype=torch.bool, device=pred_probs.device
+                ),
             )
         )
 

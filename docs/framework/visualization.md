@@ -165,7 +165,9 @@ The segmentation adapter can log:
 - selectable point coloring: semantic labels, LiDAR intensity, or a solid color
 
 This matches the segmentation prediction contract, `Segmentation3DPredictions`,
-which carries `pred_labels` and `pred_probs` for every scored point.
+which carries `pred_labels` and `pred_probs` for every scored point, and `point_mask`,
+which says which points of the batch those are. The preview draws the predictions on the
+points the mask selects.
 
 ### Combined Detection and Segmentation
 

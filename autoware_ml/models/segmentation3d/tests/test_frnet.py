@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import unittest
 from unittest.mock import MagicMock
 
 import torch
@@ -25,6 +26,8 @@ from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
 from autoware_ml.dataclasses.geometry.range_view import RangeViewData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
+from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.segmentation3d.frnet import FRNet, _FRNetExportModule
 from autoware_ml.models.tests.batch_inputs_fixtures import (
@@ -259,3 +262,23 @@ def test_frnet_export_spec_declares_the_point_axes() -> None:
         "pred_probs": {0: "num_points"},
     }
     assert [tuple(arg.shape) for arg in spec.args] == [(5, 4), (5, 3), (2, 3), (5,)]
+
+
+class TestFRNetDecodeOutputs(unittest.TestCase):
+    """Unit tests for the point-level predictions of FRNet."""
+
+    def test_predictions_cover_every_point_of_the_batch(self) -> None:
+        """Test that FRNet predicts for every point, which the point mask states.
+
+        Input: the logits of four points.
+        Expected: four labels and a mask selecting all four points.
+        Check: the labels and the mask.
+        """
+        logits = torch.tensor([[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 1.0], [5.0, 0.0, 0.0]])
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+        predictions = _make_frnet().decode_outputs(_make_batch(num_points=4), outputs)
+
+        segmentation = predictions.segmentation3d_predictions
+        self.assertEqual(segmentation.pred_labels.tolist(), [0, 1, 2, 0])
+        self.assertEqual(segmentation.point_mask.tolist(), [True] * 4)

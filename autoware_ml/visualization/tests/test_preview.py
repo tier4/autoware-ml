@@ -349,13 +349,13 @@ class _FixedVoxelizer:
         )
 
 
-def _segmentation_predictions(num_points: int) -> ModelPredictions:
-    """Predict alternating classes with confident probabilities."""
-    labels = torch.arange(num_points, dtype=torch.int64) % 2
+def _segmentation_predictions(point_mask: Sequence[bool]) -> ModelPredictions:
+    """Predict alternating classes with confident probabilities for the selected points."""
+    labels = torch.arange(sum(point_mask), dtype=torch.int64) % 2
     probabilities = torch.nn.functional.one_hot(labels, num_classes=2).float() * 0.8 + 0.1
     return ModelPredictions(
         segmentation3d_predictions=Segmentation3DPredictions(
-            pred_labels=labels, pred_probs=probabilities
+            pred_labels=labels, pred_probs=probabilities, point_mask=torch.tensor(point_mask)
         )
     )
 
@@ -378,7 +378,9 @@ def _multitask_predictions(inputs: ModelBatchInputs) -> ModelPredictions:
     del inputs
     return ModelPredictions(
         detection3d_predictions=_detection_predictions().detection3d_predictions,
-        segmentation3d_predictions=_segmentation_predictions(3).segmentation3d_predictions,
+        segmentation3d_predictions=_segmentation_predictions(
+            [True, True, True, False]
+        ).segmentation3d_predictions,
     )
 
 
@@ -516,7 +518,8 @@ class TestSegmentationPredictions(_PreviewTestCase):
         """A voxel head labels the current-frame points inside the grid, in point order."""
         # Point 1 falls outside the grid and point 3 belongs to a past sweep.
         model = _PreviewModel(
-            lambda inputs: _segmentation_predictions(2), voxels=_FixedVoxelizer([0, -1, 0, 0])
+            lambda inputs: _segmentation_predictions([True, False, True, False]),
+            voxels=_FixedVoxelizer([0, -1, 0, 0]),
         )
         backend = self.run_preview(_SampleDataset([_sample(segmentation=True)]), model)
 
@@ -528,24 +531,17 @@ class TestSegmentationPredictions(_PreviewTestCase):
         self.assertTrue(model.evaluating)
 
     def test_point_level_predictions_cover_every_point(self) -> None:
-        """A point head without voxels labels every point of the batch."""
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        """A point head labels every point of the batch."""
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(_SampleDataset([_sample(segmentation=True)]), model)
 
         self.assertEqual(
             _point_cloud(backend, "scene/prediction/segmentation").positions.shape, (4, 3)
         )
 
-    def test_misaligned_segmentation_predictions_are_reported(self) -> None:
-        """Predictions matching neither the points nor the voxels raise an error."""
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(1))
-
-        with self.assertRaisesRegex(ValueError, "Cannot align 1 segmentation predictions"):
-            self.run_preview(_SampleDataset([_sample(segmentation=True)]), model)
-
     def test_unsupervised_segmentation_shows_no_ground_truth(self) -> None:
         """A dataset without segmentation supervision logs no segmentation ground truth."""
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(
             _SampleDataset([_sample(segmentation=True)], seg3d_supervised=False), model
         )
@@ -703,7 +699,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         dataset = _SampleDataset(
             [_keyframe_with_stored_frames(1.0), _keyframe_with_stored_frames(2.0)]
         )
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(dataset, model, max_samples=1, prediction_frequency_hz=10.0)
 
         self.assertEqual(backend.steps, [0, 1, 2])
@@ -718,7 +714,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         dataset = _SampleDataset(
             [_keyframe_with_stored_frames(1.0), _keyframe_with_stored_frames(2.0, "scene-b")]
         )
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(dataset, model, max_samples=2, prediction_frequency_hz=10.0)
 
         # The frame 1.1 s after the first keyframe would land on the next sample's step.
@@ -729,7 +725,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         dataset = _SampleDataset(
             [_keyframe_with_stored_frames(1.0), _keyframe_with_stored_frames(1.1)]
         )
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(dataset, model, max_samples=1, prediction_frequency_hz=10.0)
 
         self.assertEqual(backend.steps, [0])
@@ -738,7 +734,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         """An intermediate frame becomes the current frame and drops the record's annotations."""
         dataset = _SampleDataset([_keyframe_with_stored_frames(1.0)])
         dataset.samples[0] = dataset.samples[0]._replace(detection3d_gt_bboxes_3d=_boxes(2))
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         self.run_preview(dataset, model, max_samples=1, prediction_frequency_hz=10.0)
 
         # The keyframe goes through the pipeline first, then the frame 0.1 s after it.
