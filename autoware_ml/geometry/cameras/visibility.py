@@ -12,24 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Which boxes the cameras of a frame see.
-
-A camera sees the volume bounded by five planes: the near plane in front of it and the four
-planes through its center and the edges of the image. A lidar to image matrix maps a point to
-``(u, v, depth)`` with the pixel at ``(u / depth, v / depth)``, so the pixel bound
-``u / depth <= width`` is the plane ``u <= width * depth``. The tests here read the planes and
-never divide by the depth, so a point beside or behind a camera is on a definite side of every
-plane where its pixel would be far off or mirrored.
-
-The image spans ``[0, size]`` in pixels by default, as it does for the 2D boxes projected from
-the 3D boxes (:mod:`autoware_ml.transforms.camera.annotations2d`). A ``pixel_offset`` moves the
-span to ``[-pixel_offset, size - pixel_offset]``: 0.5 is the span of an image whose pixel centers
-sit on the integer pixel coordinates, the one the frustum of
-:class:`~autoware_ml.models.detection3d.view_transforms.depth_lss.DepthLSSTransform` covers,
-which runs from pixel 0 to pixel ``size - 1``. The span is closed: a point on a plane is
-inside. The projection is a pinhole projection that ignores the distortion coefficients, so the
-images must be undistorted.
-"""
+"""Which boxes the cameras of a frame see."""
 
 from __future__ import annotations
 
@@ -49,6 +32,22 @@ def outside_camera_planes(
     pixel_offset: float = 0.0,
 ) -> Bool[Tensor, "num_cameras *shape 5"]:
     """Tell on which side of the five planes of every camera the points lie.
+
+    A camera sees the volume bounded by five planes: the near plane in front of it and the four
+    planes through its center and the edges of the image. A lidar to image matrix maps a point to
+    ``(u, v, depth)`` with the pixel at ``(u / depth, v / depth)``, so the pixel bound
+    ``u / depth <= width`` is the plane ``u <= width * depth``. The tests here read the planes and
+    never divide by the depth, so a point beside or behind a camera is on a definite side of every
+    plane where its pixel would be far off or mirrored.
+
+    The image spans ``[0, size]`` in pixels by default, as it does for the 2D boxes projected from
+    the 3D boxes (:mod:`autoware_ml.transforms.camera.annotations2d`). A ``pixel_offset`` moves the
+    span to ``[-pixel_offset, size - pixel_offset]``: 0.5 is the span of an image whose pixel
+    centers sit on the integer pixel coordinates, the one the frustum of
+    :class:`~autoware_ml.models.detection3d.view_transforms.depth_lss.DepthLSSTransform` covers,
+    which runs from pixel 0 to pixel ``size - 1``. The span is closed: a point on a plane is inside.
+    The projection is a pinhole projection that ignores the distortion coefficients, so the images
+    must be undistorted.
 
     The two spans along the width of an image 4 pixels wide, and five boxes in front of the
     camera, each drawn as the extent of its eight corners along ``u``. The height behaves the
