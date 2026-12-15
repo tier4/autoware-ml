@@ -1412,11 +1412,8 @@ A model overrides `build_eval_output()` only when its evaluation differs from it
 class ModelA(ModuleBaseModel):
     def build_eval_output(self, batch, predictions):
         scored = ...  # the boxes the detection suite should read
-        return EvalOutput(
-            detection3d=detection3d_eval_output(
-                ModelPredictions(detection3d_predictions=scored), batch
-            ),
-            segmentation3d=segmentation3d_eval_output(predictions, batch),
+        return super().build_eval_output(
+            batch, predictions.model_copy(update={"detection3d_predictions": scored})
         )
 ```
 

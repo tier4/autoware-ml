@@ -157,7 +157,7 @@ record and returns them as a `ModelGTSample`.
 ### Data Flow
 
 ```text
-get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward() -> compute_metrics() / build_eval_output() / decode_outputs()
+get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward() -> compute_metrics() / decode_outputs() -> build_eval_output()
 ```
 
 1. `get_data_sample()`: return the sensor file paths, calibration and annotations of a record
@@ -168,10 +168,10 @@ get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batc
    turns the batch into the typed `ModelBatchInputs`
 5. `forward()`: model inference/training forward pass
 6. `compute_metrics()` returns the losses and `decode_outputs()` gives the predictions, which
-   the predict step returns and `build_eval_output()` pairs with the ground truth for the
-   metric suites at validation and test. The
-   model owns any output shaping (e.g., voxel-to-point scatter for segmentation) directly
-   inside these methods
+   the predict step returns. The model owns any output shaping (e.g., voxel-to-point scatter
+   for segmentation) directly inside these two methods
+7. `build_eval_output()` pairs the predictions with the ground truth for the metric suites at
+   validation and test
 
 ### Supporting a New Database or Annotation
 

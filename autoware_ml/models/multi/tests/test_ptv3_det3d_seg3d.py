@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import unittest
 
 import torch
+import torch.nn as nn
 
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
@@ -31,14 +32,21 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.models.detection3d.ptv3 import PTv3Det3DFeatureFusion
 from autoware_ml.models.detection3d.tests.head_output_fixtures import build_transfusion_outputs
-from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import build_seg3d_head
+from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
+    build_bev_neck,
+    build_ptv3_encoder,
+    build_seg3d_head,
+)
+from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.multi.ptv3_det3d_seg3d import PTv3Det3DSeg3DModel
+from autoware_ml.models.segmentation3d.encoders.voxel import SweepSplitVoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import current_frame_mask
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
     build_detection3d_gt_batch,
     build_point_cloud_batch,
 )
+from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.utils.point_cloud.structures import Point
 
 
@@ -179,10 +187,19 @@ def test_compute_metrics_keeps_det3d_branch_in_graph_without_supervised_frames()
     assert float(metrics["loss"].detach()) == 0.0
 
 
-def _make_eval_model() -> SimpleNamespace:
-    def decode_outputs(outputs):
-        det3d_outputs = outputs.transfusion_head_outputs
-        batch_size = det3d_outputs.separate_head_outputs.heatmap.shape[0]
+class _IndexedBBoxHead(nn.Module):
+    """A detection head that decodes two boxes per sample, filled with the index of the sample."""
+
+    def decode_outputs(self, outputs: Detection3DHeadOutputs) -> ModelPredictions:
+        """Give every sample of the head outputs its two boxes.
+
+        Args:
+            outputs: Head outputs, read for the number of samples only.
+
+        Returns:
+            The boxes of every sample, all of class 0.
+        """
+        num_samples = outputs.transfusion_head().separate_head_outputs.heatmap.shape[0]
         return ModelPredictions(
             detection3d_predictions=[
                 Detection3DSamplePredictions(
@@ -190,14 +207,25 @@ def _make_eval_model() -> SimpleNamespace:
                     scores_3d=torch.full((2,), float(index)),
                     labels_3d=torch.zeros(2, dtype=torch.long),
                 )
-                for index in range(batch_size)
+                for index in range(num_samples)
             ]
         )
 
-    return SimpleNamespace(
-        bbox_head=SimpleNamespace(decode_outputs=decode_outputs),
-        _detection3d_gt_batch=PTv3Det3DSeg3DModel._detection3d_gt_batch,
-        _detection3d_frame_mask=PTv3Det3DSeg3DModel._detection3d_frame_mask,
+
+def _make_eval_model() -> PTv3Det3DSeg3DModel:
+    """Build the joint model with a detection head whose boxes are known.
+
+    Returns:
+        The model on the CPU.
+    """
+    return PTv3Det3DSeg3DModel(
+        encoder=build_ptv3_encoder(),
+        voxel_encoder=SweepSplitVoxelFeatureEncoder(),
+        seg3d_head=build_seg3d_head(),
+        bev_neck=build_bev_neck(),
+        bbox_head=_IndexedBBoxHead(),
+        log_dict_configs=LogDictConfigs(prog_bar=False),
+        data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
     )
 
 
@@ -209,8 +237,8 @@ def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_fr
     outputs = _make_outputs(batch_size=2)
     batch = _make_inputs([False, True])
 
-    predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, outputs)
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, predictions)
+    predictions = model.decode_outputs(batch, outputs)
+    eval_out = model.build_eval_output(batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 2
@@ -229,8 +257,8 @@ def test_build_eval_output_without_flagged_frames_keeps_neutral_entries() -> Non
     outputs = _make_outputs(batch_size=1)
     batch = _make_inputs([False])
 
-    predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, outputs)
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, predictions)
+    predictions = model.decode_outputs(batch, outputs)
+    eval_out = model.build_eval_output(batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 1
@@ -251,7 +279,7 @@ class TestBuildEvalOutputRequiresBothTasks(unittest.TestCase):
         """
         model = _make_eval_model()
         batch = _make_inputs([False, True])
-        predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, _make_outputs(batch_size=2))
+        predictions = model.decode_outputs(batch, _make_outputs(batch_size=2))
 
         for incomplete in (
             ModelPredictions(detection3d_predictions=predictions.detection3d_predictions),
@@ -260,26 +288,25 @@ class TestBuildEvalOutputRequiresBothTasks(unittest.TestCase):
             with self.assertRaisesRegex(
                 ValueError, "requires the 3D detection and 3D segmentation predictions"
             ):
-                PTv3Det3DSeg3DModel.build_eval_output(model, batch, incomplete)
+                model.build_eval_output(batch, incomplete)
 
-    def test_refuses_more_detection_samples_than_the_batch_holds(self) -> None:
-        """Test that detection predictions of more samples than the batch are not cut short.
+    def test_refuses_another_number_of_detection_samples_than_the_batch(self) -> None:
+        """Test that detection predictions of another number of samples are not cut short.
 
-        Input: a two-frame batch and predictions that hold the boxes of three samples.
-        Expected: ValueError, instead of an eval output of the first two samples.
-        Check: that the call raises.
+        Input: a two-frame batch and predictions that hold the boxes of three samples, then
+            of one sample.
+        Expected: ValueError, instead of an eval output of the samples both have.
+        Check: that both calls raise.
         """
         model = _make_eval_model()
         batch = _make_inputs([False, True])
-        predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, _make_outputs(batch_size=2))
+        predictions = model.decode_outputs(batch, _make_outputs(batch_size=2))
         detection3d = list(predictions.detection3d_predictions)
-        too_many = ModelPredictions(
-            detection3d_predictions=[*detection3d, detection3d[0]],
-            segmentation3d_predictions=predictions.segmentation3d_predictions,
-        )
 
-        with self.assertRaises(ValueError):
-            PTv3Det3DSeg3DModel.build_eval_output(model, batch, too_many)
+        for samples in ([*detection3d, detection3d[0]], detection3d[:1]):
+            misaligned = predictions.model_copy(update={"detection3d_predictions": samples})
+            with self.subTest(num_samples=len(samples)), self.assertRaises(ValueError):
+                model.build_eval_output(batch, misaligned)
 
 
 def test_seg3d_head_loss_returns_connected_zero_when_all_targets_ignored() -> None:

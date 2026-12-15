@@ -113,7 +113,7 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
 
         Every voxel is supervised once by the label reduced from the points it holds.
         Quality metrics (mIoU, accuracy) are produced at epoch end by the
-        configured metrics through :meth:`build_eval_output`, not here.
+        configured metrics from the decoded predictions, not here.
 
         Args:
             batch_inputs: Model inputs with the voxels and the point labels.
