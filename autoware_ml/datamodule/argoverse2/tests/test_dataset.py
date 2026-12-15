@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the motion dataset, from a synthetic Argoverse 2 corpus to a collated batch."""
+"""Tests for the Argoverse 2 dataset, from a synthetic corpus to a collated batch."""
 
 from __future__ import annotations
 
@@ -36,8 +36,8 @@ from autoware_ml.databases.schemas.dataset_schemas import (
     DatasetTableSchema,
 )
 from autoware_ml.databases.schemas.motion import MotionDataModel
+from autoware_ml.datamodule.argoverse2.dataset import Argoverse2Dataset
 from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
-from autoware_ml.datamodule.motion.dataset import MotionDataset
 from autoware_ml.datamodule.sources import DatasetSource
 from autoware_ml.datamodule.splitters.dataset_record_splitter import ScenarioSplitter
 from autoware_ml.transforms.base import TransformsCompose
@@ -79,17 +79,17 @@ def _write_database(tmp_path: Path) -> AV2MotionDatabase:
     return database
 
 
-def _dataset(database: AV2MotionDatabase, with_map: bool = True) -> MotionDataset:
+def _dataset(database: AV2MotionDatabase, with_map: bool = True) -> Argoverse2Dataset:
     """An unbound dataset over the database root, loading the tracks and, by default, the map."""
     pipeline = [LoadAgentTracks(av2_motion_taxonomy())]
     if with_map:
         pipeline.append(LoadVectorMap(num_points_per_polyline=5))
-    return MotionDataset(
+    return Argoverse2Dataset(
         database_root_path=str(database.root_path), transforms=TransformsCompose(pipeline)
     )
 
 
-class MotionDatasetTestCase(unittest.TestCase):
+class Argoverse2DatasetTestCase(unittest.TestCase):
     """Base case that writes the synthetic corpus and its record table per test."""
 
     def setUp(self) -> None:
@@ -98,7 +98,7 @@ class MotionDatasetTestCase(unittest.TestCase):
         self.database = _write_database(Path(self._tmp_dir.name))
 
 
-class TestMotionDataset(MotionDatasetTestCase):
+class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
     """The dataset serves one sample per motion record of the bound table."""
 
     def test_a_declared_dataset_serves_nothing_until_bound(self) -> None:
@@ -237,31 +237,31 @@ class TestMotionDataset(MotionDatasetTestCase):
         """
         Input: the record table with its motion column nulled, bound on its own and
         concatenated with the real records.
-        Expected: a motion dataset serves motion records only, so a table with a
-        record without a scenario is refused, both through bind and the constructor.
-        Check: ValueError saying the records carry no motion scenario.
+        Expected: the dataset serves Argoverse 2 records only, so a table with a record
+        without a scenario is refused, both through bind and the constructor.
+        Check: ValueError saying the records carry no Argoverse 2 scenario.
         """
         records = self.database.load_polars_scenario_dataframe()
         perception = records.with_columns(
             pl.lit(None).cast(DatasetTableSchema.MOTION.dtype).alias(DatasetTableSchema.MOTION.name)
         )
 
-        with self.assertRaisesRegex(ValueError, "carry no motion scenario"):
+        with self.assertRaisesRegex(ValueError, "carry no Argoverse 2 scenario"):
             _dataset(self.database).bind(perception)
-        with self.assertRaisesRegex(ValueError, "carry no motion scenario"):
-            MotionDataset(
+        with self.assertRaisesRegex(ValueError, "carry no Argoverse 2 scenario"):
+            Argoverse2Dataset(
                 database_root_path=str(self.database.root_path),
                 transforms=None,
                 dataset_records_dataframe=pl.concat([records, perception]),
             )
 
-    def test_records_of_a_recording_dataset_are_served(self) -> None:
+    def test_records_of_another_format_are_refused(self) -> None:
         """
         Input: a record table holding one T4Dataset motion record, whose tracks and map
         paths are null by the schema, bound to a dataset.
-        Expected: a record is told apart from a null struct by its dataset format, not by its
-        tracks path, so a recording dataset record is served with its paths left None.
-        Check: the dataset length and the format, paths and window of the source sample.
+        Expected: the dataset reads Argoverse 2 scenarios only, so a record of another
+        format is refused.
+        Check: ValueError saying the records carry no Argoverse 2 scenario.
         """
         motion = MotionDataModel(
             dataset_format=DatasetFormat.T4,
@@ -294,19 +294,11 @@ class TestMotionDataset(MotionDatasetTestCase):
             [record.to_dictionary()], schema=DatasetTableSchema.to_polars_schema()
         )
 
-        dataset = _dataset(self.database).bind(records)
-
-        self.assertEqual(len(dataset), 1)
-        source = dataset.get_data_sample(0).motion_source_sample
-        self.assertIs(source.dataset_format, DatasetFormat.T4)
-        self.assertIsNone(source.tracks_path)
-        self.assertIsNone(source.map_path)
-        self.assertEqual(
-            (source.first_step_index, source.current_step_index, source.num_steps), (12, 4, 17)
-        )
+        with self.assertRaisesRegex(ValueError, "carry no Argoverse 2 scenario"):
+            _dataset(self.database).bind(records)
 
 
-class TestMotionDataModule(MotionDatasetTestCase):
+class TestArgoverse2DataModule(Argoverse2DatasetTestCase):
     """The data module splits the database by scenario and serves every split."""
 
     def test_datamodule_serves_the_splits_end_to_end(self) -> None:
