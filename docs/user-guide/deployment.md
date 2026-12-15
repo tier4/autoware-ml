@@ -177,16 +177,25 @@ An fp16 export only works if the inference engine honors its dtypes instead of
 reassigning them. In Autoware, that means `trt_precision: strongly-typed` on the
 node.
 
-An fp16 graph keeps the values a model declares in fp32, for example metric
-positions. A submodule of `Fp32Module` computes in fp32, in mixed precision
-training and in the export. A `DeploymentGraph` names fp32 inputs in
-`fp32_inputs`, and a module names fp32 parameters in `fp32_parameters`. Constant
-folding renames the parameters it folds, so the export refuses an fp16 module with
-fp32 parameters unless it sets `do_constant_folding: false`. Every node these values feed stays fp32, except matrix products outside an
-`Fp32Module`, which run in fp16 as under autocast. A module that emits a custom
-op names the inputs its plugin reads in fp32 in `onnx_fp32_op_inputs`. The
-conversion casts at the boundaries and refuses a graph with a node whose inputs
-mix element types, which a strongly typed build rejects.
+An fp16 graph can keep values a model declares in fp32, for example metric positions. The
+declarations use the helpers of `autoware_ml.utils.onnx_precision`:
+
+- A submodule of `Fp32Module` (or `Fp32Sequential`) computes in fp32, in mixed precision
+  training and in the export. Every node it exports stays fp32 in the fp16 graph.
+- A module lists its fp32 parameters in `fp32_parameters`, as a tuple of names relative to the
+  declaring submodule. A name that is not an `nn.Parameter` of the module is refused.
+- A custom op reads its fp32 inputs as declared in `onnx_fp32_op_inputs`, as
+  `OpFp32Inputs(op_type, indices)`. Entries of one op type merge.
+- A `DeploymentGraph` lists its fp32 graph inputs in `fp32_inputs`. A name the graph does not
+  have is refused.
+
+Every node these values feed stays fp32, except matrix products outside an `Fp32Module`, which
+run in fp16 as under autocast, and the consumers of the custom ops declared in
+`onnx_fp32_op_inputs`. An fp16 export with fp32 scopes or parameters needs `dynamo: false`,
+because the torch.export node names do not match the scopes. With the TorchScript exporter,
+fp32 parameters also need `do_constant_folding: false`, since folding renames them. The
+conversion casts at the boundaries and refuses a graph whose nodes mix element types, which a
+strongly typed build rejects.
 
 **dynamo**: `true` exports through `torch.export`, which gets one `Dim` per
 axis name the spec declares over the inputs. Set `dynamo: false` for models
