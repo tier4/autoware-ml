@@ -339,6 +339,69 @@ class TestClearMotCounts(unittest.TestCase):
         self.assertEqual(report["num_gt"], 4.0)
 
 
+class TestMotp(unittest.TestCase):
+    """The mean BEV center distance of the matches."""
+
+    def test_motp_is_the_mean_distance_of_the_matches_alone(self) -> None:
+        """
+        Input: one object followed by track 5 at 0.5 m, then at 1.0 m, then far off at 9 m.
+        Expected: the two matches average 0.75 m, the miss and the false positive of the last
+          frame add no distance.
+        """
+        frames = [
+            _frame([0.0], [1], [0.5], [5]),
+            _frame([0.0], [1], [1.0], [5]),
+            _frame([0.0], [1], [9.0], [5]),
+        ]
+        report = _report(frames)
+
+        self.assertAlmostEqual(report["motp"], 0.75, delta=1e-6)
+        self.assertAlmostEqual(report["recall"], 2.0 / 3.0, delta=1e-6)
+
+    def test_motp_weighs_every_class_by_its_matches(self) -> None:
+        """
+        Input: a car tracked at 0.2 m over two frames and a pedestrian tracked at 0.8 m in the
+          first frame and missed in the second.
+        Expected: every class reports its own mean, the total is the mean over the three matches
+          instead of the mean of the two classes.
+        """
+        frames = [
+            _frame([0.0, 10.0], [1, 2], [0.2, 10.8], [5, 6], gt_labels=[0, 1], pred_labels=[0, 1]),
+            _frame([0.0, 10.0], [1, 2], [0.2], [5], gt_labels=[0, 1], pred_labels=[0]),
+        ]
+        report = _report(frames, class_names=("car", "pedestrian"))
+
+        self.assertAlmostEqual(report["motp_car"], 0.2, delta=1e-6)
+        self.assertAlmostEqual(report["motp_pedestrian"], 0.8, delta=1e-6)
+        self.assertAlmostEqual(report["motp"], 0.4, delta=1e-6)
+
+    def test_motp_takes_the_distance_of_the_matched_track_not_the_nearest(self) -> None:
+        """
+        Input: one object matched to track 5 at 0.0 m, then track 5 at 1.5 m while a new track 6
+          sits at 0.1 m.
+        Expected: track 5 keeps the object without an ID switch, the two matches average 0.75 m,
+          the nearer track 6 adds no distance.
+        """
+        frames = [
+            _frame([0.0], [1], [0.0], [5]),
+            _frame([0.0], [1], [1.5, 0.1], [5, 6]),
+        ]
+        report = _report(frames)
+
+        self.assertAlmostEqual(report["motp"], 0.75, delta=1e-6)
+        self.assertEqual(report["id_switches"], 0.0)
+
+    def test_motp_without_a_match_is_undefined(self) -> None:
+        """
+        Input: one object whose only track is far off.
+        Expected: MOTP is NaN overall and for the class, there is no match to average.
+        """
+        report = _report([_frame([0.0], [1], [9.0], [5])])
+
+        self.assertTrue(math.isnan(report["motp"]))
+        self.assertTrue(math.isnan(report["motp_car"]))
+
+
 class TestScoreThresholds(unittest.TestCase):
     """The score from which a tracked box counts."""
 
