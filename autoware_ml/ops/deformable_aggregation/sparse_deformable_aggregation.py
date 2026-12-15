@@ -387,6 +387,8 @@ def sparse_deformable_aggregation(
     occupied voxels, floored at ``min_occupancy``. During ONNX export the whole aggregation is one
     ``autoware::SparseDeformableAggregation`` node, served by the TensorRT plugin of the same name,
     which reads the keypoints, the weights, the float features and the int32 grids of every level.
+    The node comes from the TorchScript exporter, so export with ``dynamo: false``. A
+    ``torch.export`` export (``dynamo: true``) traces the primitive ops instead.
 
     Args:
         key_points: Metric keypoints ``(B, N, P, 3)``.
