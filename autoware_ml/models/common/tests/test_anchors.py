@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from autoware_ml.models.common.anchors import Anchors
+from autoware_ml.models.common.anchors import Anchors, empty_anchors
 from autoware_ml.utils.checkpoints import load_matching_weights
 
 
@@ -96,3 +96,18 @@ class TestAnchors(unittest.TestCase):
                 load_matching_weights(
                     Anchors((2, 3), trainable=True), path, skip_mismatched_shapes=True
                 )
+
+    def test_empty_anchors_lists_the_empty_modules_in_module_order(self) -> None:
+        """
+        Input: a model with two anchor modules, the first filled and the second empty, and a
+          third empty one inside a child module.
+        Expected: the names of the two empty modules, in module order.
+        """
+        model = torch.nn.Module()
+        model.first = Anchors((2, 3), trainable=True)
+        model.first.fill(np.zeros((2, 3), dtype=np.float32))
+        model.second = Anchors((2, 3), trainable=False)
+        model.child = torch.nn.Module()
+        model.child.third = Anchors((2, 3), trainable=True)
+
+        self.assertEqual(empty_anchors(model), ["second", "child.third"])
