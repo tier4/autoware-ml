@@ -73,13 +73,14 @@ class MyModel(ModuleBaseModel):
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
+        points = multi_task_batch_inputs.multi_task_gt_batch.point_cloud_gt_batch.points
         probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
                 pred_labels=probs.argmax(dim=1),
                 pred_probs=probs,
                 # This model predicts for every point of the batch.
-                point_mask=torch.ones(probs.shape[0], dtype=torch.bool, device=probs.device),
+                point_mask=torch.ones(points.shape[0], dtype=torch.bool, device=points.device),
             )
         )
 ```
