@@ -540,9 +540,8 @@ def _log_segmentation(
         )
         return points
 
-    batch_points = _point_batch(batch).points
-    mask = predictions.point_mask.to(batch_points.device)
-    points = _to_numpy(batch_points[mask])
+    mask = predictions.point_mask
+    points = _to_numpy(_point_batch(batch).points[mask])
     gt_labels = _to_numpy(ground_truth[mask]) if ground_truth is not None else None
     pred_labels = _to_numpy(predictions.pred_labels)
     session.log_segmentation3d(
