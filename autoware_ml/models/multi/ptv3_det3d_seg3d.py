@@ -44,13 +44,13 @@ from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentat
 from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.ptv3 import PTv3Det3DBEVNeck, PTv3Det3DHeadExportModule
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
     PTv3Seg3DDecoderHead,
-    segmentation3d_eval_output,
     segmentation3d_point_loss,
     segmentation3d_predict_outputs,
 )
@@ -290,11 +290,9 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
         deadlocks under DDP when ranks see different seg/det frame mixes.
         Empty prediction + empty ground truth is metric-neutral.
         """
+        predictions = self.decode_outputs(batch, outputs)
         det3d_mask = self._detection3d_frame_mask(self._detection3d_gt_batch(batch))
-        predictions = list(
-            self.bbox_head.decode_outputs(outputs=outputs.detection3d()).detection3d_predictions
-        )
-        predictions = [
+        scored_detection3d = [
             prediction
             if flagged
             else Detection3DSamplePredictions(
@@ -302,13 +300,13 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
                 scores_3d=prediction.scores_3d[:0],
                 labels_3d=prediction.labels_3d[:0],
             )
-            for prediction, flagged in zip(predictions, det3d_mask.tolist())
+            for prediction, flagged in zip(predictions.detection3d_predictions, det3d_mask.tolist())
         ]
         return EvalOutput(
             detection3d=detection3d_eval_output(
-                ModelPredictions(detection3d_predictions=predictions), batch
+                ModelPredictions(detection3d_predictions=scored_detection3d), batch
             ),
-            segmentation3d=segmentation3d_eval_output(outputs.segmentation3d().logits, batch),
+            segmentation3d=segmentation3d_eval_output(predictions, batch),
         )
 
     def decode_outputs(

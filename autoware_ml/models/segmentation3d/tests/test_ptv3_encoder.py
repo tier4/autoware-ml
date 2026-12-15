@@ -20,6 +20,7 @@ import itertools
 import math
 import unittest
 from types import SimpleNamespace
+import unittest
 from unittest.mock import patch
 
 import pytest
@@ -33,6 +34,7 @@ from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
+from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.tests.batch_inputs_fixtures import (
@@ -47,6 +49,7 @@ from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
     build_seg3d_head,
     build_seg3d_model,
 )
+from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     Block,
     Cpe,
@@ -64,7 +67,6 @@ from autoware_ml.models.segmentation3d.encoders.voxel import (
     SweepSplitVoxelFeatureEncoder,
 )
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
-    segmentation3d_eval_output,
     segmentation3d_point_loss,
     segmentation3d_predict_outputs,
     voxel_supervision,
@@ -639,7 +641,10 @@ def test_point_loss_and_eval_output_work_at_the_point_level() -> None:
     assert set(metrics) == {"loss", "loss_ce", "loss_lovasz"}
     assert metrics["loss"] > 0
 
-    (frame,) = segmentation3d_eval_output(voxel_logits, batch).frames
+    predictions = ModelPredictions(
+        segmentation3d_predictions=segmentation3d_predict_outputs(voxel_logits, batch)
+    )
+    (frame,) = segmentation3d_eval_output(predictions, batch).frames
     assert torch.equal(frame.pred, torch.tensor([0, 1]))
     assert torch.equal(frame.target, torch.tensor([0, 1]))
     assert torch.equal(frame.coord, points[:2, :3])
@@ -814,7 +819,10 @@ def test_points_outside_the_voxel_grid_are_excluded_from_loss_and_eval() -> None
     expected = segmentation3d_point_loss(head, voxel_logits, reference)
     assert torch.allclose(metrics["loss"], expected["loss"])
 
-    (frame,) = segmentation3d_eval_output(voxel_logits, batch).frames
+    predictions = ModelPredictions(
+        segmentation3d_predictions=segmentation3d_predict_outputs(voxel_logits, batch)
+    )
+    (frame,) = segmentation3d_eval_output(predictions, batch).frames
     assert torch.equal(frame.pred, torch.tensor([0, 1]))
     assert torch.equal(frame.target, torch.tensor([0, 1]))
 
@@ -1507,3 +1515,32 @@ def test_export_folds_the_cpe_linear_layer_into_the_convolution(monkeypatch) -> 
             assert not any(isinstance(module, nn.Linear) for module in block.cpe.modules()), name
     for key, value in model.state_dict().items():
         assert torch.equal(value, state[key]), key
+
+
+class TestPredictOutputsLabels(unittest.TestCase):
+    """Unit tests for the labels of the PTv3 point predictions."""
+
+    def test_the_label_is_the_first_class_when_the_probabilities_tie(self) -> None:
+        """Test that the label is the argmax of the probabilities, as the exported head computes it.
+
+        Input: one voxel whose second logit is larger by less than float32 resolves after
+            softmax, and one current-frame point in it.
+        Expected: label 0, the first of the two classes with equal probabilities, in the
+            predictions and in the eval output the metrics read.
+        Check: the two probabilities, and the label in both.
+        """
+        voxel_logits = torch.tensor([[0.0, 1e-9]], dtype=torch.float32)
+        batch = _seg3d_processed(
+            [torch.zeros((1, 5))],
+            torch.tensor([0], dtype=torch.long),
+            segment_frames=[torch.zeros(1, dtype=torch.long)],
+        )
+
+        predictions = segmentation3d_predict_outputs(voxel_logits, batch)
+        (frame,) = segmentation3d_eval_output(
+            ModelPredictions(segmentation3d_predictions=predictions), batch
+        ).frames
+
+        self.assertEqual(predictions.pred_probs[0, 0], predictions.pred_probs[0, 1])
+        self.assertEqual(predictions.pred_labels.tolist(), [0])
+        self.assertEqual(frame.pred.tolist(), [0])
