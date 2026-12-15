@@ -323,9 +323,9 @@ class RTDETRv2Decoder(nn.Module):
             box_noise_scale: Box noise of the denoising queries, relative to half the box
                 size.
             eval_spatial_size: Input ``(height, width)`` whose anchors are cached for
-                inference, a multiple of the largest stride: the cache is used when the levels
-                are ``eval_spatial_size / stride`` large, so other sizes, and training,
-                generate the anchors on the fly instead.
+                inference, a multiple of every stride: the cache is used when the levels are
+                ``eval_spatial_size / stride`` large, so other sizes, and training, generate
+                the anchors on the fly instead.
             eval_idx: Decoder layer whose prediction inference returns; negative values count
                 from the end.
             anchor_border_margin: Anchors closer than this to the image border, in normalized
@@ -333,7 +333,8 @@ class RTDETRv2Decoder(nn.Module):
 
         Raises:
             ValueError: If ``feat_channels`` and ``feat_strides`` differ in length,
-                ``num_denoising`` is negative, or ``eval_idx`` selects no layer.
+                ``num_denoising`` is negative, ``eval_spatial_size`` is not a multiple of every
+                stride, or ``eval_idx`` selects no layer.
         """
         super().__init__()
         if len(feat_channels) != len(feat_strides):
@@ -396,8 +397,15 @@ class RTDETRv2Decoder(nn.Module):
         self._anchor_spatial_shapes: list[list[int]] | None = None
         if eval_spatial_size is not None:
             eval_height, eval_width = eval_spatial_size
+            # Otherwise the cached level sizes, rounded down, never match the encoder output
+            # and the cache is silently unused.
+            if any(eval_height % s or eval_width % s for s in self.feat_strides):
+                raise ValueError(
+                    f"eval_spatial_size must be a multiple of every stride {self.feat_strides}, "
+                    f"got {list(eval_spatial_size)}."
+                )
             self._anchor_spatial_shapes = [
-                [int(eval_height / s), int(eval_width / s)] for s in self.feat_strides
+                [eval_height // s, eval_width // s] for s in self.feat_strides
             ]
             anchors, valid_mask = self._generate_anchors(self._anchor_spatial_shapes)
             self.register_buffer("anchors", anchors, persistent=False)
