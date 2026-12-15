@@ -62,7 +62,10 @@ def test_cameras_load_before_the_lidar_augmentations_move_their_calibration(
         assert camera[0] < lidar[0]
 
 
-_GEOMETRIC_AUGMENTATIONS = _LIDAR_AUGMENTATIONS + ("camera.resize.ResizeCropFlipRotImage",)
+_GEOMETRIC_AUGMENTATIONS = _LIDAR_AUGMENTATIONS + (
+    "camera.resize.ResizeCropFlipRotImage",
+    "camera.resize.CoverResizeCropFlipRotImage",
+)
 _ANNOTATIONS_2D = "camera.annotations2d.LoadAnnotations2DFromBoxes3D"
 
 
