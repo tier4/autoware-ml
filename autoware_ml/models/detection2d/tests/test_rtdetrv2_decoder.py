@@ -395,20 +395,32 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertIsNone(out.denoising)
         self.assertIsNotNone(out.encoder_cls_scores)
 
-    def test_rejects_mismatched_levels_and_an_eval_idx_beyond_the_layers(self) -> None:
-        """Test that mismatched levels and an eval_idx beyond the layers are refused.
+    def test_rejects_mismatched_levels_a_negative_denoising_count_and_a_bad_eval_idx(
+        self,
+    ) -> None:
+        """Test that mismatched levels, a negative denoising count and a bad eval_idx are refused.
 
-        Input: three channel counts with two strides; and ``eval_idx=3`` and ``eval_idx=-4`` with 3
-        layers.
-        Expected: each is refused at construction.
-        Check: a ValueError is raised for each.
+        Input: three channel counts with two strides; ``num_denoising=-1``, which would
+            otherwise train without denoising; and ``eval_idx=3`` and ``eval_idx=-4`` with 3
+            layers.
+        Expected: each is refused at construction, naming the argument.
+        Check: the ValueError and its message.
         """
-        for feat_strides, eval_idx in (((8, 16), -1), (STRIDES, 3), (STRIDES, -4)):
+        for feat_strides, num_denoising, eval_idx, message in (
+            ((8, 16), 12, -1, "feat_channels and feat_strides"),
+            (STRIDES, -1, -1, "num_denoising must be 0 or positive, got -1"),
+            (STRIDES, 12, 3, "eval_idx"),
+            (STRIDES, 12, -4, "eval_idx"),
+        ):
             with (
-                self.subTest(feat_strides=feat_strides, eval_idx=eval_idx),
-                self.assertRaises(ValueError),
+                self.subTest(
+                    feat_strides=feat_strides, num_denoising=num_denoising, eval_idx=eval_idx
+                ),
+                self.assertRaisesRegex(ValueError, message),
             ):
-                self._decoder(feat_strides=feat_strides, eval_idx=eval_idx)
+                self._decoder(
+                    feat_strides=feat_strides, num_denoising=num_denoising, eval_idx=eval_idx
+                )
 
     def test_rejects_more_or_fewer_feature_maps_than_levels(self) -> None:
         """Test that a feature map count other than the level count is refused.

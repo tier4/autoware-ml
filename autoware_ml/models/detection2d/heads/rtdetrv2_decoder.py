@@ -333,8 +333,8 @@ class RTDETRv2Decoder(nn.Module):
                 coordinates, are masked out (``eps`` in the official code).
 
         Raises:
-            ValueError: If ``feat_channels`` and ``feat_strides`` differ in length, or
-                ``eval_idx`` selects no layer.
+            ValueError: If ``feat_channels`` and ``feat_strides`` differ in length,
+                ``num_denoising`` is negative, or ``eval_idx`` selects no layer.
         """
         super().__init__()
         if len(feat_channels) != len(feat_strides):
@@ -342,6 +342,8 @@ class RTDETRv2Decoder(nn.Module):
                 "feat_channels and feat_strides must describe the same levels, got "
                 f"{list(feat_channels)} and {list(feat_strides)}."
             )
+        if num_denoising < 0:
+            raise ValueError(f"num_denoising must be 0 or positive, got {num_denoising}.")
 
         self.hidden_dim = hidden_dim
         self.feat_strides = [int(s) for s in feat_strides]
