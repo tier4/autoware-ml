@@ -21,6 +21,7 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+import warnings
 
 from jaxtyping import Bool, Float
 import numpy as np
@@ -307,6 +308,28 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             with self.subTest(case=name), self.assertRaisesRegex(ValueError, message):
                 attention(query, reference_points, torch.zeros(1, num_values, 8), shapes)
 
+    def test_core_rejects_values_its_level_shapes_do_not_cover(self) -> None:
+        """Test that the core refuses values its level shapes do not cover, called directly.
+
+        Input: deformable_attention_core over a 4 x 8 and a 2 x 4 level, so 40 values, called
+            with 45 and with 38 values.
+        Expected: each refused naming the counts, instead of the extra values silently
+            dropped or a reshape error that does not say why.
+        Check: the ValueError and its message.
+        """
+        for num_values in (45, 38):
+            with (
+                self.subTest(num_values=num_values),
+                self.assertRaisesRegex(ValueError, f"holds {num_values} values.*cover 40"),
+            ):
+                deformable_attention_core(
+                    torch.randn(1, num_values, 2, 4),
+                    [(4, 8), (2, 4)],
+                    torch.rand(1, 3, 2, 6, 2),
+                    torch.rand(1, 3, 2, 6),
+                    [4, 2],
+                )
+
     def test_seeded_output_matches_the_official_code(self) -> None:
         """Test that a seeded attention reproduces the official output in float32 and bfloat16.
 
@@ -422,9 +445,10 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             opset 17 by the dynamo exporter, which Tensor.split made fail below opset 18, and by
             the legacy exporter, which the opset 17 task configs use.
         Expected: each export is at opset 17, samples with the standard GridSample operator
-            so no custom op is needed, and onnxruntime reproduces the eager output.
-        Check: the opset, the GridSample node and the domains of the graph nodes, and the
-            onnxruntime output against eager.
+            so no custom op is needed, onnxruntime reproduces the eager output, and the
+            exporters trace the attention without a TracerWarning.
+        Check: the opset, the GridSample node and the domains of the graph nodes, the
+            onnxruntime output against eager, and the warnings raised while exporting.
         """
         shapes = [(HEIGHT, WIDTH), (HEIGHT // 2, WIDTH // 2)]
 
@@ -468,7 +492,12 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
             expected = model(*args).numpy()
 
         for dynamo in (True, False):
-            with self.subTest(dynamo=dynamo), tempfile.TemporaryDirectory() as directory:
+            with (
+                self.subTest(dynamo=dynamo),
+                tempfile.TemporaryDirectory() as directory,
+                warnings.catch_warnings(record=True) as caught,
+            ):
+                warnings.simplefilter("always")
                 path = Path(directory) / "attention.onnx"
                 torch.onnx.export(
                     model,
@@ -478,6 +507,12 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
                     opset_version=17,
                     input_names=["query", "reference_points", "value"],
                 )
+                tracer_warnings = [
+                    str(warning.message)
+                    for warning in caught
+                    if issubclass(warning.category, torch.jit.TracerWarning)
+                ]
+                self.assertEqual(tracer_warnings, [])
                 exported = onnx.load(str(path))
                 session = onnxruntime.InferenceSession(
                     str(path), providers=["CPUExecutionProvider"]

@@ -56,6 +56,10 @@ def deformable_attention_core(
 
     Returns:
         Weighted sums of the samples, the heads concatenated.
+
+    Raises:
+        ValueError: If the shapes of ``value_spatial_shapes`` do not cover exactly the values
+            of ``value``. Not checked while tracing.
     """
     batch_size, _, num_heads, head_dim = value.shape
     num_queries = sampling_locations.shape[1]
@@ -64,6 +68,13 @@ def deformable_attention_core(
     # split_with_sizes below opset 18, and TensorRT 8.5 and 8.6 need opset 17. The legacy
     # exporter handles split at any opset.
     value_starts = [0, *itertools.accumulate(h * w for h, w in value_spatial_shapes)]
+    # The slices drop values past the last level, where Tensor.split raised. While tracing,
+    # value.shape[1] is a tensor and the comparison would add a TracerWarning to every export.
+    if not torch.jit.is_tracing() and value.shape[1] != value_starts[-1]:
+        raise ValueError(
+            f"value holds {value.shape[1]} values, but value_spatial_shapes "
+            f"{[tuple(shape) for shape in value_spatial_shapes]} cover {value_starts[-1]}."
+        )
     flat_value = value.permute(0, 2, 3, 1).flatten(0, 1)
     value_list = [flat_value[..., start:end] for start, end in itertools.pairwise(value_starts)]
     # grid_sample reads [-1, 1], where -1 and 1 are the outer pixel edges (align_corners=False).
@@ -215,20 +226,14 @@ class MSDeformableAttention(nn.Module):
 
         Raises:
             ValueError: If ``value_spatial_shapes`` does not give one shape per level, or its
-                shapes do not cover exactly the values of ``value``.
+                shapes do not cover exactly the values of ``value`` (checked by
+                ``deformable_attention_core``, not while tracing).
         """
-        # The slices that cut value into levels do not check the sizes, as Tensor.split did
-        num_levels = len(self.num_points_list)
-        if len(value_spatial_shapes) != num_levels:
+        # deformable_attention_core would stop at zip(strict=True), without the counts.
+        if len(value_spatial_shapes) != self.num_levels:
             raise ValueError(
                 f"value_spatial_shapes gives {len(value_spatial_shapes)} shapes for "
-                f"{num_levels} levels."
-            )
-        num_values = sum(height * width for height, width in value_spatial_shapes)
-        if value.shape[1] != num_values:
-            raise ValueError(
-                f"value holds {value.shape[1]} values, but value_spatial_shapes "
-                f"{[tuple(shape) for shape in value_spatial_shapes]} cover {num_values}."
+                f"{self.num_levels} levels."
             )
         batch_size, num_queries = query.shape[:2]
         total_points = sum(self.num_points_list)
