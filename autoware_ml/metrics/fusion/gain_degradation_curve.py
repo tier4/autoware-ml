@@ -143,7 +143,7 @@ def gain_degradation_curve(
 
     Raises:
       ValueError: If fewer than two levels are given, the two models do not list the same
-        levels in the same order, or a pattern matches no metric name.
+        levels in the same order, no pattern is given, or a pattern matches no metric name.
     """
     levels = tuple(fused)
     if levels != tuple(single_sensor):

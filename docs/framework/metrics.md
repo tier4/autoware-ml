@@ -1446,9 +1446,10 @@ metric families, so compare one family per call with its own floor, as the examp
 
 ### Gain-versus-degradation curve
 
-`gain_degradation_curve` degrades one sensor in steps and reports, at every step, the score of
-the fused model minus the score of the single-sensor model that reads this sensor. Both models
-are evaluated on the same degraded input.
+`gain_degradation_curve` compares a fused model with the single-sensor model that reads one
+sensor, over runs in which this sensor is degraded in steps, and reports at every level the
+score of the fused model minus the score of the single-sensor model. Both models are
+evaluated at the same degradation levels.
 
 ```text
 gain(level) = score_fused(level) - score_single_sensor(level)
@@ -1488,6 +1489,7 @@ datasets:
         # ... the loading transforms
         - _target_: autoware_ml.transforms.point_cloud.sampling.RandomDropout
           dropout_ratio: ${lidar_dropout_ratio}
+        # ... the rest of the test pipeline, PointsRangeFilter and the box filters included
 ```
 
 ```bash
