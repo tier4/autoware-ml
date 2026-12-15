@@ -501,7 +501,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
             timestamp=frame_meta.timestamps,
             prev_exists=self.bbox_head.stream_continuity(
                 frame_meta.scene_tokens, frame_meta.timestamps
-            ),
+            ).prev_exists,
             ego_pose=frame_meta.ego2globals,
             # Inverted in float64 so that the inversion adds no rounding to the map-frame pose;
             # the head composes the poses elementwise (see compose_poses).
@@ -715,7 +715,7 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         continues = previous is not None and bool(
             head.stream_continuity.compare(
                 [previous.scene_token], previous.timestamp, frame_meta.scene_tokens, timestamp
-            )[0]
+            ).prev_exists[0]
             > 0
         )
         if continues:
