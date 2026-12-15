@@ -186,12 +186,14 @@ class TestExportableMultiheadAttention(unittest.TestCase):
         self.assertTrue(torch.isfinite(attended).all())
 
     def test_masks_match_pytorch_attention(self) -> None:
-        """Test that the attention and key padding masks hide the same keys as PyTorch."""
-        num_queries, num_keys = self.query.shape[1], self.key.shape[1]
-        attn_mask = torch.zeros(num_queries, num_keys, dtype=torch.bool, device=self.device)
-        attn_mask[:, 0] = True
+        """
+        Test that the attention and key padding masks hide the same keys as PyTorch on both the
+        default and the fused path.
+        """
+        # Each query hides a different key, so a mask that is broadcast over the queries fails
+        attn_mask = torch.eye(self.num_queries, self.num_keys, dtype=torch.bool, device=self.device)
         key_padding_mask = torch.zeros(
-            self.key.shape[0], num_keys, dtype=torch.bool, device=self.device
+            self.batch_size, self.num_keys, dtype=torch.bool, device=self.device
         )
         key_padding_mask[:, -1] = True
 
@@ -202,15 +204,21 @@ class TestExportableMultiheadAttention(unittest.TestCase):
             attn_mask=attn_mask,
             key_padding_mask=key_padding_mask,
         )
-        attended, _ = self.exportable_attention(
-            self.query,
-            self.key,
-            self.value,
-            attn_mask=attn_mask,
-            key_padding_mask=key_padding_mask,
-        )
+        for fuse_attention in (False, True):
+            with self.subTest(fuse_attention=fuse_attention):
+                exportable_attention = ExportableMultiheadAttention(
+                    self.attention, fuse_attention=fuse_attention
+                ).eval()
 
-        torch.testing.assert_close(attended, expected, atol=1e-5, rtol=1e-4)
+                attended, _ = exportable_attention(
+                    self.query,
+                    self.key,
+                    self.value,
+                    attn_mask=attn_mask,
+                    key_padding_mask=key_padding_mask,
+                )
+
+                torch.testing.assert_close(attended, expected, atol=1e-5, rtol=1e-4)
 
     def test_a_masked_key_far_above_the_others_stays_hidden(self) -> None:
         """Test that a masked key logit 2e4 above the others stays hidden as in PyTorch."""
