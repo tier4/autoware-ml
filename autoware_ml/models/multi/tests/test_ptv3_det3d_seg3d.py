@@ -230,9 +230,15 @@ def _make_eval_model() -> PTv3Det3DSeg3DModel:
 
 
 def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_frame() -> None:
-    """Per-frame metric-state alignment: torchmetrics list-state sync issues one
-    all_gather per entry, so every rank must contribute exactly one entry per
-    frame regardless of its seg/det frame mix."""
+    """Test that a frame without detection annotations keeps its entry, without boxes.
+
+    Torchmetrics syncs a list state with one all_gather per entry, so every rank must contribute
+    one entry per frame whatever frames it holds.
+
+    Input: two frames, the second with detection annotations, and two boxes predicted on each.
+    Expected: one entry per frame and task, the first without boxes and the second with both.
+    Check: the number of entries, and the boxes and scores of both detection entries.
+    """
     model = _make_eval_model()
     outputs = _make_outputs(batch_size=2)
     batch = _make_inputs([False, True])
@@ -253,6 +259,12 @@ def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_fr
 
 
 def test_build_eval_output_without_flagged_frames_keeps_neutral_entries() -> None:
+    """Test that a batch without detection annotations still gives one detection entry.
+
+    Input: one frame without detection annotations, and two boxes predicted on it.
+    Expected: one segmentation entry, and one detection entry without boxes.
+    Check: the number of entries and the shape of the boxes.
+    """
     model = _make_eval_model()
     outputs = _make_outputs(batch_size=1)
     batch = _make_inputs([False])

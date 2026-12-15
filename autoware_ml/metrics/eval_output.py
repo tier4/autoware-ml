@@ -151,7 +151,7 @@ class Segmentation3DEvalFrame(BaseModel):
     coord: Float[torch.Tensor, "num_points num_coord"]
     pred: Int[torch.Tensor, " num_points"]
     target: Int[torch.Tensor, " num_points"]
-    scores: Float[torch.Tensor, "num_points num_classes"] | None = None
+    scores: Float32[torch.Tensor, "num_points num_classes"] | None = None
     is_padding: bool = False
     key_frame: bool
     frame_meta: InstanceOf[FrameMetaSample] | None = None

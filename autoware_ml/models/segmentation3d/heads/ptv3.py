@@ -645,11 +645,10 @@ def segmentation3d_predict_outputs(
     """
     point_batch, voxels_data, _ = voxelized_points(batch_inputs)
     predicted = _predicted_point_mask(point_batch, voxels_data)
-    # The metrics decode outside autocast, where the softmax would keep the dtype of the logits.
-    point_logits = gather_voxel_rows(
-        seg3d_logits, voxels_data.point_voxel_indices, predicted
-    ).float()
-    point_probs = torch.softmax(point_logits, dim=1)
+    point_logits = gather_voxel_rows(seg3d_logits, voxels_data.point_voxel_indices, predicted)
+    # The metrics decode outside autocast, where the softmax would keep half precision,
+    # whose rows miss a sum of one by more than the point cloud suite accepts.
+    point_probs = torch.softmax(point_logits, dim=1, dtype=torch.float32)
     return Segmentation3DPredictions(
         pred_labels=point_probs.argmax(dim=1), pred_probs=point_probs, point_mask=predicted
     )
@@ -679,6 +678,7 @@ def segmentation3d_predict_deployed_outputs(
     point_voxel_indices = voxels_data.point_voxel_indices
     return Segmentation3DPredictions(
         pred_labels=gather_voxel_rows(pred_labels, point_voxel_indices, predicted),
-        pred_probs=gather_voxel_rows(pred_probs, point_voxel_indices, predicted),
+        # A half precision engine returns its probabilities in half precision.
+        pred_probs=gather_voxel_rows(pred_probs, point_voxel_indices, predicted).float(),
         point_mask=predicted,
     )

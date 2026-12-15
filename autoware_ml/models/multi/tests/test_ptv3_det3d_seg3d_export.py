@@ -46,10 +46,8 @@ from autoware_ml.models.tests.batch_inputs_fixtures import (
 )
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
-from autoware_ml.models.detection3d.task_modules.bbox_coders import ScoreThresholdConfig
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
     CLASS_NAMES,
-    SCORE_THRESHOLD_CONFIGS,
     build_bev_neck,
     build_inputs,
     build_ptv3_encoder,
@@ -181,8 +179,15 @@ def test_ptv3_seg3d_split_export_supports_decoder_blocks() -> None:
 
 
 def test_ptv3_det3d_seg3d_eval_output_scatters_segmentation3d_to_original_points() -> None:
-    model = _build_det3d_seg3d_model()
-    model.bbox_head = _DummyBBoxHead()
+    """Test that every point gets the segmentation prediction of the voxel it lies in.
+
+    Input: four labelled points in two voxels of different classes, and a detection head that
+        predicts no box.
+    Expected: one segmentation frame with the class of its voxel per point, next to the labels
+        and coordinates of the points in their order, and one detection frame.
+    Check: the fields of the segmentation frame and the number of detection frames.
+    """
+    model = _build_det3d_seg3d_model(bbox_head=_DummyBBoxHead())
     det3d_outputs = build_transfusion_outputs(
         {
             name: torch.zeros((1, channels, 8))
@@ -275,15 +280,13 @@ def _save_detection3d_checkpoint(
 
 
 def _build_det3d_seg3d_model(
-    patch_sizes: Sequence[int] = (4, 4),
-    score_threshold_configs: Sequence[ScoreThresholdConfig] | None = SCORE_THRESHOLD_CONFIGS,
+    patch_sizes: Sequence[int] = (4, 4), bbox_head: torch.nn.Module | None = None
 ) -> PTv3Det3DSeg3DModel:
     """Return a small joint PTv3 model over the test encoder.
 
     Args:
         patch_sizes: Attention window of every level, the input level first.
-        score_threshold_configs: Score thresholds of the box coder, ``None`` to keep every
-            proposal.
+        bbox_head: Detection head of the model, ``None`` for a small TransFusion head.
 
     Returns:
         The joint model on the CPU.
@@ -295,7 +298,7 @@ def _build_det3d_seg3d_model(
         voxel_encoder=SweepSplitVoxelFeatureEncoder(),
         seg3d_head=build_seg3d_head(patch_sizes=patch_sizes),
         bev_neck=build_bev_neck(),
-        bbox_head=build_transfusion_head(score_threshold_configs=score_threshold_configs),
+        bbox_head=build_transfusion_head() if bbox_head is None else bbox_head,
         grid_size=1.0,
         point_cloud_range=[0.0, 0.0, -2.0, 8.0, 8.0, 2.0],
     )
@@ -454,7 +457,9 @@ class TestJointDeployedPredictions(unittest.TestCase):
             exactly.
         """
         torch.manual_seed(0)
-        model = _build_det3d_seg3d_model(score_threshold_configs=None).eval()
+        model = _build_det3d_seg3d_model(
+            bbox_head=build_transfusion_head(score_threshold_configs=None)
+        ).eval()
         batch = build_inputs()
         det3d_outputs = build_transfusion_outputs(
             random_transfusion_branches(len(CLASS_NAMES), model.bbox_head.num_proposals)
