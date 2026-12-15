@@ -20,6 +20,7 @@ import io
 import unittest
 
 import onnx
+import onnxruntime
 import torch
 import torch.nn as nn
 
@@ -47,6 +48,12 @@ class _BEVAggregation(nn.Module):
 
 class TestBEVDeformableAggregation(unittest.TestCase):
     def test_aggregation_weights_every_level_and_keypoint_per_group(self) -> None:
+        """
+        Input: a fine level of 2x2 cells and a coarse level of one cell, two keypoints, and weights
+        that pick one sample per group: group 0 the fine sample of the second keypoint, group 1 the
+        coarse sample of the first.
+        Expected: features [[[4.0, 7.0]]].
+        """
         fine = BEVLevel(_two_by_two(), grid_origin=(0.0, 0.0), cell_size=1.0)
         coarse = BEVLevel(torch.full((1, 2, 1, 1), 7.0), grid_origin=(0.0, 0.0), cell_size=2.0)
         # The first keypoint sits at the center of the coarse cell, the second of a fine one
@@ -62,6 +69,13 @@ class TestBEVDeformableAggregation(unittest.TestCase):
         self.assertTrue(torch.allclose(features, torch.tensor([[[4.0, 7.0]]])))
 
     def test_export_samples_the_map_with_standard_onnx_ops(self) -> None:
+        """
+        Input: a TorchScript export of one level, for one sample with random keypoints, weights
+        and map.
+        Expected: row gathers, no GridSample and no custom domain, and ONNX Runtime returns the
+        features of the eager aggregation.
+        """
+        names = ["key_points", "weights", "bev"]
         inputs = (
             torch.rand(1, 5, 3, 3),
             torch.rand(1, 5, 3, 2).softmax(dim=-2),
@@ -73,7 +87,7 @@ class TestBEVDeformableAggregation(unittest.TestCase):
             _BEVAggregation(),
             inputs,
             buffer,
-            input_names=["key_points", "weights", "bev"],
+            input_names=names,
             output_names=["features"],
             opset_version=17,
             dynamo=False,
@@ -82,4 +96,14 @@ class TestBEVDeformableAggregation(unittest.TestCase):
         graph = onnx.load_from_string(buffer.getvalue()).graph
         op_types = {node.op_type for node in graph.node}
         self.assertIn("Gather", op_types)
+        self.assertNotIn("GridSample", op_types)
         self.assertTrue(all(node.domain in ("", "ai.onnx") for node in graph.node))
+
+        session = onnxruntime.InferenceSession(
+            buffer.getvalue(), providers=["CPUExecutionProvider"]
+        )
+        (exported,) = session.run(
+            None, {name: tensor.numpy() for name, tensor in zip(names, inputs, strict=True)}
+        )
+        expected = _BEVAggregation()(*inputs)
+        self.assertTrue(torch.allclose(torch.from_numpy(exported), expected, atol=1e-5))
