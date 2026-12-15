@@ -407,10 +407,10 @@ autoware-ml visualize \
    aligned with.
 5. Logs the tasks the sample carries through `VisualizationSession`.
 
-Segmentation predictions are aligned with the points by the head that made
-them: a voxel head labels the current-frame points that fall inside the voxel
-grid, and a point head labels every point. The preview picks whichever matches
-the number of predicted labels and refuses a sample where neither does.
+Segmentation predictions carry `point_mask`, the points of the batch they are
+for in batch order: a voxel head masks the current-frame points that fall
+inside the voxel grid, and a point head masks every point. The preview draws
+the predictions on the points the mask selects.
 Ground truth is shown only for the tasks the source is supervised on
 (`det3d_supervised`, `seg3d_supervised`), so an unsupervised corpus never shows
 its placeholder labels.

@@ -26,11 +26,12 @@ import torch
 
 class Segmentation3DPredictions(BaseModel):
     """
-    Dataclass to save the decoded predictions of a 3D segmentation model for every point.
+    Dataclass to save the decoded predictions of a 3D segmentation model for the points it
+    scored.
 
     Attributes:
-      pred_labels: Predicted class of every point.
-      pred_probs: Class probabilities of every point.
+      pred_labels: Predicted class of every point ``point_mask`` selects.
+      pred_probs: Class probabilities of every point ``point_mask`` selects.
       point_mask: The points of the batch the predictions are for, in batch order: one row of
         ``pred_labels`` and ``pred_probs`` per selected point.
     """

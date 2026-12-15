@@ -329,7 +329,8 @@ class FRNet(ModuleBaseModel):
             outputs: Segmentation head outputs returned by :meth:`forward`.
 
         Returns:
-            The predicted class and the class probabilities of every point.
+            The predicted class and the class probabilities of every point, and the mask of
+            those points, which selects all of them.
         """
         del multi_task_batch_inputs
         pred_probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
