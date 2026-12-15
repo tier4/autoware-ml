@@ -137,7 +137,7 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         Check: the model, the value and the delta of each slice, and ``fused_is_better``.
         """
         result = delta_over_best_single_sensor(
-            FUSED, {"lidar": LIDAR, "camera": CAMERA}, names=["test/det3d/mAP*"]
+            FUSED, {"lidar": LIDAR, "camera": CAMERA}, names=["test/det3d/mAP*"], lower_is_better=[]
         )
 
         self.assertEqual(
@@ -162,22 +162,27 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         """Test that a lower-is-better metric is held against the lowest single-sensor value.
 
         Input: calibration errors 0.05 (fused), 0.04 (LiDAR) and 0.09 (camera), once
-        declared lower is better and once not.
-        Expected: declared, the best single sensor is LiDAR at 0.04, the delta +0.01 and
-        the fused model is not better. Undeclared, the metric counts as higher is better:
-        the best is the camera at 0.09, the delta -0.04, again not better.
-        Check: the model, the delta and ``fused_is_better`` of both calls.
+        declared lower is better next to the overall mAP, which is higher is better, and once
+        not declared.
+        Expected: declared, the best single sensor of the error is LiDAR at 0.04, the delta
+        +0.01 and the fused model is not better, while the mAP keeps the highest model,
+        LiDAR at 0.66 rather than the camera at 0.40. Undeclared, the error counts as higher
+        is better: the best is the camera at 0.09, the delta -0.04, again not better.
+        Check: the model of the mAP, and the model, the delta and ``fused_is_better`` of the
+        error in both calls.
         """
-        declared = delta_over_best_single_sensor(
+        declared_slices = delta_over_best_single_sensor(
             FUSED,
             {"lidar": LIDAR, "camera": CAMERA},
-            names=["*/ece"],
+            names=["test/det3d/mAP", "*/ece"],
             lower_is_better=["*/ece"],
-        ).slices[0]
+        ).slices
+        declared = declared_slices[1]
         undeclared = delta_over_best_single_sensor(
-            FUSED, {"lidar": LIDAR, "camera": CAMERA}, names=["*/ece"]
+            FUSED, {"lidar": LIDAR, "camera": CAMERA}, names=["*/ece"], lower_is_better=[]
         ).slices[0]
 
+        self.assertEqual(declared_slices[0].best_single_sensor_model, "lidar")
         self.assertEqual(declared.best_single_sensor_model, "lidar")
         self.assertAlmostEqual(declared.delta, 0.01, places=12)
         self.assertFalse(declared.fused_is_better)
@@ -195,11 +200,26 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         slice_delta = delta_over_best_single_sensor(
             {"ece": 0.03},
             {"lidar": {"ece": 0.04}, "camera": {"ece": 0.09}},
+            names=["ece"],
             lower_is_better=["ece"],
         ).slices[0]
 
         self.assertAlmostEqual(slice_delta.delta, -0.01, places=12)
         self.assertTrue(slice_delta.fused_is_better)
+
+    def test_selection_and_direction_have_no_default(self) -> None:
+        """Test that a call has to name the metrics and the lower-is-better ones.
+
+        Input: a call without ``names`` and one without ``lower_is_better``.
+        Expected: a TypeError for each, since an error metric would otherwise count as higher
+        is better without anyone choosing it.
+        Check: the exception and the argument it names.
+        """
+        runs = {"lidar": LIDAR}
+        with self.assertRaisesRegex(TypeError, "'names'"):
+            delta_over_best_single_sensor(FUSED, runs, lower_is_better=[])
+        with self.assertRaisesRegex(TypeError, "'lower_is_better'"):
+            delta_over_best_single_sensor(FUSED, runs, names=["*"])
 
     def test_misspelled_lower_is_better_pattern_raises(self) -> None:
         """Test that a ``lower_is_better`` pattern that matches no selected metric fails.
@@ -232,6 +252,7 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
                     slice_delta = delta_over_best_single_sensor(
                         {"score": 0.5},
                         {first: {"score": 0.5}, second: {"score": 0.5}},
+                        names=["score"],
                         lower_is_better=lower_is_better,
                     ).slices[0]
                     self.assertEqual(slice_delta.best_single_sensor_model, first)
@@ -257,7 +278,9 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
             "no_fused": 0.1,
         }
 
-        result = delta_over_best_single_sensor(fused, {"lidar": lidar, "camera": camera})
+        result = delta_over_best_single_sensor(
+            fused, {"lidar": lidar, "camera": camera}, names=["*"], lower_is_better=[]
+        )
 
         self.assertEqual([slice_delta.name for slice_delta in result.slices], ["complete"])
         self.assertEqual(
@@ -280,11 +303,12 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         Check: ``above_noise_floor`` of each slice and the recorded floor.
         """
         runs = {"lidar": LIDAR, "camera": CAMERA}
-        with_floor = delta_over_best_single_sensor(
-            FUSED, runs, names=["test/det3d/mAP*"], noise_floor=0.05
+        selection = {"names": ["test/det3d/mAP*"], "lower_is_better": []}
+        with_floor = delta_over_best_single_sensor(FUSED, runs, **selection, noise_floor=0.05)
+        without_floor = delta_over_best_single_sensor(FUSED, runs, **selection)
+        exact = delta_over_best_single_sensor(
+            {"m": 0.75}, {"lidar": {"m": 0.5}}, names=["m"], lower_is_better=[], noise_floor=0.25
         )
-        without_floor = delta_over_best_single_sensor(FUSED, runs, names=["test/det3d/mAP*"])
-        exact = delta_over_best_single_sensor({"m": 0.75}, {"lidar": {"m": 0.5}}, noise_floor=0.25)
 
         self.assertEqual(
             [slice_delta.above_noise_floor for slice_delta in with_floor.slices],
@@ -304,9 +328,11 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         Check: the exception and its message.
         """
         with self.assertRaisesRegex(ValueError, "needs a single-sensor model"):
-            delta_over_best_single_sensor(FUSED, {})
+            delta_over_best_single_sensor(FUSED, {}, names=["*"], lower_is_better=[])
         with self.assertRaisesRegex(ValueError, "noise_floor must not be negative"):
-            delta_over_best_single_sensor(FUSED, {"lidar": LIDAR}, noise_floor=-0.1)
+            delta_over_best_single_sensor(
+                FUSED, {"lidar": LIDAR}, names=["*"], lower_is_better=[], noise_floor=-0.1
+            )
 
     def test_scores_of_a_metric_report_are_accepted(self) -> None:
         """Test that the log dictionaries of two metric reports are compared as they are.
@@ -324,7 +350,10 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         merged_lidar.merge(lidar_report, prefix="det3d")
 
         result = delta_over_best_single_sensor(
-            merged_fused.to_log_dict("test"), {"lidar": merged_lidar.to_log_dict("test")}
+            merged_fused.to_log_dict("test"),
+            {"lidar": merged_lidar.to_log_dict("test")},
+            names=["*"],
+            lower_is_better=[],
         )
 
         self.assertEqual(result.slices[0].name, "test/det3d/mAP")
@@ -339,7 +368,10 @@ class TestDeltaOverBestSingleSensor(unittest.TestCase):
         Check: the rendered lines.
         """
         result = delta_over_best_single_sensor(
-            {"mAP": 0.75}, {"lidar": {"mAP": 0.5}, "camera": {"mAP": 0.25}}
+            {"mAP": 0.75},
+            {"lidar": {"mAP": 0.5}, "camera": {"mAP": 0.25}},
+            names=["*"],
+            lower_is_better=[],
         )
 
         lines = result.to_markdown().splitlines()

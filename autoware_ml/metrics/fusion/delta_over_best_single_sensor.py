@@ -111,8 +111,9 @@ class DeltaOverBestSingleSensor(BaseModel):
 def delta_over_best_single_sensor(
     fused: RunScores,
     single_sensor: Mapping[str, RunScores],
-    names: Sequence[str] = ("*",),
-    lower_is_better: Sequence[str] = (),
+    *,
+    names: Sequence[str],
+    lower_is_better: Sequence[str],
     noise_floor: float = 0.0,
 ) -> DeltaOverBestSingleSensor:
     """
@@ -128,11 +129,13 @@ def delta_over_best_single_sensor(
         ``{"lidar": ..., "camera": ...}``.
       names: Shell-style patterns selecting the metric names to compare, matched as in
         :func:`~autoware_ml.metrics.fusion.run_scores.select_names` against the names any
-        run reports. Every metric by default.
+        run reports, for example ``["*"]`` for every metric.
       lower_is_better: Shell-style patterns of the metric names where a lower value is
-        better, such as a calibration error. The best single-sensor model of these is the
-        one with the lowest value. Every other metric counts as higher is better. Each
-        pattern has to match a selected name.
+        better, such as a calibration error, or an empty list when every selected metric is
+        higher is better. The best single-sensor model of these is the one with the lowest
+        value. Every other metric counts as higher is better. Each pattern has to match a
+        selected name. There is no default, so the direction of every metric is a choice of
+        the caller: the metric suites also log errors, such as ``ece`` and ``mATE``.
       noise_floor: Size a delta has to exceed to count as above the noise, in the unit of the
         compared metrics: the difference two evaluations of one unchanged setup show.
 
