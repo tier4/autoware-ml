@@ -195,8 +195,10 @@ autoware-ml deploy \
 ```
 
 The exported ONNX model returns both `pred_labels` and `pred_probs`. The
-probability output is produced by a final softmax layer, while training and
-evaluation continue to use logits inside the Lightning model.
+probability output is produced by a final softmax layer. Training and evaluation
+of the Lightning model use the logits; `decode_deployed_outputs()` gathers these
+two outputs for the current-frame points, so a deployed run gives the same
+predictions `decode_outputs()` gives.
 
 Deployment runs through export modules (`PTv3EncoderExportModule`,
 `PTv3Seg3DHeadExportModule`, `PTv3Det3DHeadExportModule` in `ptv3_base.py` and
