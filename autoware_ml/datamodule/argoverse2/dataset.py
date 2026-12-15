@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 import logging
+from types import MappingProxyType
 
 import polars as pl
 import torch
@@ -30,8 +32,10 @@ from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.dataclasses.batch.motion import MotionSourceSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.datamodule.base_dataset import BaseDataset
+from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
 from autoware_ml.transforms.base import TransformsCompose
 from autoware_ml.types.dataset import DatasetFormat
+from autoware_ml.types.tasks import TaskType
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +44,11 @@ class Argoverse2Dataset(BaseDataset):
     """
     Dataset serving the scenarios of an Argoverse 2 motion database, one sample per record.
 
-    A record names the source of its scenario, its files relative to the database root; the
-    dataset joins them onto its own root into a MotionSourceSample, and the loading
-    transforms of the pipeline read the agent tracks and the vector map from it. The samples
-    carry no sensor data and no box or mask annotations.
+    A record names the files of its scenario relative to the database root. The motion task
+    reads the agent tracks of a scenario with the Argoverse 2 track source, and the dataset
+    joins the files onto its own root into a MotionSourceSample, from which the loading
+    transforms of the pipeline read the vector map. The samples carry no sensor data and no
+    box or mask annotations.
     """
 
     _SERVED_COLUMNS = (
@@ -56,6 +61,7 @@ class Argoverse2Dataset(BaseDataset):
         self,
         database_root_path: str,
         *,
+        dataset_tasks: Mapping[TaskType | str, Callable[..., BaseDatasetTask]],
         transforms: TransformsCompose | None,
         dataset_records_dataframe: pl.DataFrame | None = None,
     ) -> None:
@@ -67,11 +73,19 @@ class Argoverse2Dataset(BaseDataset):
 
         Args:
           database_root_path: Root directory of the database the dataset reads.
-          transforms: Transforms applied to every sample, starting with the loading transforms
-            of the motion task.
+          dataset_tasks: Factory of every task dataset, mapped by task type name. The scenarios
+            serve the motion task only.
+          transforms: Transforms applied to every sample, such as the map loading transform.
           dataset_records_dataframe: Records of the corpus. None until bound to records.
+
+        Raises:
+          ValueError: If a task other than the motion task is configured.
         """
 
+        task_builders = {TaskType(key): build_task for key, build_task in dataset_tasks.items()}
+        unserved = sorted(str(task) for task in task_builders if task is not TaskType.MOTION)
+        if unserved:
+            raise ValueError(f"Argoverse 2 scenarios serve the motion task only, got {unserved}.")
         super().__init__(
             database_root_path=database_root_path,
             dataset_records_dataframe=None,
@@ -79,13 +93,19 @@ class Argoverse2Dataset(BaseDataset):
             det3d_supervised=False,
             seg3d_supervised=False,
         )
+        self.task_builders: MappingProxyType[TaskType, Callable[..., BaseDatasetTask]] = (
+            MappingProxyType(task_builders)
+        )
         if dataset_records_dataframe is not None:
             self._serve_records(dataset_records_dataframe)
-        logger.info(f"Initialized {self.__class__.__name__} with transforms: {self.transforms}")
+        logger.info(
+            f"Initialized {self.__class__.__name__} with task datasets "
+            f"{list(self.task_builders.keys())} and transforms: {self.transforms}"
+        )
 
     def _serve_records(self, dataset_records_dataframe: pl.DataFrame) -> None:
         """
-        Keep the columns of the records the samples are built from.
+        Keep the columns of the records the samples are built from and build the task datasets.
 
         Args:
           dataset_records_dataframe: Records of the corpus.
@@ -110,6 +130,15 @@ class Argoverse2Dataset(BaseDataset):
                 "record table was not built by an Argoverse 2 motion database."
             )
         self.dataset_records_dataframe = records
+        self.dataset_tasks = MappingProxyType(
+            {
+                task_type: build_task(
+                    database_root_path=str(self.database_root_path),
+                    dataset_records_dataframe=records,
+                )
+                for task_type, build_task in self.task_builders.items()
+            }
+        )
 
     def get_data_sample(self, index: int) -> ModelGTSample:
         """
@@ -119,8 +148,8 @@ class Argoverse2Dataset(BaseDataset):
           index: Index of the record.
 
         Returns:
-          ModelGTSample: The sample naming the source of its scenario, with every sensor and
-            annotation field absent.
+          ModelGTSample: The sample naming the source of its scenario, with the agent tracks of
+            the motion task when it is configured, every sensor and box field absent.
         """
 
         row = self.dataset_records_dataframe.row(index, named=True)
@@ -140,6 +169,7 @@ class Argoverse2Dataset(BaseDataset):
             step_seconds=motion.step_seconds,
             num_tracks=motion.num_tracks,
         )
+        motion_task = self.dataset_tasks.get(TaskType.MOTION)
         # The tracks are served in the frame of their source, so the frame of the sample is
         # the global frame itself. Every scenario is annotated, a key frame.
         frame_meta = FrameMetaSample(
@@ -158,4 +188,9 @@ class Argoverse2Dataset(BaseDataset):
             segmentation3d_gt_sample=None,
             frame_meta=frame_meta,
             motion_source_sample=source,
+            motion_gt_sample=(
+                motion_task.get_data_sample(index).motion_gt_sample
+                if motion_task is not None
+                else None
+            ),
         )

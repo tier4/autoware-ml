@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,12 +37,14 @@ from autoware_ml.databases.schemas.dataset_schemas import (
     DatasetTableSchema,
 )
 from autoware_ml.databases.schemas.motion import MotionDataModel
+from autoware_ml.datamodule.argoverse2.agent_tracks import Argoverse2AgentTracks
 from autoware_ml.datamodule.argoverse2.dataset import Argoverse2Dataset
+from autoware_ml.datamodule.common.motion import MotionTask
 from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
 from autoware_ml.datamodule.sources import DatasetSource
 from autoware_ml.datamodule.splitters.dataset_record_splitter import ScenarioSplitter
 from autoware_ml.transforms.base import TransformsCompose
-from autoware_ml.transforms.motion.loading import LoadAgentTracks, LoadVectorMap
+from autoware_ml.transforms.motion.loading import LoadVectorMap
 from autoware_ml.types.dataset import DatasetFormat
 
 TRAIN_IDS = ("a0", "a1")
@@ -79,13 +82,29 @@ def _write_database(tmp_path: Path) -> AV2MotionDatabase:
     return database
 
 
-def _dataset(database: AV2MotionDatabase, with_map: bool = True) -> Argoverse2Dataset:
-    """An unbound dataset over the database root, loading the tracks and, by default, the map."""
-    pipeline = [LoadAgentTracks(av2_motion_taxonomy())]
-    if with_map:
-        pipeline.append(LoadVectorMap(num_points_per_polyline=5))
+def _motion_task(
+    past_steps: int = 49, future_steps: int = 60, step_seconds: float = 0.1
+) -> partial[MotionTask]:
+    """Motion task over the Argoverse 2 tracks, the whole 11 s window by default."""
+    return partial(
+        MotionTask,
+        taxonomy=av2_motion_taxonomy(),
+        past_steps=past_steps,
+        future_steps=future_steps,
+        step_seconds=step_seconds,
+        source=Argoverse2AgentTracks,
+    )
+
+
+def _dataset(
+    database: AV2MotionDatabase, with_map: bool = True, motion_task: partial | None = None
+) -> Argoverse2Dataset:
+    """An unbound dataset over the database root serving the tracks and, by default, the map."""
+    pipeline = [LoadVectorMap(num_points_per_polyline=5)] if with_map else []
     return Argoverse2Dataset(
-        database_root_path=str(database.root_path), transforms=TransformsCompose(pipeline)
+        database_root_path=str(database.root_path),
+        dataset_tasks={"motion": motion_task or _motion_task()},
+        transforms=TransformsCompose(pipeline),
     )
 
 
@@ -146,10 +165,10 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
         Input: the first data sample of the bound dataset, the train scenario "a0".
         Expected: the source sample resolves the relative paths of the record under the
         database root and copies the window, the frame meta names the scenario with an
-        identity ego pose and no lanelet map, and every other sample field is None before the
-        pipeline runs.
-        Check: every source field, the frame meta fields, the absent GT sample and the None
-        perception fields.
+        identity ego pose and no lanelet map, the motion task serves the tracks of the whole
+        window, and every other sample field is None before the pipeline runs.
+        Check: every source field, the frame meta fields, the tracks, the absent map and the
+        None perception fields.
         """
         dataset = _dataset(self.database).bind(self.database.load_polars_scenario_dataframe())
 
@@ -176,7 +195,9 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
         self.assertTrue(sample.frame_meta.key_frame)
         self.assertEqual(sample.frame_meta.ego2global.diag().tolist(), [1.0, 1.0, 1.0, 1.0])
         self.assertIsNone(sample.frame_meta.lanelet_map_path)
-        self.assertIsNone(sample.motion_gt_sample)
+        self.assertEqual(sample.motion_gt_sample.agents.positions.shape, (3, 110, 3))
+        self.assertEqual(sample.motion_gt_sample.agents.track_ids[0], FOCAL_TRACK_ID)
+        self.assertIsNone(sample.motion_gt_sample.map_polylines)
         for field in (
             "lidar_point_cloud_samples",
             "image_samples",
@@ -190,7 +211,7 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
     def test_getitem_runs_the_loading_pipeline_and_the_batch_collates(self) -> None:
         """
         Input: the first two samples of the bound dataset, read through getitem and collated.
-        Expected: getitem runs the tracks and map loaders and times the IO, and the collated
+        Expected: getitem serves the tracks, runs the map loader and times the IO, and the collated
         batch carries the motion GT batch only, with the two train scenarios in order.
         Check: the GT sample shapes and timing, the None perception batches, the scene
         tokens, the batch size and the motion batch shapes, mask and current step.
@@ -220,7 +241,7 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
 
     def test_a_pipeline_without_the_map_loader_serves_tracks_only(self) -> None:
         """
-        Input: a dataset whose pipeline loads the tracks only, collated from one sample.
+        Input: a dataset whose pipeline has no map loader, collated from one sample.
         Expected: the motion batch has no map and the agent tensors of one sample.
         Check: map_polylines and the agent positions shape.
         """
@@ -251,6 +272,7 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
         with self.assertRaisesRegex(ValueError, "carry no Argoverse 2 scenario"):
             Argoverse2Dataset(
                 database_root_path=str(self.database.root_path),
+                dataset_tasks={},
                 transforms=None,
                 dataset_records_dataframe=pl.concat([records, perception]),
             )
@@ -296,6 +318,58 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
 
         with self.assertRaisesRegex(ValueError, "carry no Argoverse 2 scenario"):
             _dataset(self.database).bind(records)
+
+    def test_a_task_other_than_motion_is_refused(self) -> None:
+        """
+        Input: a dataset declared with a detection task next to the motion task.
+        Expected: the scenarios carry no boxes, so only the motion task is served.
+        Check: ValueError naming the refused task.
+        """
+        with self.assertRaisesRegex(ValueError, "motion task only.*detection3d"):
+            Argoverse2Dataset(
+                database_root_path=str(self.database.root_path),
+                dataset_tasks={"motion": _motion_task(), "detection3d": _motion_task()},
+                transforms=None,
+            )
+
+    def test_the_motion_task_takes_every_nth_step_around_the_current_one(self) -> None:
+        """
+        Input: a motion task of 2 past and 13 future steps of 0.5 s over the 0.1 s scenario
+        "a0", whose focal track moves 1 m along x per source step and whose current step is
+        49 of 110.
+        Expected: the window takes every fifth source step around the current one, so the
+        focal track moves 5 m per step, and the last future step, past the end of the
+        scenario, is invalid with zeros.
+        Check: the window shape, the current step, the period, the focal x offsets and the
+        validity of the focal track.
+        """
+        dataset = _dataset(self.database, motion_task=_motion_task(2, 13, 0.5)).bind(
+            self.database.load_polars_scenario_dataframe()
+        )
+
+        agents = dataset.get_data_sample(0).motion_gt_sample.agents
+
+        self.assertEqual(agents.positions.shape, (3, 16, 3))
+        self.assertEqual(agents.current_step_index, 2)
+        self.assertAlmostEqual(agents.step_seconds, 0.5)
+        focal_x = agents.positions[0, :15, 0] - agents.positions[0, 2, 0]
+        self.assertEqual(focal_x.tolist(), [5.0 * step for step in range(-2, 13)])
+        self.assertEqual(agents.valid[0].tolist(), [True] * 15 + [False])
+        self.assertEqual(agents.positions[0, 15].tolist(), [0.0, 0.0, 0.0])
+
+    def test_a_period_off_the_source_steps_is_refused(self) -> None:
+        """
+        Input: a motion task of 0.15 s steps over the 0.1 s scenarios.
+        Expected: the window takes whole source steps only, so the period is refused when the
+        tracks are read.
+        Check: ValueError naming the period.
+        """
+        dataset = _dataset(self.database, motion_task=_motion_task(0, 4, 0.15)).bind(
+            self.database.load_polars_scenario_dataframe()
+        )
+
+        with self.assertRaisesRegex(ValueError, "step_seconds=0.15 is not a whole number"):
+            dataset.get_data_sample(0)
 
 
 class TestArgoverse2DataModule(Argoverse2DatasetTestCase):
