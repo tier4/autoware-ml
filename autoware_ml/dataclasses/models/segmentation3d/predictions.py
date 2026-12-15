@@ -18,7 +18,7 @@ Modules to save decoded predictions from a segmentation3d model.
 
 from __future__ import annotations
 
-from jaxtyping import Bool, Float, Int64
+from jaxtyping import Bool, Float32, Int64
 from pydantic import BaseModel, ConfigDict, model_validator
 
 import torch
@@ -40,7 +40,7 @@ class Segmentation3DPredictions(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
 
     pred_labels: Int64[torch.Tensor, " num_points"]
-    pred_probs: Float[torch.Tensor, "num_points num_classes"]
+    pred_probs: Float32[torch.Tensor, "num_points num_classes"]
     point_mask: Bool[torch.Tensor, " num_batch_points"]
 
     @model_validator(mode="after")

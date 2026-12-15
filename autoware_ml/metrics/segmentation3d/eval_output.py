@@ -40,8 +40,8 @@ def segmentation3d_eval_output(
     """Pair the point predictions of a batch with its labels for the segmentation suites.
 
     Args:
-        predictions: Decoded predictions of the batch, whose segmentation predictions say
-            which points they are for.
+        predictions: Decoded predictions of the batch. Row ``i`` of the segmentation labels
+            and probabilities is for the ``i``-th point their ``point_mask`` selects.
         batch_inputs: Batch inputs holding the points and their labels.
 
     Returns:
