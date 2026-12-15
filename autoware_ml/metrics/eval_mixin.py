@@ -142,7 +142,8 @@ class MetricEvalMixin:
     ) -> ModelPredictions:
         """Convert the raw outputs of a batch into the predictions the metrics score.
 
-        ``ModuleBaseModel`` requires every model to implement it.
+        Declared here because the evaluation step calls it. ``ModuleBaseModel`` makes it
+        abstract, so only a class that mixes this one in without it gets this version.
 
         Args:
             multi_task_batch_inputs: Batch the outputs were computed from.
@@ -257,7 +258,7 @@ class MetricEvalMixin:
             if missing:
                 raise ValueError(
                     f"Suite {type(suite).__name__!r} needs {list(missing)}, not produced by "
-                    f"{type(self).__name__}.build_eval_output."
+                    f"{type(self).__name__}."
                 )
 
     def _log_metrics(self, stage: EvalStage) -> None:

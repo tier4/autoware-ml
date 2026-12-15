@@ -45,9 +45,7 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.deployment.graphs import DeploymentGraph, GraphTensor
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.ptv3 import PTv3Det3DBEVNeck, PTv3Det3DHeadExportModule
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
@@ -324,11 +322,8 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             )
             for prediction, flagged in zip(detection3d, det3d_mask.tolist(), strict=True)
         ]
-        return EvalOutput(
-            detection3d=detection3d_eval_output(
-                ModelPredictions(detection3d_predictions=scored_detection3d), batch
-            ),
-            segmentation3d=segmentation3d_eval_output(predictions, batch),
+        return super().build_eval_output(
+            batch, predictions.model_copy(update={"detection3d_predictions": scored_detection3d})
         )
 
     def decode_outputs(
@@ -342,7 +337,8 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             outputs: Raw outputs returned by :meth:`forward`.
 
         Returns:
-            The decoded boxes of every sample and the label of every original point.
+            The decoded boxes of every sample and the label of every current-frame point
+            inside the voxel grid.
         """
         detection3d_predictions = self.bbox_head.decode_outputs(outputs=outputs.detection3d())
         return ModelPredictions(

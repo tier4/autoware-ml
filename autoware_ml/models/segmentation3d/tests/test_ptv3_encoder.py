@@ -1444,13 +1444,22 @@ class TestPredictOutputsLabels(unittest.TestCase):
 
         Input: one voxel whose second logit is larger by less than float32 resolves after
             softmax, and one current-frame point in it.
-        Expected: label 0, the first of the two classes with equal probabilities.
-        Check: the label and the two probabilities.
+        Expected: label 0, the first of the two classes with equal probabilities, in the
+            predictions and in the eval output the metrics read.
+        Check: the two probabilities, and the label in both.
         """
         voxel_logits = torch.tensor([[0.0, 1e-9]], dtype=torch.float32)
-        batch = _seg3d_processed([torch.zeros((1, 5))], torch.tensor([0], dtype=torch.long))
+        batch = _seg3d_processed(
+            [torch.zeros((1, 5))],
+            torch.tensor([0], dtype=torch.long),
+            segment_frames=[torch.zeros(1, dtype=torch.long)],
+        )
 
         predictions = segmentation3d_predict_outputs(voxel_logits, batch)
+        (frame,) = segmentation3d_eval_output(
+            ModelPredictions(segmentation3d_predictions=predictions), batch
+        ).frames
 
         self.assertEqual(predictions.pred_probs[0, 0], predictions.pred_probs[0, 1])
         self.assertEqual(predictions.pred_labels.tolist(), [0])
+        self.assertEqual(frame.pred.tolist(), [0])

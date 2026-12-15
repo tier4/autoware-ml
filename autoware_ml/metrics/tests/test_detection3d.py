@@ -36,12 +36,14 @@ from autoware_ml.metrics.detection3d.tp_errors import TpErrors
 from autoware_ml.metrics.eval_mixin import MetricEvalMixin
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.metrics.tests.eval_output_fixtures import (
     detection_eval_output,
     detection_frame,
     prediction,
 )
+from autoware_ml.models.tests.batch_inputs_fixtures import build_batch_inputs
 
 
 def _suite(recall_targets=None, thresholds=(0.5, 1.0, 2.0, 4.0), **kwargs):
@@ -439,6 +441,18 @@ class TestEvalStepDecodesTheOutputs(unittest.TestCase):
         model.on_test_epoch_end()
 
         self.assertAlmostEqual(model.logged_metrics[-1]["test/det3d/mAP"], 1.0)
+
+    def test_a_class_without_a_decoding_is_refused_by_name(self) -> None:
+        """Test that the mixin alone does not decode, and says which class has to.
+
+        Input: the bare mixin, which no model class completes.
+        Expected: NotImplementedError naming the class and ``decode_outputs()``.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(
+            NotImplementedError, r"MetricEvalMixin must implement decode_outputs\(\)"
+        ):
+            MetricEvalMixin().decode_outputs(build_batch_inputs(), ModelOutputs())
 
 
 def test_metric_eval_mixin_rejects_a_missing_eval_output_part() -> None:

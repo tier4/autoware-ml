@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
 import unittest
 
 import pytest
@@ -87,7 +86,7 @@ JOINT_EXPORT_OUTPUT_NAMES = [
 ]
 
 
-class _DummyBBoxHead:
+class _DummyBBoxHead(torch.nn.Module):
     def decode_outputs(self, outputs: object) -> ModelPredictions:
         del outputs
         return ModelPredictions(
@@ -182,12 +181,8 @@ def test_ptv3_seg3d_split_export_supports_decoder_blocks() -> None:
 
 
 def test_ptv3_det3d_seg3d_eval_output_scatters_segmentation3d_to_original_points() -> None:
-    model = SimpleNamespace(
-        bbox_head=_DummyBBoxHead(),
-        _detection3d_gt_batch=PTv3Det3DSeg3DModel._detection3d_gt_batch,
-        _detection3d_frame_mask=PTv3Det3DSeg3DModel._detection3d_frame_mask,
-        _mask_list=PTv3Det3DSeg3DModel._mask_list,
-    )
+    model = _build_det3d_seg3d_model()
+    model.bbox_head = _DummyBBoxHead()
     det3d_outputs = build_transfusion_outputs(
         {
             name: torch.zeros((1, channels, 8))
@@ -237,8 +232,8 @@ def test_ptv3_det3d_seg3d_eval_output_scatters_segmentation3d_to_original_points
         ),
     )
 
-    predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, outputs)
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, predictions)
+    predictions = model.decode_outputs(batch, outputs)
+    eval_out = model.build_eval_output(batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     (frame,) = eval_out.segmentation3d.frames
