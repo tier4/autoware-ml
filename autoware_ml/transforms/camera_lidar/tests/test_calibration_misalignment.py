@@ -12,14 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for the CalibrationMisalignment transform."""
+"""Unit tests for the CalibrationMisalignment and TieredCalibrationMisalignment transforms."""
 
 from __future__ import annotations
 
 import math
 import unittest
 
-from jaxtyping import Float32
+from hydra.utils import instantiate
+from jaxtyping import Float32, Float64
 from pydantic import ValidationError
 import torch
 from torch import Tensor
@@ -31,6 +32,8 @@ from autoware_ml.transforms.camera_lidar.camera_lidar import (
     AxisActivation,
     CalibrationMisalignment,
     MagnitudeRange,
+    TieredCalibrationMisalignment,
+    TierRange,
     TranslationRange,
 )
 from autoware_ml.utils.calibration import CalibrationStatus
@@ -351,6 +354,354 @@ class TestCalibrationMisalignmentSampling(unittest.TestCase):
     def test_bounded_gaussian_invalid_scale(self) -> None:
         with self.assertRaisesRegex(ValueError, "scale .* must be positive"):
             self.transform.bounded_gaussian(center=1.0, min_value=0.0, max_value=5.0, scale=0.0)
+
+
+class _TieredCalibrationMisalignmentTestCase(unittest.TestCase):
+    """Tiered recipe and helpers shared by the TieredCalibrationMisalignment tests."""
+
+    SMALL_TIER = TierRange(
+        min_rotation=0.1, max_rotation=0.3, min_translation=0.05, max_translation=0.15
+    )
+    LARGE_TIER = TierRange(
+        min_rotation=0.3,
+        max_rotation=8.0,
+        min_translation=0.15,
+        max_translation=1.0,
+        log_uniform=True,
+    )
+
+    def setUp(self) -> None:
+        torch.manual_seed(0)
+
+    def build_transform(self, **overrides: object) -> TieredCalibrationMisalignment:
+        """Build the transform with the tiered recipe, some of its arguments overridden."""
+        arguments: dict[str, object] = {
+            "probability": 1.0,
+            "single_axis_probability": 0.5,
+            "subset_axis_probability": 0.5,
+            "small_tier_probability": 0.8,
+            "small_tier": self.SMALL_TIER,
+            "large_tier": self.LARGE_TIER,
+        }
+        arguments.update(overrides)
+        return TieredCalibrationMisalignment(**arguments)
+
+    @staticmethod
+    def draw_components(
+        transform: TieredCalibrationMisalignment, count: int
+    ) -> Float64[Tensor, "count 6"]:
+        """Draw ``count`` perturbations, one row of roll, pitch, yaw, x, y and z each."""
+        return torch.stack([transform.sample_components() for _ in range(count)])
+
+
+class TestTierRange(unittest.TestCase):
+    """Validation of the tier ranges."""
+
+    def test_rejects_non_positive_magnitude(self) -> None:
+        """
+        Input: a tier whose minimum rotation is zero.
+        Expected: a tier may be drawn log-uniformly, so every bound must be positive.
+        Check: ValidationError.
+        """
+        with self.assertRaises(ValidationError):
+            TierRange(min_rotation=0.0, max_rotation=0.3, min_translation=0.05, max_translation=0.1)
+
+    def test_rejects_reversed_range(self) -> None:
+        """
+        Input: a tier whose minimum translation exceeds its maximum.
+        Expected: the range is refused at construction.
+        Check: ValidationError naming min_translation.
+        """
+        with self.assertRaisesRegex(ValidationError, "min_translation"):
+            TierRange(min_rotation=0.1, max_rotation=0.3, min_translation=0.2, max_translation=0.1)
+
+    def test_rejects_unknown_field(self) -> None:
+        """
+        Input: a tier with a misspelled field.
+        Expected: unknown fields are refused rather than ignored.
+        Check: ValidationError.
+        """
+        with self.assertRaises(ValidationError):
+            TierRange(
+                min_rotation=0.1,
+                max_rotation=0.3,
+                min_translation=0.05,
+                max_translation=0.1,
+                log_uniform_rotation=True,
+            )
+
+
+class TestTieredCalibrationMisalignmentInit(_TieredCalibrationMisalignmentTestCase):
+    """Constructor validation and Hydra instantiation."""
+
+    def test_rejects_probability_outside_unit_interval(self) -> None:
+        """
+        Input: a small tier probability of 1.5.
+        Expected: every probability must lie in [0, 1].
+        Check: ValueError naming small_tier_probability.
+        """
+        with self.assertRaisesRegex(ValueError, "small_tier_probability must be in"):
+            self.build_transform(small_tier_probability=1.5)
+
+    def test_rejects_independent_draw_that_never_perturbs(self) -> None:
+        """
+        Input: a zero subset probability while the single axis branch is not always taken.
+        Expected: the independent draw could never perturb an axis and would loop forever.
+        Check: ValueError naming subset_axis_probability.
+        """
+        with self.assertRaisesRegex(ValueError, "subset_axis_probability must be positive"):
+            self.build_transform(single_axis_probability=0.5, subset_axis_probability=0.0)
+
+    def test_accepts_zero_subset_probability_with_single_axis_only(self) -> None:
+        """
+        Input: a zero subset probability with the single axis branch always taken.
+        Expected: the independent draw is never reached, so the setting is valid.
+        Check: the transform keeps the zero subset probability.
+        """
+        transform = self.build_transform(single_axis_probability=1.0, subset_axis_probability=0.0)
+
+        self.assertEqual(transform.subset_axis_probability, 0.0)
+
+    def test_builds_from_hydra_config(self) -> None:
+        """
+        Input: a Hydra config of the transform with both tiers as nested targets.
+        Expected: the tiers are built as TierRange models, as in the task configs.
+        Check: the instantiated tiers equal the recipe tiers.
+        """
+        tier_target = "autoware_ml.transforms.camera_lidar.camera_lidar.TierRange"
+        transform = instantiate(
+            {
+                "_target_": (
+                    "autoware_ml.transforms.camera_lidar.camera_lidar.TieredCalibrationMisalignment"
+                ),
+                "_convert_": "all",
+                "probability": 0.5,
+                "single_axis_probability": 0.5,
+                "subset_axis_probability": 0.5,
+                "small_tier_probability": 0.8,
+                "small_tier": {"_target_": tier_target, **self.SMALL_TIER.model_dump()},
+                "large_tier": {"_target_": tier_target, **self.LARGE_TIER.model_dump()},
+            }
+        )
+
+        self.assertIsInstance(transform, TieredCalibrationMisalignment)
+        self.assertEqual(transform.small_tier, self.SMALL_TIER)
+        self.assertEqual(transform.large_tier, self.LARGE_TIER)
+
+
+class TestTieredCalibrationMisalignmentSampling(_TieredCalibrationMisalignmentTestCase):
+    """Axis, tier, magnitude and sign sampling."""
+
+    def assert_magnitudes_within(self, magnitudes: Tensor, low: float, high: float) -> None:
+        """Assert that every magnitude lies in ``[low, high]``."""
+        self.assertGreaterEqual(float(magnitudes.min()), low)
+        self.assertLessEqual(float(magnitudes.max()), high)
+
+    def test_at_least_one_axis_is_perturbed(self) -> None:
+        """
+        Input: 2000 perturbations drawn with the tiered recipe.
+        Expected: a camera with no perturbed axis would be calibrated but labelled
+        miscalibrated, so every draw perturbs an axis.
+        Check: every row has a non-zero entry.
+        """
+        components = self.draw_components(self.build_transform(), 2000)
+
+        self.assertTrue(bool(((components != 0.0).sum(dim=1) >= 1).all()))
+
+    def test_single_axis_branch_perturbs_exactly_one_axis(self) -> None:
+        """
+        Input: 600 perturbations with the single axis branch always taken.
+        Expected: every draw perturbs exactly one axis, and every axis is drawn at some point.
+        Check: one non-zero entry per row, and every column non-zero in some row.
+        """
+        perturbed = self.draw_components(self.build_transform(single_axis_probability=1.0), 600)
+
+        self.assertTrue(bool(((perturbed != 0.0).sum(dim=1) == 1).all()))
+        self.assertTrue(bool((perturbed != 0.0).any(dim=0).all()))
+
+    def test_independent_branch_perturbs_several_axes(self) -> None:
+        """
+        Input: 600 perturbations with the independent draw always taken, each axis perturbed
+        with probability 0.5.
+        Expected: most draws perturb more than one axis.
+        Check: more than half of the rows have several non-zero entries.
+        """
+        perturbed = self.draw_components(self.build_transform(single_axis_probability=0.0), 600)
+
+        self.assertGreater(int(((perturbed != 0.0).sum(dim=1) > 1).sum()), 300)
+
+    def test_small_tier_magnitudes_stay_in_range(self) -> None:
+        """
+        Input: 1000 perturbations drawn from the small tier only.
+        Expected: rotations lie in [0.1, 0.3] degrees and translations in [0.05, 0.15] m.
+        Check: the extremes of the non-zero magnitudes stay inside the ranges.
+        """
+        magnitudes = self.draw_components(self.build_transform(small_tier_probability=1.0), 1000)
+        magnitudes = magnitudes.abs()
+
+        self.assert_magnitudes_within(magnitudes[:, :3][magnitudes[:, :3] > 0], 0.1, 0.3)
+        self.assert_magnitudes_within(magnitudes[:, 3:][magnitudes[:, 3:] > 0], 0.05, 0.15)
+
+    def test_large_tier_magnitudes_stay_in_range(self) -> None:
+        """
+        Input: 1000 perturbations drawn from the large tier only.
+        Expected: rotations lie in [0.3, 8] degrees and translations in [0.15, 1] m.
+        Check: the extremes of the non-zero magnitudes stay inside the ranges.
+        """
+        magnitudes = self.draw_components(self.build_transform(small_tier_probability=0.0), 1000)
+        magnitudes = magnitudes.abs()
+
+        self.assert_magnitudes_within(magnitudes[:, :3][magnitudes[:, :3] > 0], 0.3, 8.0)
+        self.assert_magnitudes_within(magnitudes[:, 3:][magnitudes[:, 3:] > 0], 0.15, 1.0)
+
+    def test_every_axis_of_a_camera_draws_from_the_same_tier(self) -> None:
+        """
+        Input: 1000 perturbations of several axes each, with both tiers in use.
+        Expected: one tier is drawn per camera, so no draw mixes a small and a large error.
+        Check: no row has both a magnitude only the small tier reaches and one only the large
+        tier reaches.
+        """
+        transform = self.build_transform(single_axis_probability=0.0)
+
+        for row in self.draw_components(transform, 1000).abs():
+            rotations, translations = row[:3][row[:3] > 0], row[3:][row[3:] > 0]
+            small_only = bool((rotations < 0.3).any() or (translations < 0.15).any())
+            large_only = bool((rotations > 0.3).any() or (translations > 0.15).any())
+            self.assertFalse(small_only and large_only, f"mixed tiers in {row.tolist()}")
+
+    def test_small_tier_is_uniform(self) -> None:
+        """
+        Input: 3000 single-axis perturbations from the small tier.
+        Expected: a uniform draw over [0.1, 0.3] degrees has its median at the midpoint 0.2.
+        Check: the median rotation magnitude is within 0.02 of 0.2.
+        """
+        transform = self.build_transform(single_axis_probability=1.0, small_tier_probability=1.0)
+
+        magnitudes = self.draw_components(transform, 3000).abs()
+        rotations = magnitudes[:, :3][magnitudes[:, :3] > 0]
+
+        self.assertAlmostEqual(float(rotations.median()), 0.2, delta=0.02)
+
+    def test_large_tier_is_log_uniform(self) -> None:
+        """
+        Input: 3000 single-axis perturbations from the large tier, drawn log-uniformly.
+        Expected: a log-uniform draw over [0.3, 8] degrees has its median at the geometric
+        mean, about 1.55, far below the 4.15 of a linear draw.
+        Check: the median rotation magnitude is within 0.3 of the geometric mean.
+        """
+        transform = self.build_transform(single_axis_probability=1.0, small_tier_probability=0.0)
+
+        magnitudes = self.draw_components(transform, 3000).abs()
+        rotations = magnitudes[:, :3][magnitudes[:, :3] > 0]
+
+        self.assertAlmostEqual(float(rotations.median()), math.sqrt(0.3 * 8.0), delta=0.3)
+
+    def test_signs_are_balanced(self) -> None:
+        """
+        Input: 2000 perturbations drawn with the tiered recipe.
+        Expected: every perturbed axis draws its sign at random.
+        Check: the share of positive offsets is within 0.05 of one half.
+        """
+        components = self.draw_components(self.build_transform(), 2000)
+
+        perturbed = components[components != 0.0]
+        self.assertAlmostEqual(float((perturbed > 0).double().mean()), 0.5, delta=0.05)
+
+    def test_sample_magnitude_of_a_degenerate_range_is_its_bound(self) -> None:
+        """
+        Input: a range whose bounds are equal, drawn log-uniformly.
+        Expected: the only value of the range is returned without a draw.
+        Check: the magnitude equals the bound.
+        """
+        self.assertEqual(TieredCalibrationMisalignment.sample_magnitude(0.2, 0.2, True), 0.2)
+
+    def test_noise_transform_matches_the_components(self) -> None:
+        """
+        Input: a draw of the sampled components and the same random state replayed through
+        sample_noise_transform.
+        Expected: the noise rotates about the static x, y and z axes by the drawn angles and
+        translates by the drawn offsets.
+        Check: the noise equals transforms3d's sxyz rotation and the drawn translation.
+        """
+        transform = self.build_transform(single_axis_probability=0.0, small_tier_probability=0.0)
+        torch.manual_seed(1)
+        components = transform.sample_components()
+        torch.manual_seed(1)
+
+        noise = transform.sample_noise_transform()
+
+        roll, pitch, yaw = (math.radians(float(angle)) for angle in components[:3])
+        expected_rotation = torch.tensor(
+            transforms3d.euler.euler2mat(roll, pitch, yaw, axes="sxyz"), dtype=torch.float32
+        )
+        torch.testing.assert_close(noise[:3, :3], expected_rotation)
+        torch.testing.assert_close(noise[:3, 3], components[3:].to(torch.float32))
+        torch.testing.assert_close(noise[3], torch.tensor([0.0, 0.0, 0.0, 1.0]))
+
+
+class TestTieredCalibrationMisalignmentTransform(_TieredCalibrationMisalignmentTestCase):
+    """Application to the cameras of a sample, inherited from CalibrationMisalignment."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.sample = _build_sample(num_cameras=3)
+
+    def test_probability_one_perturbs_and_labels_every_camera(self) -> None:
+        """
+        Input: a sample of three cameras and the transform always applied.
+        Expected: every camera is perturbed in its own frame, its projection follows the
+        perturbed extrinsics and it is labelled miscalibrated.
+        Check: lidar2cams equal the noises times the inputs, lidar2images equal the intrinsics
+        times lidar2cams, and every status is MISCALIBRATED.
+        """
+        original = self.sample.camera_image_data
+
+        output = self.build_transform()(self.sample).camera_image_data
+
+        torch.testing.assert_close(output.lidar2cams, output.noises @ original.lidar2cams)
+        torch.testing.assert_close(
+            output.lidar2images,
+            _homogeneous(output.augmented_camera_intrinsics) @ output.lidar2cams,
+        )
+        self.assertTrue(
+            torch.equal(
+                output.calibration_statuses,
+                torch.full((3,), CalibrationStatus.MISCALIBRATED.value, dtype=torch.int64),
+            )
+        )
+
+    def test_probability_zero_keeps_every_camera_calibrated(self) -> None:
+        """
+        Input: a sample of three cameras and the transform never applied.
+        Expected: the extrinsics are untouched and every camera is labelled calibrated.
+        Check: lidar2cams equal the inputs, no noise is stored and every status is CALIBRATED.
+        """
+        original = self.sample.camera_image_data
+
+        output = self.build_transform(probability=0.0)(self.sample).camera_image_data
+
+        torch.testing.assert_close(output.lidar2cams, original.lidar2cams)
+        self.assertIsNone(output.noises)
+        self.assertTrue(
+            torch.equal(
+                output.calibration_statuses,
+                torch.full((3,), CalibrationStatus.CALIBRATED.value, dtype=torch.int64),
+            )
+        )
+
+    def test_each_camera_draws_its_own_perturbation(self) -> None:
+        """
+        Input: a sample of three cameras and the transform always applied.
+        Expected: every camera draws its own axes, tier and magnitudes, and none is left
+        unperturbed.
+        Check: the noises differ pairwise and none equals the identity.
+        """
+        output = self.build_transform()(self.sample).camera_image_data
+
+        self.assertFalse(torch.allclose(output.noises[0], output.noises[1]))
+        self.assertFalse(torch.allclose(output.noises[1], output.noises[2]))
+        for noise in output.noises:
+            self.assertFalse(torch.allclose(noise, torch.eye(4)))
 
 
 if __name__ == "__main__":

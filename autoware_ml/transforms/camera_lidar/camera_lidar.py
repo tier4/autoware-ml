@@ -26,12 +26,12 @@ from collections.abc import Sequence
 from typing import Literal
 
 import cv2
-from jaxtyping import Float32, Int64
+from jaxtyping import Bool, Float32, Float64, Int64
 from matplotlib.colors import Colormap
 import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
-from pydantic import BaseModel, ConfigDict, NonNegativeFloat, model_validator
+from pydantic import BaseModel, ConfigDict, NonNegativeFloat, PositiveFloat, model_validator
 import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
@@ -45,6 +45,7 @@ from autoware_ml.utils.calibration import CalibrationStatus
 
 TranslationAxis = Literal["x", "y", "z"]
 _TRANSLATION_AXES: tuple[TranslationAxis, ...] = ("x", "y", "z")
+_ROTATION_AXES: tuple[str, ...] = ("roll", "pitch", "yaw")
 
 
 def _validate_ordered_range(name: str, min_value: float, max_value: float) -> None:
@@ -403,20 +404,31 @@ class CalibrationMisalignment(BaseTransform):
         roll = self._sample_component(self.roll) if self.activate.roll else 0.0
         pitch = self._sample_component(self.pitch) if self.activate.pitch else 0.0
         yaw = self._sample_component(self.yaw) if self.activate.yaw else 0.0
-        translation_x, translation_y, translation_z = (
+        translation = tuple(
             self._sample_component(self.translation.axis(axis))
             if getattr(self.activate, axis)
             else 0.0
             for axis in _TRANSLATION_AXES
         )
+        return self.compose_noise_transform((roll, pitch, yaw), translation)
 
+    @classmethod
+    def compose_noise_transform(
+        cls, rotation_degrees: Sequence[float], translation: Sequence[float]
+    ) -> Float32[torch.Tensor, "4 4"]:
+        """Build the 4x4 noise transform of a rotation and a translation.
+
+        Args:
+            rotation_degrees: Roll, pitch and yaw in degrees, about the static x, y and z axes.
+            translation: x, y and z translation in meters.
+
+        Returns:
+            Homogeneous transform holding the rotation and the translation.
+        """
+        roll, pitch, yaw = (math.radians(angle) for angle in rotation_degrees)
         noise_transform = torch.eye(4, dtype=torch.float32)
-        noise_transform[:3, :3] = self.rotation_matrix(
-            math.radians(roll), math.radians(pitch), math.radians(yaw)
-        )
-        noise_transform[:3, 3] = torch.tensor(
-            [translation_x, translation_y, translation_z], dtype=torch.float32
-        )
+        noise_transform[:3, :3] = cls.rotation_matrix(roll, pitch, yaw)
+        noise_transform[:3, 3] = torch.tensor(list(translation), dtype=torch.float32)
         return noise_transform
 
     def alter_calibration(
@@ -437,6 +449,177 @@ class CalibrationMisalignment(BaseTransform):
             raise ValueError(f"Transform must be 4x4 matrix, got shape {tuple(transform.shape)}")
         noise_transform = self.sample_noise_transform().to(transform)
         return noise_transform @ transform, noise_transform
+
+
+class TierRange(BaseModel):
+    """Magnitude ranges of one tier of :class:`TieredCalibrationMisalignment`.
+
+    One range is shared by the three rotations and one by the three translations. Every
+    magnitude is positive, since a tier may be sampled log-uniformly, and gets a random sign
+    when applied. Rotations are in degrees and translations in meters.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    min_rotation: PositiveFloat
+    max_rotation: PositiveFloat
+    min_translation: PositiveFloat
+    max_translation: PositiveFloat
+    log_uniform: bool = False
+
+    @model_validator(mode="after")
+    def _validate_ranges(self) -> TierRange:
+        """Ensure the rotation and the translation range are well ordered.
+
+        Returns:
+            The validated model.
+
+        Raises:
+            ValueError: If a lower bound exceeds its upper bound.
+        """
+        _validate_ordered_range("rotation", self.min_rotation, self.max_rotation)
+        _validate_ordered_range("translation", self.min_translation, self.max_translation)
+        return self
+
+
+class TieredCalibrationMisalignment(CalibrationMisalignment):
+    """Calibration misalignment that perturbs a few axes by small or large amounts.
+
+    :class:`CalibrationMisalignment` perturbs every activated axis of every miscalibrated
+    sample. This transform instead draws, for every camera, which axes are wrong and how
+    wrong they are, so the classifier also learns to catch a single small error:
+
+    1. Axes: with probability ``single_axis_probability`` exactly one uniformly drawn axis
+       of roll, pitch, yaw, x, y and z is perturbed. Otherwise every axis is perturbed with
+       probability ``subset_axis_probability``, drawn again until at least one axis is, since
+       a camera with no perturbed axis would be a calibrated camera labelled miscalibrated.
+    2. Tier: with probability ``small_tier_probability`` every perturbed axis draws from the
+       small tier, otherwise from the large tier. One tier per camera keeps a small error
+       small on every axis.
+    3. Every perturbed axis draws its own magnitude from the tier range, uniformly or
+       log-uniformly as the tier sets, and its own random sign.
+
+    The perturbation is applied, labelled and composed into the projections like that of
+    :class:`CalibrationMisalignment`, which also lists the required and generated keys; only
+    the sampling differs. The per-axis ranges of the parent stay at their neutral defaults and
+    are not used.
+    """
+
+    def __init__(
+        self,
+        *,
+        probability: float,
+        single_axis_probability: float,
+        subset_axis_probability: float,
+        small_tier_probability: float,
+        small_tier: TierRange,
+        large_tier: TierRange,
+    ) -> None:
+        """Initialize the TieredCalibrationMisalignment transform.
+
+        A log-uniform large tier keeps mid-sized errors from being starved by a wide upper end.
+
+        Args:
+            probability: Probability of applying augmentation.
+            single_axis_probability: Probability that exactly one axis is perturbed.
+            subset_axis_probability: Probability that an axis is perturbed when the axes are
+                drawn independently.
+            small_tier_probability: Probability that a camera draws from the small tier.
+            small_tier: Magnitude ranges of the small tier.
+            large_tier: Magnitude ranges of the large tier.
+
+        Raises:
+            ValueError: If a probability is outside [0, 1], or if the independent draw could
+                never perturb an axis.
+        """
+        super().__init__(probability=probability)
+        for name, value in (
+            ("single_axis_probability", single_axis_probability),
+            ("subset_axis_probability", subset_axis_probability),
+            ("small_tier_probability", small_tier_probability),
+        ):
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must be in [0, 1], got {value}")
+        if subset_axis_probability == 0.0 and single_axis_probability < 1.0:
+            raise ValueError(
+                "subset_axis_probability must be positive unless single_axis_probability is 1, "
+                "otherwise the independent draw never perturbs an axis"
+            )
+
+        self.single_axis_probability = single_axis_probability
+        self.subset_axis_probability = subset_axis_probability
+        self.small_tier_probability = small_tier_probability
+        self.small_tier = small_tier
+        self.large_tier = large_tier
+
+    def sample_active_axes(self) -> Bool[torch.Tensor, " 6"]:
+        """Draw which of roll, pitch, yaw, x, y and z are perturbed.
+
+        Returns:
+            Mask of the perturbed axes with at least one ``True`` entry.
+        """
+        num_axes = len(_ROTATION_AXES) + len(_TRANSLATION_AXES)
+        if torch.rand(1).item() < self.single_axis_probability:
+            mask = torch.zeros(num_axes, dtype=torch.bool)
+            mask[int(torch.randint(num_axes, (1,)).item())] = True
+            return mask
+        while True:
+            mask = torch.rand(num_axes) < self.subset_axis_probability
+            if bool(mask.any()):
+                return mask
+
+    @staticmethod
+    def sample_magnitude(low: float, high: float, log_uniform: bool) -> float:
+        """Draw one magnitude from ``[low, high]``.
+
+        Args:
+            low: Lower bound, positive.
+            high: Upper bound.
+            log_uniform: Whether to draw uniformly in log space instead of linearly.
+
+        Returns:
+            The drawn magnitude.
+        """
+        if high <= low:
+            return low
+        fraction = torch.rand(1, dtype=torch.float64).item()
+        if log_uniform:
+            return math.exp(math.log(low) + fraction * (math.log(high) - math.log(low)))
+        return low + fraction * (high - low)
+
+    def sample_components(self) -> Float64[torch.Tensor, " 6"]:
+        """Draw the signed perturbation of roll, pitch, yaw, x, y and z of one camera.
+
+        Returns:
+            Rotations in degrees, then translations in meters, exactly zero on the axes that
+            are not perturbed.
+        """
+        mask = self.sample_active_axes()
+        tier = (
+            self.small_tier
+            if torch.rand(1).item() < self.small_tier_probability
+            else self.large_tier
+        )
+        components = torch.zeros(mask.shape, dtype=torch.float64)
+        for index in torch.nonzero(mask).flatten().tolist():
+            low, high = (
+                (tier.min_rotation, tier.max_rotation)
+                if index < len(_ROTATION_AXES)
+                else (tier.min_translation, tier.max_translation)
+            )
+            sign = 1.0 if torch.rand(1).item() < 0.5 else -1.0
+            components[index] = sign * self.sample_magnitude(low, high, tier.log_uniform)
+        return components
+
+    def sample_noise_transform(self) -> Float32[torch.Tensor, "4 4"]:
+        """Draw one 4x4 noise transform with the tiered sampling.
+
+        Returns:
+            Homogeneous transform holding the sampled rotation and translation.
+        """
+        components = self.sample_components().tolist()
+        num_rotations = len(_ROTATION_AXES)
+        return self.compose_noise_transform(components[:num_rotations], components[num_rotations:])
 
 
 class LidarCameraFusion(BaseTransform):
