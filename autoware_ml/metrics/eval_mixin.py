@@ -192,6 +192,23 @@ class MetricEvalMixin:
     def _stage_suites(self, stage: EvalStage) -> nn.ModuleList:
         return self._suites_by_stage[stage.value]
 
+    def clone_metrics(self, stage: EvalStage) -> list[MetricSuite]:
+        """Give fresh copies of the suites that report at a stage, with empty state.
+
+        An evaluation outside the Lightning loop accumulates into its own copies, so the
+        suites of the loop keep their state.
+
+        Args:
+            stage: The stage whose suites are copied.
+
+        Returns:
+            The copies, bound to ``stage``, on the device of the model's suites.
+        """
+        clones = [self._stage_clone(suite, stage) for suite in self._stage_suites(stage)]
+        for clone in clones:
+            clone.reset()
+        return clones
+
     def on_validation_epoch_start(self) -> None:
         """Reset the validation metric state for a fresh epoch."""
         for suite in self._stage_suites(EvalStage.VAL):
