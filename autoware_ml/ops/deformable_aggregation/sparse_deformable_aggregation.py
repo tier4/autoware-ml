@@ -179,8 +179,8 @@ class _WeightedGather(Function):
 
     Every keypoint is a bag of its 8 corner rows with the trilinear weights as per sample weights.
     The kernels gather, weight and sum in one pass, forward and backward, so the ``(..., 8, C)``
-    rows are never stored. They compute in the promoted type of features and weights, fp32 for
-    bf16 features, as the product with the fp32 weights did.
+    rows are never stored. They compute in the promoted type of features and weights, which is
+    fp32 for bf16 features with fp32 weights, as the product with the fp32 weights did.
     """
 
     @staticmethod
