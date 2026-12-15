@@ -54,8 +54,8 @@ class MaskSensorModalities(BaseTransform):
     """Mask the LiDAR points, the images of chosen cameras, or both.
 
     A masked camera keeps its calibration and its place in the camera order, only its pixels
-    turn zero. Zero is a black image as long as the mean and standard deviation normalization
-    runs after the transform, which it does in the data preprocessor.
+    turn zero, which is a black image as long as no mean and standard deviation normalization
+    runs before the transform.
 
     Masking the points also zeroes the ``depth_maps`` of the cameras, since they are LiDAR
     points projected onto the images. For that the transform has to run after the transform
@@ -82,17 +82,22 @@ class MaskSensorModalities(BaseTransform):
         Args:
             point_masking: What happens to the LiDAR points, a value of
                 :class:`PointMasking`: ``keep``, ``zero`` or ``remove``.
-            masked_camera_names: Names of the cameras whose images are set to zero. A name
-                the sample does not hold raises.
+            masked_camera_names: Names of the cameras whose images are set to zero, a list
+                even for one camera. A name the sample does not hold raises.
             mask_all_cameras: Whether the images of every camera are set to zero, whatever
                 their names.
             probability: Probability of applying the transform, None to always apply it.
 
         Raises:
-            ValueError: If ``mask_all_cameras`` is set together with ``masked_camera_names``.
+            ValueError: If ``mask_all_cameras`` is set together with ``masked_camera_names``,
+                or ``masked_camera_names`` is a single string.
         """
         super().__init__(probability=probability)
         self.point_masking = PointMasking(point_masking)
+        if isinstance(masked_camera_names, str):
+            raise ValueError(
+                f"masked_camera_names takes a list of names, got {masked_camera_names!r}."
+            )
         self.masked_camera_names = tuple(masked_camera_names)
         self.mask_all_cameras = mask_all_cameras
         if self.mask_all_cameras and self.masked_camera_names:
