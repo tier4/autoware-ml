@@ -243,6 +243,23 @@ class TestStreamContinuity(unittest.TestCase):
         self.assertEqual(flags, [0.0] + [1.0] * 19)
         self.assertEqual(continuity(["a"], timestamps[-1:] + 0.04).prev_exists.tolist(), [0.0])
 
+    def test_a_tiny_shortest_gap_still_rejects_repeated_and_earlier_frames(self) -> None:
+        """Test that a frame not later than the previous one starts a new stream.
+
+        Input: two lanes with a shortest stream gap of 1e-4 s, below ``STREAM_GAP_TOLERANCE``,
+        whose next frames repeat their previous timestamp and then come 2e-4 s before it.
+        Expected: both lanes start a new stream on both calls.
+        Check: the ``prev_exists`` flags of both calls.
+        """
+        continuity = StreamContinuity(max_stream_gap=2.0, min_stream_gap=1e-4)
+        continuity(["a", "b"], torch.tensor([1.0, 1.0], dtype=torch.float64))
+
+        repeated = continuity(["a", "b"], torch.tensor([1.0, 1.0], dtype=torch.float64))
+        earlier = continuity(["a", "b"], torch.tensor([0.9998, 0.9998], dtype=torch.float64))
+
+        self.assertEqual(repeated.prev_exists.tolist(), [0.0, 0.0])
+        self.assertEqual(earlier.prev_exists.tolist(), [0.0, 0.0])
+
 
 class TestStreamContinuityCompare(unittest.TestCase):
     """Check the comparison of frames with given previous frames."""

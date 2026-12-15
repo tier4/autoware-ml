@@ -136,10 +136,9 @@ class StreamContinuity:
             device=timestamp.device,
         )
         gap = timestamp - previous_timestamp
-        if self.min_stream_gap is None:
-            continues = same_scene & (gap > 0)
-        else:
-            continues = same_scene & (gap >= self.min_stream_gap - STREAM_GAP_TOLERANCE)
+        continues = same_scene & (gap > 0)
+        if self.min_stream_gap is not None:
+            continues &= gap >= self.min_stream_gap - STREAM_GAP_TOLERANCE
         if self.max_stream_gap is not None:
             continues &= gap <= self.max_stream_gap + STREAM_GAP_TOLERANCE
         return StreamStep(continues.float(), gap)
