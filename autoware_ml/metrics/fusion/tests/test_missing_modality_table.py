@@ -216,30 +216,34 @@ class TestMissingModalityTable(unittest.TestCase):
     def test_variant_named_like_a_fixed_state_raises(self) -> None:
         """Test that a variant cannot take the name of one of the three fixed states.
 
-        Input: a variant named ``LiDAR only``.
-        Expected: a ValueError naming it.
+        Input: a variant named after each fixed state in turn: ``both sensors``,
+        ``LiDAR only`` and ``cameras only``.
+        Expected: a ValueError naming the state each time.
         Check: the exception and its message.
         """
-        with self.assertRaisesRegex(ValueError, "LiDAR only"):
-            missing_modality_table(
-                BOTH,
-                LIDAR_ONLY,
-                CAMERA_ONLY,
-                trained_with_modality_dropout=False,
-                variants={"LiDAR only": LIDAR_ONLY},
-                names=["*"],
-            )
+        for state in ("both sensors", "LiDAR only", "cameras only"):
+            with self.subTest(state=state), self.assertRaisesRegex(ValueError, state):
+                missing_modality_table(
+                    BOTH,
+                    LIDAR_ONLY,
+                    CAMERA_ONLY,
+                    trained_with_modality_dropout=False,
+                    variants={state: LIDAR_ONLY},
+                    names=["*"],
+                )
 
     def test_training_has_to_be_stated(self) -> None:
         """Test that the table cannot be built without stating the training.
 
-        Input: a call without ``trained_with_modality_dropout``.
-        Expected: a TypeError, since the argument has no default, and the value given
-        otherwise is recorded on the table.
-        Check: the exception, and the recorded flag of two tables.
+        Input: a call with ``names`` but without ``trained_with_modality_dropout``.
+        Expected: a TypeError naming ``trained_with_modality_dropout``, since the argument
+        has no default, and the value given otherwise is recorded on the table.
+        Check: the exception and its message, and the recorded flag of two tables.
         """
-        with self.assertRaises(TypeError):
-            missing_modality_table(BOTH, LIDAR_ONLY, CAMERA_ONLY)  # type: ignore[call-arg]
+        with self.assertRaisesRegex(TypeError, "'trained_with_modality_dropout'"):
+            missing_modality_table(  # type: ignore[call-arg]
+                BOTH, LIDAR_ONLY, CAMERA_ONLY, names=["*"]
+            )
         for trained in (True, False):
             with self.subTest(trained=trained):
                 table = missing_modality_table(
