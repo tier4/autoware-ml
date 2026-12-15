@@ -414,11 +414,13 @@ class PTv3BaseModel(ModuleBaseModel):
                 produced[f"serialized_pooling_{stage_index}_{field}"] = getattr(meta, field)
             # The heads read the cluster under the name of their input.
             produced[f"pooling_cluster_{stage_index}"] = meta.cluster
-        # The detection head reads the skip stage's grid coordinates.
-        skip_stage = len(metadata) - 1
-        produced[f"point_grid_coord_{skip_stage}"] = (
-            encoder_inputs["grid_coord"] if skip_stage == 0 else metadata[skip_stage - 1].grid_coord
+        # The detection heads read the grid coordinates of the stages they rebuild
+        stage_grid_coords = (
+            encoder_inputs["grid_coord"],
+            *(meta.grid_coord for meta in metadata[:-1]),
         )
+        for stage_index, grid_coord in enumerate(stage_grid_coords):
+            produced[f"point_grid_coord_{stage_index}"] = grid_coord
         return produced
 
 
