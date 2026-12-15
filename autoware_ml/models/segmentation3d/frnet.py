@@ -299,8 +299,7 @@ class FRNet(ModuleBaseModel):
         Returns:
             The eval output with the per-frame segmentation frames the suites read.
         """
-        # The metrics run outside autocast, where the softmax would keep the dtype of the logits.
-        point_logits = outputs.segmentation3d().logits.float()
+        point_logits = outputs.segmentation3d().logits
         point_batch = _point_cloud_batch(batch)
         offset = point_batch.offsets()
         point_index = torch.arange(point_logits.shape[0], device=point_logits.device)
@@ -309,7 +308,9 @@ class FRNet(ModuleBaseModel):
                 coord=point_batch.points[:, :3],
                 pred_labels=point_logits.argmax(dim=1),
                 target_labels=_point_labels(batch),
-                scores=torch.softmax(point_logits, dim=1),
+                # The metrics run outside autocast, where the softmax would keep half precision,
+                # whose rows miss a sum of one by more than the point cloud suite accepts.
+                scores=torch.softmax(point_logits, dim=1, dtype=torch.float32),
                 frame_ids=concat_frame_ids(offset, point_index),
                 num_frames=int(offset.shape[0]),
                 batch_inputs=batch,

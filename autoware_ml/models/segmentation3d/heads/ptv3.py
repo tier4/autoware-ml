@@ -638,13 +638,14 @@ def segmentation3d_eval_output(
     point_voxel_indices = voxels_data.point_voxel_indices
     current = current_frame_mask(points, point_batch.timestamp_difference_dim)
     scored = current & assigned_point_mask(point_voxel_indices)
-    # The metrics run outside autocast, where the softmax would keep the dtype of the logits.
-    point_logits = gather_point_logits(seg3d_logits, point_voxel_indices, scored).float()
+    point_logits = gather_point_logits(seg3d_logits, point_voxel_indices, scored)
     return segmentation3d_frames_eval_output(
         coord=points[scored, :3],
         pred_labels=point_logits.argmax(dim=1),
         target_labels=_point_labels(label_batch).long()[scored],
-        scores=torch.softmax(point_logits, dim=1),
+        # The metrics run outside autocast, where the softmax would keep half precision,
+        # whose rows miss a sum of one by more than the point cloud suite accepts.
+        scores=torch.softmax(point_logits, dim=1, dtype=torch.float32),
         frame_ids=point_batch.batch_indices.long()[scored],
         num_frames=point_batch.batch_size,
         batch_inputs=batch_inputs,

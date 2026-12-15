@@ -19,6 +19,7 @@ from __future__ import annotations
 import itertools
 import math
 from types import SimpleNamespace
+import unittest
 from unittest.mock import patch
 
 import pytest
@@ -645,27 +646,32 @@ def test_point_loss_and_eval_output_work_at_the_point_level() -> None:
     assert frame.scores is not None and frame.scores.shape == (2, 3)
 
 
-def test_eval_output_holds_float32_probabilities_for_half_precision_logits() -> None:
-    """Test that the metrics read exact probabilities when the model ran under bf16 autocast.
+class TestPTv3SegmentationEvalOutput(unittest.TestCase):
+    """The metrics read the float32 probabilities of the voxel every point lies in."""
 
-    Input: bf16 logits of four classes for 64 voxels that hold one labelled point each.
-    Expected: float32 scores that sum to one, and the class of the largest logit as the label.
-    Check: the dtype and the row sums of the scores, and the predicted labels.
-    """
-    generator = torch.Generator().manual_seed(0)
-    logits = torch.randn((64, 4), generator=generator).to(torch.bfloat16)
-    batch = _seg3d_processed(
-        [torch.zeros((64, 5))],
-        torch.arange(64),
-        segment_frames=[torch.zeros(64, dtype=torch.long)],
-    )
-    outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+    def test_half_precision_logits_give_float32_probabilities(self) -> None:
+        """Test that the metrics read exact probabilities when the model ran under bf16 autocast.
 
-    (frame,) = build_seg3d_model().build_eval_output(batch, outputs).segmentation3d.frames
+        Input: bf16 logits of three classes for 64 voxels, and one labelled point per voxel in
+            the reverse order of the voxels.
+        Expected: float32 scores that sum to one, and the class of the largest logit of its voxel
+            as the label of a point.
+        Check: the dtype and the row sums of the scores, and the predicted labels.
+        """
+        generator = torch.Generator().manual_seed(0)
+        logits = torch.randn((64, 3), generator=generator).to(torch.bfloat16)
+        batch = _seg3d_processed(
+            [torch.zeros((64, 5))],
+            torch.arange(63, -1, -1),
+            segment_frames=[torch.zeros(64, dtype=torch.long)],
+        )
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
 
-    assert frame.scores.dtype == torch.float32
-    torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
-    assert torch.equal(frame.pred, logits.argmax(dim=1))
+        (frame,) = build_seg3d_model().build_eval_output(batch, outputs).segmentation3d.frames
+
+        self.assertEqual(frame.scores.dtype, torch.float32)
+        torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
+        self.assertEqual(frame.pred.tolist(), logits.argmax(dim=1).flip(0).tolist())
 
 
 def test_voxel_supervision_takes_the_majority_of_the_voxel_outside_training() -> None:
