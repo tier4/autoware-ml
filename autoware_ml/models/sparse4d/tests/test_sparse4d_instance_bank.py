@@ -195,6 +195,17 @@ class TestSparse4DInstanceBank(unittest.TestCase):
         ).float()
         torch.testing.assert_close(state.temp_anchor[0, 0], expected, atol=1e-4, rtol=0.0)
 
+    def test_instance_bank_rejects_scene_tokens_that_do_not_match_the_lanes(self) -> None:
+        """
+        Input: a bank of two lanes given one scene token.
+        Expected: a ValueError, instead of the continuity of one lane broadcast to both lanes.
+        """
+        bank = _make_bank()
+        pose = _pose(yaw=0.0, translation=(0.0, 0.0, 0.0)).repeat(2, 1, 1)
+        timestamp = torch.tensor([10.0, 10.0], dtype=torch.float64)
+        with self.assertRaisesRegex(ValueError, "one scene per lane"):
+            bank.get(2, timestamp, pose, ["scene"])
+
     def test_instance_bank_resets_on_scene_change_and_time_gap(self) -> None:
         bank = _make_bank()
         pose = _pose(yaw=0.0, translation=(0.0, 0.0, 0.0))

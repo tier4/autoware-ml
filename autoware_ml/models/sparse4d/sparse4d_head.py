@@ -363,7 +363,14 @@ class InstanceBank(nn.Module):
         Returns:
             The instances of the frame, the cached ones zeroed for the slots without valid
             history.
+
+        Raises:
+            ValueError: If there is not one scene per lane.
         """
+        if len(scene_tokens) != batch_size:
+            raise ValueError(
+                f"The bank needs one scene per lane, got {len(scene_tokens)} for {batch_size} lanes."
+            )
         fresh = self.fresh_instances(batch_size)
         device = self.anchor.anchors.device
         timestamp = timestamps_seconds.to(device=device, dtype=torch.float64)
