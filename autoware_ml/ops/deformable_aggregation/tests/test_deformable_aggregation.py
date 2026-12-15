@@ -168,9 +168,12 @@ class TestSparseDeformableAggregation(unittest.TestCase):
         )
         weights = torch.randn(1, 7, 2 * 3, 2, dtype=torch.float64).softmax(dim=-2)
 
+        expected = _reference(key_points, weights, levels)
         features = sparse_deformable_aggregation(key_points, weights, levels, MIN_OCCUPANCY)
-
-        self.assertTrue(torch.allclose(features, _reference(key_points, weights, levels)))
+        self.assertTrue(torch.allclose(features, expected))
+        with torch.no_grad():
+            features = sparse_deformable_aggregation(key_points, weights, levels, MIN_OCCUPANCY)
+        self.assertTrue(torch.allclose(features, expected))
 
     def test_gradients_match_the_plugin_contract(self) -> None:
         """The backward of the aggregation agrees with the plugin loop.
