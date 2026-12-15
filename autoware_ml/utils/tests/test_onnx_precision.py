@@ -104,20 +104,22 @@ class _Fp32Attention(nn.Module):
     required_onnx_precision = "fp32"
 
 
-def test_declared_precisions_name_every_declaring_submodule() -> None:
-    """
-    Input: a module with a submodule declaring fp32 next to one declaring nothing, then the
-      declaration changed to a precision outside OnnxPrecision.
-    Expected: one fp32 entry naming the declaring class, then a ValueError.
-    """
-    module = nn.Sequential(nn.Linear(2, 2), _Fp32Attention())
+class TestDeclaredOnnxPrecisions(unittest.TestCase):
+    def test_declared_precisions_name_every_declaring_submodule(self) -> None:
+        """
+        Input: a module with a submodule declaring fp32 next to one declaring nothing, then the
+          declaration changed to a precision outside OnnxPrecision.
+        Expected: one fp32 entry naming the declaring class, then a ValueError.
+        """
+        module = nn.Sequential(nn.Linear(2, 2), _Fp32Attention())
 
-    assert declared_onnx_precisions(module) == [
-        DeclaredPrecision("_Fp32Attention", OnnxPrecision.FP32)
-    ]
-    module[1].required_onnx_precision = "int8"
-    with pytest.raises(ValueError, match="int8"):
-        declared_onnx_precisions(module)
+        self.assertEqual(
+            declared_onnx_precisions(module),
+            [DeclaredPrecision("_Fp32Attention", OnnxPrecision.FP32)],
+        )
+        module[1].required_onnx_precision = "int8"
+        with self.assertRaisesRegex(ValueError, "int8"):
+            declared_onnx_precisions(module)
 
 
 def test_fp16_conversion(tmp_path) -> None:
