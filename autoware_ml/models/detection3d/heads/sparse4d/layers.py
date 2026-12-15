@@ -19,7 +19,17 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import torch
 import torch.nn as nn
+from jaxtyping import Float
+
+
+def rotate_2d(
+    vectors: Float[torch.Tensor, "batch_size num_vectors 2"],
+    linear: Float[torch.Tensor, "batch_size 2 2"],
+) -> Float[torch.Tensor, "batch_size num_vectors 2"]:
+    """``vectors @ linear.T`` per sample, exact under TF32 as products and a sum."""
+    return (vectors.unsqueeze(-2) * linear[:, None]).sum(-1)
 
 
 def linear_relu_ln(
