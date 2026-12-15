@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Multi-object tracking accuracy of a temporal 3D detector (CLEAR MOT)."""
+"""Multi-object tracking accuracy and precision of a temporal 3D detector (CLEAR MOT)."""
 
 from __future__ import annotations
 
@@ -30,7 +30,11 @@ from autoware_ml.utils.arithmetic import safe_division
 
 
 class Mota(Metric[TrackingState]):
-    """MOTA, ID switches and fragmentations, overall and per class, NaN where a count is zero."""
+    """MOTA, MOTP, ID switches and fragmentations, overall and per class.
+
+    MOTP is the mean BEV center distance of the matches in meters. A metric is NaN where the count
+    it divides by is zero.
+    """
 
     def evaluate(self, state: TrackingState, stage: EvalStage) -> MetricReport:
         """Run the CLEAR MOT matching over every stream.
@@ -49,9 +53,11 @@ class Mota(Metric[TrackingState]):
             if label_counts.num_gt > 0:
                 name = state.class_names[label]
                 report.record(f"mota_{name}", label_counts.mota)
+                report.record(f"motp_{name}", label_counts.motp)
                 report.record(f"id_switches_{name}", float(label_counts.id_switches))
         mota = totals.mota
         report.record("mota", mota)
+        report.record("motp", totals.motp)
         report.record("recall", totals.recall)
         report.record("precision", totals.precision)
         report.record("id_switches", float(totals.id_switches))
@@ -181,9 +187,9 @@ class Mota(Metric[TrackingState]):
                     counts.fragmentations += 1
                 last_match[gt_id] = track_id
             tracked[gt_id] = matched
-        unmatched = np.setdiff1d(
-            np.arange(pred_ids.shape[0]), np.fromiter(pairs.values(), dtype=np.int64)
-        )
+        matched_gt = np.fromiter(pairs.keys(), dtype=np.int64, count=len(pairs))
+        matched_pred = np.fromiter(pairs.values(), dtype=np.int64, count=len(pairs))
+        unmatched = np.setdiff1d(np.arange(pred_ids.shape[0]), matched_pred)
         ignored_xy = frame.ignored_xy[frame.ignored_labels == label]
         num_claimed = 0
         if unmatched.size and ignored_xy.shape[0]:
@@ -193,6 +199,7 @@ class Mota(Metric[TrackingState]):
             num_claimed = int(claim.ignored.sum())
         counts.num_gt += int(gt_ids.shape[0])
         counts.tp += len(pairs)
+        counts.match_distance_sum += float(distance[matched_gt, matched_pred].sum())
         counts.fn += int(gt_ids.shape[0]) - len(pairs)
         counts.fp += int(unmatched.size) - num_claimed
         return {
