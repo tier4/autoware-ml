@@ -520,5 +520,8 @@ def build_point_chain() -> tuple[list[torch.Tensor], list[torch.Tensor], list[to
     feats = [torch.randn((12, 4), generator=generator), torch.randn((6, 8), generator=generator)]
     feats.append(torch.randn((3, 16), generator=generator))
     clusters = [torch.arange(12) // 2, torch.arange(6) // 2]
-    grid_coords = [torch.randint(0, 8, (12, 3), generator=generator), torch.randint(0, 4, (6, 3))]
+    grid_coords = [
+        torch.randint(0, 8, (12, 3), generator=generator),
+        torch.randint(0, 4, (6, 3), generator=generator),
+    ]
     return feats, clusters, grid_coords
