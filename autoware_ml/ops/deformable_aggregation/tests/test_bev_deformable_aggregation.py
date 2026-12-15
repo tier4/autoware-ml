@@ -68,6 +68,25 @@ class TestBEVDeformableAggregation(unittest.TestCase):
 
         self.assertTrue(torch.allclose(features, torch.tensor([[[4.0, 7.0]]])))
 
+    def test_each_group_weights_its_contiguous_channels(self) -> None:
+        """
+        Input: a one cell map of four channels with values 1 to 4, one keypoint on it, and two
+        groups of two channels weighted 0.25 and 0.75.
+        Expected: the first two channels scaled by 0.25 and the last two by 0.75, features
+        [[[0.25, 0.5, 2.25, 3.0]]].
+        """
+        level = BEVLevel(
+            torch.tensor([[[[1.0]], [[2.0]], [[3.0]], [[4.0]]]]),
+            grid_origin=(0.0, 0.0),
+            cell_size=1.0,
+        )
+        key_points = torch.tensor([[[[0.5, 0.5, 0.0]]]])
+        weights = torch.tensor([[[[0.25, 0.75]]]])
+
+        features = bev_deformable_aggregation(key_points, weights, [level])
+
+        self.assertTrue(torch.allclose(features, torch.tensor([[[0.25, 0.5, 2.25, 3.0]]])))
+
     def test_export_samples_the_map_with_standard_onnx_ops(self) -> None:
         """
         Input: a TorchScript export of one level, for one sample with random keypoints, weights
