@@ -711,8 +711,8 @@ class RTDETRv2Decoder(nn.Module):
             labels.device
         ).unsqueeze(1)
         labels = torch.where(valid, labels, -1)
-        # The background queries gather a padded box whose losses are cancelled by a product
-        # with 0, which needs the box to be finite whatever the collate pads with.
+        # The background queries gather column 0, a padded box in an image without boxes; its
+        # losses are cancelled by a product with 0, which needs it finite whatever the collate pads.
         boxes = torch.where(valid.unsqueeze(-1), boxes, 0.0)
         # Averaged over the ranks and floored on its sum (see reduce_mean_count); evaluation
         # averages no gradient, so it uses the count of the rank.

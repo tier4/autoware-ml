@@ -76,9 +76,9 @@ def _decoder_loss(
 ) -> Float32[torch.Tensor, ""]:
     """Sum the losses of the decoder on two images per given rank, the second without boxes.
 
-    Every rank gets two images because PyTorch 2.9 on CPU gets the weight gradient of a 1 x 1
-    convolution followed by an eval batch norm wrong for a batch of one, when the output
-    gradient comes in the strides of the flattened and permuted tokens.
+    Every rank gets two images because PyTorch 2.9 on CPU gets the backward of an eval batch
+    norm wrong for a batch of one (the gradients of its input, weight and bias) when the
+    output gradient comes in the strides of the flattened and permuted tokens.
 
     Args:
         forward: The module that runs the forward pass: the decoder itself, or the decoder
