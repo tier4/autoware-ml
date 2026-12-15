@@ -390,7 +390,8 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
                 detection head's outputs, as :meth:`deployment_forward` returned them.
 
         Returns:
-            The decoded boxes of every sample and the label of every original point.
+            The decoded boxes of every sample and the label of every current-frame point
+            inside the voxel grid.
 
         Raises:
             KeyError: If ``outputs`` misses an output of one of the two heads.
