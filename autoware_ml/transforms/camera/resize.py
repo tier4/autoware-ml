@@ -470,8 +470,8 @@ class PadMultiViewImage(ImageSpaceTransform):
 
 # TODO(KSeangTan): Replace the ``training`` flag with a deterministic class and a ``Random...``
 # subclass that only overrides ``sample_augmentation``, as torchvision pairs ``CenterCrop`` with
-# ``RandomCrop``, so the pipeline of every split names its class instead of passing a mode. It
-# applies to CoverResizeCropFlipRotImage as well.
+# ``RandomCrop``, so the pipeline of every split names its class instead of passing a mode.
+# CoverResizeCropFlipRotImage has a TODO of its own.
 class ResizeCropFlipRotImage(ImageSpaceTransform):
     """Resize, crop, flip, and rotate every camera image to the target size.
 
@@ -778,6 +778,13 @@ class ValidationHorizontalCropPosition(StrEnum):
     RIGHT = "right"
 
 
+# TODO(KSeangTan): Split this class into pipeline steps instead of subclassing
+# ResizeCropFlipRotImage, since the cover resize draws nothing:
+#
+# - ``CoverResize(target_size)`` in the pipeline of every split.
+# - ``RandomCrop(target_size)`` in training, with the random flip and rotation as steps of
+#   their own, and ``Crop(target_size, vertical_position, horizontal_position)`` in validation
+#   and test.
 class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
     """Resize every camera image to just cover the target size, then crop, flip, and rotate.
 
@@ -824,10 +831,8 @@ class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
             TypeError: If a crop position is not a member of its enum. A plain string is
                 rejected too, so a config has to build the member.
         """
-        # TODO: `resize_range` and `bottom_crop_ratio_range` are not read by this class, which
-        # overrides `sample_augmentation` in full. Another pull request redesigns the two
-        # transforms around what they share, so the two ranges exist only on
-        # `ResizeCropFlipRotImage`.
+        # `resize_range` and `bottom_crop_ratio_range` are not read by this class, which
+        # overrides `sample_augmentation` in full. The TODO above the class removes them.
         super().__init__(
             target_size=target_size,
             resize_range=0.0,
