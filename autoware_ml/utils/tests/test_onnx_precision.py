@@ -31,6 +31,7 @@ from onnx import TensorProto, helper, numpy_helper
 from autoware_ml.utils.onnx_precision import (
     DeclaredPrecision,
     Fp32Declaration,
+    Fp32Module,
     Fp32Sequential,
     OnnxPrecision,
     OpFp32Inputs,
@@ -484,3 +485,37 @@ class TestDeclaredFp32(unittest.TestCase):
         """
         with self.assertRaisesRegex(TypeError, "must be a tuple"):
             declared_fp32(_BareStringDeclaration(), ())
+
+
+class _ScaleModule(Fp32Module):
+    """Takes a Python scalar, so a call has no tensor argument."""
+
+    def forward(self, scale: float) -> torch.Tensor:
+        return torch.full((2,), scale)
+
+
+class _PairModule(Fp32Module):
+    """Takes its features in a list, as a detection head does."""
+
+    def forward(self, feats: list[torch.Tensor]) -> torch.Tensor:
+        return feats[0] + feats[1]
+
+
+class TestFp32ModuleInputs(unittest.TestCase):
+    def test_a_call_without_tensor_arguments_runs(self) -> None:
+        """
+        Input: an Fp32Module called with a Python float and no tensor argument.
+        Expected: the call returns the forward output. Before the fix the device lookup raised a
+          bare StopIteration.
+        """
+        output = _ScaleModule()(3.0)
+        self.assertEqual(output.tolist(), [3.0, 3.0])
+
+    def test_tensors_inside_a_list_are_cast_to_fp32(self) -> None:
+        """
+        Input: two fp16 tensors passed in a list to an Fp32Module.
+        Expected: the forward sees fp32 tensors and the sum is fp32. Before the fix only top-level
+          tensor arguments were cast, so the sum stayed fp16.
+        """
+        feats = [torch.ones(2, dtype=torch.float16), torch.ones(2, dtype=torch.float16)]
+        self.assertEqual(_PairModule()(feats).dtype, torch.float32)

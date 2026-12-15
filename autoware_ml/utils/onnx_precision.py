@@ -41,6 +41,7 @@ import onnx
 import torch
 import torch.nn as nn
 from onnx import TensorProto, defs, helper, numpy_helper
+from torch.utils._pytree import tree_flatten, tree_map
 
 # cspell:ignore onnxconverter
 from onnxconverter_common import float16
@@ -153,18 +154,15 @@ class Fp32Module(nn.Module):
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Run the module with autocast off on its inputs cast to fp32."""
-        device = next(
-            value.device for value in (*args, *kwargs.values()) if isinstance(value, torch.Tensor)
-        )
-        with torch.autocast(device.type, enabled=False):
-            return super().__call__(
-                *(_as_fp32(value) for value in args),
-                **{name: _as_fp32(value) for name, value in kwargs.items()},
-            )
+        leaves = tree_flatten((args, kwargs))[0]
+        device_type = next((v.device.type for v in leaves if isinstance(v, torch.Tensor)), "cpu")
+        with torch.autocast(device_type, enabled=False):
+            args, kwargs = tree_map(_as_fp32, (args, kwargs))
+            return super().__call__(*args, **kwargs)
 
 
 def _as_fp32(value: Any) -> Any:
-    """Cast a floating tensor below fp32 to fp32 and pass everything else through."""
+    """Cast a floating tensor of another dtype to fp32 and pass everything else through."""
     if (
         isinstance(value, torch.Tensor)
         and value.is_floating_point()
