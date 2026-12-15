@@ -46,7 +46,7 @@ class TestGainDegradationCurve(unittest.TestCase):
         Check: the levels, the metric names, and the fused value, the single-sensor value
         and the gain of every point.
         """
-        result = gain_degradation_curve(FUSED, LIDAR)
+        result = gain_degradation_curve(FUSED, LIDAR, names=["*"])
 
         self.assertEqual(result.levels, ("dropout 0.0", "dropout 0.5", "dropout 0.9"))
         self.assertEqual([curve.name for curve in result.curves], ["mAP", "mAP_car"])
@@ -67,7 +67,7 @@ class TestGainDegradationCurve(unittest.TestCase):
         Expected: changes of 0.25 and 0.375.
         Check: ``gain_change`` of both curves.
         """
-        result = gain_degradation_curve(FUSED, LIDAR)
+        result = gain_degradation_curve(FUSED, LIDAR, names=["*"])
 
         self.assertEqual([curve.gain_change for curve in result.curves], [0.25, 0.375])
 
@@ -100,7 +100,7 @@ class TestGainDegradationCurve(unittest.TestCase):
             "degraded": {"complete": 0.125, "nan": 0.125},
         }
 
-        result = gain_degradation_curve(fused, single_sensor)
+        result = gain_degradation_curve(fused, single_sensor, names=["*"])
 
         self.assertEqual([curve.name for curve in result.curves], ["complete"])
         self.assertEqual(
@@ -112,6 +112,39 @@ class TestGainDegradationCurve(unittest.TestCase):
                 NotCompared(name="nan", reason="not finite in the fused model at degraded"),
             ),
         )
+
+    def test_metric_only_a_degraded_run_reports_is_listed(self) -> None:
+        """Test that a metric the fused model lacks at the clean level is still selected.
+
+        Input: two levels. Only the single-sensor model at the degraded level reports
+        ``late``.
+        Expected: a curve for ``complete``, and ``late`` listed with the first run that
+        lacks it, the fused model at the clean level.
+        Check: the curve names and the ``not_compared`` entries.
+        """
+        fused = {"clean": {"complete": 0.5}, "degraded": {"complete": 0.25}}
+        single_sensor = {
+            "clean": {"complete": 0.5},
+            "degraded": {"complete": 0.125, "late": 0.125},
+        }
+
+        result = gain_degradation_curve(fused, single_sensor, names=["*"])
+
+        self.assertEqual([curve.name for curve in result.curves], ["complete"])
+        self.assertEqual(
+            result.not_compared,
+            (NotCompared(name="late", reason="not reported by the fused model at clean"),),
+        )
+
+    def test_pattern_matching_no_metric_raises(self) -> None:
+        """Test that a names pattern that matches no reported metric is refused.
+
+        Input: the three-level runs and the misspelled pattern ``mPA*``.
+        Expected: a ValueError naming the pattern.
+        Check: the exception and its message.
+        """
+        with self.assertRaisesRegex(ValueError, "mPA"):
+            gain_degradation_curve(FUSED, LIDAR, names=["mPA*"])
 
     def test_mismatched_levels_raise(self) -> None:
         """Test that the two models have to list the same levels in the same order.
@@ -126,7 +159,7 @@ class TestGainDegradationCurve(unittest.TestCase):
         for single_sensor in (other_level, other_order):
             with self.subTest(levels=list(single_sensor)):
                 with self.assertRaisesRegex(ValueError, "same degradation levels"):
-                    gain_degradation_curve(FUSED, single_sensor)
+                    gain_degradation_curve(FUSED, single_sensor, names=["*"])
 
     def test_fewer_than_two_levels_raise(self) -> None:
         """Test that a curve needs the clean level and one degraded level.
@@ -139,7 +172,7 @@ class TestGainDegradationCurve(unittest.TestCase):
         for levels in ({}, one_level):
             with self.subTest(levels=list(levels)):
                 with self.assertRaisesRegex(ValueError, "at least one degraded level"):
-                    gain_degradation_curve(levels, levels)
+                    gain_degradation_curve(levels, levels, names=["*"])
 
     def test_markdown_table_has_one_column_per_level(self) -> None:
         """Test that the Markdown table holds the gain at every level and the change.
@@ -149,7 +182,7 @@ class TestGainDegradationCurve(unittest.TestCase):
         one row per metric with signed gains to four decimals.
         Check: the rendered lines.
         """
-        lines = gain_degradation_curve(FUSED, LIDAR).to_markdown().splitlines()
+        lines = gain_degradation_curve(FUSED, LIDAR, names=["*"]).to_markdown().splitlines()
 
         self.assertEqual(
             lines[0],

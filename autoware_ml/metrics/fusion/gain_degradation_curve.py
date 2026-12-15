@@ -118,7 +118,8 @@ class GainDegradationCurves(BaseModel):
 def gain_degradation_curve(
     fused: Mapping[str, RunScores],
     single_sensor: Mapping[str, RunScores],
-    names: Sequence[str] = ("*",),
+    *,
+    names: Sequence[str],
 ) -> GainDegradationCurves:
     """
     Compare a fused model with a single-sensor model at every level of a degradation.
@@ -130,15 +131,16 @@ def gain_degradation_curve(
     Args:
       fused: Level label to the scores of the fused model at this level.
       single_sensor: Level label to the scores of the single-sensor model at this level.
-      names: Shell-style patterns selecting the metric names to compare. Every metric the
-        fused model reports at the first level by default.
+      names: Shell-style patterns selecting the metric names to compare, matched as in
+        :func:`~autoware_ml.metrics.fusion.run_scores.select_names` against the names any
+        run reports, for example ``["*"]`` for every metric.
 
     Returns:
       GainDegradationCurves: The curve of every compared metric and the metrics left out.
 
     Raises:
-      ValueError: If fewer than two levels are given, or the two models do not list the same
-        levels in the same order.
+      ValueError: If fewer than two levels are given, the two models do not list the same
+        levels in the same order, or a pattern matches no metric name.
     """
     levels = tuple(fused)
     if levels != tuple(single_sensor):
@@ -158,7 +160,7 @@ def gain_degradation_curve(
         runs[f"the single-sensor model at {level}"] = single_sensor[level]
     curves: list[GainCurve] = []
     not_compared: list[NotCompared] = []
-    for name in select_names(fused[levels[0]], names):
+    for name in select_names(runs, names):
         gap = comparison_gap(name, runs)
         if gap is not None:
             not_compared.append(NotCompared(name=name, reason=gap))
