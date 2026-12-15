@@ -164,7 +164,7 @@ def missing_modality_table(
     *,
     trained_with_modality_dropout: bool,
     variants: Mapping[str, RunScores] = MappingProxyType({}),
-    names: Sequence[str] = ("*",),
+    names: Sequence[str],
 ) -> MissingModalityTable:
     """
     Build the missing-modality table of one set of weights.
@@ -180,14 +180,16 @@ def missing_modality_table(
         at random. It decides how the table reads and is recorded with it.
       variants: State name to the scores of further states with part of a sensor missing,
         for example one camera masked.
-      names: Shell-style patterns selecting the metric names of the table. Every metric
-        of the run with both sensors by default.
+      names: Shell-style patterns selecting the metric names of the table, matched as in
+        :func:`~autoware_ml.metrics.fusion.run_scores.select_names` against the names any
+        run reports, for example ``["*"]`` for every metric.
 
     Returns:
       MissingModalityTable: One row per compared metric and the metrics left out.
 
     Raises:
-      ValueError: If a variant carries the name of one of the three fixed sensor states.
+      ValueError: If a variant carries the name of one of the three fixed sensor states, or a
+        pattern matches no metric name.
     """
     reserved = sorted({_BOTH, _LIDAR_ONLY, _CAMERA_ONLY} & set(variants))
     if reserved:
@@ -204,7 +206,7 @@ def missing_modality_table(
     }
     rows: list[MissingModalityRow] = []
     not_compared: list[NotCompared] = []
-    for name in select_names(both, names):
+    for name in select_names(runs, names):
         gap = comparison_gap(name, runs)
         if gap is not None:
             not_compared.append(NotCompared(name=name, reason=gap))

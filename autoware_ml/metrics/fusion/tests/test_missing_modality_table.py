@@ -40,7 +40,7 @@ class TestMissingModalityTable(unittest.TestCase):
         Check: the state name, the score, the drop and the retained share of both states.
         """
         row = missing_modality_table(
-            BOTH, LIDAR_ONLY, CAMERA_ONLY, trained_with_modality_dropout=False
+            BOTH, LIDAR_ONLY, CAMERA_ONLY, trained_with_modality_dropout=False, names=["*"]
         ).rows[0]
 
         self.assertEqual(row.name, "mAP")
@@ -67,7 +67,7 @@ class TestMissingModalityTable(unittest.TestCase):
         Check: ``camera_contribution``, ``lidar_contribution`` and ``sensor_state_mean``.
         """
         row = missing_modality_table(
-            BOTH, LIDAR_ONLY, CAMERA_ONLY, trained_with_modality_dropout=True
+            BOTH, LIDAR_ONLY, CAMERA_ONLY, trained_with_modality_dropout=True, names=["*"]
         ).rows[1]
 
         self.assertEqual(row.name, "mAP_car")
@@ -129,7 +129,7 @@ class TestMissingModalityTable(unittest.TestCase):
         Check: the drops and ``math.isnan`` of both shares.
         """
         row = missing_modality_table(
-            {"m": 0.0}, {"m": 0.0}, {"m": 0.125}, trained_with_modality_dropout=False
+            {"m": 0.0}, {"m": 0.0}, {"m": 0.125}, trained_with_modality_dropout=False, names=["*"]
         ).rows[0]
 
         self.assertEqual((row.lidar_only.drop, row.camera_only.drop), (0.0, 0.125))
@@ -153,7 +153,12 @@ class TestMissingModalityTable(unittest.TestCase):
         }
 
         table = missing_modality_table(
-            both, lidar_only, camera_only, trained_with_modality_dropout=False, variants=variants
+            both,
+            lidar_only,
+            camera_only,
+            trained_with_modality_dropout=False,
+            variants=variants,
+            names=["*"],
         )
 
         self.assertEqual([row.name for row in table.rows], ["complete"])
@@ -169,6 +174,40 @@ class TestMissingModalityTable(unittest.TestCase):
             ),
         )
 
+    def test_metric_only_a_masked_run_reports_is_listed(self) -> None:
+        """Test that a metric the run with both sensors lacks is still selected.
+
+        Input: only the run with the LiDAR alone reports ``late``.
+        Expected: a row for ``complete``, and ``late`` listed with the first run that lacks
+        it, the run with both sensors.
+        Check: the row names and the ``not_compared`` entries.
+        """
+        table = missing_modality_table(
+            {"complete": 0.5},
+            {"complete": 0.25, "late": 0.25},
+            {"complete": 0.125},
+            trained_with_modality_dropout=False,
+            names=["*"],
+        )
+
+        self.assertEqual([row.name for row in table.rows], ["complete"])
+        self.assertEqual(
+            table.not_compared,
+            (NotCompared(name="late", reason="not reported by the run with both sensors"),),
+        )
+
+    def test_pattern_matching_no_metric_raises(self) -> None:
+        """Test that a names pattern that matches no reported metric is refused.
+
+        Input: the three runs and the misspelled pattern ``mPA*``.
+        Expected: a ValueError naming the pattern.
+        Check: the exception and its message.
+        """
+        with self.assertRaisesRegex(ValueError, "mPA"):
+            missing_modality_table(
+                BOTH, LIDAR_ONLY, CAMERA_ONLY, trained_with_modality_dropout=False, names=["mPA*"]
+            )
+
     def test_variant_named_like_a_fixed_state_raises(self) -> None:
         """Test that a variant cannot take the name of one of the three fixed states.
 
@@ -183,6 +222,7 @@ class TestMissingModalityTable(unittest.TestCase):
                 CAMERA_ONLY,
                 trained_with_modality_dropout=False,
                 variants={"LiDAR only": LIDAR_ONLY},
+                names=["*"],
             )
 
     def test_training_has_to_be_stated(self) -> None:
@@ -198,7 +238,11 @@ class TestMissingModalityTable(unittest.TestCase):
         for trained in (True, False):
             with self.subTest(trained=trained):
                 table = missing_modality_table(
-                    BOTH, LIDAR_ONLY, CAMERA_ONLY, trained_with_modality_dropout=trained
+                    BOTH,
+                    LIDAR_ONLY,
+                    CAMERA_ONLY,
+                    trained_with_modality_dropout=trained,
+                    names=["*"],
                 )
                 self.assertIs(table.trained_with_modality_dropout, trained)
 
@@ -217,6 +261,7 @@ class TestMissingModalityTable(unittest.TestCase):
             CAMERA_ONLY,
             trained_with_modality_dropout=True,
             variants={"front camera off": {"mAP": 0.4375, "mAP_car": 0.75}},
+            names=["*"],
         )
 
         lines = table.to_markdown().splitlines()
