@@ -29,34 +29,6 @@ sit on the integer pixel coordinates, the one the frustum of
 which runs from pixel 0 to pixel ``size - 1``. The span is closed: a point on a plane is
 inside. The projection is a pinhole projection that ignores the distortion coefficients, so the
 images must be undistorted.
-
-The two spans along the width of an image 4 pixels wide, and five boxes in front of the camera,
-each drawn as the extent of its eight corners along ``u``. The height behaves the same way::
-
-    u in pixels             -0.5 0         1         2         3    3.5  4
-                            :    |         |         |         |    :    |
-    pixel_offset 0               [---------------------------------------]
-    pixel_offset 0.5        [---------------------------------------]
-
-    box A              AAAA :    |                                  :    |
-    box B                   :BBBB|                                  :    |
-    box C                   :  CCCCCCC                              :    |
-    box D                   :    |                                  :DDDD|
-    box E                   :    |                                  :    | EEEE
-
-==== ================================== ================== ====================
-Box  Extent                             ``pixel_offset=0`` ``pixel_offset=0.5``
-==== ================================== ================== ====================
-A    left of both spans                 filtered out       filtered out
-B    between pixel -0.5 and pixel 0     filtered out       kept
-C    across pixel 0                     kept               kept
-D    between pixel 3.5 and pixel 4      kept               filtered out
-E    right of both spans                filtered out       filtered out
-==== ================================== ================== ====================
-
-A box is filtered out only when its whole extent is outside the span, so C, which reaches into
-both spans, is kept either way. B and D are the boxes the offset decides: 0.5 keeps the half
-pixel left of pixel 0 and gives up the half pixel right of pixel ``size - 0.5``.
 """
 
 from __future__ import annotations
@@ -77,6 +49,36 @@ def outside_camera_planes(
     pixel_offset: float = 0.0,
 ) -> Bool[Tensor, "num_cameras *shape 5"]:
     """Tell on which side of the five planes of every camera the points lie.
+
+    The two spans along the width of an image 4 pixels wide, and five boxes in front of the
+    camera, each drawn as the extent of its eight corners along ``u``. The height behaves the
+    same way::
+
+        u in pixels             -0.5 0         1         2         3    3.5  4
+                                :    |         |         |         |    :    |
+        pixel_offset 0               [---------------------------------------]
+        pixel_offset 0.5        [---------------------------------------]
+
+        box A              AAAA :    |                                  :    |
+        box B                   :BBBB|                                  :    |
+        box C                   :  CCCCCCC                              :    |
+        box D                   :    |                                  :DDDD|
+        box E                   :    |                                  :    | EEEE
+
+    ==== ================================== ================== ====================
+    Box  Extent                             ``pixel_offset=0`` ``pixel_offset=0.5``
+    ==== ================================== ================== ====================
+    A    left of both spans                 filtered out       filtered out
+    B    between pixel -0.5 and pixel 0     filtered out       kept
+    C    across pixel 0                     kept               kept
+    D    between pixel 3.5 and pixel 4      kept               filtered out
+    E    right of both spans                filtered out       filtered out
+    ==== ================================== ================== ====================
+
+    :func:`boxes_in_camera_views` filters a box out only when all its corners are outside the
+    same plane, so C, which reaches into both spans, is kept either way. B and D are the boxes
+    the offset decides: 0.5 keeps the half pixel left of pixel 0 and gives up the half pixel
+    right of pixel ``size - 0.5``.
 
     Args:
         points: Points in the lidar frame.
