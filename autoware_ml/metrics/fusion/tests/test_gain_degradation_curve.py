@@ -113,6 +113,30 @@ class TestGainDegradationCurve(unittest.TestCase):
             ),
         )
 
+    def test_curves_and_left_out_metrics_keep_the_report_order(self) -> None:
+        """Test that curves and left-out metrics follow the order the runs report the names.
+
+        Input: two levels where every run reports ``mAP_car`` before ``mAP`` and
+        ``z_missing`` before ``a_nan``, the two last ones without a usable value at the
+        degraded level.
+        Expected: the curves ``mAP_car`` then ``mAP``, and the left-out ``z_missing`` then
+        ``a_nan``, not the alphabetical order.
+        Check: the curve names and the names of the ``not_compared`` entries.
+        """
+        fused = {
+            "clean": {"mAP_car": 0.5, "mAP": 0.5, "z_missing": 0.5, "a_nan": 0.5},
+            "degraded": {"mAP_car": 0.25, "mAP": 0.25, "a_nan": math.nan},
+        }
+        single_sensor = {
+            "clean": {"mAP_car": 0.5, "mAP": 0.5, "z_missing": 0.5, "a_nan": 0.5},
+            "degraded": {"mAP_car": 0.125, "mAP": 0.125, "z_missing": 0.125, "a_nan": 0.125},
+        }
+
+        result = gain_degradation_curve(fused, single_sensor, names=["*"])
+
+        self.assertEqual([curve.name for curve in result.curves], ["mAP_car", "mAP"])
+        self.assertEqual([item.name for item in result.not_compared], ["z_missing", "a_nan"])
+
     def test_metric_only_a_degraded_run_reports_is_listed(self) -> None:
         """Test that a metric the fused model lacks at the clean level is still selected.
 
