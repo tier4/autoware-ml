@@ -25,19 +25,64 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 import torch
-from jaxtyping import Bool, Float32, Int64, Shaped
+from jaxtyping import Bool, Float, Float32, Int64, Shaped
 from torch import Tensor
 
+from autoware_ml.geometry.utils import transform_points, uniform_scale
 from autoware_ml.types.dataset import DatasetFormat
 
 # Role of a padded agent slot and type of a padded polyline slot, outside every enum value
 PADDED_INDEX = -1
 
 
+class AgentStates(NamedTuple):
+    """
+    Named tuple to represent the states of agents, the center, the heading and the planar
+    velocity, over any leading dimensions such as the agents and the steps.
+    """
+
+    # (..., 3), (x, y, z) center of every state in meters
+    positions: Float[Tensor, "*batch 3"]
+    # (..., ), heading of every state in radians
+    headings: Float[Tensor, "*batch"]
+    # (..., 2), planar (vx, vy) velocity of every state in meters per second
+    velocities: Float[Tensor, "*batch 2"]
+
+    def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> AgentStates:
+        """
+        Express the states in another frame.
+
+        The positions take the whole transform, the headings and the velocities its planar
+        part, so a flip mirrors them and a scale scales the velocities.
+
+        Args:
+          transformation_matrix: Transform from the frame of the states to the new one, a
+            rotation, a flip, a uniform scale and a translation.
+
+        Returns:
+          AgentStates: The states in the new frame.
+
+        Raises:
+          ValueError: If the transform is not a rotation, a flip, a uniform scale and a
+            translation.
+        """
+
+        matrix = transformation_matrix.to(self.positions)
+        uniform_scale(matrix)
+        planar = matrix[:2, :2]
+        directions = torch.stack([self.headings.cos(), self.headings.sin()], dim=-1) @ planar.T
+        return AgentStates(
+            positions=transform_points(self.positions, matrix),
+            headings=torch.atan2(directions[..., 1], directions[..., 0]),
+            velocities=self.velocities @ planar.T,
+        )
+
+
 class AgentTracksSample(NamedTuple):
     """
     Named tuple to represent the agent tracks of one scenario over its time window, in the
-    coordinate frame of the source (the city frame for Argoverse 2).
+    coordinate frame of the source: the city frame for Argoverse 2, the point cloud frame of
+    the current record for T4Dataset, which follows the lidar augmentation of the sample.
 
     Every tensor is indexed by agent first and by step second. A step an agent was not observed
     at is marked invalid and carries zeros.
@@ -84,6 +129,40 @@ class AgentTracksSample(NamedTuple):
         """Number of steps in the window."""
         return self.positions.shape[1]
 
+    @property
+    def states(self) -> AgentStates:
+        """States of every agent at every step."""
+        return AgentStates(self.positions, self.headings, self.velocities)
+
+    def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> AgentTracksSample:
+        """
+        Move the tracks into another frame, such as the frame of a lidar augmentation.
+
+        The states move as AgentStates.transform moves them, the sizes take the scale.
+        Unobserved steps keep their zeros.
+
+        Args:
+          transformation_matrix: Transform from the frame of the tracks to the new one, a
+            rotation, a flip, a uniform scale and a translation.
+
+        Returns:
+          AgentTracksSample: The tracks in the new frame.
+
+        Raises:
+          ValueError: If the transform is not a rotation, a flip, a uniform scale and a
+            translation.
+        """
+
+        matrix = transformation_matrix.to(self.positions)
+        states = self.states.transform(matrix)
+        observed = self.valid[..., None]
+        return self._replace(
+            positions=torch.where(observed, states.positions, 0.0),
+            headings=torch.where(self.valid, states.headings, 0.0),
+            velocities=torch.where(observed, states.velocities, 0.0),
+            sizes=self.sizes * uniform_scale(matrix) if self.sizes is not None else None,
+        )
+
 
 class MapPolylinesSample(NamedTuple):
     """
@@ -106,6 +185,20 @@ class MapPolylinesSample(NamedTuple):
     def num_polylines(self) -> int:
         """Number of polylines in the map."""
         return self.points.shape[0]
+
+    def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> MapPolylinesSample:
+        """
+        Move the polylines into another frame.
+
+        Args:
+          transformation_matrix: Transform from the frame of the polylines to the new one.
+
+        Returns:
+          MapPolylinesSample: The polylines in the new frame, unset points kept at zero.
+        """
+
+        points = transform_points(self.points, transformation_matrix.to(self.points))
+        return self._replace(points=torch.where(self.valid[..., None], points, 0.0))
 
     @property
     def num_points_per_polyline(self) -> int:
@@ -149,6 +242,27 @@ class MotionGTSample(NamedTuple):
     agents: AgentTracksSample
     # The vector map of the scenario, None when it was not loaded or the scenario has none
     map_polylines: MapPolylinesSample | None = None
+
+    def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> MotionGTSample:
+        """
+        Move the agent tracks and the vector map into another frame.
+
+        Args:
+          transformation_matrix: Transform from the frame of the scenario to the new one, see
+            AgentTracksSample.transform.
+
+        Returns:
+          MotionGTSample: The ground truth in the new frame.
+        """
+
+        return MotionGTSample(
+            agents=self.agents.transform(transformation_matrix),
+            map_polylines=(
+                self.map_polylines.transform(transformation_matrix)
+                if self.map_polylines is not None
+                else None
+            ),
+        )
 
 
 def _pad_rows(
