@@ -238,7 +238,7 @@ class TestRoPELookup(unittest.TestCase):
         Input: the export module of a seg head with a RoPE block in ``dec0`` and ``dec1``, on
         ``SPARSE_SHAPE``.
         Expected: each stage of the export copy has a table for the largest axis of its own
-        grid, 21 unpooled and 11 pooled once, and the live head still has none.
+        grid, 21 at the input level and 11 pooled once, and the live head still has none.
         """
         seg3d_head = _build_rope_seg3d_head()
 
