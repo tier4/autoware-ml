@@ -49,7 +49,7 @@ class MyModel(ModuleBaseModel):
         num_classes: int,
         ignore_index: int,
         log_dict_configs: LogDictConfigs,
-        **kwargs: Any,  # data_preprocessor, optimizer, scheduler, metrics
+        **kwargs: Any,  # data_preprocessor, optimizer, scheduler, metric_suites
     ):
         super().__init__(log_dict_configs=log_dict_configs, **kwargs)
         self.encoder = encoder
@@ -123,7 +123,10 @@ class MyModel(ModuleBaseModel):
    of every scene in time order to each batch position. The plain `DataModule` and bare
    dataloaders give no such order. The model config composes
    `/datamodule/streaming@datamodule: default_streaming_datamodule` after its database
-   datamodule to get one. Models that override an epoch-start hook
+   datamodule to get one. A model whose losses leave out the frames between key frames, which
+   carry no annotations, sets `skips_unsupervised_frames` to `True`, for example a segmentation
+   loss that honours the ignore index the dataset writes on their points. `_core_step` refuses a
+   batch holding such a frame for every other model outside of prediction. Models that override an epoch-start hook
    (`on_train_epoch_start`, `on_validation_epoch_start`, `on_test_epoch_start`,
    `on_predict_epoch_start`) call `super()` first; the validation and test hooks of the base
    model reset the metric suites.
@@ -194,7 +197,7 @@ model:
   _target_: autoware_ml.models.my_task.my_model.MyModel
   num_classes: ${class_count:${taxonomy.segmentation3d.class_names}}
   ignore_index: ${taxonomy.segmentation3d.ignore_index}
-  metrics: ${metrics}
+  metric_suites: ${metric_suites}
   log_dict_configs:
     _target_: autoware_ml.models.module_base_model.LogDictConfigs
     _convert_: all
@@ -229,7 +232,7 @@ data_preprocessor:
 The dataset base declares the classes the model trains under `taxonomy` and the metric suites
 from the `metrics` group of the evaluated database. Every model family writes its own optimizer
 in its base, as above. The experiment
-root declares `metrics`, `metric_ranges`, `database` and the experiment name as mandatory, so a
+root declares `metric_suites`, `metric_ranges`, `database` and the experiment name as mandatory, so a
 leaf cannot run until it names them.
 
 Create a range base per database that composes its metric suites and datamodule, declares the
@@ -241,7 +244,7 @@ and writes the pipelines under `datasets.train` and `datasets.test`:
 defaults:
   - ../base
   - /metrics/t4dataset/segmentation3d/default_segmentation3d_metrics
-  - /metrics/t4dataset/segmentation3d@metrics: default_segmentation3d_metric_suites
+  - /metrics/t4dataset/segmentation3d@metric_suites: default_segmentation3d_metric_suites
   - /metrics/t4dataset/segmentation3d@metric_ranges: default_segmentation3d_120m_metric_ranges
   - /datamodule@datamodule: t4dataset/default_segmentation3d_datamodule
   # The experiment selects the taxonomy that folds the labels of its database onto the classes
@@ -355,8 +358,9 @@ datamodule:
 ```
 
 !!! note
-    The trainer, callbacks, logger, deploy and path settings come from the modules under
-    `autoware_ml/configs/defaults/modules/`, composed by
+    The trainer, callbacks, deploy and path settings come from the modules under
+    `autoware_ml/configs/defaults/modules/` and the experiment logger from the `logger` config
+    group in `autoware_ml/configs/logger/`, composed by
     `autoware_ml/configs/tasks/default_task.yaml`.
 
 Runtime preprocessing lives at the top level of the composed config and is
