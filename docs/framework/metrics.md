@@ -1514,7 +1514,7 @@ retrained.
 | LiDAR only            | what is left without the cameras, the rest is the camera contribution |
 | cameras only          | whether the model survives a LiDAR outage                             |
 | a variant             | part of a sensor missing, for example one camera masked               |
-| mean of sensor states | one number that rewards a model that works in every sensor state      |
+| Mean of sensor states | one number that rewards a model that works in every sensor state      |
 
 ```python
 from autoware_ml.metrics.fusion.missing_modality_table import missing_modality_table
@@ -1533,7 +1533,15 @@ print(table.to_markdown())
 Every missing-sensor state reports its `score`, its `drop` against the score with both sensors
 and the share `retained`, the score divided by the one with both sensors. A row also gives the
 `camera_contribution` (both sensors minus LiDAR only), the `lidar_contribution` (both sensors
-minus cameras only) and the `sensor_state_mean` of the three fixed states.
+minus cameras only) and the `sensor_state_mean` of the three fixed states. These are plain
+differences, ratios and means, which read as the columns above say on a metric where higher is
+better. On an error metric, such as `ece` or `mATE_*`, the signs flip, so give those metrics a
+table of their own rather than selecting them with `["*"]`.
+
+In `to_markdown` every missing-sensor cell holds the score and, in brackets, the share retained,
+for example `0.3750 (75.0%)`. A metric that scores 0 with both sensors has no share (`retained`
+is NaN) and shows `n/a`. The metrics left out follow the table with their reasons. A variant
+cannot take the name of a fixed sensor state: that raises a `ValueError`.
 
 `trained_with_modality_dropout` has no default. A model that never saw a missing sensor in
 training usually collapses without its LiDAR, one trained with sensors masked at random keeps a

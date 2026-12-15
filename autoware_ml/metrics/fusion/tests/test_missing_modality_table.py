@@ -124,17 +124,22 @@ class TestMissingModalityTable(unittest.TestCase):
         """Test that the retained share is NaN when the score with both sensors is zero.
 
         Input: a metric that is 0.0 with both sensors and 0.0 and 0.125 with one.
-        Expected: the drops are 0.0 and 0.125, and both retained shares are NaN, not an
-        error and not infinity.
-        Check: the drops and ``math.isnan`` of both shares.
+        Expected: the drops are 0.0 and 0.125, both retained shares are NaN, not an error
+        and not infinity, and the Markdown row shows ``n/a`` for them.
+        Check: the drops, ``math.isnan`` of both shares and the rendered row.
         """
-        row = missing_modality_table(
+        table = missing_modality_table(
             {"m": 0.0}, {"m": 0.0}, {"m": 0.125}, trained_with_modality_dropout=False, names=["*"]
-        ).rows[0]
+        )
+        row = table.rows[0]
 
         self.assertEqual((row.lidar_only.drop, row.camera_only.drop), (0.0, 0.125))
         self.assertTrue(math.isnan(row.lidar_only.retained))
         self.assertTrue(math.isnan(row.camera_only.retained))
+        self.assertEqual(
+            table.to_markdown().splitlines()[-1],
+            "| m | 0.0000 | 0.0000 (n/a) | 0.1250 (n/a) | 0.0417 |",
+        )
 
     def test_metric_without_a_value_in_every_state_is_left_out(self) -> None:
         """Test that a metric a state lacks, or holds as NaN, gets no row.
@@ -283,6 +288,33 @@ class TestMissingModalityTable(unittest.TestCase):
             "| mAP_car | 0.7500 | 0.5000 (66.7%) | 0.2500 (33.3%) | 0.7500 (100.0%) | 0.5000 |",
         )
         self.assertEqual(len(lines), 6)
+
+    def test_markdown_lists_the_metrics_left_out(self) -> None:
+        """Test that the Markdown ends with the metrics left out and their reasons.
+
+        Input: the two-metric table with ``mAP_car`` missing from the cameras-only run.
+        Expected: the ``mAP`` row, then an empty line, ``Not compared:``, an empty line and
+        ``mAP_car`` with the run that lacks it.
+        Check: the last five rendered lines.
+        """
+        table = missing_modality_table(
+            BOTH,
+            LIDAR_ONLY,
+            {"mAP": 0.125},
+            trained_with_modality_dropout=False,
+            names=["*"],
+        )
+
+        self.assertEqual(
+            table.to_markdown().splitlines()[-5:],
+            [
+                "| mAP | 0.5000 | 0.3750 (75.0%) | 0.1250 (25.0%) | 0.3333 |",
+                "",
+                "Not compared:",
+                "",
+                "- mAP_car: not reported by the run with cameras only",
+            ],
+        )
 
 
 if __name__ == "__main__":

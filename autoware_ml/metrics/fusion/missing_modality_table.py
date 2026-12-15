@@ -54,8 +54,10 @@ class SensorStateScore(BaseModel):
     Attributes:
       state: Name of the sensor state, for example ``LiDAR only``.
       score: Value of the metric in this state.
-      drop: ``score - both``, negative when the missing input costs score.
-      retained: ``score / both``, the share of the score with both sensors that is kept. NaN
+      drop: ``score - both``, a plain difference: negative when the missing input costs
+        score on a metric where higher is better, positive when it raises an error metric.
+      retained: ``score / both``, the share of the score with both sensors that is kept on a
+        metric where higher is better; above 1 on an error metric means the error grew. NaN
         when the score with both sensors is zero.
     """
 
@@ -90,12 +92,22 @@ class MissingModalityRow(BaseModel):
 
     @property
     def camera_contribution(self) -> float:
-        """What the cameras add: the score with both sensors minus the one with LiDAR alone."""
+        """
+        The score with both sensors minus the one with LiDAR alone, a plain difference.
+
+        It is what the cameras add on a metric where higher is better; on an error metric a
+        negative value means the cameras lower the error.
+        """
         return self.both - self.lidar_only.score
 
     @property
     def lidar_contribution(self) -> float:
-        """What the LiDAR adds: the score with both sensors minus the one with cameras alone."""
+        """
+        The score with both sensors minus the one with cameras alone, a plain difference.
+
+        It is what the LiDAR adds on a metric where higher is better; on an error metric a
+        negative value means the LiDAR lowers the error.
+        """
         return self.both - self.camera_only.score
 
     @property
@@ -127,8 +139,10 @@ class MissingModalityTable(BaseModel):
         Render the table in Markdown, one row per metric and one column per sensor state.
 
         Returns:
-          str: A line stating the training, then the table. Every missing-sensor column
-          holds the score and, in brackets, the share of the score with both sensors kept.
+          str: A line stating the training, then the table, then the metrics left out with
+          their reasons, if any. Every missing-sensor column holds the score and, in
+          brackets, the share of the score with both sensors kept, or ``n/a`` where that
+          share is NaN.
         """
         states = (_LIDAR_ONLY, _CAMERA_ONLY, *self.variant_states)
         lines = [
@@ -140,11 +154,19 @@ class MissingModalityTable(BaseModel):
         ]
         for row in self.rows:
             cells = " | ".join(
-                f"{state.score:.4f} ({state.retained:.1%})"
+                f"{state.score:.4f} ({_share(state.retained)})"
                 for state in (row.lidar_only, row.camera_only, *row.variants)
             )
             lines.append(f"| {row.name} | {row.both:.4f} | {cells} | {row.sensor_state_mean:.4f} |")
+        if self.not_compared:
+            lines += ["", "Not compared:", ""]
+            lines += [f"- {item.name}: {item.reason}" for item in self.not_compared]
         return "\n".join(lines)
+
+
+def _share(retained: float) -> str:
+    """A retained share as a percentage, or ``n/a`` when there is none."""
+    return "n/a" if math.isnan(retained) else f"{retained:.1%}"
 
 
 def _state_score(state: str, score: float, both: float) -> SensorStateScore:
@@ -170,7 +192,10 @@ def missing_modality_table(
     Build the missing-modality table of one set of weights.
 
     Every run evaluates the same weights on the same split, differing only in which sensor
-    input is masked. ``retained`` reads as a share for the scores where higher is better.
+    input is masked. Every derived value is a plain difference, ratio or mean, which reads as
+    a cost, a share kept or a contribution on a metric where higher is better. On an error
+    metric, such as ``ece`` or ``mATE_*``, the signs flip, so give those metrics a table of
+    their own.
 
     Args:
       both: Scores with both sensors.
@@ -182,7 +207,8 @@ def missing_modality_table(
         for example one camera masked.
       names: Shell-style patterns selecting the metric names of the table, matched as in
         :func:`~autoware_ml.metrics.fusion.run_scores.select_names` against the names any
-        run reports, for example ``["*"]`` for every metric.
+        run reports, for example ``["test/det3d/mAP*"]``. ``["*"]`` also selects the error
+        metrics the suites log.
 
     Returns:
       MissingModalityTable: One row per compared metric and the metrics left out.
