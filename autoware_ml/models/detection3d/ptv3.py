@@ -29,8 +29,8 @@ from copy import deepcopy
 from typing import Any
 
 import torch
-from jaxtyping import Float, Int64, Integer
 import torch.nn as nn
+from jaxtyping import Float, Int64, Integer
 from torch.onnx.operators import shape_as_tensor
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs

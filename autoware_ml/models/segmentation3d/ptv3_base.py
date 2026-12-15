@@ -414,7 +414,7 @@ class PTv3BaseModel(ModuleBaseModel):
                 produced[f"serialized_pooling_{stage_index}_{field}"] = getattr(meta, field)
             # The heads read the cluster under the name of their input.
             produced[f"pooling_cluster_{stage_index}"] = meta.cluster
-        # The detection heads read the grid coordinates of the stages they rebuild
+        # The detection heads read the grid coordinates of the stages they rebuild.
         stage_grid_coords = (
             encoder_inputs["grid_coord"],
             *(meta.grid_coord for meta in metadata[:-1]),
