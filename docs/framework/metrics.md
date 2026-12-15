@@ -1397,34 +1397,52 @@ delta(slice) = score_fused(slice) - best over single-sensor models m of score_m(
 ```python
 from autoware_ml.metrics.fusion.delta_over_best_single_sensor import delta_over_best_single_sensor
 
-result = delta_over_best_single_sensor(
+single_sensor = {"lidar": lidar_scores, "camera": camera_scores}
+detection = delta_over_best_single_sensor(
     fused=fused_scores,
-    single_sensor={"lidar": lidar_scores, "camera": camera_scores},
-    names=["test/det3d/mAP*", "test/det3d/ece"],
-    lower_is_better=["test/det3d/ece"],
-    noise_floor=0.002,
+    single_sensor=single_sensor,
+    names=["test/det3d/mAP*"],
+    lower_is_better=[],
+    noise_floor=map_noise_floor,
 )
-print(result.to_markdown())
+calibration = delta_over_best_single_sensor(
+    fused=fused_scores,
+    single_sensor=single_sensor,
+    names=["test/det3d/ece"],
+    lower_is_better=["test/det3d/ece"],
+    noise_floor=ece_noise_floor,
+)
+print(detection.to_markdown())
+print(calibration.to_markdown())
 ```
 
-| Argument          | Meaning                                                                                |
-| ----------------- | -------------------------------------------------------------------------------------- |
-| `fused`           | logged metrics of the fused model                                                      |
-| `single_sensor`   | model name to the logged metrics of each single-sensor model                           |
-| `names`           | shell-style patterns selecting the metrics to compare, every metric by default         |
-| `lower_is_better` | patterns of the metrics where lower is better, their best single sensor is the lowest  |
-| `noise_floor`     | size a delta has to exceed to count, see below                                         |
+| Argument          | Meaning                                                                       |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `fused`           | logged metrics of the fused model                                             |
+| `single_sensor`   | model name to the logged metrics of each single-sensor model                  |
+| `names`           | patterns selecting the metrics to compare, required: `["*"]` for every metric |
+| `lower_is_better` | patterns of the metrics where lower is better, required: `[]` for none        |
+| `noise_floor`     | size a delta has to exceed to count, see below                                |
+
+The patterns are shell-style and match the whole name, case-sensitively, and `*` also matches
+`/`, unlike in a shell, so `test/*/mAP` selects `test/det3d/mAP` and every
+`test/det3d/<filter>/mAP` alike. A pattern that matches no metric name raises an error, since a
+misspelled `lower_is_better` pattern would otherwise turn an error metric into one where higher
+is better. Neither list has a default: the suites log error metrics too, such as `ece` and the
+`mATE_*` errors, so the direction of every compared metric is the caller's choice.
 
 Each compared metric reports both values, the name of the best single-sensor model, the signed
 `delta`, `fused_is_better` (a positive delta, or a negative one where lower is better) and
 `above_noise_floor`. Applied to a calibration error it answers whether fusion also improves
-the calibration of the scores.
+the calibration of the scores. `to_markdown` renders the compared metrics as a table, followed by
+the noise floor and the metrics left out with their reasons.
 
 The delta is about the modality only when the single-sensor models are the fused model with one
 sensor branch removed, trained on the same data with the same schedule. Otherwise it mixes the
 modality with the architecture. The noise floor is the difference two evaluations of one
 unchanged setup show: measure it by running one setup twice, and read a delta below it as no
-difference.
+difference. One call holds every metric it selects to one floor, while the spread differs between
+metric families, so compare one family per call with its own floor, as the example does.
 
 ## Attaching metrics
 

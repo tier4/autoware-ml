@@ -142,7 +142,7 @@ def delta_over_best_single_sensor(
         higher is better. The best single-sensor model of these is the one with the lowest
         value. Every other metric counts as higher is better. Each pattern has to match a
         selected name. There is no default, so the direction of every metric is a choice of
-        the caller: the metric suites also log errors, such as ``ece`` and ``mATE``.
+        the caller: the metric suites also log errors, such as ``ece`` and ``mATE_*``.
       noise_floor: Size a delta has to exceed to count as above the noise, in the unit of the
         compared metrics: the difference two evaluations of one unchanged setup show.
 
