@@ -276,6 +276,7 @@ These draw for every frame on its own, with the flag on as well:
 | `RandomDropout`                 | points dropped                                                |
 | `PointsRandomShuffle`           | order of the points                                           |
 | `LoadMultiSweepPointsFromFile`  | sweeps picked with a random `selection`                       |
+| `MaskSensorModalities`          | whether the sensor is masked, when `probability` is set       |
 | their `probability`             | whether the transform is applied                              |
 
 Every other transform draws nothing. `CalibrationMisalignment` therefore gives every frame of a
@@ -313,7 +314,9 @@ class MyTransform(BaseTransform):
 Every draw has to come from `random_state`, in an order and a number that do not depend on the
 sample, so every frame of a scene draws the same values.
 
-**Masking a sensor at test time.** `MaskSensorModalities`
+#### Masking a sensor at test time
+
+`MaskSensorModalities`
 (`autoware_ml/transforms/camera_lidar/modality.py`) evaluates a camera-LiDAR model with a sensor
 missing. It masks the LiDAR points, the images of chosen cameras, or both, and leaves the weights
 and the ground truth as they are, apart from the segmentation labels of removed points.
