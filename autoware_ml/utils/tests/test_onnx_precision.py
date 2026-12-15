@@ -37,6 +37,7 @@ from autoware_ml.utils.onnx_precision import (
     OpFp32Inputs,
     convert_onnx_precision,
     declared_fp32,
+    _node_in_scopes,
     declared_onnx_precisions,
     resolve_onnx_precision,
     should_convert_precision,
@@ -519,3 +520,13 @@ class TestFp32ModuleInputs(unittest.TestCase):
         """
         feats = [torch.ones(2, dtype=torch.float16), torch.ones(2, dtype=torch.float16)]
         self.assertEqual(_PairModule()(feats).dtype, torch.float32)
+
+
+class TestNodeInScopes(unittest.TestCase):
+    def test_the_root_scope_matches_every_node(self) -> None:
+        """
+        Input: the root module as the only scope, the empty name, and a node of a submodule.
+        Expected: the node is in scope. Before the fix the empty name matched only nodes with no
+          module segment, so the nodes of a root Fp32Module stayed fp16.
+        """
+        self.assertTrue(_node_in_scopes("/0/Gemm", [""]))

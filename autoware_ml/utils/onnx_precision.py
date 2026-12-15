@@ -473,6 +473,9 @@ def _node_in_scopes(node_name: str, scopes: Sequence[str]) -> bool:
     segments = node_name.strip("/").split("/")[:-1]
     paths = (".".join(segments), ".".join(re.sub(r"_\d+$", "", s) for s in segments))
     for scope in scopes:
+        if not scope:
+            # The root module is in scope, so every node it exports is.
+            return True
         parts = scope.split(".")
         for start in range(len(parts)):
             tail = ".".join(parts[start:])
