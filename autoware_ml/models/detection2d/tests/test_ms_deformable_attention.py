@@ -492,8 +492,8 @@ class TestMSDeformableAttention(_DeformableAttentionTestCase):
                     },
                 )[0]
 
-                opsets = {entry.domain: entry.version for entry in exported.opset_import}
-                self.assertEqual(opsets.get("", opsets.get("ai.onnx")), 17)
+                opset_versions = {entry.domain: entry.version for entry in exported.opset_import}
+                self.assertEqual(opset_versions.get("", opset_versions.get("ai.onnx")), 17)
                 nodes = exported.graph.node
                 self.assertIn("GridSample", {node.op_type for node in nodes})
                 self.assertEqual({node.domain for node in nodes} - {"", "ai.onnx"}, set())
