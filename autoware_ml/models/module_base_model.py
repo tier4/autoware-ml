@@ -520,6 +520,33 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
             return None
         return DeploymentDeclaration(tuple(graphs), self.deployment_forward, self.deployment_reset)
 
+    def decode_deployed_outputs(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        outputs: Mapping[str, Shaped[torch.Tensor, "*shape"]],
+    ) -> ModelPredictions:
+        """Convert the outputs of a deployed run into task-level predictions.
+
+        The counterpart of :meth:`decode_outputs` for what :meth:`deployment_forward` returns:
+        the tensors the exported graphs give, by name, instead of the typed outputs of
+        ``forward()``. The predictions are the same kind, so whatever reads predictions, such
+        as :meth:`build_eval_output`, reads a deployed run alike.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from.
+            outputs: The model outputs :meth:`deployment_forward` returned, by name.
+
+        Returns:
+            Task-level predictions.
+
+        Raises:
+            NotImplementedError: When the model does not decode its deployed outputs.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement decode_deployed_outputs(), so the "
+            "outputs of its deployed function cannot be decoded into predictions."
+        )
+
     def build_export_specs(
         self, multi_task_batch_inputs: ModelBatchInputs
     ) -> dict[str, ExportSpec]:
