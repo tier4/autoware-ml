@@ -31,7 +31,7 @@ The leaf name spells out its variant: the voxel size, the backbone and neck, the
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `base.yaml`                                         | Model architecture, voxel preprocessor, optimizer, trainer settings, and ONNX export modules |
 | `<dataset>/base_<range>.yaml`                       | Point cloud range, evaluation ranges, proposal count, NMS and score thresholds, transforms   |
-| `<dataset>/bevfusion_lidar/base_lidar_<voxel>.yaml` | Voxel size, sparse encoder grid shapes, and head output stride                               |
+| `<dataset>/bevfusion_lidar/base_lidar_<voxel>.yaml` | Voxel size, sparse encoder grid shapes, head output stride, and the T4 TensorRT profile      |
 | `<dataset>/bevfusion_lidar/lidar_<variant>.yaml`    | Database selection, batch size, experiment name, epochs, and optional pretrained weights     |
 
 For T4Dataset the bundled configs stop at the bases `t4dataset/base_120m.yaml` and `t4dataset/bevfusion_lidar/base_lidar_voxel0170_120m.yaml`. They declare the classes the model trains and require the taxonomy that folds the labels of the database onto them, so a T4Dataset experiment lives in an external config root, see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists).
@@ -73,7 +73,7 @@ autoware-ml deploy \
     --release v1.0.0
 ```
 
-The export produces the ONNX modules for `autoware_universe/perception/autoware_bevfusion`. LiDAR-only configurations export a single `bevfusion_lidar.onnx` main body restricted to the first three inputs below, and the runtime node consumes it unchanged. Camera-LiDAR models export two modules: `bevfusion_image_backbone.onnx` encodes raw `uint8` multiview images (the training-time `1 / 255` normalization is baked into the graph) into `image_feats`, and `bevfusion_camera_lidar.onnx` is the main body consuming those features together with the LiDAR depth maps and precomputed `bev_pool` metadata. **The camera-LiDAR main body is not consumed by the current runtime node**: its inputs changed and the node has not been updated yet, see [Runtime compatibility](#runtime-compatibility).
+The export produces the ONNX modules for `autoware_universe/perception/autoware_bevfusion`. LiDAR-only configurations declare a single `bevfusion_lidar` graph, exported as `bevfusion_lidar.onnx`, a main body restricted to the first three inputs below that the runtime node consumes unchanged; the graph is single-sample, so the deploy refuses a predict batch of more than one sample. Camera-LiDAR models export two modules: `bevfusion_image_backbone.onnx` encodes raw `uint8` multiview images (the training-time `1 / 255` normalization is baked into the graph) into `image_feats`, and `bevfusion_camera_lidar.onnx` is the main body consuming those features together with the LiDAR depth maps and precomputed `bev_pool` metadata. **The camera-LiDAR main body is not consumed by the current runtime node**: its inputs changed and the node has not been updated yet, see [Runtime compatibility](#runtime-compatibility).
 
 | Input Tensor           | Description                                                                                                            |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -90,6 +90,8 @@ The export produces the ONNX modules for `autoware_universe/perception/autoware_
 Every main-body module returns the runtime detection interface: `bbox_pred` with the raw regression channels `(center, height, dim, rot, vel)` per proposal, `score` with per-proposal confidences, and `label_pred` with per-proposal class labels. Metric-space decoding happens in the runtime node. The `height` channel is the z of the box gravity center, which is how `autoware_bevfusion` reads it.
 
 Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/exports/` of a dedicated deploy run linked to the training run. Every module is stamped with its provenance and the `--release` version. Omit `--release` only for throwaway exports, which are stamped `unversioned`. TensorRT engine generation is disabled (`deploy.tensorrt.enabled=false`) because the runtime builds engines itself using the custom sparse-convolution and `bev_pool` plugins.
+
+The T4 lidar base on the 0.17 m grid (`base_lidar_voxel0170_120m.yaml`) carries the TensorRT profile of `bevfusion_lidar`, from one voxel to `eval_max_voxels`. `bevfusion_lidar` uses only the sparse convolutions, so with `libautoware_tensorrt_plugins_spconv.so` built (or the single `libautoware_tensorrt_plugins.so` of the universe package; see [TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)), an experiment on that base builds the engine with `deploy.tensorrt.enabled=true` and `'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins_spconv.so]'`. The nuScenes configs have no TensorRT profile.
 
 ## Runtime compatibility
 
@@ -125,10 +127,10 @@ The node has to build the depth maps that the graph used to build, with the same
 
 | Path                                                                         | Description                                      |
 | ---------------------------------------------------------------------------- | ------------------------------------------------ |
-| `autoware_ml/models/detection3d/main_modules/bevfusion.py`                   | BEVFusion model wrapper                          |
+| `autoware_ml/models/detection3d/main_modules/bevfusion.py`                   | BEVFusion model wrapper and its export modules   |
 | `autoware_ml/models/detection3d/main_modules/bevfusions/bevfusion_lidar.py`  | LiDAR BEV network                                |
 | `autoware_ml/models/detection3d/main_modules/bevfusions/bevfusion_camera.py` | Multiview image network                          |
-| `autoware_ml/models/detection3d/main_modules/bevfusions/export_wrappers.py`  | ONNX export wrappers                             |
+| `autoware_ml/models/detection3d/main_modules/bevfusions/export_wrappers.py`  | Output packing of the exported detection graphs  |
 | `autoware_ml/models/detection3d/view_transforms/depth_lss.py`                | Multiview image-to-BEV transform                 |
 | `autoware_ml/models/detection3d/main_modules/bevfusions/fuser.py`            | Camera-LiDAR BEV fusion layer                    |
 | `autoware_ml/models/detection3d/encoders/voxel.py`                           | Hard voxelization feature encoder                |

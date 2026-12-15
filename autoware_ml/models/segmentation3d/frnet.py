@@ -20,7 +20,7 @@ This module contains the high-level FRNet Lightning wrapper and export logic.
 from __future__ import annotations
 
 from copy import deepcopy
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import torch
@@ -140,6 +140,7 @@ class FRNet(ModuleBaseModel):
         decode_head: nn.Module,
         log_dict_configs: LogDictConfigs,
         auxiliary_head: Sequence[nn.Module] | None = None,
+        class_sets: Mapping[str, Sequence[str]] | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize FRNet.
@@ -150,8 +151,20 @@ class FRNet(ModuleBaseModel):
             decode_head: Main decode head.
             log_dict_configs: Logging configuration for training and validation.
             auxiliary_head: Optional auxiliary heads.
+            class_sets: Label sets of the segmentation taxonomy. FRNet cannot train on them, so
+                the taxonomy must have none.
             **kwargs: Keyword arguments forwarded to :class:`ModuleBaseModel`.
+
+        Raises:
+            ValueError: If the taxonomy has label sets.
         """
+        if class_sets:
+            raise ValueError(
+                f"FRNet cannot train on the label sets {sorted(class_sets)} of the segmentation "
+                "taxonomy: a set target indexes past the classes of its range-view and frustum "
+                "labels and losses. Use a taxonomy without class_sets, or a PTv3 segmentation "
+                "head, which trains on them."
+            )
         super().__init__(log_dict_configs=log_dict_configs, **kwargs)
         self.voxel_encoder = voxel_encoder
         self.backbone = backbone

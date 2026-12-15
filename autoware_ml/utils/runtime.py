@@ -27,15 +27,13 @@ import hydra
 import lightning as L
 import torch
 from hydra.core.hydra_config import HydraConfig
-from lightning.fabric.utilities.logger import _convert_params, _flatten_dict
-from lightning.pytorch.loggers import Logger, MLFlowLogger
+from lightning.pytorch.loggers import Logger
 from lightning.pytorch.utilities.rank_zero import rank_zero_only
 from omegaconf import DictConfig, OmegaConf, open_dict
 import polars as pl
 
 from autoware_ml.utils.config.resolvers import register_config_resolvers
 from autoware_ml.utils.config.settings import CONFIGS_ROOT, SETTINGS_FILE, Settings
-from autoware_ml.utils.mlflow_helpers import sanitize_mlflow_param_keys
 
 logger = logging.getLogger(__name__)
 
@@ -139,18 +137,34 @@ def set_seed(cfg: DictConfig) -> None:
     logger.info(f"Random seed: {cfg.seed}")
 
 
-def instantiate_callbacks(
-    cfg: DictConfig,
-    logger_enabled: bool = True,
-    checkpoint_dir: Path | None = None,
-) -> list[L.Callback]:
+def set_checkpoint_dir(cfg: DictConfig, checkpoint_dir: Path) -> None:
+    """Point every checkpoint-writing callback of the config at a checkpoint directory.
+
+    Training runs recorded by an experiment logger keep their checkpoints in the run directory.
+    Every callback that writes checkpoints (``ModelCheckpoint``, ``PeriodicCheckpoint``, ...)
+    declares a ``dirpath``. The config is changed before it is logged, so the logged
+    ``dirpath`` is where the checkpoints land.
+
+    Args:
+        cfg: Fully composed Hydra configuration.
+        checkpoint_dir: Checkpoint directory of the run.
+    """
+    if "callbacks" not in cfg:
+        return
+    for callback_cfg in cfg.callbacks.values():
+        if callback_cfg is None:
+            continue
+        if "dirpath" in callback_cfg:
+            with open_dict(callback_cfg):
+                callback_cfg.dirpath = str(checkpoint_dir)
+
+
+def instantiate_callbacks(cfg: DictConfig, logger_enabled: bool = True) -> list[L.Callback]:
     """Instantiate configured Lightning callbacks.
 
     Args:
         cfg: Fully composed Hydra configuration.
         logger_enabled: Whether the trainer will attach a logger.
-        checkpoint_dir: Optional checkpoint directory override used by training
-            runs when MLflow owns the artifact tree.
 
     Returns:
         Instantiated callback list. Returns an empty list when callbacks are
@@ -166,9 +180,6 @@ def instantiate_callbacks(
         target = callback_cfg.get("_target_", "")
         if not logger_enabled and target == "lightning.pytorch.callbacks.LearningRateMonitor":
             continue
-        if target == "lightning.pytorch.callbacks.ModelCheckpoint" and checkpoint_dir is not None:
-            with open_dict(callback_cfg):
-                callback_cfg.dirpath = str(checkpoint_dir)
         callbacks.append(hydra.utils.instantiate(callback_cfg))
     return callbacks
 
@@ -196,64 +207,3 @@ def instantiate_trainer(
         logger=trainer_logger if trainer_logger is not None else False,
         default_root_dir=str(root_dir),
     )
-
-
-# Mirrors the value truncation MLFlowLogger.log_hyperparams applies before logging.
-_MLFLOW_PARAM_VALUE_LIMIT = 250
-_MLFLOW_TAG_VALUE_LIMIT = 5000
-_PARAM_DRIFT_TAG = "param_drift"
-
-
-def _drop_params_already_logged(trainer_logger: MLFlowLogger, params: dict) -> dict:
-    """Keep MLflow params append-only when attaching to an existing run.
-
-    MLflow params are immutable, so a resumed run may only log new keys.
-    Identical keys are skipped; changed keys keep their originally logged
-    value, and each one is warned about and recorded in the mutable
-    ``param_drift`` run tag. The values actually in effect are always the
-    composed configuration's.
-
-    Args:
-        trainer_logger: MLflow logger attached to the current run.
-        params: Sanitized configuration parameters about to be logged.
-
-    Returns:
-        Flattened parameters that are not yet logged on the run.
-    """
-    logged = trainer_logger.experiment.get_run(trainer_logger.run_id).data.params
-    if not logged:
-        return params
-
-    flattened = _flatten_dict(_convert_params(params))
-    new_params: dict[str, object] = {}
-    drifted: list[str] = []
-    for key, value in flattened.items():
-        if key not in logged:
-            new_params[key] = value
-        elif logged[key] != str(value)[:_MLFLOW_PARAM_VALUE_LIMIT]:
-            drifted.append(f"{key}: {logged[key]} -> {value}")
-    for entry in drifted:
-        logger.warning("Param drift against the run's logged params: %s", entry)
-    if drifted:
-        trainer_logger.experiment.set_tag(
-            trainer_logger.run_id, _PARAM_DRIFT_TAG, "; ".join(drifted)[:_MLFLOW_TAG_VALUE_LIMIT]
-        )
-    return new_params
-
-
-def log_hyperparameters(cfg: DictConfig, trainer_logger: Logger | None) -> None:
-    """Log resolved hyperparameters through the configured trainer logger.
-
-    Args:
-        cfg: Fully composed Hydra configuration.
-        trainer_logger: Logger configured for the current trainer, if any.
-    """
-    if trainer_logger is None:
-        return
-
-    params = sanitize_mlflow_param_keys(OmegaConf.to_container(cfg, resolve=True))
-    # Off rank zero the MLflow experiment is a dummy and log_hyperparams is a
-    # no-op, so the reconciliation must not (and cannot) run there.
-    if isinstance(trainer_logger, MLFlowLogger) and rank_zero_only.rank == 0:
-        params = _drop_params_already_logged(trainer_logger, params)
-    trainer_logger.log_hyperparams(params)

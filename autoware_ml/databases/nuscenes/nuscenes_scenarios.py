@@ -66,6 +66,8 @@ class NuScenesScenarios(Scenarios):
           NuScenesScenarios: NuScenesScenarios class instance.
         """
 
+        for dataset_param in self.dataset_params:
+            dataset_param.reject_dataset_options("NuScenes")
         scenario_data = defaultdict(list)
         for dataset_param in self.dataset_params:
             scenario_data_for_version = self._build_scenario_data_for_version(dataset_param)

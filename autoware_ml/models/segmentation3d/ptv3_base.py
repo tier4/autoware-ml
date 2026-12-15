@@ -27,7 +27,12 @@ from torch.onnx.operators import shape_as_tensor
 
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
-from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
+from autoware_ml.deployment.graphs import (
+    DeploymentGraph,
+    ExportModule,
+    GraphExecutor,
+    GraphTensor,
+)
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     Block,
@@ -495,6 +500,41 @@ def stage_voxel_axis_name(stage_index: int) -> str:
     return f"serialized_pooling_{stage_index - 1}_out_voxels"
 
 
+def voxel_count_axis_ranges(
+    voxel_counts: Mapping[str, Sequence[int]], patch_sizes: Sequence[int]
+) -> dict[str, tuple[int, int, int]]:
+    """Return the TensorRT range of every dynamic axis of the PTv3 graphs.
+
+    Args:
+        voxel_counts: The ``min``, ``opt`` and ``max`` voxel counts of every level: the
+            input first, then the output of each pooling.
+        patch_sizes: The attention window of every level; a padded axis rounds a count up
+            to whole windows.
+
+    Returns:
+        ``(min, opt, max)`` by axis name, as the graphs' ``onnx_dynamic_axes`` name them.
+    """
+    ranges: dict[str, tuple[int, int, int]] = {}
+    for level, window in enumerate(patch_sizes):
+        counts = (
+            voxel_counts["min"][level],
+            voxel_counts["opt"][level],
+            voxel_counts["max"][level],
+        )
+        padded = tuple(-(-count // window) * window for count in counts)
+        if level == 0:
+            ranges["num_voxels"] = counts
+            ranges["padded_voxels"] = padded
+            continue
+        pooling = f"serialized_pooling_{level - 1}"
+        ranges[f"{pooling}_in_voxels"] = ranges[stage_voxel_axis_name(level - 1)]
+        ranges[f"{pooling}_out_voxels"] = counts
+        # A CSR offset array holds one more entry than the voxels it indexes.
+        ranges[f"{pooling}_out_voxels_plus_one"] = tuple(count + 1 for count in counts)
+        ranges[f"{pooling}_padded_voxels"] = padded
+    return ranges
+
+
 def stage_feature_names(stage_count: int) -> list[str]:
     """Return the per-stage encoder feature tensor names, finest to deepest."""
     return [f"point_feat_{stage_index}" for stage_index in range(stage_count)]
@@ -581,7 +621,7 @@ def make_serialized_pooling_from_flat_inputs(
     return metadata
 
 
-class PTv3EncoderExportModule(nn.Module):
+class PTv3EncoderExportModule(ExportModule):
     """The ``ptv3_encoder`` graph: voxels and serialization in, per-stage point features out."""
 
     def __init__(
@@ -754,7 +794,7 @@ def build_seg3d_head_input_dynamic_axes(
     return dynamic_axes
 
 
-class PTv3Seg3DHeadExportModule(nn.Module):
+class PTv3Seg3DHeadExportModule(ExportModule):
     """Export-only segmentation head decoding per-stage encoder features."""
 
     def __init__(

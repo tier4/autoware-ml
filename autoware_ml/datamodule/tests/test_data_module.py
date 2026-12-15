@@ -19,14 +19,17 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest import mock
 
 import lightning as L
 import polars as pl
 from torch.utils.data import DataLoader
 
 from autoware_ml.databases.base_database import BaseDatabase
+from autoware_ml.databases.scenarios import DatasetParams
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
@@ -39,7 +42,10 @@ from autoware_ml.datamodule.samplers import (
     GroupStreamingSampler,
 )
 from autoware_ml.datamodule.sources import DatasetSource
-from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
+from autoware_ml.datamodule.streaming_data_module import (
+    StreamingDataLoaderConfig,
+    StreamingDataModule,
+)
 from autoware_ml.datamodule.t4dataset.dataset import T4Dataset
 from autoware_ml.datamodule.common.detection3d import Detection3DTask
 from autoware_ml.datamodule.t4dataset.segmentation3d import T4Segmentation3DTask
@@ -49,6 +55,9 @@ from autoware_ml.datamodule.tests.corpus import (
     build_transforms,
     write_corpus,
 )
+from autoware_ml.resume.data_loader import ResumableDistributedSampler
+from autoware_ml.transforms.base import TransformsCompose
+from autoware_ml.transforms.camera.loading import LoadImagesFromFile
 from autoware_ml.types.dataset import SplitType
 
 
@@ -235,6 +244,7 @@ class MultiSourceTestCase(unittest.TestCase):
         train_dataloader: DataLoaderConfig | None = None,
         train_frame_sampling: FrameSamplingConfig | None = None,
         splitter: SingleSplitSplitter | None = None,
+        resumable_train_sampler: bool = False,
     ) -> DataModule:
         """Build a datamodule over the given sources with a splitter serving every record."""
         return DataModule(
@@ -245,6 +255,7 @@ class MultiSourceTestCase(unittest.TestCase):
             test_dataloader=None,
             predict_dataloader=None,
             train_frame_sampling=train_frame_sampling,
+            resumable_train_sampler=resumable_train_sampler,
         )
 
 
@@ -724,6 +735,63 @@ class TestFrameSampling(MultiSourceTestCase):
         self.assertIsInstance(loader.sampler, DistributedWeightedRandomSampler)
         self.assertEqual(len(list(loader.sampler)), len(self.main_records))
 
+    def test_the_resumable_sampler_is_opt_in_and_keeps_the_weights(self) -> None:
+        """
+        Input: the same training split with the resumable sampler switched on.
+        Expected: the loader draws through the resumable sampler, still weighted.
+        Check: the sampler type, its weights and the length of one epoch.
+        """
+        data_module = self.build_data_module(
+            {"main": build_source(self.main_database)},
+            train_dataloader=DataLoaderConfig(batch_size=1),
+            train_frame_sampling=FRAME_SAMPLING,
+            resumable_train_sampler=True,
+        )
+        data_module.setup("fit")
+
+        loader = data_module.train_dataloader()
+
+        self.assertIsInstance(loader.sampler, ResumableDistributedSampler)
+        self.assertIsNotNone(loader.sampler.weights)
+        self.assertEqual(len(list(loader.sampler)), len(self.main_records))
+        self.assertIn("train_dataloader", data_module.state_dict())
+
+    def test_the_resumable_sampler_draws_the_epoch_of_the_default_loader(self) -> None:
+        """
+        Test that the resumable sampler honours drop_last like the default weighted sampler.
+
+        Input: the training split with frame sampling and drop_last, on a number of ranks that
+            does not divide it, served by the default and by the resumable sampler.
+        Expected: both samplers drop the tail and draw epochs of the same length.
+        Check: the drop_last flag and the length of one epoch of each sampler.
+        """
+        num_records = len(self.main_records)
+        num_replicas = next(count for count in range(2, num_records) if num_records % count)
+        layout = (num_replicas, 0)
+        lengths = {}
+        for resumable in (False, True):
+            data_module = self.build_data_module(
+                {"main": build_source(self.main_database)},
+                train_dataloader=DataLoaderConfig(batch_size=1, drop_last=True),
+                train_frame_sampling=FRAME_SAMPLING,
+                resumable_train_sampler=resumable,
+            )
+            data_module.setup("fit")
+            with (
+                mock.patch(
+                    "autoware_ml.datamodule.samplers._world_size_and_rank", return_value=layout
+                ),
+                mock.patch.object(
+                    ResumableDistributedSampler, "distributed_layout", return_value=layout
+                ),
+            ):
+                sampler = data_module.train_dataloader().sampler
+            self.assertTrue(sampler.drop_last)
+            lengths[resumable] = len(list(sampler))
+
+        self.assertEqual(lengths[True], lengths[False])
+        self.assertEqual(lengths[True], num_records // num_replicas)
+
     def test_rejects_shuffling_next_to_the_weighted_sampler(self) -> None:
         """
         Input: a training loader asking to shuffle while frame sampling is set.
@@ -739,6 +807,35 @@ class TestFrameSampling(MultiSourceTestCase):
 
         with self.assertRaisesRegex(ValueError, "shuffle"):
             data_module.train_dataloader()
+
+
+class TestStreamSettings(unittest.TestCase):
+    """Stream settings belong to the dataloaders of the streaming datamodule."""
+
+    def test_a_plain_dataloader_has_no_stream_settings(self) -> None:
+        """
+        Input: plain dataloader settings that split scenes.
+        Expected: only the streaming datamodule splits scenes, the plain settings do not take it.
+        """
+        with self.assertRaisesRegex(TypeError, "scene_split_num"):
+            DataLoaderConfig(batch_size=1, scene_split_num=2)
+
+    def test_the_streaming_datamodule_refuses_plain_dataloaders(self) -> None:
+        """
+        Input: a streaming datamodule given plain dataloader settings.
+        Expected: TypeError naming the dataloader, its stream settings would be missing.
+        """
+        with self.assertRaisesRegex(TypeError, "train_dataloader"):
+            StreamingDataModule(
+                splitter=SingleSplitSplitter(),
+                sources={},
+                train_dataloader=DataLoaderConfig(batch_size=1),
+                validation_dataloader=None,
+                test_dataloader=None,
+                predict_dataloader=None,
+                train_frame_sampling=None,
+                seed=0,
+            )
 
 
 def with_scenes(
@@ -904,9 +1001,9 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
     def build_streaming_data_module(
         self,
         sources: Mapping[str, DatasetSource] | None = None,
-        train_dataloader: DataLoaderConfig | None = None,
-        validation_dataloader: DataLoaderConfig | None = None,
-        predict_dataloader: DataLoaderConfig | None = None,
+        train_dataloader: StreamingDataLoaderConfig | None = None,
+        validation_dataloader: StreamingDataLoaderConfig | None = None,
+        predict_dataloader: StreamingDataLoaderConfig | None = None,
         train_frame_sampling: FrameSamplingConfig | None = None,
         seed: int = 0,
     ) -> StreamingDataModule:
@@ -932,8 +1029,8 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
         training seed.
         """
         data_module = self.build_streaming_data_module(
-            train_dataloader=DataLoaderConfig(batch_size=2),
-            validation_dataloader=DataLoaderConfig(batch_size=1),
+            train_dataloader=StreamingDataLoaderConfig(batch_size=2),
+            validation_dataloader=StreamingDataLoaderConfig(batch_size=1),
             seed=7,
         )
         data_module.setup("fit")
@@ -948,6 +1045,20 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
         self.assertEqual((validation_sampler.batch_size, validation_sampler.shuffle), (1, False))
         self.assertEqual(list(validation_sampler), [4, 2, 0, 1, 3])
 
+    def test_scene_split_num_splits_every_scene_into_streams(self) -> None:
+        """
+        Input: a streaming datamodule whose validation loader splits every scene in two.
+        Expected: scene a of three frames streams as two frames and one, scene b of two as two
+          single frames.
+        Check: compare the scene groups of the validation sampler.
+        """
+        data_module = self.build_streaming_data_module(
+            validation_dataloader=StreamingDataLoaderConfig(batch_size=1, scene_split_num=2),
+        )
+        data_module.setup("fit")
+
+        self.assertEqual(data_module.val_dataloader().sampler.scene_groups, [[4, 2], [0], [1], [3]])
+
     def test_rejects_a_shuffling_loader(self) -> None:
         """
         Input: a streaming datamodule whose training loader asks to shuffle.
@@ -956,7 +1067,7 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
         Check: building the training loader raises a ValueError naming the shuffle.
         """
         data_module = self.build_streaming_data_module(
-            train_dataloader=DataLoaderConfig(batch_size=1, shuffle=True),
+            train_dataloader=StreamingDataLoaderConfig(batch_size=1, shuffle=True),
         )
         data_module.setup("fit")
 
@@ -972,8 +1083,8 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
         Check: both loaders raise a ValueError naming overfit_batches.
         """
         data_module = self.build_streaming_data_module(
-            train_dataloader=DataLoaderConfig(batch_size=2),
-            validation_dataloader=DataLoaderConfig(batch_size=1),
+            train_dataloader=StreamingDataLoaderConfig(batch_size=2),
+            validation_dataloader=StreamingDataLoaderConfig(batch_size=1),
         )
         data_module.setup("fit")
         data_module.trainer = L.Trainer(overfit_batches=2, accelerator="cpu", logger=False)
@@ -991,8 +1102,8 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
         Check: both loaders draw from the scene sampler.
         """
         data_module = self.build_streaming_data_module(
-            train_dataloader=DataLoaderConfig(batch_size=2),
-            validation_dataloader=DataLoaderConfig(batch_size=1),
+            train_dataloader=StreamingDataLoaderConfig(batch_size=2),
+            validation_dataloader=StreamingDataLoaderConfig(batch_size=1),
         )
         data_module.setup("fit")
         data_module.trainer = L.Trainer(accelerator="cpu", logger=False)
@@ -1018,7 +1129,7 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
             )
             data_module = self.build_streaming_data_module(
                 {"main": source},
-                predict_dataloader=DataLoaderConfig(batch_size=batch_size),
+                predict_dataloader=StreamingDataLoaderConfig(batch_size=batch_size),
             )
             data_module.setup("predict")
             return data_module.predict_dataloader()
@@ -1043,6 +1154,194 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
         """
         with self.assertRaisesRegex(ValueError, "frame sampling"):
             self.build_streaming_data_module(train_frame_sampling=FRAME_SAMPLING)
+
+
+class _NonKeyFrameDatabase(FakeDatabase):
+    """A fake database whose streamed dataset serves the frames between its key frames.
+
+    The streamed dataset holds the scenarios of ``streamed_splits``, a dataset keeping the
+    default holds those of the other splits.
+    """
+
+    streamed_splits: tuple[SplitType, ...] = (SplitType.TRAIN, SplitType.VAL, SplitType.TEST)
+
+    @property
+    def scenarios(self) -> Mapping[str, object]:
+        """One scenario group, its scenarios split between the two datasets."""
+        streamed = DatasetParams(dataset_name="streamed", sample_steps=1, non_key_frames=True)
+        annotated = DatasetParams(dataset_name="annotated", sample_steps=1)
+        scenario_data = {
+            split: [
+                SimpleNamespace(
+                    dataset_params=streamed if split in self.streamed_splits else annotated
+                )
+            ]
+            for split in (SplitType.TRAIN, SplitType.VAL, SplitType.TEST)
+        }
+        return {"group": SimpleNamespace(scenario_data=scenario_data)}
+
+
+class TestNonKeyFrames(unittest.TestCase):
+    """The frames between key frames feed a stream and carry no annotations."""
+
+    def setUp(self) -> None:
+        """Write a corpus whose second record lies between two key frames."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.records = write_corpus(self.root, num_records=3, non_key_records=frozenset({1}))
+        self.database = _NonKeyFrameDatabase(self.root, self.records, "streamed")
+
+    def test_a_non_key_frame_serves_no_labels(self) -> None:
+        """
+        Input: a segmentation and detection supervised corpus with a non-key frame.
+        Expected: the non-key frame loads with no box and every point ignored, flagged in its
+          frame metadata, the key frames keep their labels.
+        Check: the flags, the box count and the semantic labels.
+        """
+        dataset = build_dataset(self.database).bind(self.records)
+
+        key, non_key = dataset[0], dataset[1]
+
+        self.assertTrue(key.frame_meta.key_frame)
+        self.assertFalse(non_key.frame_meta.key_frame)
+        self.assertEqual(len(non_key.detection3d_gt_bboxes_3d), 0)
+        mask = non_key.segmentation3d_gt_sample.gt_semantic_mask
+        self.assertTrue(bool((mask == SEGMENTATION3D_TAXONOMY.ignore_index).all()))
+        self.assertTrue(bool((key.segmentation3d_gt_sample.gt_semantic_mask >= 0).any()))
+
+    def test_only_the_test_and_predict_splits_read_them(self) -> None:
+        """
+        Input: a database serving its non-key frames to every split of a streaming datamodule,
+          and the same database serving the test split only, then the predict split only.
+        Expected: training and validation read annotated frames only, so fitting and validating
+          on it is refused, the test and predict splits are built.
+        Check: ValueError naming the split, and the test and predict datasets holding every
+          record.
+        """
+        loaders = dict(
+            train_dataloader=None,
+            validation_dataloader=None,
+            test_dataloader=None,
+            predict_dataloader=None,
+            train_frame_sampling=None,
+        )
+        every_split = StreamingDataModule(
+            splitter=SingleSplitSplitter(),
+            sources={"streamed": build_source(self.database)},
+            seed=0,
+            **loaders,
+        )
+        for stage, split in (("fit", "train"), ("validate", "val")):
+            with self.subTest(stage=stage):
+                with self.assertRaisesRegex(ValueError, f"to split .*{split}"):
+                    every_split.setup(stage)
+
+        test_only = StreamingDataModule(
+            splitter=SingleSplitSplitter(),
+            sources={
+                "streamed": DatasetSource(
+                    database=self.database, test_dataset=build_dataset(self.database)
+                )
+            },
+            seed=0,
+            **loaders,
+        )
+        test_only.setup("test")
+
+        self.assertEqual(len(test_only.datasets[SplitType.TEST]), len(self.records))
+
+        predict_only = StreamingDataModule(
+            splitter=SingleSplitSplitter(),
+            sources={
+                "streamed": DatasetSource(
+                    database=self.database, predict_dataset=build_dataset(self.database)
+                )
+            },
+            seed=0,
+            **loaders,
+        )
+        predict_only.setup("predict")
+
+        self.assertEqual(len(predict_only.datasets[SplitType.PREDICT]), len(self.records))
+
+    def test_a_streamed_test_split_leaves_the_other_splits_open(self) -> None:
+        """
+        Input: a database whose test split only is a dataset serving its non-key frames, read
+          by a source fitting on it and by a source reading cameras in its training split.
+        Expected: the option is set per dataset, so the training and validation splits of the
+          annotated dataset are built and its cameras are read.
+        Check: fitting sets up both splits and the camera source is accepted.
+        """
+        self.database.streamed_splits = (SplitType.TEST,)
+        datamodule = StreamingDataModule(
+            splitter=SingleSplitSplitter(),
+            sources={"streamed": build_source(self.database)},
+            seed=0,
+            train_dataloader=None,
+            validation_dataloader=None,
+            test_dataloader=None,
+            predict_dataloader=None,
+            train_frame_sampling=None,
+        )
+        datamodule.setup("fit")
+
+        self.assertEqual(set(datamodule.datasets), {SplitType.TRAIN, SplitType.VAL})
+        camera_dataset = T4Dataset(
+            database_root_path=str(self.database.root_path),
+            transforms=None,
+            dataset_tasks={},
+            lidar_intensity_scale=self.database.lidar_intensity_scale,
+            camera_names=["CAM_FRONT"],
+        )
+        StreamingDataModule(
+            splitter=SingleSplitSplitter(),
+            sources={
+                "cameras": DatasetSource(database=self.database, train_dataset=camera_dataset)
+            },
+            seed=0,
+            train_dataloader=None,
+            validation_dataloader=None,
+            test_dataloader=None,
+            predict_dataloader=None,
+            train_frame_sampling=None,
+        )
+
+    def test_no_source_serves_cameras_from_them(self) -> None:
+        """
+        Input: a database serving its non-key frames, read by a dataset naming a camera, and by
+          a dataset naming none whose transforms load the images.
+        Expected: the frames between key frames hold no camera frames, so the datamodule refuses
+          both sources before any record is read.
+        Check: ValueError naming the source.
+        """
+        for camera_names, transforms in (
+            (["CAM_FRONT"], None),
+            (None, TransformsCompose([LoadImagesFromFile()])),
+        ):
+            camera_dataset = T4Dataset(
+                database_root_path=str(self.database.root_path),
+                transforms=transforms,
+                dataset_tasks={},
+                lidar_intensity_scale=self.database.lidar_intensity_scale,
+                camera_names=camera_names,
+            )
+            sources = {
+                "streamed": DatasetSource(database=self.database, test_dataset=camera_dataset)
+            }
+
+            with self.subTest(camera_names=camera_names):
+                with self.assertRaisesRegex(ValueError, "Source streamed serves cameras"):
+                    StreamingDataModule(
+                        splitter=SingleSplitSplitter(),
+                        sources=sources,
+                        seed=0,
+                        train_dataloader=None,
+                        validation_dataloader=None,
+                        test_dataloader=None,
+                        predict_dataloader=None,
+                        train_frame_sampling=None,
+                    )
 
 
 if __name__ == "__main__":

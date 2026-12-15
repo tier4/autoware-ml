@@ -640,6 +640,24 @@ class TestUndistortImageWith2DBoxes(PinholeCameraTestCase):
         with self.assertRaises(ValueError):
             UndistortImage()(sample)
 
+    def test_undistortion_keeps_the_2d_boxes_of_a_pinhole_camera(self) -> None:
+        """Test that UndistortImage passes 2D boxes through when no camera needs undistorting.
+
+        Input: a camera without distortion coefficients and a sample carrying one 2D box.
+        Expected: nothing to undistort, so the boxes and labels come out unchanged.
+        Check: the boxes and labels.
+        """
+        images = self.build_pinhole_images((self.LIDAR2CAM_FORWARD,), 160, 96)
+        boxes = Detection2DGTSample(
+            gt_bboxes_2d=[torch.tensor([[10.0, 10.0, 30.0, 30.0, 20.0, 20.0]])],
+            gt_labels_2d=[torch.tensor([3], dtype=torch.int32)],
+        )
+
+        output = UndistortImage()(self.build_sample(images)._replace(detection2d_gt_sample=boxes))
+
+        torch.testing.assert_close(output.detection2d_gt_sample.gt_bboxes_2d, boxes.gt_bboxes_2d)
+        self.assertEqual(output.detection2d_gt_sample.gt_labels_2d[0].tolist(), [3])
+
 
 if __name__ == "__main__":
     unittest.main()

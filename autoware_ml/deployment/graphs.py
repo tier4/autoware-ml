@@ -15,11 +15,16 @@
 """A model's deployment: the computation graphs it exports and the function that runs them.
 
 A model declares the computation graphs it exports, one :class:`DeploymentGraph` per ONNX file
-and TensorRT engine. It also writes ``deployment_forward(multi_task_batch_inputs, executors,
-device)``, the PyTorch code between those graphs: it takes the preprocessed batch ``forward()``
-takes, runs each graph as ``executors[name].run(**inputs)`` and returns the model outputs.
+and TensorRT engine, each built by the :class:`ExportModule` that runs it. It also writes
+``deployment_forward(multi_task_batch_inputs, executors, device)``, the PyTorch code between
+those graphs: it takes the preprocessed batch ``forward()`` takes, runs each graph as
+``executors[name].run(**inputs)`` and returns the model outputs.
 The same function serves export, where :func:`build_export_specs_from_deployment` runs it once
 in PyTorch and traces each graph on the tensors it was passed, and every later run on a backend.
+
+A model whose function keeps a state from run to run also gives ``reset``, which forgets it.
+The runs of one sequence follow each other on one backend, and whoever runs a sequence resets
+before its first run.
 
 :class:`DeploymentGraph` and :class:`DeploymentDeclaration` are what the model declares. A
 :class:`GraphExecutor` belongs to one run: it is what the function calls, by name and checked.
@@ -30,6 +35,7 @@ is derived from a graph and the tensors it ran on.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -77,6 +83,22 @@ class DeploymentGraph:
                     f"DeploymentGraph {self.name!r} lists {repeated} more than once in its "
                     f"{kind}; each is one ONNX tensor name."
                 )
+
+
+class ExportModule(nn.Module, ABC):
+    """A module that is exported as one deployment graph.
+
+    ``forward()`` runs the graph on its input tensors, in the order of the graph's
+    ``input_names``.
+    """
+
+    @abstractmethod
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as a graph.
+
+        Returns:
+            The graph that traces this module, with its name, tensor names and dynamic axes.
+        """
 
 
 def run_graph_module(graph: DeploymentGraph, args: Sequence[GraphTensor]) -> dict[str, GraphTensor]:
@@ -195,10 +217,13 @@ class DeploymentDeclaration:
             artifact's file name).
         forward: The deployed inference,
             ``forward(multi_task_batch_inputs, executors, device) -> model outputs``.
+        reset: Forgets what ``forward`` keeps from run to run, so the next run starts a
+            sequence. Does nothing for a model that keeps no state.
     """
 
     graphs: tuple[DeploymentGraph, ...]
     forward: DeploymentForward
+    reset: Callable[[], None] = field(default=lambda: None)
 
     def __post_init__(self) -> None:
         """Refuse an empty declaration or a repeated graph name.
@@ -313,7 +338,10 @@ def build_export_specs_from_deployment(
 
     Each graph is traced on a copy of the tensors the function passed it, taken when the
     graph ran, so what the function does with those tensors afterwards does not reach the
-    trace.
+    trace. The deployment is reset before the run and after it, also when the run fails: the
+    graphs are traced on the first run of a sequence, and the example batch is not kept for a
+    later one. The graphs keep the shapes of that run outside their ``onnx_dynamic_axes``, so a
+    model with a state passes each graph those shapes on every run of a sequence.
 
     The graph modules are switched to eval first. An export wrapper starts in training
     mode, and ``torch.onnx.export`` restores the module's mode recursively when it is done:
@@ -341,7 +369,11 @@ def build_export_specs_from_deployment(
 
     for graph in deployment.graphs:
         graph.module.eval()
-    run_deployment(deployment, runner_for, multi_task_batch_inputs, device)
+    deployment.reset()
+    try:
+        run_deployment(deployment, runner_for, multi_task_batch_inputs, device)
+    finally:
+        deployment.reset()
     return {
         graph.name: export_spec_for_graph(graph, trace_inputs[graph.name])
         for graph in deployment.graphs

@@ -9,6 +9,8 @@ Run the commands below either inside the Docker container or from a local
 `pixi shell --environment default` / `pixi shell --environment dev`.
 Bash completion is installed automatically by the Docker image build and by
 `pixi run --environment <default|dev> setup-project` for local installs.
+`autoware-ml --version` (`-v`) prints the version, and `--install-completion` and
+`--show-completion` set up completion for other shells.
 
 ## Commands
 
@@ -19,7 +21,6 @@ Bash completion is installed automatically by the Docker image build and by
 | `visualize`      | Preview data and predictions in the visualization backend |
 | `deploy`         | Export models to ONNX and TensorRT                        |
 | `mlflow ui`      | Launch the MLflow tracking UI                             |
-| `mlflow export`  | Export one experiment into its own MLflow store           |
 | `session start`  | Start a managed background task                           |
 | `session attach` | View live terminal output from a background task          |
 | `session detach` | Disconnect raw tmux clients from a managed session        |
@@ -68,7 +69,7 @@ autoware-ml train --config-name <task>/<model>/<config> \
 # With Hydra overrides
 autoware-ml train --config-name <task>/<model>/<config> \
     trainer.max_epochs=100 \
-    model.optimizer.lr=0.0001
+    optimizer.lr=0.0001
 ```
 
 ## deploy
@@ -119,13 +120,14 @@ autoware-ml deploy \
 Evaluate a trained model from one or more checkpoints.
 
 ```bash
-autoware-ml test --config-name <config_path> --weights <path> [--weights <path> ...] [hydra_overrides...]
+autoware-ml test --config-name <config_path> --weights <path> [--weights <path> ...] [--use-config-devices] [hydra_overrides...]
 ```
 
 **Arguments:**
 
 - `--config-name`: Path to config (same as used for training)
 - `--weights`: One or more `.ckpt` paths whose parameters are merged into the model for evaluation (repeatable; later checkpoints overwrite earlier ones). Every parameter must be covered by at least one checkpoint.
+- `--use-config-devices`: Evaluate on `trainer.devices` from the config. Without it, test runs on a single device for deterministic evaluation without distributed-sampler padding, and a `trainer.devices` override is ignored.
 
 **Single-task example:**
 
@@ -264,7 +266,7 @@ the same budget, as in `--max-samples 3 --prediction-frequency-hz 5`.
 **Opening the viewer:**
 
 The regular Rerun page is logged on startup as
-`http://localhost:<web-port>/?url=rerun%2Bhttp%3A%2F%2Flocalhost%3A<grpc-port>%2Fproxy`.
+`http://localhost:<web-port>?url=rerun%2Bhttp%3A%2F%2Flocalhost%3A<grpc-port>%2Fproxy`.
 With `--sync-views`, the synced comparison page is served at
 `http://localhost:<sync-port>/`. Append `?renderer=webgl` to either URL when
 the default renderer misbehaves in the browser.
@@ -289,28 +291,14 @@ Current visualization coverage:
 Launch the MLflow tracking UI.
 
 ```bash
-autoware-ml mlflow ui [--port PORT] [--db-path PATH]
+autoware-ml mlflow ui [--host HOST] [--port PORT] [--db-path PATH]
 ```
 
 **Options:**
 
+- `--host`, `-h`: Host to listen on (default: `0.0.0.0`)
 - `--port`, `-p`: Port for the UI (default: 5000)
 - `--db-path`: SQLite database path (default: `mlruns/mlflow.db`)
-
-## mlflow export
-
-Export one experiment from the global MLflow store into an isolated store.
-
-```bash
-autoware-ml mlflow export [--db-path PATH] [--experiment-name NAME | --config-name CONFIG] [--export-dir PATH]
-```
-
-**Options:**
-
-- `--db-path`: SQLite database path (default: `mlruns/mlflow.db`)
-- `--experiment-name`: Exact MLflow experiment name to export
-- `--config-name`: Export the experiment matching this task config path
-- `--export-dir`: Directory for the extracted experiment store
 
 ## session start
 
@@ -319,6 +307,9 @@ Start a detached managed session running an `autoware-ml` command.
 ```bash
 autoware-ml session start --name <session_name> [--cwd PATH] [--attach] -- <autoware-ml command...>
 ```
+
+`--name` (`-n`) is required by `session start`, `session attach`, `session detach` and
+`session stop`.
 
 Managed sessions use a private tmux server internally, but the public workflow
 is intentionally narrow: start a background task, view its live output, list

@@ -15,8 +15,10 @@
 """Per-camera 2D annotations projected from the 3D boxes, for auxiliary 2D supervision.
 
 The projection reads the calibration and the image size of the sample as they are when it
-runs, so the transform must run after every geometric augmentation, the image-space ones and
-the global 3D ones alike. It is a pinhole projection through ``lidar2images`` that ignores the
+runs, so the transform must run after the global 3D augmentations. The image-space ones move
+2D boxes loaded before them, but running it after them is still preferred: a rotation or
+shear encloses the moved corners in a looser box, and a box clipped earlier stays clipped. It
+is a pinhole projection through ``lidar2images`` that ignores the
 distortion coefficients, as the reference recipe does, so the images must be undistorted.
 """
 

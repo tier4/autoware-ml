@@ -31,6 +31,11 @@ from autoware_ml.datamodule.samplers import (
 )
 from autoware_ml.datamodule.sources import DatasetSource
 from autoware_ml.datamodule.splitters.splitter_interface import SplitterInterface
+from autoware_ml.resume.data_loader import (
+    ResumableDataLoader,
+    ResumableDistributedSampler,
+    ResumableTrainLoaderMixin,
+)
 from autoware_ml.types.dataset import SplitType
 
 logger = logging.getLogger(__name__)
@@ -56,11 +61,6 @@ class DataLoaderConfig:
         persistent_workers: Whether worker processes stay alive across epochs.
         shuffle: Whether the dataloader shuffles samples.
         drop_last: Whether to drop the final incomplete batch.
-        stream_consistent_augmentation: Whether a streaming datamodule augments every frame of
-            a stream alike, with one draw per stream and epoch, instead of every frame on its
-            own. It only shares the draws between frames: whether the cameras of a frame
-            share one is an option of the image transform, see ``per_camera_augmentation`` of
-            ``ResizeCropFlipRotImage``.
     """
 
     batch_size: int = 1
@@ -69,7 +69,6 @@ class DataLoaderConfig:
     persistent_workers: bool = False
     shuffle: bool = False
     drop_last: bool = False
-    stream_consistent_augmentation: bool = False
 
     def to_dataloader_kwargs(self) -> dict[str, Any]:
         """Convert to keyword arguments accepted by ``DataLoader``.
@@ -87,7 +86,7 @@ class DataLoaderConfig:
         }
 
 
-class DataModule(L.LightningDataModule):
+class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
     """LightningDataModule shared by every task and database.
 
     Every dataset source names a database and the dataset of each split it serves. A split is
@@ -106,6 +105,8 @@ class DataModule(L.LightningDataModule):
         test_dataloader: DataLoaderConfig | None,
         predict_dataloader: DataLoaderConfig | None,
         train_frame_sampling: FrameSamplingConfig | None,
+        resumable_train_sampler: bool = False,
+        allow_resume_layout_change: bool = False,
     ) -> None:
         """
         Initialize the datamodule.
@@ -119,6 +120,16 @@ class DataModule(L.LightningDataModule):
           predict_dataloader: Dataloader settings of the predict split.
           train_frame_sampling: Repeat factor sampling of the training split, None when its
             samples are drawn uniformly.
+          resumable_train_sampler: Serve the training split through a sampler whose position
+            is saved in the checkpoint, so a resumed run continues mid-epoch instead of
+            restarting it (see ``autoware_ml/resume/data_loader.py``). Off by default.
+          allow_resume_layout_change: Let a resumed run use another number of GPUs, batch size
+            or gradient accumulation than the checkpoint. Not recommended: changing the global
+            batch changes the optimization. Off by default, such a resume fails.
+
+        Raises:
+          ValueError: If there is no source, or if a source serves cameras from a database that
+            serves the frames between its key frames, which hold no camera frames.
         """
         super().__init__()
 
@@ -127,12 +138,24 @@ class DataModule(L.LightningDataModule):
             raise ValueError("The datamodule needs at least one dataset source.")
 
         self.sources: dict[str, DatasetSource] = dict(sources)
+        for name, source in self.sources.items():
+            for split, dataset in source.datasets.items():
+                if dataset.serves_cameras and source.database.serves_non_key_frames(
+                    _RECORD_SPLIT[split]
+                ):
+                    raise ValueError(
+                        f"Source {name} serves cameras to split {split} from database "
+                        f"{source.database.version}, whose frames between key frames hold no "
+                        "camera frames."
+                    )
         self.datasets: dict[SplitType, ConcatDataset] = {}
         self.train_dataloader_config = train_dataloader
         self.validation_dataloader_config = validation_dataloader
         self.test_dataloader_config = test_dataloader
         self.predict_dataloader_config = predict_dataloader
         self.train_frame_sampling = train_frame_sampling
+        self.resumable_train_sampler = resumable_train_sampler
+        self.allow_resume_layout_change = allow_resume_layout_change
 
     def databases(self) -> Sequence[BaseDatabase]:
         """
@@ -192,11 +215,25 @@ class DataModule(L.LightningDataModule):
                 an empty split without failing: an empty validation split skips validation, and
                 the checkpoint callbacks save after validation only, so a training run would
                 end without a checkpoint, and a test on an empty split returns nothing. The run
-                stops here instead, naming the sources to fix.
+                stops here instead, naming the sources to fix. Also if a database serving the
+                frames between its key frames serves the training or validation split, whose
+                frames are all annotated.
         """
         split_records: dict[str, Mapping[SplitType, Any]] = {}
         for split in splits:
             sources = self.split_sources(split)
+            if split in (SplitType.TRAIN, SplitType.VAL):
+                unlabelled = [
+                    name
+                    for name, source in sources.items()
+                    if source.database.serves_non_key_frames(split)
+                ]
+                if unlabelled:
+                    raise ValueError(
+                        f"Sources {unlabelled} serve the frames between key frames to split "
+                        f"{split}. Models train and validate on annotated frames only, such a "
+                        "database serves the test and predict splits."
+                    )
             if not sources:
                 logger.info(f"No dataset source serves split {split}, skipping it.")
                 continue
@@ -271,13 +308,9 @@ class DataModule(L.LightningDataModule):
             )
         if config is None:
             raise ValueError(f"Split {split} has no dataloader settings.")
-        if config.stream_consistent_augmentation:
-            raise ValueError(
-                f"Split {split} sets stream_consistent_augmentation, which only the streaming "
-                "datamodule reads. Compose "
-                "/datamodule/streaming@datamodule: default_streaming_datamodule."
-            )
 
+        if split == SplitType.TRAIN and self.resumable_train_sampler:
+            return self._build_resumable_train_dataloader(dataset, config)
         kwargs = config.to_dataloader_kwargs()
         if split == SplitType.TRAIN and self.train_frame_sampling is not None:
             if config.shuffle:
@@ -293,6 +326,49 @@ class DataModule(L.LightningDataModule):
                 drop_last=config.drop_last,
             )
         return DataLoader(dataset=dataset, collate_fn=dataset.collate_fn, **kwargs)
+
+    def _build_resumable_train_dataloader(
+        self, dataset: ConcatDataset, config: DataLoaderConfig
+    ) -> ResumableDataLoader:
+        """
+        Build the training dataloader around the resumable sampler.
+
+        The sampler partitions the epoch across ranks itself and draws the same order the
+        default loader would (shuffled, or weighted when frame sampling is on), and its
+        position goes into the checkpoint through :meth:`state_dict`.
+
+        Args:
+          dataset: Concatenated training sources.
+          config: Dataloader settings of the training split.
+
+        Returns:
+          ResumableDataLoader: Dataloader over the training sources.
+        """
+        kwargs = config.to_dataloader_kwargs()
+        shuffle = bool(kwargs.pop("shuffle"))
+        weights, seed = None, None
+        # The default loader's samplers: the weighted one drops the tail that does not divide
+        # across ranks with drop_last, the one Lightning injects for uniform order pads it.
+        sampler_drop_last = False
+        if self.train_frame_sampling is not None:
+            if shuffle:
+                raise ValueError(
+                    "The training dataloader cannot shuffle when frame sampling is on, the "
+                    "weighted sampler draws the order. Set shuffle to false."
+                )
+            weights = compute_frame_sampling_weights(dataset, self.train_frame_sampling)
+            seed = self.train_frame_sampling.seed
+            sampler_drop_last = config.drop_last
+        loader = ResumableDataLoader(
+            dataset=dataset,
+            sampler=ResumableDistributedSampler(
+                dataset, shuffle=shuffle, weights=weights, seed=seed, drop_last=sampler_drop_last
+            ),
+            collate_fn=dataset.collate_fn,
+            allow_layout_change=self.allow_resume_layout_change,
+            **kwargs,
+        )
+        return self._attach_train_loader(loader)
 
     def train_dataloader(self) -> DataLoader:
         """Create the dataloader of the training split."""

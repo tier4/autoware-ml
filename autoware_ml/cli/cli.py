@@ -22,6 +22,7 @@ import logging
 from enum import StrEnum
 from importlib.metadata import version
 from pathlib import Path
+from typing import NamedTuple
 
 import click
 import typer
@@ -37,6 +38,18 @@ from autoware_ml.utils.cli.helpers import (
     complete_session_name_value,
     run_lazy_script,
 )
+
+
+class ResumeChoice(NamedTuple):
+    """Checkpoint and weights a training launch starts from.
+
+    Attributes:
+        checkpoint: Full checkpoint to resume from, ``None`` for a fresh start.
+        weights: Checkpoints initializing a fresh start, ``None`` when resuming.
+    """
+
+    checkpoint: str | None
+    weights: list[str] | None
 
 
 class CompletableGroup(TyperGroup, click.Group):
@@ -222,6 +235,42 @@ def complete_session_name(incomplete: str) -> list[str]:
     return complete_session_name_value(incomplete)
 
 
+def _resolve_resume_latest(checkpoints_dir: Path, weights: list[str] | None) -> ResumeChoice:
+    """Choose between resuming the newest checkpoint of a directory and a fresh start.
+
+    A fresh start happens only when the directory does not exist or holds no checkpoint
+    file at all; checkpoint files of which none loads fail the launch instead of orphaning
+    the run they belong to.
+
+    Args:
+        checkpoints_dir: Checkpoint directory of an earlier launch of the job.
+        weights: ``--weights`` of the command line, kept only for a fresh start.
+
+    Returns:
+        The checkpoint to resume from and the weights to initialize with.
+
+    Raises:
+        typer.BadParameter: Raised when the directory holds checkpoint files and none loads.
+    """
+    # Imports torch, which the rest of the CLI does not need to start
+    from autoware_ml.resume.checkpoint_locator import (  # noqa: PLC0415
+        CheckpointLocator,
+        NoLoadableCheckpointError,
+    )
+
+    try:
+        latest = CheckpointLocator(checkpoints_dir.expanduser()).find_latest()
+    except NoLoadableCheckpointError as error:
+        raise typer.BadParameter(str(error), param_hint="--resume-latest") from error
+    if latest is None:
+        typer.echo(f"No checkpoint under '{checkpoints_dir}', starting a fresh run.", err=True)
+        return ResumeChoice(checkpoint=None, weights=weights)
+    typer.echo(f"Resuming from the latest checkpoint '{latest}'.", err=True)
+    if weights:
+        typer.echo("Ignoring --weights: the resumed checkpoint carries the weights.", err=True)
+    return ResumeChoice(checkpoint=str(latest), weights=None)
+
+
 @app.command(
     name="train",
     cls=OptionFirstTyperCommand,
@@ -274,6 +323,17 @@ def train(
             "keeps its own initialization for them.",
         ),
     ] = False,
+    resume_latest: Annotated[
+        Path | None,
+        typer.Option(
+            "--resume-latest",
+            help="Checkpoint directory of an earlier launch of this job: resume from its "
+            "newest loadable checkpoint (last.ckpt first) and continue the source MLflow run, "
+            "or start a fresh run when the directory does not exist or holds no checkpoint "
+            "file; checkpoint files of which none loads fail the launch. Made for "
+            "relaunches after a slurm requeue; --weights then only applies to the fresh start.",
+        ),
+    ] = None,
 ) -> None:
     """Run model training through the Hydra-backed training entrypoint.
 
@@ -294,13 +354,18 @@ def train(
         new_run: Whether to fork the resumed training into a new MLflow run.
         skip_mismatched_weights: Whether to skip shape-mismatched weight tensors instead
             of failing.
+        resume_latest: Checkpoint directory whose newest loadable checkpoint is resumed.
     """
     if weights and resume_checkpoint:
         raise typer.BadParameter("--weights and --resume-checkpoint are mutually exclusive.")
-    if new_run and not resume_checkpoint:
-        raise typer.BadParameter("--new-run requires --resume-checkpoint.")
+    if resume_latest is not None and resume_checkpoint:
+        raise typer.BadParameter("--resume-latest and --resume-checkpoint are mutually exclusive.")
+    if new_run and not (resume_checkpoint or resume_latest is not None):
+        raise typer.BadParameter("--new-run requires --resume-checkpoint or --resume-latest.")
     if skip_mismatched_weights and not weights:
         raise typer.BadParameter("--skip-mismatched-weights requires --weights.")
+    if resume_latest is not None:
+        resume_checkpoint, weights = _resolve_resume_latest(resume_latest, weights)
 
     hydra_overrides: list[str] = []
     if weights:
@@ -667,60 +732,6 @@ def mlflow_ui(
         host=host,
         port=port,
         db_path=db_path,
-    )
-
-
-@mlflow_app.command(name="export", cls=OptionFirstTyperCommand)
-def mlflow_export(
-    db_path: Annotated[
-        str,
-        typer.Option(
-            "--db-path",
-            help="Path to SQLite backend store file",
-            autocompletion=complete_any_path,
-        ),
-    ] = "mlruns/mlflow.db",
-    config_name: Annotated[
-        str | None,
-        typer.Option(
-            "--config-name",
-            help="Export the experiment matching this task config path",
-            autocompletion=complete_task_config,
-        ),
-    ] = None,
-    experiment_name: Annotated[
-        str | None, typer.Option("--experiment-name", help="Export only this MLflow experiment")
-    ] = None,
-    export_dir: Annotated[
-        str | None,
-        typer.Option(
-            "--export-dir",
-            help="Directory for the extracted experiment store",
-            autocompletion=complete_directory_path,
-        ),
-    ] = None,
-    override: Annotated[
-        bool,
-        typer.Option("--override", help="Allow replacing an existing exported MLflow store"),
-    ] = False,
-) -> None:
-    """Export one MLflow experiment into an isolated tracking store.
-
-    Args:
-        config_name: User-facing config name used to derive the experiment name.
-        experiment_name: Explicit MLflow experiment name to export.
-        export_dir: Output directory for the exported tracking store.
-        db_path: Path to the source SQLite backend store file.
-        override: Whether to overwrite an existing export directory.
-    """
-    run_lazy_script(
-        "autoware_ml.scripts.cli.mlflow_wrapper",
-        "export_experiment_from_db",
-        db_path=db_path,
-        experiment_name=experiment_name,
-        config_name=config_name,
-        export_dir=export_dir,
-        override=override,
     )
 
 

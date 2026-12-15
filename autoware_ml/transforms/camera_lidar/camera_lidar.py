@@ -808,6 +808,8 @@ class Affine(ImageSpaceTransform):
         - camera_image_data.images: warped images (when applied).
         - camera_image_data.augmented_camera_intrinsics / image_augmentation_matrices /
           lidar2images: composed with the affine (when applied).
+        - detection2d_gt_sample: 2D boxes moved by the affine (when applied and the sample
+          has some).
     """
 
     _required_keys = ["camera_image_data"]
@@ -829,7 +831,8 @@ class Affine(ImageSpaceTransform):
             model_gt_sample: Sample holding ``camera_image_data``.
 
         Returns:
-            Updated ModelGTSample with the warped images and the composed calibration.
+            Updated ModelGTSample with the warped images, the composed calibration and its 2D
+            boxes, when it has some, moved by the affine.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (

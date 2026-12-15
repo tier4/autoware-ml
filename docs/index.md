@@ -51,7 +51,6 @@ icon: lucide/house
 
 - **Hydra Configuration** - Hierarchical YAML configs with runtime overrides
 - **PyTorch Lightning Core** - Scalable training with multi-GPU support
-- **Optuna Integration** - Automated hyperparameter optimization
 - **MLflow Tracking** - Experiment logging and comparison
 - **ONNX & TensorRT Export** - Production deployment with dynamic shapes
 
