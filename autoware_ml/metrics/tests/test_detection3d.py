@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import math
 import unittest
-from typing import Any
 
+from jaxtyping import Shaped
 import numpy as np
 import pytest
 import torch
@@ -130,6 +130,10 @@ def _update(
     metric.update(_eval_output(predictions, gt_boxes, gt_labels, gt_num_points))
 
 
+#: The ground truth boxes and labels of every frame, by name.
+_Batch = dict[str, list[Shaped[torch.Tensor, "*shape"]]]
+
+
 class _DummyDetection3DModel(MetricEvalMixin):
     """Minimal model exercising the metric lifecycle through the mixin."""
 
@@ -141,8 +145,21 @@ class _DummyDetection3DModel(MetricEvalMixin):
     def device(self) -> torch.device:
         return torch.device("cpu")
 
-    def build_eval_output(self, batch: dict[str, Any], outputs: Any) -> EvalOutput:
-        return _eval_output(outputs, batch["gt_boxes"], batch["gt_labels"])
+    def decode_outputs(
+        self,
+        batch: _Batch,
+        outputs: list[Detection3DSamplePredictions],
+    ) -> list[Detection3DSamplePredictions]:
+        """Give the outputs back: this model's outputs are its decoded predictions."""
+        del batch
+        return outputs
+
+    def build_eval_output(
+        self,
+        batch: _Batch,
+        predictions: list[Detection3DSamplePredictions],
+    ) -> EvalOutput:
+        return _eval_output(predictions, batch["gt_boxes"], batch["gt_labels"])
 
     def log_dict(self, values: dict[str, float], **kwargs: object) -> None:
         del kwargs
@@ -375,9 +392,62 @@ def test_metric_eval_mixin_logs_val_map() -> None:
     assert model.logged_metrics[-1]["val/det3d/mAP"] == pytest.approx(1.0)
 
 
+class _DecodingDetection3DModel(_DummyDetection3DModel):
+    """A model whose raw outputs are the box centers of every frame, decoded into predictions."""
+
+    def decode_outputs(
+        self,
+        batch: _Batch,
+        outputs: list[list[tuple[float, float]]],
+    ) -> list[Detection3DSamplePredictions]:
+        """Turn the centers of every frame into one confident box of class 0 each.
+
+        Args:
+            batch: The ground truth of the batch, unused.
+            outputs: The box centers of every frame.
+
+        Returns:
+            The predictions of every frame.
+        """
+        del batch
+        return [
+            _prediction(centers, [0.9] * len(centers), [0] * len(centers)) for centers in outputs
+        ]
+
+
+class TestEvalStepDecodesTheOutputs(unittest.TestCase):
+    """The evaluation step scores what ``decode_outputs`` makes of the raw outputs."""
+
+    def test_the_eval_output_is_built_from_the_decoded_predictions(self) -> None:
+        """Test that the raw outputs of a batch are decoded before they are paired and scored.
+
+        Input: a test batch whose raw outputs are the center of one box, which is the ground
+            truth box, on a model that decodes centers into predictions.
+        Expected: the box is scored as a prediction, a perfect mAP.
+        Check: the logged test mAP.
+        """
+        model = _DecodingDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
+        model.on_test_epoch_start()
+        model.on_test_batch_end(
+            {"model_outputs": [[(0.0, 0.0)]]},
+            {
+                "gt_boxes": [_boxes([(0.0, 0.0)])],
+                "gt_labels": [torch.tensor([0], dtype=torch.long)],
+            },
+            batch_idx=0,
+        )
+        model.on_test_epoch_end()
+
+        self.assertAlmostEqual(model.logged_metrics[-1]["test/det3d/mAP"], 1.0)
+
+
 def test_metric_eval_mixin_rejects_a_missing_eval_output_part() -> None:
     class _BadModel(_DummyDetection3DModel):
-        def build_eval_output(self, batch: dict[str, Any], outputs: Any) -> EvalOutput:
+        def build_eval_output(
+            self,
+            batch: _Batch,
+            predictions: list[Detection3DSamplePredictions],
+        ) -> EvalOutput:
             return EvalOutput()  # no detection3d frames for a detection suite
 
     model = _BadModel(metric_suites=[_suite(thresholds=(0.5,))])

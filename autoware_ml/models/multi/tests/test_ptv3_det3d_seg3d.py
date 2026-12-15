@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import unittest
 
 import torch
 
@@ -208,7 +209,8 @@ def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_fr
     outputs = _make_outputs(batch_size=2)
     batch = _make_inputs([False, True])
 
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, outputs)
+    predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, outputs)
+    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 2
@@ -227,12 +229,57 @@ def test_build_eval_output_without_flagged_frames_keeps_neutral_entries() -> Non
     outputs = _make_outputs(batch_size=1)
     batch = _make_inputs([False])
 
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, outputs)
+    predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, outputs)
+    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 1
     (frame,) = eval_out.detection3d.frames
     assert frame.predictions.bboxes_3d.shape == (0, 9)
+
+
+class TestBuildEvalOutputRequiresBothTasks(unittest.TestCase):
+    """The eval output of the joint model needs the predictions of both of its tasks."""
+
+    def test_refuses_predictions_that_miss_a_task(self) -> None:
+        """Test that predictions of one task only are refused, whichever task is missing.
+
+        Input: a two-frame batch and the decoded predictions with the segmentation removed,
+            then with the detection removed.
+        Expected: ValueError naming the two tasks, both times.
+        Check: the error message.
+        """
+        model = _make_eval_model()
+        batch = _make_inputs([False, True])
+        predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, _make_outputs(batch_size=2))
+
+        for incomplete in (
+            ModelPredictions(detection3d_predictions=predictions.detection3d_predictions),
+            ModelPredictions(segmentation3d_predictions=predictions.segmentation3d_predictions),
+        ):
+            with self.assertRaisesRegex(
+                ValueError, "requires the 3D detection and 3D segmentation predictions"
+            ):
+                PTv3Det3DSeg3DModel.build_eval_output(model, batch, incomplete)
+
+    def test_refuses_more_detection_samples_than_the_batch_holds(self) -> None:
+        """Test that detection predictions of more samples than the batch are not cut short.
+
+        Input: a two-frame batch and predictions that hold the boxes of three samples.
+        Expected: ValueError, instead of an eval output of the first two samples.
+        Check: that the call raises.
+        """
+        model = _make_eval_model()
+        batch = _make_inputs([False, True])
+        predictions = PTv3Det3DSeg3DModel.decode_outputs(model, batch, _make_outputs(batch_size=2))
+        detection3d = list(predictions.detection3d_predictions)
+        too_many = ModelPredictions(
+            detection3d_predictions=[*detection3d, detection3d[0]],
+            segmentation3d_predictions=predictions.segmentation3d_predictions,
+        )
+
+        with self.assertRaises(ValueError):
+            PTv3Det3DSeg3DModel.build_eval_output(model, batch, too_many)
 
 
 def test_seg3d_head_loss_returns_connected_zero_when_all_targets_ignored() -> None:

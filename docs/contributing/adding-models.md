@@ -104,9 +104,11 @@ class MyModel(ModuleBaseModel):
    the model predicts, and `decode_outputs()` returns a `ModelPredictions` for the predict
    step. A task the model does not predict stays unset.
 
-5. **Metrics read `build_eval_output()`** - At validation and test the mixin feeds the typed
-   `EvalOutput` it returns into every attached metric suite, see
-   [Metrics](../framework/metrics.md).
+5. **Metrics read the predictions** - At validation and test the mixin decodes the outputs
+   with `decode_outputs()` and pairs the predictions with the ground truth in
+   `build_eval_output()`, whose typed `EvalOutput` goes into every attached metric suite. The
+   default pairs the 3D detection and 3D segmentation predictions, so most models do not
+   override it, see [Metrics](../framework/metrics.md).
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
    `_partial_: true` in the YAML config. Override `build_optimizer_groups()` to expose parameter
@@ -164,8 +166,9 @@ get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batc
 4. `ModuleBaseModel.on_after_batch_transfer()`: run the `DataPreprocessor` of the model, which
    turns the batch into the typed `ModelBatchInputs`
 5. `forward()`: model inference/training forward pass
-6. `compute_metrics()` returns the losses, `build_eval_output()` feeds the metric suites at
-   validation and test, and `decode_outputs()` formats the predictions of the predict step. The
+6. `compute_metrics()` returns the losses and `decode_outputs()` gives the predictions, which
+   the predict step returns and `build_eval_output()` pairs with the ground truth for the
+   metric suites at validation and test. The
    model owns any output shaping (e.g., voxel-to-point scatter for segmentation) directly
    inside these methods
 
@@ -451,8 +454,7 @@ data_preprocessor:
     the data they change replaced.
 
 Output-side shaping (logits -> probabilities, decoder scatter, voxel-to-point mapping, etc.) belongs
-**inside the model** - in `forward()`, `compute_metrics()`, `build_eval_output()` or
-`decode_outputs()`.
+**inside the model** - in `forward()`, `compute_metrics()` or `decode_outputs()`.
 
 ## Step 6: Train and Deploy
 
