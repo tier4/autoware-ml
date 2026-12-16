@@ -45,7 +45,7 @@ def build_denoising_attention_mask(
     group_size: int,
     device: torch.device,
     *,
-    denoising_first: bool = True,
+    denoising_first: bool,
 ) -> Bool[torch.Tensor, "num_total_queries num_total_queries"]:
     """Build the self-attention mask of a query set that holds groups of denoising queries.
 
@@ -57,8 +57,8 @@ def build_denoising_attention_mask(
         num_groups: Number of denoising groups.
         group_size: Number of denoising queries of every group.
         device: Device of the mask.
-        denoising_first: Whether the denoising queries come before the matching ones or after
-            them.
+        denoising_first: Whether the denoising queries come before the matching ones, as in
+            StreamPETR and RT-DETR, or after them, as in Sparse4D.
 
     Returns:
         The mask over rows that attend and columns that are attended; True blocks attention.

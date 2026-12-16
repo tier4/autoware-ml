@@ -165,7 +165,7 @@ def build_contrastive_denoising_queries(
         query_box = BaseBBoxes2D(known_box.reshape(-1, 4)).cxcywh.reshape(query_box.shape)
 
     attn_mask = build_denoising_attention_mask(
-        num_matching_queries, num_groups, max_gt_num * 2, device
+        num_matching_queries, num_groups, max_gt_num * 2, device, denoising_first=True
     )
 
     return ContrastiveDenoisingQueries(

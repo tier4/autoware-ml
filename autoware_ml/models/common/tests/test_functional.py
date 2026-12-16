@@ -59,7 +59,7 @@ class TestBuildDenoisingAttentionMask(unittest.TestCase):
         sees the 4 matching ones only.
         Check: the mask against the expected visible blocks; True blocks attention.
         """
-        mask = build_denoising_attention_mask(4, 3, 2, torch.device("cpu"))
+        mask = build_denoising_attention_mask(4, 3, 2, torch.device("cpu"), denoising_first=True)
 
         visible = torch.zeros(10, 10, dtype=torch.bool)
         for group in range(3):

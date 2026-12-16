@@ -885,7 +885,7 @@ class StreamPETRHead(nn.Module):
         padded_reference_points[(known_batch_idx, map_known_indice)] = known_bbox_center
 
         attn_mask = build_denoising_attention_mask(
-            self.num_queries, self.scalar, single_pad, reference_points.device
+            self.num_queries, self.scalar, single_pad, reference_points.device, denoising_first=True
         )
 
         # Hybrid self-attention rows cover the propagated queries and its keys
