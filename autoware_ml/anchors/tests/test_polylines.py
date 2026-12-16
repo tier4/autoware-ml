@@ -65,9 +65,11 @@ class TestPolylineAnchors(unittest.TestCase):
         self.anchors = PolylineAnchorBuilder(**SETTINGS)
 
     def _build(
-        self, centroids: Float[np.ndarray, "num_elements 2"], with_map: bool = True
+        self, centroids: Float[np.ndarray, "num_elements 2"], online_map_task: bool = True
     ) -> Float[np.ndarray, "num_anchors polyline_dims"]:
-        map_task = mock.create_autospec(OnlineMapTask, instance=True) if with_map else object()
+        map_task = (
+            mock.create_autospec(OnlineMapTask, instance=True) if online_map_task else object()
+        )
         with mock.patch.object(polylines, "collect_centroids", lambda *args: centroids):
             return self.anchors.build(_split(map_task))
 
@@ -88,13 +90,13 @@ class TestPolylineAnchors(unittest.TestCase):
         np.testing.assert_allclose(anchors[:, -1, 0] - anchors[:, 0, 0], [4.0, 4.0])
         np.testing.assert_allclose(anchors[:, :, 1] - anchors[:, :1, 1], 0.0)
 
-    def test_a_source_whose_map_task_reads_no_map_elements_is_refused(self) -> None:
+    def test_a_map_task_of_another_type_is_refused(self) -> None:
         """
         Input: a source whose online map task is not an OnlineMapTask.
         Expected: the build raises.
         """
         with self.assertRaisesRegex(TypeError, "read an OnlineMapTask"):
-            self._build(np.zeros((4, 2)), with_map=False)
+            self._build(np.zeros((4, 2)), online_map_task=False)
 
     def test_fewer_elements_than_anchors_are_refused(self) -> None:
         """
