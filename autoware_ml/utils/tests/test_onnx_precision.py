@@ -457,7 +457,7 @@ class TestFp32Conversion(unittest.TestCase):
 class _Undeclared(nn.Module):
     """Declares a parameter name the module does not have."""
 
-    fp32_parameters = ("antchor",)
+    fp32_parameters = ("fake_anchor",)
 
     def __init__(self) -> None:
         super().__init__()
@@ -476,11 +476,11 @@ class _BareStringDeclaration(_AnchorModule):
 class TestDeclaredFp32(unittest.TestCase):
     def test_a_declared_parameter_the_module_lacks_is_refused(self) -> None:
         """
-        Input: a module declaring 'antchor' while its parameter is 'anchor'.
+        Input: a module declaring 'fake_anchor' while its parameter is 'anchor'.
         Expected: declared_fp32 raises a ValueError naming the misspelled parameter, instead of
           leaving the real parameter in fp16 without an error.
         """
-        with self.assertRaisesRegex(ValueError, "'antchor'"):
+        with self.assertRaisesRegex(ValueError, "'fake_anchor'"):
             declared_fp32(_Undeclared(), ())
 
     def test_a_bare_string_declaration_is_refused(self) -> None:
