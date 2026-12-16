@@ -424,6 +424,13 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     def deployment_reset(self) -> None:
         ...  # forget what deployment_forward() keeps, so the next run starts a sequence
 
+    def decode_deployed_outputs(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        outputs: Mapping[str, Shaped[torch.Tensor, "*shape"]],
+    ) -> ModelPredictions:
+        ...  # the predictions of a deployed run, from the outputs of deployment_forward()
+
     def build_export_specs(self, multi_task_batch_inputs: ModelBatchInputs) -> dict[str, ExportSpec]:
         ...  # one spec per declared graph; hand-written specs for the models without graphs
 

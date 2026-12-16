@@ -335,6 +335,12 @@ other on one backend; whoever runs a sequence calls
 `build_export_specs()` resets before and after its tracing run. For a model
 that keeps no state the reset does nothing.
 
+A model whose deployed run is decoded into predictions also overrides
+`decode_deployed_outputs(multi_task_batch_inputs, outputs)`. It converts the
+outputs `deployment_forward()` returned, by name, into the `ModelPredictions`
+`decode_outputs()` gives for `forward()`, so whatever reads predictions reads both
+alike. The default raises `NotImplementedError`.
+
 A model that declares no graphs keeps the hand-written path: it overrides
 `build_export_spec()` and returns one `end_to_end` export module plus example
 tensor inputs, or `build_export_specs()` with one spec per graph, as camera-lidar
