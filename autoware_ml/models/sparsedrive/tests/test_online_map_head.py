@@ -30,6 +30,7 @@ from autoware_ml.models.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.sparsedrive.online_map_blocks import PolylineInstanceBank
 from autoware_ml.models.sparsedrive.online_map_head import (
     OnlineMapHead,
+    last_layer_map_context,
     online_map_eval_frames,
     online_map_loss,
 )
@@ -172,3 +173,16 @@ class TestOnlineMapHead(unittest.TestCase):
 
         torch.testing.assert_close(unmapped["loss"], alone["loss"])
         self.assertEqual([frame.scored for frame in frames], [True, False])
+
+    def test_the_map_context_of_a_bf16_head_is_fp32(self) -> None:
+        """
+        Input: a head computing in bf16 run on one frame, its last layer map context taken.
+        Expected: the features, the polyline embeddings and the scores are fp32, the dtype of every
+          graph output.
+        """
+        torch.manual_seed(0)
+        head = build_head(self.tmp_path, compute_dtype="bfloat16").eval()
+        with torch.no_grad():
+            context = last_layer_map_context(head, run_frame(head, [stage(1)]))
+
+        self.assertEqual([tensor.dtype for tensor in context], [torch.float32] * 3)

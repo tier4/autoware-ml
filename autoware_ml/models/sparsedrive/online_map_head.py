@@ -394,11 +394,12 @@ def online_map_context(
         classification: Their class logits ``(B, Q, K)``.
 
     Returns:
-        Their features, polyline embeddings and best class scores.
+        Their features, polyline embeddings and best class scores, all fp32 like every graph
+        output.
     """
     return MapContext(
         feature=feature,
-        anchor_embed=anchor_encoder(prediction),
+        anchor_embed=anchor_encoder(prediction).float(),
         scores=classification.float().sigmoid().max(dim=-1).values,
     )
 
