@@ -150,6 +150,14 @@ class TestBEVSampling(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "projected_strides"):
             _pyramid(stage_strides=(1, 2), projected_strides=(4,))
 
+    def test_pyramid_rejects_a_pyramid_that_projects_no_stage(self) -> None:
+        """
+        Input: a pyramid of the stride 1 that projects no stride.
+        Expected: ValueError at construction, the forward would otherwise fail on the empty maps.
+        """
+        with self.assertRaisesRegex(ValueError, "non-empty sorted subset"):
+            _pyramid(projected_strides=())
+
     def test_pyramid_rejects_stages_of_another_count_than_its_strides(self) -> None:
         """
         Input: a pyramid of the strides 1 and 2 given one stage.

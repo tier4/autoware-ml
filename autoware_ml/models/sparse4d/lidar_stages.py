@@ -154,14 +154,15 @@ class PTv3StageBEVPyramid(nn.Module):
             num_downsampled: Levels halved from the encoded map, coarser than every stage.
 
         Raises:
-            ValueError: If a projected stride is not a stage stride or the strides are unsorted.
+            ValueError: If no stride is projected, a projected stride is not a stage stride or
+                the strides are unsorted.
         """
         super().__init__()
         missing = [stride for stride in projected_strides if stride not in stage_strides]
-        if missing or list(projected_strides) != sorted(projected_strides):
+        if not projected_strides or missing or list(projected_strides) != sorted(projected_strides):
             raise ValueError(
-                f"projected_strides {list(projected_strides)} must be sorted stage strides "
-                f"{list(stage_strides)}."
+                f"projected_strides {list(projected_strides)} must be a non-empty sorted subset "
+                f"of the stage strides {list(stage_strides)}."
             )
         self.channels = channels
         cells = [
