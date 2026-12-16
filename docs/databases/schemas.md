@@ -111,8 +111,9 @@ column). It is filled when the scene keeps the frames of the channel in a t4pack
 [Packed LiDAR frames](design.md#packed-lidar-frames).
 
 `lidar_pointcloud_frame_index` is filled for a T4dataset 1.0 scene, where
-`lidar_pointcloud_relative_path` names the Parquet file holding every frame of the channel and
-the semantic mask path names the same file, see
+`lidar_pointcloud_relative_path` names the Parquet file holding every frame of the channel. The
+semantic mask path of a labelled frame names the label file of the channel,
+`annotation/lidarseg/<channel>.parquet`, which the same index addresses, see
 [T4dataset 1.0 scenes](design.md#t4dataset-10-scenes). The `image_frame_index` of an image frame
 is the same for the video of a camera channel.
 

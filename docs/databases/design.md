@@ -256,8 +256,9 @@ without labels. The `lidarseg` table has a record for every labelled frame, whic
 file.
 
 The records carry the index in `lidar_pointcloud_frame_index` and `image_frame_index`, and the
-path columns name the file of the channel. The frames then load through the same transforms and
-give the same data as the 0.x scene they were migrated from:
+path columns name the file of the channel. The frames then load through the same transforms.
+The points and the point labels are the ones of the 0.x scene they were migrated from, the
+images are close to them:
 
 - `LoadPointsFromFile` and `LoadMultiSweepPointsFromFile` rebuild the float32 point matrix of
   the 0.x layout from the named columns of the row group. The migration drops a ring column
@@ -278,7 +279,8 @@ records. It differs from `T4RecordsGenerator` in what the 1.0 tables changed:
   token, which the per-point source index files are keyed by, so the records of a 0.x scene are
   the same from both generators.
 - `sample` lists every frame of the recording. The annotated samples are the ones whose LiDAR
-  frame is a key frame, which are the samples of the 0.x scene.
+  frame is a key frame, which are the samples of the 0.x scene. A scene where no sample has a
+  frame of the lidar channel of the database fails record generation.
 - A 1.0 frame names no per-point source index file (`lidar_pointcloud_source_relative_path` is
   null): the source of a point is a column of the LiDAR file, which no transform reads yet. A
   dataset that serves single lidar sources (`lidar_sources`) therefore rejects a 1.0 scene.
