@@ -127,18 +127,11 @@ class Argoverse2Dataset(BaseDataset):
         scenario_id = row[DatasetTableSchema.SCENARIO_ID.name]
         timestamp_seconds = row[DatasetTableSchema.TIMESTAMP_SECONDS.name]
         motion = MotionDataModel.load_from_dictionary(row[DatasetTableSchema.MOTION.name])
+        # The record validator sets both paths for an Argoverse 2 scenario, the only format served
         source = MotionSourceSample(
             dataset_format=motion.dataset_format,
-            tracks_path=(
-                str(self.database_root_path / motion.tracks_relative_path)
-                if motion.tracks_relative_path is not None
-                else None
-            ),
-            map_path=(
-                str(self.database_root_path / motion.map_relative_path)
-                if motion.map_relative_path is not None
-                else None
-            ),
+            tracks_path=str(self.database_root_path / motion.tracks_relative_path),
+            map_path=str(self.database_root_path / motion.map_relative_path),
             scenario_key=motion.scenario_key,
             focal_track_id=motion.focal_track_id,
             first_step_index=motion.first_step_index,
