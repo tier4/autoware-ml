@@ -42,11 +42,7 @@ class Argoverse2AgentTracks(AgentTracksSource):
     scenario is invalid. The tracks stay in the city frame, the focal agent first.
     """
 
-    COLUMNS = (
-        DatasetTableSchema.SCENARIO_ID.name,
-        DatasetTableSchema.TIMESTAMP_SECONDS.name,
-        DatasetTableSchema.MOTION.name,
-    )
+    COLUMNS = (DatasetTableSchema.MOTION.name,)
 
     def __init__(
         self,

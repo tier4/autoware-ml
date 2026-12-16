@@ -46,6 +46,7 @@ from autoware_ml.datamodule.splitters.dataset_record_splitter import ScenarioSpl
 from autoware_ml.transforms.base import TransformsCompose
 from autoware_ml.transforms.motion.loading import LoadVectorMap
 from autoware_ml.types.dataset import DatasetFormat
+from autoware_ml.types.tasks import TaskType
 
 TRAIN_IDS = ("a0", "a1")
 VAL_IDS = ("b0",)
@@ -356,6 +357,19 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
         self.assertEqual(focal_x.tolist(), [5.0 * step for step in range(-2, 13)])
         self.assertEqual(agents.valid[0].tolist(), [True] * 15 + [False])
         self.assertEqual(agents.positions[0, 15].tolist(), [0.0, 0.0, 0.0])
+
+    def test_the_motion_task_keeps_only_the_column_its_source_reads(self) -> None:
+        """
+        Input: the bound dataset of the Argoverse 2 scenarios with its motion task.
+        Expected: the motion task keeps the motion column of the records, the one column the
+        Argoverse 2 tracks read, and no scenario or timestamp column.
+        Check: the column names of the records of the motion task.
+        """
+        dataset = _dataset(self.database).bind(self.database.load_polars_scenario_dataframe())
+
+        columns = dataset.dataset_tasks[TaskType.MOTION].dataset_records_dataframe.columns
+
+        self.assertEqual(columns, [DatasetTableSchema.MOTION.name])
 
     def test_a_period_off_the_source_steps_is_refused(self) -> None:
         """
