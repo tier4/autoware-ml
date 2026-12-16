@@ -135,6 +135,15 @@ def local_xy(point: lanelet2.core.Point3d) -> tuple[float, float]:
     The loader projects the geographic node coordinates, which land in a
     different frame than the T4 ego poses, so the authoritative position is the
     ``local_x``/``local_y`` tag pair the map ships on every node.
+
+    Args:
+        point: A point of the parsed map.
+
+    Returns:
+        The ``(x, y)`` position in the local frame.
+
+    Raises:
+        ValueError: If the point carries no ``local_x``/``local_y`` tags.
     """
     if "local_x" not in point.attributes or "local_y" not in point.attributes:
         raise ValueError(
