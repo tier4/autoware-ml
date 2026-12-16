@@ -324,6 +324,34 @@ class TestSparse4DModel(unittest.TestCase):
         self.assertEqual(len(grouped), len(trainable))
         self.assertEqual({id(p) for p in grouped}, {id(p) for p in trainable})
 
+    def test_step_metrics_log_the_last_layer_in_training_only(self) -> None:
+        """
+        Input: the losses of a step with a term of the first and of the last decoder layer, in
+          training and in evaluation.
+        Expected: training logs the step values without the terms of the earlier layers,
+          evaluation logs nothing.
+        """
+        model = _build_model()
+        batch, _ = _three_frame_step(model, [False] * 3, [True] * 3)
+        value = torch.ones(())
+        metrics = {
+            "loss": value,
+            "det3d_layer_0_loss_cls": value,
+            "det3d_layer_-1_loss_cls": value,
+        }
+        with mock.patch.object(model, "log_dict") as log_dict:
+            model.train()
+            model.log_step_metrics(metrics, batch)
+            model.eval()
+            model.log_step_metrics(metrics, batch)
+
+        log_dict.assert_called_once()
+        self.assertEqual(
+            set(log_dict.call_args.args[0]),
+            {"train_step/loss", "train_step/det3d_layer_-1_loss_cls"},
+        )
+        self.assertTrue(log_dict.call_args.kwargs["on_step"])
+
     @requires_cuda_spconv
     def test_temporal_model_trains_on_a_stream_and_reaches_every_parameter(self) -> None:
         """
