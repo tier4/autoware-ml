@@ -46,7 +46,7 @@ class TestMotionHeadOutputs(unittest.TestCase):
         Input: mode scores of six modes and trajectories of five.
         Expected: ValueError naming both shapes.
         """
-        with self.assertRaisesRegex(ValueError, "must lead with the shape of agent_mode_logits"):
+        with self.assertRaisesRegex(ValueError, r"\(1, 4, 6\), got \(1, 4, 5, 4, 2\)"):
             MotionHeadOutputs(
                 agent_mode_logits=torch.zeros(1, 4, 6),
                 agent_trajectories=torch.zeros(1, 4, 5, 4, 2),
