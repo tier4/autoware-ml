@@ -70,7 +70,7 @@ def point_orders(
         Orders ``(M, 2 * (N - 1), N, 2)`` and whether each order applies ``(M, 2 * (N - 1))``:
         both directions of an open element, every start of a ring in both directions.
     """
-    num_elements, num_points = points.shape[:2]
+    num_points = points.shape[1]
     ring = points[:, :-1]
     starts = torch.arange(num_points - 1, device=points.device)
     index = (starts[:, None] + starts[None, :]) % (num_points - 1)
@@ -81,7 +81,7 @@ def point_orders(
     open_orders = torch.cat([points[:, None], points.flip(1)[:, None], rolled[:, 2:]], dim=1)
     orders = torch.where(closed[:, None, None, None], rolled, open_orders)
     valid = closed[:, None] | (torch.arange(2 * (num_points - 1), device=points.device) < 2)
-    return orders, valid.expand(num_elements, -1)
+    return orders, valid
 
 
 def polyline_cost(
