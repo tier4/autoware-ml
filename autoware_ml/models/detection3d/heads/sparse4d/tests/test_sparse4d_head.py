@@ -521,6 +521,41 @@ class TestSparse4DHead(unittest.TestCase):
         )
         self.assertTrue(torch.equal(export2.temp_query_index_out, bank._cached_query_index))
 
+    def test_instance_features_compute_in_the_compute_dtype_and_outputs_stay_fp32(self) -> None:
+        """
+        Input: a denoising head in bfloat16 and in float32, one training frame with a car box and
+          one export frame.
+        Expected: the FFN of every block reads the instance features in the compute dtype, and
+          every output of the training and the export forward, the denoising queries and the
+          next state included, is float32.
+        """
+        gt = gt_batch([CAR], [torch.tensor([1])])
+        for name, dtype in (("bfloat16", torch.bfloat16), ("float32", torch.float32)):
+            head = _build_head(compute_dtype=name, dn_query_budget=4)
+            ffn_dtypes: list[torch.dtype] = []
+            for ffn in head.ffn:
+                ffn.register_forward_hook(
+                    lambda _module, inputs, _output: ffn_dtypes.append(inputs[0].dtype)
+                )
+            outputs = forward_frame(head, _stage(), gt_detections=gt)
+            with torch.no_grad():
+                export = head.forward_temporal_export(
+                    _stage(), head.temporal_state_export_inputs(torch.device("cpu"))
+                )
+            output_dtypes = {
+                "classification": outputs.classification.dtype,
+                "prediction": outputs.prediction.dtype,
+                "quality": outputs.quality.dtype,
+                "instance_feature": outputs.instance_feature.dtype,
+                "dn_classification": outputs.denoising.classification.dtype,
+                "dn_prediction": outputs.denoising.prediction.dtype,
+                **{field: getattr(export, field).dtype for field in export._fields},
+            }
+            output_dtypes.pop("temp_query_index_out")
+            with self.subTest(compute_dtype=name):
+                self.assertEqual(ffn_dtypes, [dtype] * 2 * head.num_decoder)
+                self.assertEqual(set(output_dtypes.values()), {torch.float32}, output_dtypes)
+
     def test_every_sampled_stage_reaches_the_queries(self) -> None:
         """
         Input: a head sampling two stages whose features require gradients, one frame.
