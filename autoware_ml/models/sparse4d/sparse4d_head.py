@@ -2168,8 +2168,10 @@ class Sparse4DHead(nn.Module):
             fixed_pred, fixed_gt = empty, empty
             if slot_owners is not None:
                 owners = slot_owners[sample_index]
-                # Instance ids are unique in a frame, so every slot follows at most one box
-                fixed_pred, fixed_gt = np.nonzero(owners[:, None] == sample_ids[None, :])
+                # Instance ids are unique in a frame, so every slot follows at most one box. A free
+                # slot, owner -1, follows none, even a box whose instance id is -1.
+                followed = (owners[:, None] == sample_ids[None, :]) & (owners[:, None] >= 0)
+                fixed_pred, fixed_gt = np.nonzero(followed)
                 free_pred[: owners.shape[0]] = owners < 0
                 free_gt[fixed_gt] = False
             if num_gt > 0:
