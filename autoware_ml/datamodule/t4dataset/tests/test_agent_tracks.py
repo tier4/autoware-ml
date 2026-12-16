@@ -370,6 +370,24 @@ class TestT4AgentTracks(unittest.TestCase):
         self.assertEqual(tuple(agents.sizes.shape), (0, 3))
         self.assertEqual(list(agents.track_ids), [])
 
+    def test_a_key_frame_of_another_scenario_never_serves_a_step(self) -> None:
+        """
+        Input: scenario a without its key frame at 0.5 s, and scenario b at the same times with
+          a walker of its own identity, the tracks of the first record of a.
+        Expected: the 0.5 s step of a is invalid for both agents, the key frame of b at that time
+          serves no step of a. The 1.0 s step of a is known.
+        """
+        scenario = DatasetTableSchema.SCENARIO_ID.name
+        frames = records().with_row_index("row")
+        scene_a = (
+            frames.filter(pl.col("row") != 5).drop("row").with_columns(pl.lit("a").alias(scenario))
+        )
+        scene_b = records(walker_id="other").with_columns(pl.lit("b").alias(scenario))
+
+        agents = tracks(pl.concat([scene_a, scene_b]), 0)
+
+        self.assertEqual(agents.valid.tolist(), [[True, False, True], [True, False, True]])
+
     def test_key_frames_sparser_than_the_steps_are_rejected(self) -> None:
         """
         Input: a 10 Hz scene with a key frame every 1 s, read with 0.5 s steps.
