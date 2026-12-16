@@ -104,7 +104,11 @@ class TestOnlineMapTask(unittest.TestCase):
         divider = elements.points[offsets[index] : offsets[index + 1]]
         np.testing.assert_allclose(divider[:, 0], 0.0, atol=1e-5)
         np.testing.assert_allclose(sorted(divider[[0, -1], 1].tolist()), [-10.0, 10.0], atol=1e-5)
+        index = int(np.flatnonzero(elements.labels == 1)[0])
+        border = elements.points[offsets[index] : offsets[index + 1]]
+        np.testing.assert_allclose(border[:, 0], -5.0, atol=1e-5)
         self.assertAlmostEqual(sample.spec.crop_half_size, np.hypot(50.0, 25.0) + 5.0, delta=1e-4)
+        self.assertLessEqual(np.abs(elements.points).max(), sample.spec.crop_half_size)
 
     def test_maps_can_live_under_their_own_root(self) -> None:
         """
