@@ -19,7 +19,7 @@ import unittest
 
 import torch
 
-from autoware_ml.geometry.utils import transform_points
+from autoware_ml.geometry.utils import transform_points, uniform_scale
 
 
 def _pose(yaw: float, translation: tuple[float, float, float]) -> torch.Tensor:
@@ -46,3 +46,55 @@ class TestGeometryUtils(unittest.TestCase):
         expected = torch.einsum("bij,bkj->bki", poses, homogeneous)[..., :3]
 
         torch.testing.assert_close(transform_points(points, poses[:, None]), expected)
+
+    def test_uniform_scale_returns_the_scale_of_a_rotated_translated_transform(self) -> None:
+        """
+        Input: a rotation scaled by 2.5 along every axis, with a translation.
+        Expected: the scale 2.5, the translation does not count.
+        """
+        matrix = _pose(0.7, (30.0, -4.0, 2.0))
+        matrix[:3, :3] *= 2.5
+
+        torch.testing.assert_close(uniform_scale(matrix), torch.tensor(2.5, dtype=torch.float64))
+
+    def test_uniform_scale_accepts_a_flip(self) -> None:
+        """
+        Input: a rotation scaled by 2.0 whose x axis is flipped.
+        Expected: the scale 2.0.
+        """
+        matrix = _pose(-0.4, (0.0, 0.0, 0.0))
+        matrix[:3, :3] *= 2.0
+        matrix[0, :3] *= -1.0
+
+        torch.testing.assert_close(uniform_scale(matrix), torch.tensor(2.0, dtype=torch.float64))
+
+    def test_uniform_scale_rejects_a_shear_or_an_anisotropic_scale(self) -> None:
+        """
+        Input: a shear of the y axis into the x axis, and a scale of 2.0 along x only.
+        Expected: a ValueError for both.
+        """
+        shear = torch.eye(4, dtype=torch.float64)
+        shear[0, 1] = 0.5
+        anisotropic = torch.diag(torch.tensor([2.0, 1.0, 1.0, 1.0], dtype=torch.float64))
+
+        for matrix in (shear, anisotropic):
+            with self.subTest(matrix=matrix.tolist()):
+                with self.assertRaises(ValueError):
+                    uniform_scale(matrix)
+
+    def test_uniform_scale_rejects_a_non_homogeneous_or_degenerate_matrix(self) -> None:
+        """
+        Input: a bottom row that is not (0, 0, 0, 1), a zero linear part and a NaN entry.
+        Expected: a ValueError for each of them.
+        """
+        bottom = torch.eye(4, dtype=torch.float64)
+        bottom[3, 3] = 2.0
+        zero = torch.zeros(4, 4, dtype=torch.float64)
+        zero[3, 3] = 1.0
+        not_a_number = torch.eye(4, dtype=torch.float64)
+        not_a_number[0, 0] = float("nan")
+
+        for matrix in (bottom, zero, not_a_number):
+            with self.subTest(matrix=matrix.tolist()):
+                with self.assertRaises(ValueError):
+                    uniform_scale(matrix)
