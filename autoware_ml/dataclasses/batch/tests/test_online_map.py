@@ -26,6 +26,7 @@ from autoware_ml.dataclasses.batch.online_map import (
     OnlineMapGTSample,
     VectorMapSpec,
 )
+from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch, ModelGTSample
 from autoware_ml.dataclasses.geometry.transformation import LiDARTransformationSample
 from autoware_ml.geometry.vector_map import FrameMapElements
 
@@ -158,3 +159,94 @@ class TestOnlineMap(unittest.TestCase):
                 ],
                 [None, None],
             )
+
+
+class TestModelGTBatchOnlineMapCollation(unittest.TestCase):
+    """Collation of the map elements of ``ModelGTSample`` into the ``ModelGTBatch``."""
+
+    def _build_sample(
+        self,
+        online_map_gt_sample: OnlineMapGTSample | None,
+        lidar_transformation_sample: LiDARTransformationSample | None = None,
+    ) -> ModelGTSample:
+        """Build a sample holding only map elements and an optional lidar augmentation."""
+        return ModelGTSample(
+            lidar_point_cloud_samples=None,
+            image_samples=None,
+            point_cloud_data=None,
+            camera_image_data=None,
+            detection3d_gt_bboxes_3d=None,
+            segmentation3d_gt_sample=None,
+            lidar_transformation_sample=lidar_transformation_sample,
+            online_map_gt_sample=online_map_gt_sample,
+        )
+
+    def _collate(self, samples: list[ModelGTSample]) -> ModelGTBatch:
+        return ModelGTBatch.collate_gt_samples(
+            samples, max_num_3d_gt_bboxes=None, max_num_2d_gt_bboxes=None
+        )
+
+    def test_collate_moves_every_sample_by_its_own_augmentation(self) -> None:
+        """
+        Input: a line along x from 0 to 10 m in two samples, the first turned by 90 degrees, the
+          second not augmented.
+        Expected: the first line runs along y, the second stays along x, both in batch order.
+        """
+        line = OnlineMapGTSample(elements(([(0.0, 0.0), (10.0, 0.0)], 1, False)), SPEC)
+
+        batch = self._collate(
+            [self._build_sample(line, rotation(np.pi / 2)), self._build_sample(line)]
+        )
+
+        assert batch.online_map_gt_batch is not None
+        points = batch.online_map_gt_batch.points
+        torch.testing.assert_close(points[0, 0, -1], torch.tensor([0.0, 10.0]))
+        torch.testing.assert_close(points[1, 0, -1], torch.tensor([10.0, 0.0]))
+
+    def test_collate_without_map_elements_leaves_them_none(self) -> None:
+        """
+        Input: two samples without map elements.
+        Expected: the batch carries no map elements.
+        """
+        batch = self._collate([self._build_sample(None), self._build_sample(None)])
+
+        self.assertIsNone(batch.online_map_gt_batch)
+
+    def test_collate_rejects_map_elements_on_only_some_samples(self) -> None:
+        """
+        Input: a sample with map elements next to one without, in both orders.
+        Expected: a ValueError naming online_map_gt_sample.
+        """
+        with_map = self._build_sample(OnlineMapGTSample(FRAME, SPEC))
+        without_map = self._build_sample(None)
+
+        with self.assertRaisesRegex(ValueError, "online_map_gt_sample"):
+            self._collate([with_map, without_map])
+        with self.assertRaisesRegex(ValueError, "online_map_gt_sample"):
+            self._collate([without_map, with_map])
+
+    def test_moved_and_selected_batch_keeps_every_field(self) -> None:
+        """
+        Input: a frame with its map and a frame without, moved to the CPU, then the second
+          selected.
+        Expected: the moved batch equals the collated one, the selection keeps only the padding
+          slots and the missing map flag of the second frame.
+        """
+        batch = self._collate(
+            [
+                self._build_sample(OnlineMapGTSample(FRAME, SPEC)),
+                self._build_sample(OnlineMapGTSample(None, SPEC)),
+            ]
+        )
+        assert batch.online_map_gt_batch is not None
+
+        moved = batch.to_device(torch.device("cpu")).online_map_gt_batch
+        selected = batch.online_map_gt_batch.select_samples(torch.tensor([False, True]))
+
+        assert moved is not None
+        for moved_field, field in zip(moved, batch.online_map_gt_batch, strict=True):
+            torch.testing.assert_close(moved_field, field)
+        self.assertEqual(selected.points.shape, (1, 3, 5, 2))
+        self.assertEqual(selected.labels.tolist(), [[-1, -1, -1]])
+        self.assertEqual(selected.closed.tolist(), [[False, False, False]])
+        self.assertEqual(selected.has_map.tolist(), [False])
