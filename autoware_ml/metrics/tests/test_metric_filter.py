@@ -34,6 +34,7 @@ from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCl
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.metrics.tests.conftest import EGO
 from autoware_ml.metrics.tests.eval_output_fixtures import (
+    RawPointsReader,
     frame_meta,
     segmentation_eval_output,
     segmentation_frame,
@@ -441,7 +442,8 @@ class TestKeepPointsOnTensors(unittest.TestCase):
         Input: one frame of two points, at x = 10 m and 100 m, on the CPU and, when available,
             on CUDA, with three filters: a recording identity filter that accepts tensors, a
             filter written for NumPy points that keeps x > 50 m and returns an array, and a
-            filter that covers no frame.
+            filter that covers no frame. The point-cloud suite also holds a metric that
+            reads the raw points, so it caches the frame's masks.
         Expected: the filter that accepts tensors gets the frame's points as a tensor on
             their device and the NumPy filter a host array, the suites take the NumPy
             filter's array mask, and the uncovered filter keeps nothing.
@@ -456,14 +458,13 @@ class TestKeepPointsOnTensors(unittest.TestCase):
                 with self.subTest(device=device, suite=suite_class.__name__):
                     coord = torch.tensor([[10.0, 0.0, 0.0], [100.0, 0.0, 0.0]], device=device)
                     filters = (RecordingFilter(), ArrayOnlyFilter(), UnavailableFilter())
-                    suite = suite_class(
-                        components=[
-                            FrameCount(stages=["test"], filter=metric_filter)
-                            for metric_filter in filters
-                        ],
-                        num_classes=2,
-                        ranges=(),
-                    )
+                    components: list = [
+                        FrameCount(stages=["test"], filter=metric_filter)
+                        for metric_filter in filters
+                    ]
+                    if suite_class is Segmentation3DPointCloudMetricSuite:
+                        components.append(RawPointsReader(stages=["test"]))
+                    suite = suite_class(components=components, num_classes=2, ranges=())
                     suite.update(
                         segmentation_eval_output(
                             [

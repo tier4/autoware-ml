@@ -23,14 +23,33 @@ class does not hide poor calibration on rare classes.
 
 from __future__ import annotations
 
-import numpy as np
+from dataclasses import dataclass
 
-from autoware_ml.metrics.base import EvalStage, Metric
+import numpy as np
+from jaxtyping import Float
+
 from autoware_ml.metrics.report import MetricReport
 from autoware_ml.metrics.segmentation3d.point_cloud import (
-    PointCloudSeg3DState,
+    FramePoints,
+    FrameStatisticsMetric,
+    PointClassView,
     valid_point_mask,
 )
+
+
+@dataclass
+class CalibrationStatistics:
+    """Confidence bins of one bucket per predicted class, added up over its frames.
+
+    Attributes:
+        conf_sum: Confidence summed per class and bin.
+        correct_sum: Correct predictions per class and bin.
+        count: Points per class and bin.
+    """
+
+    conf_sum: Float[np.ndarray, "num_classes num_bins"]
+    correct_sum: Float[np.ndarray, "num_classes num_bins"]
+    count: Float[np.ndarray, "num_classes num_bins"]
 
 
 def _ece_from_bins(conf_sum: np.ndarray, correct_sum: np.ndarray, count: np.ndarray) -> float:
@@ -57,7 +76,7 @@ def _ece_from_bins(conf_sum: np.ndarray, correct_sum: np.ndarray, count: np.ndar
     return float(np.sum(weight * np.abs(accuracy - mean_conf)))
 
 
-class CalibrationError(Metric[PointCloudSeg3DState]):
+class CalibrationError(FrameStatisticsMetric[CalibrationStatistics]):
     """Expected Calibration Error, overall and macro-averaged per class.
 
     Standard classwise ECE: the per-class rows bin by the point's **predicted**
@@ -83,37 +102,63 @@ class CalibrationError(Metric[PointCloudSeg3DState]):
         if self.num_bins < 1:
             raise ValueError("num_bins must be >= 1.")
 
-    def evaluate(self, state: PointCloudSeg3DState, stage: EvalStage) -> MetricReport:
-        """Bin per-class confidence vs accuracy across frames and reduce to ECE.
+    def new_statistics(self, view: PointClassView) -> CalibrationStatistics:
+        """Build the bins of a bucket no frame was added to.
 
         Args:
-            state: Point-cache state for one (filter, range) bucket.
-            stage: Evaluation stage being reported.
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            The empty bins.
+        """
+        shape = (view.num_classes, self.num_bins)
+        return CalibrationStatistics(
+            conf_sum=np.zeros(shape, dtype=np.float64),
+            correct_sum=np.zeros(shape, dtype=np.float64),
+            count=np.zeros(shape, dtype=np.float64),
+        )
+
+    def add_frame(
+        self, statistics: CalibrationStatistics, frame: FramePoints, view: PointClassView
+    ) -> None:
+        """Bin the confidence and the correctness of one frame's points.
+
+        Args:
+            statistics: Bins of the bucket so far.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+        """
+        valid = valid_point_mask(frame, view.num_classes, view.ignore_index)
+        target = frame.target[valid]
+        pred = frame.pred[valid]
+        if target.shape[0] == 0:
+            return
+        conf = frame.confidence[valid]
+        correct = (pred == target).astype(np.float64)
+        bin_index = np.clip((conf * self.num_bins).astype(np.int64), 0, self.num_bins - 1)
+        np.add.at(statistics.conf_sum, (pred, bin_index), conf)
+        np.add.at(statistics.correct_sum, (pred, bin_index), correct)
+        np.add.at(statistics.count, (pred, bin_index), 1.0)
+
+    def report(self, statistics: CalibrationStatistics, view: PointClassView) -> MetricReport:
+        """Reduce the confidence bins to the overall and the macro-averaged ECE.
+
+        Args:
+            statistics: Bins of every frame of the bucket.
+            view: Class taxonomy of the bucket.
 
         Returns:
             This metric's report.
         """
-        num_classes = state.num_classes
-        conf_sum = np.zeros((num_classes, self.num_bins), dtype=np.float64)
-        correct_sum = np.zeros((num_classes, self.num_bins), dtype=np.float64)
-        count = np.zeros((num_classes, self.num_bins), dtype=np.float64)
-        for frame in state.frames:
-            valid = valid_point_mask(frame, num_classes, state.ignore_index)
-            target = frame.target[valid]
-            pred = frame.pred[valid]
-            if target.shape[0] == 0:
-                continue
-            conf = frame.confidence[valid]
-            correct = (pred == target).astype(np.float64)
-            bin_index = np.clip((conf * self.num_bins).astype(np.int64), 0, self.num_bins - 1)
-            np.add.at(conf_sum, (pred, bin_index), conf)
-            np.add.at(correct_sum, (pred, bin_index), correct)
-            np.add.at(count, (pred, bin_index), 1.0)
-
+        conf_sum, correct_sum, count = (
+            statistics.conf_sum,
+            statistics.correct_sum,
+            statistics.count,
+        )
         overall = _ece_from_bins(conf_sum.sum(0), correct_sum.sum(0), count.sum(0))
         per_class = [
             _ece_from_bins(conf_sum[c], correct_sum[c], count[c])
-            for c in range(num_classes)
+            for c in range(view.num_classes)
             if count[c].sum() > 0
         ]
         macro = float(np.mean(per_class)) if per_class else float("nan")

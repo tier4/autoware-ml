@@ -30,7 +30,9 @@ from scipy.stats import rankdata
 import torch
 
 from autoware_ml.geometry.utils import points_in_rotated_box
-from autoware_ml.metrics.base import EvalStage
+from autoware_ml.metrics.base import IDENTITY, EvalStage, MetricRange
+from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
+from autoware_ml.metrics.filters import CorridorFilter
 from autoware_ml.metrics.segmentation3d.calibration import CalibrationError
 from autoware_ml.metrics.segmentation3d.confident_error import ConfidentErrorRate
 from autoware_ml.metrics.segmentation3d.entropy_auroc import UncertaintyUsefulness, binned_auroc
@@ -53,6 +55,7 @@ from autoware_ml.metrics.segmentation3d.spatial import (
 )
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.metrics.tests.eval_output_fixtures import (
+    RawPointsReader,
     segmentation_eval_output,
     segmentation_frame,
 )
@@ -780,3 +783,275 @@ def test_entropy_auroc_binned_matches_rankdata_reference() -> None:
     wrong_hist = np.bincount(bins[wrong], minlength=num_bins).astype(np.float64)
     correct_hist = np.bincount(bins[~wrong], minlength=num_bins).astype(np.float64)
     assert abs(binned_auroc(wrong_hist, correct_hist) - exact) < 1e-3
+
+
+class TestFrameStatistics(unittest.TestCase):
+    """Tests the statistics the point cloud suite adds up frame by frame at update."""
+
+    DET3D_NAMES = ("ped", "cone")
+    SEG3D_NAMES = ("ped", "cone", "road", "sidewalk")
+    NEAR = MetricRange("0-30m", 0.0, 30.0)
+    FAR = MetricRange("30-90m", 30.0, 90.0)
+    NUM_FRAMES = 5
+
+    def _components(self, with_boxes: bool) -> list:
+        """Every frame-statistics metric, once for the whole scene and once for a corridor."""
+        components: list = []
+        for metric_filter in (None, CorridorFilter(width_m=40.0)):
+            components += [
+                ErrorClusters(stages=["test"], filter=metric_filter),
+                NeighbourhoodTolerantErrorRate(stages=["test"], filter=metric_filter),
+                CalibrationError(stages=["test"], filter=metric_filter),
+                UncertaintyUsefulness(num_bins=64, stages=["test"], filter=metric_filter),
+                ConfidentErrorRate(stages=["test"], filter=metric_filter),
+            ]
+            if with_boxes:
+                components.append(
+                    PartialDetection3DScore(
+                        det3d_class_names=self.DET3D_NAMES,
+                        seg3d_class_names=self.SEG3D_NAMES,
+                        class_names=self.DET3D_NAMES,
+                        stages=["test"],
+                        filter=metric_filter,
+                    )
+                )
+        return components
+
+    def _suite(self, raw_points_reader: bool) -> Segmentation3DPointCloudMetricSuite:
+        """A suite of both views, two range windows and a corridor filter."""
+        components = self._components(with_boxes=True)
+        if raw_points_reader:
+            components.append(RawPointsReader(stages=["test"]))
+        return Segmentation3DPointCloudMetricSuite(
+            components=components,
+            grouped_components=self._components(with_boxes=False),
+            num_classes=4,
+            class_names=self.SEG3D_NAMES,
+            ranges=(self.NEAR, self.FAR),
+            class_table=Segmentation3DClassTable.from_catalog(
+                {
+                    "ped": {"group": "object"},
+                    "cone": {"group": "object"},
+                    "road": {"group": "flat"},
+                    "sidewalk": {"group": "flat"},
+                },
+                self.SEG3D_NAMES,
+            ),
+        )
+
+    def _random_frame(self, seed: int):
+        """One frame of 600 scattered points and six boxes with 40 own points each."""
+        rng = np.random.default_rng(seed)
+        boxes = np.zeros((6, 7), dtype=np.float32)
+        boxes[:, :2] = rng.uniform(-60.0, 60.0, size=(6, 2))
+        boxes[:, 3:6] = (2.0, 2.0, 2.0)
+        boxes[:, 6] = rng.uniform(-np.pi, np.pi, size=6)
+        box_labels = rng.integers(0, 2, size=6)
+        scattered = np.concatenate(
+            [rng.uniform(-80.0, 80.0, size=(600, 2)), rng.uniform(-1.0, 1.0, size=(600, 1))],
+            axis=1,
+        )
+        on_boxes = np.repeat(boxes[:, :3], 40, axis=0) + rng.uniform(-0.6, 0.6, size=(240, 3))
+        coord = np.concatenate([scattered, on_boxes]).astype(np.float32)
+        target = np.concatenate([rng.integers(-1, 4, size=600), np.repeat(box_labels, 40)])
+        logits = rng.normal(size=(coord.shape[0], 4)) * 2.0
+        scores = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)
+        # Most points report their most likely class, the rest any class.
+        pred = np.where(
+            rng.random(coord.shape[0]) < 0.7,
+            scores.argmax(axis=1),
+            rng.integers(0, 4, size=coord.shape[0]),
+        )
+        return segmentation_frame(
+            pred=torch.from_numpy(pred),
+            target=torch.from_numpy(target),
+            coord=torch.from_numpy(coord),
+            scores=torch.from_numpy(scores.astype(np.float32)),
+            gt_boxes=torch.from_numpy(boxes),
+            gt_box_labels=torch.from_numpy(box_labels),
+        )
+
+    def test_statistics_report_what_the_cached_frames_report(self) -> None:
+        """Test that statistics added up at update report what the cached frames report.
+
+        Input: five random frames of 840 points and six boxes, given to a suite whose
+            metrics all add frames up and to a second one that also holds a metric reading
+            the raw points, so it caches every frame. Both hold every frame-statistics
+            metric for the whole scene and a 40 m corridor, per class and grouped, with
+            two range windows.
+        Expected: for every view, filter and range window, each metric reports from the
+            statistics of the first suite exactly what it reports from the cached frames
+            of the second one, added up at epoch end.
+        Check: the first suite caches nothing and hands out no frames, the second one five
+            frames per bucket; a bucket's state holds the statistics of the metrics of its
+            own filter and of no other; the two reports of every metric and bucket carry
+            the same keys and bit-equal values, 12 buckets in all; the whole-scene error
+            cluster count is above zero, so the frames do hold errors.
+        """
+        from_update = self._suite(raw_points_reader=False)
+        from_cache = self._suite(raw_points_reader=True)
+        for seed in range(self.NUM_FRAMES):
+            for suite in (from_update, from_cache):
+                suite.update(segmentation_eval_output([self._random_frame(seed)]))
+        self.assertEqual(len(from_update.coord), 0)
+        self.assertEqual(len(from_update.region_masks), 0)
+        self.assertEqual(len(from_cache.coord), self.NUM_FRAMES)
+
+        corridor = CorridorFilter(width_m=40.0)
+        views = (("state_for", "components"), ("_grouped_state_for", "_grouped_components"))
+        buckets = 0
+        for builder, components_name in views:
+            for metric_filter in (IDENTITY, corridor):
+                for metric_range in (None, self.NEAR, self.FAR):
+                    buckets += 1
+                    statistics_state = getattr(from_update, builder)(metric_range, metric_filter)
+                    frames_state = getattr(from_cache, builder)(metric_range, metric_filter)
+                    frames_state.statistics = None
+                    self.assertEqual(statistics_state.frames, [])
+                    self.assertEqual(len(frames_state.frames), self.NUM_FRAMES)
+                    own_metrics = {
+                        id(metric)
+                        for metric in getattr(from_update, components_name)
+                        if metric.filter.cache_key == metric_filter.cache_key
+                    }
+                    self.assertEqual(set(statistics_state.statistics), own_metrics)
+                    pairs = zip(
+                        getattr(from_update, components_name),
+                        getattr(from_cache, components_name),
+                    )
+                    for metric, cached_metric in pairs:
+                        if metric.filter.cache_key != metric_filter.cache_key:
+                            continue
+                        name = type(metric).__name__
+                        with self.subTest(
+                            view=builder,
+                            filter=metric_filter.cache_key,
+                            range=None if metric_range is None else metric_range.name,
+                            metric=name,
+                        ):
+                            reported = metric.evaluate(statistics_state, EvalStage.TEST)
+                            expected = cached_metric.evaluate(frames_state, EvalStage.TEST)
+                            self.assertEqual(reported.metric_names(), expected.metric_names())
+                            self.assertGreater(len(expected), 0)
+                            for key in expected.metric_names():
+                                self.assertTrue(
+                                    np.array_equal(
+                                        reported.metric_value(key),
+                                        expected.metric_value(key),
+                                        equal_nan=True,
+                                    ),
+                                    f"{name} {key}: {reported.metric_value(key)!r} != "
+                                    f"{expected.metric_value(key)!r}",
+                                )
+        self.assertEqual(buckets, 12)
+        whole_scene = from_update.result(EvalStage.TEST)
+        self.assertGreater(whole_scene.metric_value(MetricKey(name="error_cluster_count")), 0.0)
+
+    def test_points_are_cached_only_for_a_metric_that_reads_them(self) -> None:
+        """Test that the suite caches a frame's points only for a metric that reads them.
+
+        Input: one frame of two points, the second one misclassified, given to a suite of
+            an error cluster metric and a frame count, and to a second suite that also
+            holds a metric written to read the raw points at epoch end.
+        Expected: the first suite keeps no point of the frame and still reports it; the
+            second one caches the frame for the metric that reads it.
+        Check: the first suite's point states are empty and its state holds no frames, the
+            second one's hold one frame and its reader counts 2 points; both report an
+            error rate of 0.5 and one frame.
+        """
+        for raw_points_reader, cached_frames in ((False, 0), (True, 1)):
+            with self.subTest(raw_points_reader=raw_points_reader):
+                components: list = [ErrorClusters(stages=["test"]), FrameCount(stages=["test"])]
+                if raw_points_reader:
+                    components.append(RawPointsReader(stages=["test"]))
+                suite = Segmentation3DPointCloudMetricSuite(
+                    components=components, num_classes=2, ranges=()
+                )
+                suite.update(
+                    segmentation_eval_output(
+                        [
+                            segmentation_frame(
+                                coord=torch.tensor([[1.0, 0.0, 0.0], [9.0, 0.0, 0.0]]),
+                                pred=torch.tensor([0, 0]),
+                                target=torch.tensor([0, 1]),
+                                scores=torch.tensor([[0.9, 0.1], [0.8, 0.2]]),
+                            )
+                        ]
+                    )
+                )
+                for name in ("coord", "pred", "target", "confidence", "entropy", "gt_boxes"):
+                    self.assertEqual(len(getattr(suite, name)), cached_frames, name)
+                self.assertEqual(len(suite.state_for(None).frames), cached_frames)
+                report = suite.result(EvalStage.TEST)
+                self.assertEqual(report.metric_value(MetricKey(name="error_rate")), 0.5)
+                self.assertEqual(report.metric_value(MetricKey(name="num_frames")), 1.0)
+                if raw_points_reader:
+                    self.assertEqual(report.metric_value(MetricKey(name="raw_points")), 2.0)
+
+    def test_reset_drops_the_statistics(self) -> None:
+        """Test that a reset drops the statistics of the frames seen so far.
+
+        Input: a suite of an error cluster metric given one frame whose two points are
+            both wrong, reset, and then given one frame whose two points are both right.
+        Expected: the report after the reset covers the second frame alone.
+        Check: an error rate of 1.0 with one error cluster before the reset; an error rate
+            of 0.0 with no error cluster and one frame after it.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"]), FrameCount(stages=["test"])],
+            num_classes=2,
+            ranges=(),
+        )
+        coord = torch.tensor([[1.0, 0.0, 0.0], [1.2, 0.0, 0.0]])
+        scores = torch.tensor([[0.9, 0.1], [0.8, 0.2]])
+        wrong = segmentation_frame(
+            coord=coord, pred=torch.tensor([0, 0]), target=torch.tensor([1, 1]), scores=scores
+        )
+        right = segmentation_frame(
+            coord=coord, pred=torch.tensor([0, 0]), target=torch.tensor([0, 0]), scores=scores
+        )
+        suite.update(segmentation_eval_output([wrong]))
+        before = suite.result(EvalStage.TEST)
+        self.assertEqual(before.metric_value(MetricKey(name="error_rate")), 1.0)
+        self.assertEqual(before.metric_value(MetricKey(name="error_cluster_count")), 1.0)
+
+        suite.reset()
+        suite.update(segmentation_eval_output([right]))
+        after = suite.result(EvalStage.TEST)
+        self.assertEqual(after.metric_value(MetricKey(name="error_rate")), 0.0)
+        self.assertEqual(after.metric_value(MetricKey(name="error_cluster_count")), 0.0)
+        self.assertEqual(after.metric_value(MetricKey(name="num_frames")), 1.0)
+
+    def test_calling_the_suite_itself_is_refused(self) -> None:
+        """Test that the suite refuses a call of itself and keeps what it added up.
+
+        Input: a suite of an error cluster metric given one frame whose second point is
+            misclassified, then called like a function with the same frame, which in
+            torchmetrics resets a metric before it computes the value of the batch.
+        Expected: the call is refused before anything is reset, so the statistics of the
+            first frame are still reported.
+        Check: the call raises NotImplementedError naming update and result; the report
+            afterwards has an error rate of 0.5 over one frame.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"]), FrameCount(stages=["test"])],
+            num_classes=2,
+            ranges=(),
+        )
+        suite.bind_stage(EvalStage.TEST)
+        output = segmentation_eval_output(
+            [
+                segmentation_frame(
+                    coord=torch.tensor([[1.0, 0.0, 0.0], [9.0, 0.0, 0.0]]),
+                    pred=torch.tensor([0, 0]),
+                    target=torch.tensor([0, 1]),
+                    scores=torch.tensor([[0.9, 0.1], [0.8, 0.2]]),
+                )
+            ]
+        )
+        suite.update(output)
+        with self.assertRaisesRegex(NotImplementedError, r"update\(\).*result\(\)"):
+            suite(output)
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="error_rate")), 0.5)
+        self.assertEqual(report.metric_value(MetricKey(name="num_frames")), 1.0)
