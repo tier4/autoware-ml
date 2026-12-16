@@ -405,6 +405,8 @@ def _reanchor_on_frame(metadata: ModelGTSample, frame_index: int) -> ModelGTSamp
         frame_meta = frame_meta._replace(
             ego2global=anchor.lidar_to_ego_pose_to_global_matrix @ anchor.sensor_to_ego_pose_matrix,
             timestamp=float(anchor.timestamp),
+            # A sweep is a frame between key frames, it carries no annotations
+            key_frame=False,
         )
     return metadata._replace(
         lidar_point_cloud_samples=reanchored,

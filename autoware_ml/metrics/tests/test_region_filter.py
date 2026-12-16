@@ -777,3 +777,48 @@ class TestCollisionFilterPoints(unittest.TestCase):
         self.assertFalse(expected[: len(grid)].all())
         self.assertGreater(len(on_boundary), 0)
         self.assertFalse(keep[len(grid) :].any())
+
+
+class TestRegionSliceOfAStream(unittest.TestCase):
+    """A stream puts unscored frames before the scored ones."""
+
+    def test_a_frame_between_key_frames_before_a_key_frame_keeps_the_slice_aligned(self) -> None:
+        """
+        Input: a frame between key frames with a car off the road, then a key frame with a car
+          on the road, both mapped.
+        Expected: the unscored frame takes its own empty region entries, so the key frame reads
+          its own region masks and its car counts in the road slice.
+        Check: the whole-scene and the road slice GT counts, the slice frames.
+        """
+        region = _region_filter(["road"], _road_map())
+        suite = Detection3DMetricSuite(
+            components=[MeanAP(stages=["test"]), MeanAP(stages=["test"], filter=region)],
+            class_names=("car",),
+            ranges=(),
+        )
+        suite.update(
+            detection_eval_output(
+                [
+                    detection_frame(
+                        predictions=_car_at(100.0),
+                        gt_boxes=torch.tensor([_box(100.0)]),
+                        gt_labels=torch.tensor([0]),
+                        meta=frame_meta(STUB_MAP_PATH),
+                        key_frame=False,
+                    ),
+                    detection_frame(
+                        predictions=_car_at(10.0),
+                        gt_boxes=torch.tensor([_box(10.0)]),
+                        gt_labels=torch.tensor([0]),
+                        meta=frame_meta(STUB_MAP_PATH),
+                    ),
+                ]
+            )
+        )
+        report = suite.result(EvalStage.TEST)
+
+        self.assertEqual(report.metric_value(MetricKey(name="gt_count_car")), 1.0)
+        self.assertEqual(
+            report.metric_value(MetricKey(name="gt_count_car", filter_name="region_road")), 1.0
+        )
+        self.assertEqual(len(suite.state_for(None, region).samples), 1)
