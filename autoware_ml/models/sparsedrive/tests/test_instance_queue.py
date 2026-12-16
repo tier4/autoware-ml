@@ -125,3 +125,39 @@ class TestInstanceQueue(unittest.TestCase):
         feature, anchor, _ = queue_history(state)
         self.assertTrue(feature.isfinite().all())
         self.assertTrue(anchor.isfinite().all())
+
+    def test_a_full_lane_drops_its_oldest_entry_and_lanes_advance_alone(self) -> None:
+        """
+        Input: two lanes of two entries, three frames pushed, then only the second lane restarts.
+        Expected: the first lane keeps frames 2 and 1, newest first, the second lane reads nothing.
+        """
+        carried = torch.arange(2).expand(2, -1)
+        both = torch.tensor([True, True])
+        state = QueueState.empty(2, 2, QUERIES, DIMS, 1, torch.device("cpu"))
+        for value in (0.0, 10.0, 20.0):
+            state = advance_queue(state, both, carried, IDENTITY.expand(2, -1, -1), 1)
+            state = push_queue(
+                state, frame_feature(value).expand(2, -1, -1), torch.zeros(2, QUERIES, 10), 1
+            )
+        state = advance_queue(
+            state, torch.tensor([True, False]), carried, IDENTITY.expand(2, -1, -1), 1
+        )
+        feature, _, valid = queue_history(state)
+        self.assertEqual(feature[0, 0, :, 0].tolist(), [20.0, 10.0])
+        self.assertEqual(valid[0, :2].tolist(), [[True, True], [True, True]])
+        self.assertFalse(valid[1].any())
+
+    def test_a_state_built_in_inference_mode_steps_outside_it(self) -> None:
+        """
+        Input: a frame stepped under torch.inference_mode, then a frame stepped outside it.
+        Expected: the second step runs and reads the entry of the first frame.
+        """
+        with torch.inference_mode():
+            state = step(
+                QueueState.empty(1, 2, QUERIES, DIMS, 1, torch.device("cpu")),
+                0.0,
+                torch.zeros(1, 0, dtype=torch.long),
+                1,
+            )
+        state = step(state, 10.0, torch.arange(2)[None], 1)
+        self.assertEqual(queue_history(state).feature[0, 0, :, 0].tolist(), [10.0, 0.0])
