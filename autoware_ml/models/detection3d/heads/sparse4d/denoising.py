@@ -154,6 +154,9 @@ def build_sparse4d_denoising_queries(
 
     Returns:
         The built queries.
+
+    Raises:
+        ValueError: If a box has a non-finite center, yaw or velocity or a non-positive size.
     """
     max_gt = max(boxes.shape[0] for boxes in gt_boxes)
     device = reg_weights.device
