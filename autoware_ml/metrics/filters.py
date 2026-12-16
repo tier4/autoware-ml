@@ -522,6 +522,10 @@ class CollisionFilter(MetricFilter):
     ) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
         """Mask of the points inside the ego collision area.
 
+        The area is a shapely polygon built for the one ego pose, so a tensor of any
+        device is masked on the CPU through the NumPy path, and only the mask goes back
+        to the points' device.
+
         Args:
             points: Point positions in base_link, an array or a tensor.
             frame_meta: Metadata of the frame, with the ego pose and lanelet map path.
@@ -530,8 +534,6 @@ class CollisionFilter(MetricFilter):
             Boolean mask of the points inside the collision area.
         """
         if isinstance(points, Tensor):
-            # The area is a shapely polygon built for this one ego pose, so the test
-            # runs on the CPU and only the mask goes back to the points' device.
             return _keep_through_numpy(self, points, frame_meta)
         points = np.asarray(points, dtype=np.float64)
         frame_meta = self.require_frame_meta(frame_meta)

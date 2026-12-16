@@ -222,17 +222,9 @@ detection boxes of a frame, and reads what it needs off the frame's `FrameMetaSa
 that reads it sets `needs_frame_meta`, which makes its suite require the frame metadata, and may
 override `available` to leave out the frames it cannot cover.
 
-A filter that sets `accepts_tensors` gets the points from the segmentation suites as the tensor
-the model produced, and returns the mask the way the points came in: an array for an array, a
-tensor on the same device for a tensor. Any other filter gets a NumPy array copied to the host,
-and the suites take its mask as an array. The built-in filters all accept tensors.
-`RegionFilter` and `CorridorFilter` mask a CUDA tensor on its device, so a frame's points stay on
-the GPU for them, apart from the rare points the region lookup cannot decide in floating point,
-which go to shapely. They mask a CPU tensor through their NumPy path, which reads its memory
-without a copy and keeps torch's CPU kernels, which can stall at the default thread count on a
-loaded machine, out of the whole filter. `CollisionFilter` tests against a shapely area built for
-the one ego pose, so it masks every tensor through its NumPy path and returns only the mask to the
-points' device.
+A filter that sets `accepts_tensors` gets the points of the segmentation suites as the tensor the
+model produced, on its device, so it can mask them there instead of on a copy in host memory. The
+built-in filters all set it; a filter that leaves it unset keeps getting a NumPy array.
 
 ## Data requirements
 
