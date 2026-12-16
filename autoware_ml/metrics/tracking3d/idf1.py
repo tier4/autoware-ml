@@ -34,6 +34,22 @@ class Idf1(Metric[TrackingState]):
     MOT pairs the boxes frame by frame. A track that follows one object from its first frame to
     its last scores 1, and every frame an object spends on another track than its own costs a
     miss and a false positive. A metric is NaN where the count it divides by is zero.
+
+    Example:
+        One object over eight frames, with the track id on it in every frame and ``-`` for a
+        miss. MOTA counts an ID switch once, IDF1 counts every frame off the track the object
+        keeps::
+
+            frame    1  2  3  4  5  6  7  8
+            track    5  6  6  6  6  6  6  6      mota 0.875   idf1 0.875
+            track    5  5  5  5  6  6  6  6      mota 0.875   idf1 0.500
+            track    5  6  5  6  5  6  5  6      mota 0.125   idf1 0.500
+            track    5  5  5  -  -  5  5  5      mota 0.750   idf1 0.857
+            track    5  5  5  -  -  6  6  6      mota 0.625   idf1 0.429
+
+        In the last row the object pairs with track 5, three shared frames as with track 6. Its
+        3 boxes on track 5 match (IDTP), its 5 other boxes are misses (IDFN) and the 3 boxes of
+        track 6 false positives (IDFP), so IDF1 is 2 * 3 / (2 * 3 + 3 + 5) = 0.429.
     """
 
     def evaluate(self, state: TrackingState, stage: EvalStage) -> MetricReport:
