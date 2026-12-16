@@ -1083,6 +1083,25 @@ class SparseLevelGrid(nn.Module):
         self.voxel_size: float = grid_size * feature_stride
         self.grid_origin: tuple[float, float, float] = (pc_range[0], pc_range[1], pc_range[2])
 
+    def check_voxels(self, grid_coord: Integer[torch.Tensor, "num_voxels 3"]) -> None:
+        """Check that every stage voxel lies inside the grid, outside an export.
+
+        Args:
+            grid_coord: Stage voxel coordinates ``(V, 3)`` as ``(x, y, z)``.
+
+        Raises:
+            ValueError: If a voxel lies outside the grid.
+        """
+        if torch.onnx.is_in_onnx_export():
+            return
+        outside = (grid_coord < 0) | (grid_coord >= grid_coord.new_tensor(self.grid_dims))
+        num_outside = int(outside.any(dim=1).sum())
+        if num_outside > 0:
+            raise ValueError(
+                f"{num_outside} stage voxels lie outside the grid {self.grid_dims}, the head "
+                "range or grid size differs from the voxelizer."
+            )
+
     def forward(
         self,
         feat: Float[torch.Tensor, "num_voxels channels"],
@@ -1102,14 +1121,7 @@ class SparseLevelGrid(nn.Module):
         Raises:
             ValueError: If a voxel lies outside the grid, outside an export.
         """
-        if not torch.onnx.is_in_onnx_export():
-            outside = (grid_coord < 0) | (grid_coord >= grid_coord.new_tensor(self.grid_dims))
-            num_outside = int(outside.any(dim=1).sum())
-            if num_outside > 0:
-                raise ValueError(
-                    f"{num_outside} stage voxels lie outside the grid {self.grid_dims}, the head "
-                    "range or grid size differs from the voxelizer."
-                )
+        self.check_voxels(grid_coord)
         size_x, size_y, size_z = self.grid_dims
         batch_index = offset_to_batch(offset, grid_coord)
         flat_cells = (
@@ -1965,8 +1977,14 @@ class Sparse4DHead(nn.Module):
         self.tracker.reset()
 
     def levels(self, stages: Sequence[SparseStage]) -> list[SparseLevel]:
-        """Look up the voxels of every sampled stage once per frame, none for a BEV only head."""
+        """Look up the voxels of every sampled stage once per frame, none for a BEV only head.
+
+        A BEV only head still checks the voxels, its BEV maps would read a voxel outside the grid
+        in the wrong cell.
+        """
         if not self.sample_sparse:
+            for grid, stage in zip(self.level_grids, stages, strict=True):
+                grid.check_voxels(stage.grid_coord)
             return []
         return [
             grid(stage.feat, stage.grid_coord, stage.offset)

@@ -243,6 +243,20 @@ class TestBEVSampling(unittest.TestCase):
                 )
                 self.assertTrue(torch.equal(export2.temp_query_index_out, bank._cached_query_index))
 
+    def test_a_bev_only_head_rejects_voxels_outside_its_grid(self) -> None:
+        """
+        Input: a BEV only head and a stage whose first voxel lies one cell past the grid in x.
+        Expected: ValueError, as the sparse lookup raises it. Without the check the voxel would
+          land in the first cell of the next row of the BEV map.
+        """
+        head = _head(LidarSampling.BEV)
+        stage = random_stage(head.level_grids[0].grid_dims, 6)
+        grid_coord = stage.grid_coord.clone()
+        grid_coord[0, 0] = head.level_grids[0].grid_dims[0]
+
+        with self.assertRaisesRegex(ValueError, "lie outside the grid"):
+            head.levels([stage._replace(grid_coord=grid_coord)])
+
     def test_head_rejects_bev_settings_that_do_not_go_together(self) -> None:
         cases = [
             ("bev", False, "BEV maps"),
