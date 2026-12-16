@@ -29,6 +29,7 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.deployment.graphs import GraphTensor
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
+    assert_specs_export_onnx_with_the_declared_io,
 )
 from autoware_ml.models.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
@@ -293,3 +294,15 @@ class TestMotionExport(unittest.TestCase):
             specs["online_map_head"].output_names,
             [*ONLINE_MAP_POLYLINE_OUTPUT_NAMES, *ONLINE_MAP_STATE_OUTPUT_NAMES],
         )
+
+    @requires_cuda_spconv
+    def test_every_graph_of_a_model_with_the_map_exports_its_declared_io(self) -> None:
+        """
+        Input: a model with the online map head and a motion head reading it.
+        Expected: every graph, the map graph included, exports to ONNX with the input and output
+          names and the dynamic axes it declares.
+        """
+        device = torch.device("cuda")
+        model = build_model(with_map=True).to(device).eval()
+
+        assert_specs_export_onnx_with_the_declared_io(model, build_inputs(device=device))
