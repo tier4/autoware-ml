@@ -26,6 +26,7 @@ from autoware_ml.models.detection3d.task_modules.streaming import (
     compose_poses,
     memory_refresh,
     pos2posemb1d,
+    pos2posemb2d,
     pos2posemb3d,
     topk_gather,
     transform_reference_points,
@@ -55,6 +56,26 @@ class TestPositionalEmbeddings(unittest.TestCase):
         torch.testing.assert_close(embedding[..., 0:4], expected_y)
         torch.testing.assert_close(embedding[..., 4:8], expected_x)
         torch.testing.assert_close(embedding[..., 8:12], expected_z)
+
+    def test_pos2posemb2d_concatenates_y_x_in_reference_order(self) -> None:
+        """Test that the 2D embedding concatenates the 1D embeddings of y and x in that order.
+
+        Input: one point ``(0.1, 0.7)`` embedded with four features per axis.
+        Expected: the y and x embeddings in that order, the order of the SparseDrive heads.
+        Check: the shape ``(1, 8)`` and each four-feature slice against the 1D embedding of its
+        axis.
+        """
+        positions = torch.tensor([[0.1, 0.7]])
+
+        embedding = pos2posemb2d(positions, num_pos_feats=4)
+
+        self.assertEqual(embedding.shape, (1, 8))
+        torch.testing.assert_close(
+            embedding[..., 0:4], pos2posemb1d(positions[..., 1:2], num_pos_feats=4)
+        )
+        torch.testing.assert_close(
+            embedding[..., 4:8], pos2posemb1d(positions[..., 0:1], num_pos_feats=4)
+        )
 
     def test_pos2posemb1d_is_scaled_by_two_pi_and_interleaves_sin_cos(self) -> None:
         """Test that the 1D embedding scales the position by two pi and interleaves sin and cos.
