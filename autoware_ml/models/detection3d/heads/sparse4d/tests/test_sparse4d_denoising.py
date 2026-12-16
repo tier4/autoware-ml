@@ -138,6 +138,10 @@ class TestSparse4DDenoising(unittest.TestCase):
                 torch.sin(noised_yaw - clean_yaw), torch.cos(noised_yaw - clean_yaw)
             )
             self.assertTrue(torch.all(delta_yaw.abs() <= 0.39 + 1e-6))
+            size_jitter = (pos_anchor[:, 3:6] - encoded_sample0[:, 3:6]).abs()
+            self.assertTrue(torch.all(size_jitter <= 0.2 + 1e-6))
+            velocity_jitter = (pos_anchor[:, 8:10] - encoded_sample0[:, 8:10]).abs()
+            self.assertTrue(torch.all(velocity_jitter <= 1.0 + 1e-6))
 
         empty = build_sparse4d_denoising_queries(
             [torch.zeros((0, 9))],
@@ -265,8 +269,9 @@ class TestSparse4DDenoising(unittest.TestCase):
 
     def test_a_batch_without_boxes_reports_zero_denoising_terms(self) -> None:
         """
-        Input: a training step whose samples carry no box.
-        Expected: an empty denoising group with zero terms, the same terms as a step with boxes.
+        Input: a training step whose samples carry no box, and a step of the same head with boxes.
+        Expected: an empty denoising group with zero terms, and the same loss terms as the step
+          with boxes.
         """
         head = build_sparse4d_head(make_anchor(), dn_query_budget=12)
         gt = gt_batch([torch.zeros((0, 9))] * 2, [torch.zeros((0,), dtype=torch.long)] * 2)
@@ -278,6 +283,13 @@ class TestSparse4DDenoising(unittest.TestCase):
         self.assertEqual(losses["layer_-1_loss_dn_cls"], 0.0)
         self.assertEqual(losses["layer_-1_loss_dn_bbox"], 0.0)
         self.assertTrue(torch.isfinite(losses["loss"]))
+
+        boxed = build_sparse4d_head(make_anchor(), dn_query_budget=12)
+        boxes = _build_gt_batch()
+        boxed_losses = head_loss(
+            boxed, forward_frame(boxed, _build_stages(), gt_detections=boxes), boxes, [0, 1]
+        )
+        self.assertEqual(list(losses), list(boxed_losses))
 
     def test_denoising_runs_with_temporal_memory(self) -> None:
         """

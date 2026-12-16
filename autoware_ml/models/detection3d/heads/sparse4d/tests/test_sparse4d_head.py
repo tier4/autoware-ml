@@ -317,6 +317,7 @@ class TestSparse4DHead(unittest.TestCase):
         self.assertEqual(predictions[0].instance_ids.shape, (head.num_output,))
         self.assertLess(predictions[0].labels_3d.max(), head.num_classes)
         self.assertTrue((predictions[0].bboxes_3d[:, 3:6] > 0).all())
+        self.assertTrue(torch.isin(predictions[0].instance_ids, outputs.instance_ids[0]).all())
 
     def test_decode_gives_one_box_per_query_of_its_best_class(self) -> None:
         """
@@ -421,10 +422,13 @@ class TestSparse4DHead(unittest.TestCase):
             head, _stage(), gt_detections=gt_batch([CAR], [torch.tensor([1])], [torch.tensor([3])])
         )
         self.assertIsNotNone(head.instance_bank._cached_anchor)
+        self.assertGreater(head.tracker._next_track_id, 0)
 
         head.reset()
 
         self.assertIsNone(head.instance_bank._cached_anchor)
+        self.assertEqual(head.tracker._observed, [])
+        self.assertEqual(head.tracker._next_track_id, 0)
         with self.assertRaisesRegex(ValueError, "detection ground truth"):
             head.tracker.observed_masks()
 
