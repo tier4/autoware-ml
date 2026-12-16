@@ -1,0 +1,128 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Matching of the tracked boxes to the ground truth boxes, shared by the tracking metrics."""
+
+from __future__ import annotations
+
+import numpy as np
+from jaxtyping import Bool, Float, Int64
+from scipy.optimize import linear_sum_assignment
+
+from autoware_ml.metrics.detection3d.matching import GreedyMatcher
+from autoware_ml.metrics.tracking3d.structures import TrackingFrame
+
+# Cost of a pair out of reach, far above every distance within reach
+_UNREACHABLE_COST = 1e6
+
+
+class TrackingMatcher:
+    """Ground truth and tracked boxes of one class in one frame, gated by BEV center distance.
+
+    The distances and the pairs within reach depend on no earlier frame. On top of them the
+    matcher runs the CLEAR MOT match and decides which tracked boxes claim an ignored box.
+
+    Attributes:
+        gt_ids: Instance ids of the ground truth boxes of the class.
+        pred_ids: Track ids of the tracked boxes of the class.
+        distance: BEV center distance of every ground truth and tracked box pair in meters.
+        reachable: Whether the pair lies within the match distance.
+    """
+
+    def __init__(self, frame: TrackingFrame, label: int, match_distance: float) -> None:
+        """Select the boxes of the class and gate every pair.
+
+        Args:
+            frame: Boxes of the frame.
+            label: Class to match.
+            match_distance: Largest BEV center distance of a match in meters.
+        """
+        gt_mask = frame.gt_labels == label
+        pred_mask = frame.pred_labels == label
+        gt_xy = frame.gt_xy[gt_mask]
+        self.gt_ids: Int64[np.ndarray, " num_gts"] = frame.gt_ids[gt_mask]
+        self.pred_ids: Int64[np.ndarray, " num_preds"] = frame.pred_ids[pred_mask]
+        self._pred_xy: Float[np.ndarray, "num_preds 2"] = frame.pred_xy[pred_mask]
+        self._pred_scores: Float[np.ndarray, " num_preds"] = frame.pred_scores[pred_mask]
+        self._ignored_xy: Float[np.ndarray, "num_ignored 2"] = frame.ignored_xy[
+            frame.ignored_labels == label
+        ]
+        self._match_distance = match_distance
+        self.distance: Float[np.ndarray, "num_gts num_preds"] = np.linalg.norm(
+            gt_xy[:, None] - self._pred_xy[None], axis=-1
+        )
+        self.reachable: Bool[np.ndarray, "num_gts num_preds"] = self.distance <= match_distance
+
+    def clear_mot_match(self, previous_tracks: dict[int, int]) -> dict[int, int]:
+        """Pair the boxes one to one as CLEAR MOT does.
+
+        The pair of an object in the previous frame carries over while it stays within reach, the
+        other boxes are paired by the smallest total distance.
+
+        Args:
+            previous_tracks: Track id every ground truth instance was paired with in the previous
+                frame of the stream, the only pairs that carry over.
+
+        Returns:
+            Index of the tracked box every paired ground truth box got, by the index of the ground
+            truth box. Both index the boxes of the class.
+        """
+        pairs: dict[int, int] = {}
+        claimed: set[int] = set()
+        for gt_index, gt_id in enumerate(self.gt_ids.tolist()):
+            if gt_id not in previous_tracks:
+                continue
+            previous = np.flatnonzero(self.pred_ids == previous_tracks[gt_id])
+            if (
+                previous.size
+                and int(previous[0]) not in claimed
+                and self.reachable[gt_index, previous[0]]
+            ):
+                pairs[gt_index] = int(previous[0])
+                claimed.add(int(previous[0]))
+        free_gt = [index for index in range(self.gt_ids.shape[0]) if index not in pairs]
+        free_pred = [index for index in range(self.pred_ids.shape[0]) if index not in claimed]
+        free = np.ix_(free_gt, free_pred)
+        cost = np.where(self.reachable[free], self.distance[free], _UNREACHABLE_COST)
+        rows, cols = linear_sum_assignment(cost)
+        for row, col in zip(rows.tolist(), cols.tolist(), strict=True):
+            if cost[row, col] < _UNREACHABLE_COST:
+                pairs[free_gt[row]] = free_pred[col]
+        return pairs
+
+    def claims_ignored(
+        self, pred_indices: Int64[np.ndarray, " num_selected"]
+    ) -> Bool[np.ndarray, " num_selected"]:
+        """Tell which of the selected tracked boxes claim an ignored box of the class.
+
+        The boxes claim nearest first and in score order, one tracked box per ignored box, as the
+        detection suites claim.
+
+        Args:
+            pred_indices: Indices of the tracked boxes of the class left without a pair.
+
+        Returns:
+            Whether every selected tracked box claims an ignored box, in the order of
+            ``pred_indices``.
+        """
+        return (
+            GreedyMatcher.from_centers(
+                np.zeros((0, 2)),
+                self._ignored_xy,
+                self._pred_xy[pred_indices],
+                self._pred_scores[pred_indices],
+            )
+            .match(self._match_distance)
+            .ignored
+        )
