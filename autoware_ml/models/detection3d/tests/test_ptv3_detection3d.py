@@ -145,6 +145,17 @@ class TestPointChain(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "of 2 stages"):
             rebuild_point_chain(feats, clusters, grid_coords[:1])
 
+    def test_rebuilding_rejects_a_single_stage(self) -> None:
+        """
+        Input: the features of one stage, with no clusters and no voxel coordinates.
+        Expected: a chain needs at least the finest and the deepest stage.
+        Check: a ValueError is raised, not an IndexError.
+        """
+        feats, _, _ = build_point_chain()
+
+        with self.assertRaises(ValueError):
+            rebuild_point_chain(feats[:1], [], [])
+
     def test_export_inputs_start_at_the_finest_stage_read(self) -> None:
         """
         Input: four encoder stages read from stage 1 on, and the two coarsest stages the

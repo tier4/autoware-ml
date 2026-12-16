@@ -357,10 +357,10 @@ def rebuild_point_chain(
         Deepest point with the rebuilt pooling chain.
 
     Raises:
-        ValueError: If the clusters or the voxel coordinates do not cover every stage but the
-            deepest.
+        ValueError: If fewer than two stages are given, or the clusters or the voxel coordinates
+            do not cover every stage but the deepest.
     """
-    if not len(clusters) == len(grid_coords) == len(feats) - 1:
+    if len(feats) < 2 or not len(clusters) == len(grid_coords) == len(feats) - 1:
         raise ValueError(
             f"Expected the clusters and voxel coordinates of {len(feats) - 1} stages, got "
             f"{len(clusters)} and {len(grid_coords)}."
