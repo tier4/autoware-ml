@@ -143,9 +143,9 @@ class TestSparse4DDeployMetainfo(unittest.TestCase):
     def test_shared_track_settings_reach_every_reader(self) -> None:
         """
         Input: the Sparse4D config.
-        Expected: one track_birth_score and min_observed_points for the head, its metainfo and
-        the tracking suites, so a deployment starts tracks at the score the model was trained and
-        scored with.
+        Expected: one track_birth_score and min_observed_points for the head, its metainfo, the
+        tracking suites and the observed detection suites, so a deployment starts tracks at the
+        score the model was trained and scored with.
         """
         cfg = compose_task(self.CONFIG)
         module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, "det3d_head")
@@ -155,4 +155,7 @@ class TestSparse4DDeployMetainfo(unittest.TestCase):
         self.assertTrue(cfg.tracking_metric_suites)
         for suite in cfg.tracking_metric_suites:
             self.assertEqual(suite.score_threshold, cfg.track_birth_score)
+            self.assertEqual(suite.min_observed_points, cfg.min_observed_points)
+        self.assertTrue(cfg.observed_detection3d_metric_suites)
+        for suite in cfg.observed_detection3d_metric_suites:
             self.assertEqual(suite.min_observed_points, cfg.min_observed_points)
