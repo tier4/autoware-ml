@@ -75,6 +75,19 @@ class TestVectorMap(unittest.TestCase):
             shapely.length(vector_map.geometries[:2]), [20.0, 20.0], rtol=1e-6
         )
 
+    def test_a_marking_that_branches_off_a_longer_one_is_kept(self) -> None:
+        """
+        Input: a 5 m marking that starts on the 20 m marking at x = 10 and leaves it at a right
+        angle.
+        Expected: three dividers of 5, 10 and 10 m, split at the fork, none dropped as a redraw.
+        """
+        extra = """  <node id="12"><tag k="local_x" v="10.0"/><tag k="local_y" v="5.0"/></node>
+  <way id="106"><nd ref="2"/><nd ref="12"/><tag k="type" v="line_thin"/></way>"""
+        vector_map = VectorMap.from_osm(str(write_map(self.tmp_path / "map.osm", extra)), CLASSES)
+
+        dividers = vector_map.geometries[vector_map.labels == 0]
+        np.testing.assert_allclose(np.sort(shapely.length(dividers)), [5.0, 10.0, 10.0], rtol=1e-6)
+
     def test_crop_moves_the_elements_into_the_frame_and_cuts_them(self) -> None:
         """
         Input: a frame at map (10, 0) facing map +y, cut to a 12 m square.
