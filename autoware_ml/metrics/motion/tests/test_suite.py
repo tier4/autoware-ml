@@ -244,6 +244,21 @@ class TestMotionSuite(unittest.TestCase):
                 min_observed_points=1,
             )
 
+    def test_the_requirements_name_the_missing_motion_frames(self) -> None:
+        """
+        Input: the requirements of a motion suite checked against an eval output without motion
+          frames.
+        Expected: the motion frames are the one missing part.
+        """
+        suite = MotionMetricSuite(
+            components=[AgentMotionSummary()],
+            class_names=("car",),
+            score_threshold=0.2,
+            min_observed_points=1,
+        )
+
+        self.assertEqual(suite.requirements().check_requirements(EvalOutput()), ["motion frames"])
+
     def test_an_eval_output_without_motion_frames_is_refused(self) -> None:
         """
         Input: an eval output without motion frames.
