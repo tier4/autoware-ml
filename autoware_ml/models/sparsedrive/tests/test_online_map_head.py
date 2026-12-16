@@ -39,9 +39,9 @@ from autoware_ml.models.sparsedrive.tests.motion_fixtures import build_motion_he
 from autoware_ml.models.sparsedrive.tests.online_map_fixtures import NUM_POINTS, build_head
 
 
-def stage(batch_size: int, num_voxels: int = 64) -> SparseStage:
+def stage(batch_size: int, num_voxels: int = 64, seed: int = 0) -> SparseStage:
     """Random voxels of every sample over the 8 x 8 x 4 test grid."""
-    generator = torch.Generator().manual_seed(0)
+    generator = torch.Generator().manual_seed(seed)
     total = batch_size * num_voxels
     grid_coord = torch.stack(
         [torch.randint(0, size, (total,), generator=generator) for size in (8, 8, 4)], dim=1
@@ -115,9 +115,9 @@ class TestOnlineMapHead(unittest.TestCase):
     def test_a_temporal_head_carries_its_polylines_through_the_frame_motion(self) -> None:
         """
         Input: a polyline cached in a frame that then turns by 90 degrees and moves 1 m along x,
-          and a temporal head run over two frames of one scene.
-        Expected: the cached points expressed in the new frame, and the second frame continues the
-          stream of the first.
+          and a temporal head run over two frames of one scene, once for each of two first frames.
+        Expected: the cached points expressed in the new frame, the second frame continues the
+          stream of the first and its polylines depend on the first frame.
         """
         previous_to_current = torch.eye(4)[None].clone()
         previous_to_current[0, :2, :2] = torch.tensor([[0.0, -1.0], [1.0, 0.0]])
@@ -128,10 +128,14 @@ class TestOnlineMapHead(unittest.TestCase):
 
         torch.testing.assert_close(moved, torch.tensor([[[1.0, 1.0, 1.0, 2.0]]]))
         head = build_head(self.tmp_path).eval()
-        for frame in range(2):
+        second_frames = []
+        for seed in range(2):
+            head.reset()
             with torch.no_grad():
-                run_frame(head, [stage(1)], 0.1 * frame)
-        self.assertEqual(head.instance_bank.lane_continues.tolist(), [True])
+                run_frame(head, [stage(1, seed=seed)])
+                second_frames.append(run_frame(head, [stage(1, seed=2)], 0.1).prediction)
+            self.assertEqual(head.instance_bank.lane_continues.tolist(), [True])
+        self.assertFalse(torch.allclose(second_frames[0], second_frames[1]))
 
     def test_decoding_keeps_the_best_query_and_class_pairs(self) -> None:
         """
