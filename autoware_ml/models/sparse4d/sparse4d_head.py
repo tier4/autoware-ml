@@ -1863,6 +1863,7 @@ class Sparse4DHead(nn.Module):
         temp_feature = state.temp_feature.to(self.compute_dtype)
         num_query = instance_feature.shape[1]
         attn_mask = None
+        key_padding_mask = None
         if denoising is not None:
             dn_feature = instance_feature.new_zeros(
                 (instance_feature.shape[0], denoising.anchor.shape[1], instance_feature.shape[-1])
@@ -1870,6 +1871,16 @@ class Sparse4DHead(nn.Module):
             instance_feature = torch.cat([instance_feature, dn_feature], dim=1)
             anchor = torch.cat([anchor, denoising.anchor], dim=1)
             attn_mask = denoising.attn_mask
+            # The padding slots of a batch with fewer boxes hide from every query
+            key_padding_mask = torch.cat(
+                [
+                    denoising.cls_weights.new_zeros(
+                        (instance_feature.shape[0], num_query), dtype=torch.bool
+                    ),
+                    denoising.cls_weights == 0,
+                ],
+                dim=1,
+            )
         anchor_embed = self.anchor_encoder(anchor)
         temp_anchor_embed = self.anchor_encoder(state.temp_anchor)
         classification: list[Float[torch.Tensor, "batch_size num_all_queries num_classes"]] = []
@@ -1882,7 +1893,10 @@ class Sparse4DHead(nn.Module):
                 )
                 instance_feature = self.temp_gnn_norm[block_index - 1](instance_feature)
                 instance_feature = self.gnn[block_index - 1](
-                    instance_feature, anchor_embed, attn_mask=attn_mask
+                    instance_feature,
+                    anchor_embed,
+                    attn_mask=attn_mask,
+                    key_padding_mask=key_padding_mask,
                 )
                 instance_feature = self.gnn_norm[block_index - 1](instance_feature)
             instance_feature = self.deformable[block_index](

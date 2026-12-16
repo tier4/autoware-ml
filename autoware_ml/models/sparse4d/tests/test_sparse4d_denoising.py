@@ -21,6 +21,7 @@ import unittest
 import torch
 
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
+from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DDenoisingOutputs
 from autoware_ml.models.sparse4d.sparse4d_head import build_sparse4d_denoising_queries
 from autoware_ml.models.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
@@ -143,6 +144,44 @@ class TestSparse4DDenoising(unittest.TestCase):
         self.assertEqual(empty.anchor.shape, (1, 0, NORMALIZED_BOX3D_DIM))
         self.assertEqual(empty.attn_mask.shape, (8, 8))
         self.assertFalse(empty.attn_mask.any())
+
+    def test_denoising_padding_stays_out_of_the_real_queries(self) -> None:
+        """
+        Input: a budget of two, one box in the first sample and one box (case A) or three boxes
+          (case B) in the second, so the second sample pads the denoising groups of the first.
+        Expected: the denoising outputs of the first sample are the same in both cases, its
+          padding slots are never attended to.
+        """
+        head = build_sparse4d_head(make_anchor(), dn_query_budget=2, dropout=0.0, attn_drop=0.0)
+        stages = _build_stages()
+        first = [[2.5, 3.0, 0.2, 1.8, 0.9, 1.6, 0.1, 0.5, -0.2]]
+        second_one = [[4.0, 2.0, 0.0, 1.0, 1.0, 1.8, 1.2, 0.1, 0.1]]
+        second_three = [
+            *second_one,
+            [5.5, 5.0, -0.4, 3.6, 1.7, 1.5, -0.8, 0.0, 0.0],
+            [1.0, -4.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        ]
+
+        def first_sample_denoising(second_boxes: list[list[float]]) -> Sparse4DDenoisingOutputs:
+            gt = gt_batch(
+                [torch.tensor(first), torch.tensor(second_boxes)],
+                [torch.tensor([0]), torch.zeros(len(second_boxes), dtype=torch.long)],
+            )
+            head.reset()
+            torch.manual_seed(0)
+            return forward_frame(head, stages, gt_detections=gt).denoising
+
+        single = first_sample_denoising(second_one)
+        padded = first_sample_denoising(second_three)
+
+        # One group of width 2 in case A and of width 6 in case B, the positive and the negative
+        # of the first sample sit at 0 and 1, and at 0 and 3
+        torch.testing.assert_close(
+            padded.classification[0][:, [0, 3]], single.classification[0], atol=1e-5, rtol=0
+        )
+        torch.testing.assert_close(
+            padded.prediction[0][:, [0, 3]], single.prediction[0], atol=1e-5, rtol=0
+        )
 
     def test_denoising_isolation_keeps_real_outputs_identical(self) -> None:
         head = build_sparse4d_head(make_anchor(), dn_query_budget=12, dropout=0.0, attn_drop=0.0)
