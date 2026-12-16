@@ -343,6 +343,9 @@ class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
     """
 
     prefix: str = ""
+    #: The metric names a compact report leads with, as the components report them; a name
+    #: also covers its range windows, filter slices and views.
+    headline_metrics: tuple[str, ...] = ()
     supports_filters: ClassVar[bool] = True
 
     full_state_update: bool = False
