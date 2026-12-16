@@ -41,10 +41,11 @@ class Detection2DTask(BaseDatasetTask):
     Read the 2D boxes of the camera images of a record, per camera.
 
     The records store the fine label name of every box, the taxonomy resolves it to a class
-    index when a sample is loaded, as for the 3D boxes. Binding fails on a record of a scene
-    without 2D annotations, whose box list is null, since its images would otherwise train as
-    images without objects. A record with an empty box list is annotated and serves its images
-    as images without objects.
+    index when a sample is loaded, as for the 3D boxes. Binding fails on a record whose box
+    list is null, since its images would otherwise train as images without objects: its scene
+    has no 2D annotations, or the database was built without box2d_pipelines and read no 2D
+    box at all. A record with an empty box list is annotated and serves its images as images
+    without objects.
     """
 
     COLUMNS = (
@@ -67,7 +68,8 @@ class Detection2DTask(BaseDatasetTask):
           taxonomy: Taxonomy that maps the fine label name of a box to its class index.
 
         Raises:
-          ValueError: If a record is of a scene without 2D annotations.
+          ValueError: If a record has a null box list: its scene has no 2D annotations, or
+            the database sets no box2d_pipelines.
           KeyError: If a box of the records carries a fine name the taxonomy does not map.
         """
         super().__init__(
@@ -97,7 +99,8 @@ class Detection2DTask(BaseDatasetTask):
 
     def _check_annotated(self) -> None:
         """
-        Refuse records of a scene without 2D annotations, whose box list is null.
+        Refuse records whose box list is null: their scene has no 2D annotations, or the
+        database sets no box2d_pipelines, so no record has 2D boxes.
 
         An empty box list is an annotated record without objects and passes.
 
@@ -107,8 +110,9 @@ class Detection2DTask(BaseDatasetTask):
         missing = self.dataset_records_dataframe[DatasetTableSchema.BOXES_2D.name].null_count()
         if missing:
             raise ValueError(
-                f"{self} needs 2D boxes, but {missing} of {len(self.dataset_records_dataframe)} "
-                "records are of scenes without 2D annotations. Leave their scenarios out."
+                f"{self} needs 2D boxes, but boxes_2d is null in {missing} of "
+                f"{len(self.dataset_records_dataframe)} records. Check that the database sets "
+                "box2d_pipelines, and leave out the scenarios without 2D annotations."
             )
 
     def _record_label_names(self) -> list[str]:

@@ -194,16 +194,22 @@ class TestDetection2DTask(unittest.TestCase):
 
     def test_refuses_records_of_a_scene_without_2d_boxes(self) -> None:
         """
-        Test that binding fails on a record of a scene without 2D annotations.
+        Test that binding fails on a record whose box list is null.
 
         Input: two records, the first with an empty box list, the second with a null one.
         Expected: a ValueError counting the null record, since its images would otherwise
-            train as images without objects. The empty list is an annotated image without
-            objects and passes.
-        Check: the error message.
+            train as images without objects. It names both causes of a null box list: a
+            database built without box2d_pipelines and a scene without 2D annotations. The
+            empty list is an annotated image without objects and passes.
+        Check: the count and the two causes in the error message.
         """
-        with self.assertRaisesRegex(ValueError, "1 of 2 records"):
+        with self.assertRaises(ValueError) as raised:
             build_task([[], None])
+
+        message = str(raised.exception)
+        self.assertIn("null in 1 of 2 records", message)
+        self.assertIn("sets box2d_pipelines", message)
+        self.assertIn("scenarios without 2D annotations", message)
 
     def test_refuses_a_record_table_without_the_2d_box_columns(self) -> None:
         """
