@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -1150,7 +1151,9 @@ def test_ptv3_frozen_encoder_supports_decoder_block_backward() -> None:
 # The tests below check the padding index kernels (`build_patch_order`,
 # `_get_padding_and_inverse`) directly: the fill layout they compute is not observable from
 # the attention outputs (a uniform key multiplicity cancels in the softmax).
-def _build_attention(patch_size: int, order_index: int = 0) -> SerializedAttention:
+def _build_attention(
+    patch_size: int, order_index: int = 0, rope_base: float | None = None
+) -> SerializedAttention:
     """Return a non-flash attention module with a fixed window size."""
     attention = SerializedAttention(
         channels=32,
@@ -1165,6 +1168,7 @@ def _build_attention(patch_size: int, order_index: int = 0) -> SerializedAttenti
         enable_flash=False,
         upcast_attention=False,
         upcast_softmax=False,
+        rope_base=rope_base,
     ).eval()
     # `__init__` zeroes `patch_size` when flash is off, and `forward` - which the fill tests
     # bypass to reach `_get_padding_and_inverse` - is what normally sets it.
@@ -1346,6 +1350,58 @@ def test_export_attention_matches_training_on_a_non_identity_second_order(
         training_feat = reference(training_point).feat[patch_size:]
     assert reference.patch_size == patch_size
     torch.testing.assert_close(export_feat, training_feat, atol=1e-5, rtol=1e-5)
+
+
+class TestRoPEAttentionExport(unittest.TestCase):
+    """Export path of an attention block with a rotary embedding."""
+
+    def test_projects_the_points_before_gathering_them_into_windows(self) -> None:
+        """
+        Input: a RoPE attention block in export mode with a window of four, and six points with
+        distinct coordinates in a shuffled order, which the window fill pads to eight rows.
+        Expected: the qkv projection reads the six points, not the eight gathered rows, and the
+        output matches the training path on the same points.
+        """
+        torch.manual_seed(0)
+        num_points, patch_size = 6, 4
+        feat = torch.randn(num_points, 32)
+        grid_coord = torch.randperm(num_points).unsqueeze(1) * torch.tensor([[1, 2, 3]])
+        order = torch.randperm(num_points).unsqueeze(0)
+
+        export = _build_attention(patch_size, rope_base=100.0)
+        export.export_mode = True
+        reference = _build_attention(patch_size, rope_base=100.0)
+        reference.load_state_dict(export.state_dict())
+        projected_rows = []
+        export.qkv.register_forward_hook(
+            lambda module, inputs, output: projected_rows.append(inputs[0].shape[0])
+        )
+
+        export_point = Point(
+            feat=feat.clone(),
+            grid_coord=grid_coord,
+            offset=torch.tensor([num_points]),
+            serialized_order=order,
+            serialized_inverse=torch.argsort(order, dim=1),
+            patch_order=build_patch_order(order, patch_size),
+        )
+        # The training window is the smallest sample's count: a window-sized filler sample in
+        # front keeps it at `patch_size`.
+        batch_order = torch.cat([torch.arange(patch_size).unsqueeze(0), order + patch_size], dim=1)
+        training_point = Point(
+            feat=torch.cat([torch.randn(patch_size, 32), feat]),
+            grid_coord=torch.cat([torch.zeros(patch_size, 3, dtype=torch.long), grid_coord]),
+            offset=torch.tensor([patch_size, patch_size + num_points]),
+            serialized_order=batch_order,
+            serialized_inverse=torch.argsort(batch_order, dim=1),
+        )
+
+        with torch.no_grad():
+            export_feat = export(export_point).feat
+            training_feat = reference(training_point).feat[patch_size:]
+
+        self.assertEqual(projected_rows, [num_points])
+        torch.testing.assert_close(export_feat, training_feat, atol=1e-5, rtol=1e-5)
 
 
 def test_export_rejects_a_multi_sample_batch() -> None:
