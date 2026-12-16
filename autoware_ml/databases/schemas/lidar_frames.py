@@ -103,7 +103,9 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
         ``data/<channel>.pack``. Set to None if the scene has no pack.
       lidar_pointcloud_frame_index: Index of the frame in the file of its channel, for a
         T4dataset 1.0 scene, where ``lidar_pointcloud_relative_path`` names one Parquet file
-        holding every frame of the channel. Set to None if the frame is a file of its own.
+        holding every frame of the channel. The same index addresses the labels of the frame
+        in the label file ``lidar_pointcloud_semantic_mask_relative_path`` names. Set to None
+        if the frame is a file of its own.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
@@ -263,9 +265,9 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
             lidar_pointcloud_t4pack_frame=cls.load_t4pack_frame(
                 data_model.get(LidarFrameDatasetSchema.lidar_pointcloud_t4pack_frame.name)
             ),
-            lidar_pointcloud_frame_index=data_model.get(
+            lidar_pointcloud_frame_index=data_model[
                 LidarFrameDatasetSchema.lidar_pointcloud_frame_index.name
-            ),
+            ],
         )
 
     @staticmethod

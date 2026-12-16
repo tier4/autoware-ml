@@ -576,9 +576,9 @@ class T4Dataset(BaseDataset):
                             LidarFrameDatasetSchema.lidar_pointcloud_t4pack_frame.name
                         ]
                     ),
-                    frame_index=lidar_pointcloud_metadata.get(
+                    frame_index=lidar_pointcloud_metadata[
                         LidarFrameDatasetSchema.lidar_pointcloud_frame_index.name
-                    ),
+                    ],
                     source_view=source_view,
                 )
             )

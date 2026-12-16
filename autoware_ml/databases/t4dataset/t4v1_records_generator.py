@@ -107,15 +107,28 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
 
     @cached_property
     def _annotated(self) -> Sequence[Any]:
-        """Samples whose lidar frame is a key frame, in the order of the sample table."""
+        """
+        Samples whose lidar frame is a key frame, in the order of the sample table.
+
+        A sample without a frame of the lidar channel is no lidar frame of the recording and
+        is skipped. A scene where no sample has one does not record the channel, which is a
+        wrong lidar channel of the database and fails.
+        """
+        samples = self.t4_devkit_dataset.sample
         annotated = []
-        for sample in self.t4_devkit_dataset.sample:
+        has_lidar_frame = False
+        for sample in samples:
             sample_data_token = sample.data.get(self.lidar_channel)
-            if (
-                sample_data_token is not None
-                and self.t4_devkit_dataset.get("sample_data", sample_data_token).is_key_frame
-            ):
+            if sample_data_token is None:
+                continue
+            has_lidar_frame = True
+            if self.t4_devkit_dataset.get("sample_data", sample_data_token).is_key_frame:
                 annotated.append(sample)
+        if samples and not has_lidar_frame:
+            raise ValueError(
+                f"Scenario {self.scenario_data.scenario_id} holds {len(samples)} samples, none "
+                f"with a {self.lidar_channel.value} frame."
+            )
         return annotated
 
     @cached_property
@@ -130,6 +143,9 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
         Returns:
           Sequence[Any]: The samples whose lidar frame is a key frame. A 1.0 scene lists a
             sample for every frame of the recording.
+
+        Raises:
+          ValueError: If the scene has samples and none has a frame of the lidar channel.
         """
 
         return self._annotated
@@ -148,6 +164,30 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
 
         index = self._annotated_index[sample.token]
         return self._annotated[index - 1] if index > 0 else None
+
+    def _no_samples_cause(self) -> str:
+        """
+        Why the scene has no sample a record is built from.
+
+        Returns:
+          str: The cause, worded to follow "contributes no records: ".
+        """
+
+        return f"none of the {self.lidar_channel.value} frames of its scene is a key frame"
+
+    def _point_count(self, count: int | None) -> int:
+        """
+        Number of points of a box as the records store it.
+
+        Args:
+          count: Point count of a box annotation, None when it was never counted: T4dataset
+            1.0 leaves such a count null, where 0.x requires a number.
+
+        Returns:
+          int: The count, 0 for a count that was never made, which records the box as invalid.
+        """
+
+        return 0 if count is None else count
 
     def _calibration_record(self, sample_data_record: Any) -> Any:
         """

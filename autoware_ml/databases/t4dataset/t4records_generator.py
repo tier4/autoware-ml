@@ -290,7 +290,7 @@ class T4RecordsGenerator:
         )
         samples = self._annotated_samples()
         if not samples:
-            cause = "its scene has no samples"
+            cause = self._no_samples_cause()
         else:
             cause = (
                 f"none of its {len(samples)} samples has a semantic mask "
@@ -300,6 +300,16 @@ class T4RecordsGenerator:
             f"{scenario} contributes no records: {cause}. A scenario listed in a split must "
             "contribute to it; remove it from the scenario list."
         )
+
+    def _no_samples_cause(self) -> str:
+        """
+        Why the scene has no sample a record is built from.
+
+        Returns:
+          str: The cause, worded to follow "contributes no records: ".
+        """
+
+        return "its scene has no samples"
 
     def _sample_indices(self) -> Sequence[int]:
         """
@@ -411,6 +421,19 @@ class T4RecordsGenerator:
         """
 
         return None
+
+    def _point_count(self, count: int) -> int:
+        """
+        Number of points of a box as the records store it.
+
+        Args:
+          count: Point count of a box annotation.
+
+        Returns:
+          int: The count, which every T4dataset 0.x box has.
+        """
+
+        return count
 
     def _lidar_source_filename(self, sample_data_record: SampleData) -> str | None:
         """
@@ -559,8 +582,7 @@ class T4RecordsGenerator:
             sample_annotation_record: SampleAnnotation = self.t4_devkit_dataset.get(
                 SchemaName.SAMPLE_ANNOTATION, sample_annotation_tokens[box_index]
             )
-            # T4dataset 1.0 leaves a count that was never made null
-            box3d_valid = (sample_annotation_record.num_lidar_pts or 0) > 0
+            box3d_valid = self._point_count(sample_annotation_record.num_lidar_pts) > 0
 
             # Get attributes from the sample annotation record
             box_3d_attributes = set()
@@ -577,8 +599,10 @@ class T4RecordsGenerator:
                     box3d_instance_id=box3d.uuid,
                     box3d_dataset_label_name=box3d_category_name,
                     box3d_label_name=box3d_category_name,
-                    box3d_num_lidar_points=box3d.num_points or 0,
-                    box3d_num_radar_points=sample_annotation_record.num_radar_pts or 0,
+                    box3d_num_lidar_points=self._point_count(box3d.num_points),
+                    box3d_num_radar_points=self._point_count(
+                        sample_annotation_record.num_radar_pts
+                    ),
                     box3d_valid=box3d_valid,
                     box3d_attributes=box_3d_attributes,
                     box3d_coordinate=CoordinateSystem.LIDAR_COMMON.name,

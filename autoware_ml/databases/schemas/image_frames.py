@@ -308,5 +308,5 @@ class ImageFrameDataModel(BaseModel, DataModelInterface):
             lidar2img=(
                 np.asarray(raw_lidar2img, dtype=np.float64) if raw_lidar2img is not None else None
             ),
-            image_frame_index=data_model.get(ImageFrameDatasetSchema.image_frame_index.name),
+            image_frame_index=data_model[ImageFrameDatasetSchema.image_frame_index.name],
         )

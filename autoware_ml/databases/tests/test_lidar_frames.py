@@ -94,13 +94,6 @@ def test_the_frame_index_round_trips_through_the_record_table(frame_index: int |
     )
 
 
-def test_a_record_table_written_before_the_frame_index_loads_without_one() -> None:
-    stored = dict(build_lidar_frame(f"{_SCENE}/{_POINTCLOUD_TAIL}").to_dictionary())
-    del stored[LidarFrameDatasetSchema.lidar_pointcloud_frame_index.name]
-
-    assert LidarFrameDataModel.load_from_dictionary(stored).lidar_pointcloud_frame_index is None
-
-
 def test_optional_paths_stay_absent() -> None:
     frame = build_lidar_frame(pointcloud_path=f"{_SCENE}/{_POINTCLOUD_TAIL}")
     assert frame.lidar_pointcloud_source_relative_path is None
