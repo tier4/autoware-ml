@@ -54,12 +54,13 @@ FRAME = elements(
 )
 
 
-def rotation(yaw: float) -> LiDARTransformationSample:
-    """Augmentation turning the cloud by yaw about the origin."""
+def rotation(yaw: float, shift_x: float = 0.0) -> LiDARTransformationSample:
+    """Augmentation turning the cloud by yaw about the origin, then shifting it along x."""
     matrix = torch.eye(4)
     matrix[:2, :2] = torch.tensor(
         [[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]], dtype=torch.float32
     )
+    matrix[0, 3] = shift_x
     return LiDARTransformationSample(transformation_matrix=matrix, transformation_order=[])
 
 
@@ -85,16 +86,21 @@ class TestOnlineMap(unittest.TestCase):
 
     def test_the_augmentation_moves_the_elements_before_the_cut(self) -> None:
         """
-        Input: the frame turned by 90 degrees.
-        Expected: the crossing line runs along y and is cut to y -25 to 25 by the region.
+        Input: the frame turned by 90 degrees counterclockwise, then shifted by 5 m along x.
+        Expected: the crossing line runs along y at x 5 and is cut to y -25 to 25 by the region.
+          The inner square moves to x -9 to -5 and y 10 to 14, the elements near x 50 leave the
+          region.
         """
         batch = OnlineMapGTBatch.collate_gt_samples(
-            [OnlineMapGTSample(FRAME, SPEC)], [rotation(np.pi / 2)]
+            [OnlineMapGTSample(FRAME, SPEC)], [rotation(np.pi / 2, shift_x=5.0)]
         )
 
-        line = batch.points[0, batch.labels[0].tolist().index(0)]
-        torch.testing.assert_close(line[:, 0], torch.zeros(5), atol=1e-5, rtol=0.0)
+        self.assertEqual(batch.labels.tolist(), [[0, 2]])
+        line, square = batch.points[0]
+        torch.testing.assert_close(line[:, 0], torch.full((5,), 5.0), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(torch.sort(line[[0, -1], 1]).values, torch.tensor([-25.0, 25.0]))
+        torch.testing.assert_close(square.min(dim=0).values, torch.tensor([-9.0, 10.0]))
+        torch.testing.assert_close(square.max(dim=0).values, torch.tensor([-5.0, 14.0]))
 
     def test_samples_pad_to_the_most_elements(self) -> None:
         """
