@@ -39,6 +39,12 @@ def _continue(batch_size: int) -> torch.Tensor:
 
 class TestSparse4DTracking(unittest.TestCase):
     def test_an_instance_stays_a_target_once_observed(self) -> None:
+        """
+        Input: five frames in which instance 7 gets 0, 0, 3, 0 and 0 points and instance 8 gets
+          5, 5, 5, 0 and 1 points, with a point threshold of 2.
+        Expected: instance 7 becomes a target in its first frame with at least 2 points and stays
+          one afterwards, and instance 8 is a target from its first frame.
+        """
         tracker = InstanceTracker(
             num_temp_instances=2, min_observed_points=2, track_birth_score=0.5
         )
@@ -57,6 +63,11 @@ class TestSparse4DTracking(unittest.TestCase):
         self.assertEqual([mask[1] for mask in observed], [True] * 5)
 
     def test_a_lane_starting_a_stream_forgets_its_instances_and_tracks(self) -> None:
+        """
+        Input: two lanes that observe instances 1 and 2 and get tracks, then lane 1 starting a new
+          stream while lane 0 continues.
+        Expected: lane 0 keeps instance 1 and its track, lane 1 forgets instance 2 and its tracks.
+        """
         tracker = InstanceTracker(
             num_temp_instances=2, min_observed_points=1, track_birth_score=0.5
         )
@@ -75,7 +86,11 @@ class TestSparse4DTracking(unittest.TestCase):
         self.assertEqual(tracker._slot_track_id.tolist(), [[0, 1], [-1, -1]])
 
     def test_a_state_made_in_inference_mode_restarts_a_stream_outside_it(self) -> None:
-        # trainer.validate or test builds the state in inference mode, a later fit restarts lanes
+        """
+        Input: two lanes tracked in inference mode, as trainer.validate does, then a frame in which
+          lane 1 starts a stream outside it.
+        Expected: lane 1 starts with no owner in its slots.
+        """
         tracker = InstanceTracker(
             num_temp_instances=2, min_observed_points=1, track_birth_score=0.5
         )
@@ -88,6 +103,12 @@ class TestSparse4DTracking(unittest.TestCase):
         self.assertEqual(tracker._slot_owner[1].tolist(), [-1, -1])
 
     def test_slots_carry_the_owner_and_the_track_of_their_query(self) -> None:
+        """
+        Input: a frame whose queries 1 and 3 get tracks, then a frame whose slots cache queries 3
+          and 1 with their owners set.
+        Expected: each slot carries the owner and the track of the query it was cached from, and a
+          new confident query starts the next track.
+        """
         tracker = InstanceTracker(
             num_temp_instances=2, min_observed_points=1, track_birth_score=0.5
         )
@@ -106,6 +127,12 @@ class TestSparse4DTracking(unittest.TestCase):
         self.assertEqual(second.tolist(), [[1, 0, 2, -1]])
 
     def test_assignment_keeps_the_followed_instance_and_frees_the_rest(self) -> None:
+        """
+        Input: two boxes, slot 0 following instance 10 in the frame, slot 1 following instance 99
+          that left the scene, and queries on both boxes.
+        Expected: slot 0 keeps instance 10 on its query, the query on the other box takes instance
+          11, and slot 1 is background.
+        """
         head = build_sparse4d_head(make_anchor())
         boxes = torch.tensor(
             [
@@ -163,6 +190,10 @@ class TestSparse4DTracking(unittest.TestCase):
         self.assertTrue(targets.matched[0, 4])
 
     def test_assignment_without_ground_truth_sends_followed_slots_to_background(self) -> None:
+        """
+        Input: a frame without boxes and a slot following instance 10.
+        Expected: no query is matched and every slot is background.
+        """
         head = build_sparse4d_head(make_anchor())
         ground_truth = encode_ground_truth(
             [torch.zeros((0, 9))],
@@ -184,6 +215,11 @@ class TestSparse4DTracking(unittest.TestCase):
         self.assertTrue((targets.assigned_instance == -1).all())
 
     def test_an_unconfident_match_takes_no_instance(self) -> None:
+        """
+        Input: query 0 scored above the birth score and matched to instance 30, and query 1 scored
+          below it and matched to instance 31.
+        Expected: the slot of query 0 follows instance 30, and the slot of query 1 stays free.
+        """
         tracker = InstanceTracker(
             num_temp_instances=2, min_observed_points=1, track_birth_score=0.5
         )

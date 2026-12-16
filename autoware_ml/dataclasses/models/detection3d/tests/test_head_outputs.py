@@ -461,6 +461,11 @@ class TestSparse4DHeadOutputs(unittest.TestCase):
                     self.assertTrue((tensor == 1).all())
 
     def test_every_output_must_cover_the_batch_layers_and_queries(self) -> None:
+        """
+        Input: outputs of three samples, two layers and seven queries, with one output of another
+          batch, layer or query count at a time.
+        Expected: each mismatch raises a ValidationError that names the output.
+        """
         cases = {
             "prediction": {"prediction": torch.zeros(3, 2, 6, 10)},
             "quality": {"quality": torch.zeros(3, 1, 7, 2)},
@@ -473,6 +478,10 @@ class TestSparse4DHeadOutputs(unittest.TestCase):
                 build_sparse4d_outputs(**overrides)
 
     def test_denoising_targets_must_describe_the_denoising_queries(self) -> None:
+        """
+        Input: denoising outputs whose box targets cover five queries against four.
+        Expected: a ValidationError names box_targets.
+        """
         with self.assertRaisesRegex(ValidationError, "box_targets"):
             Sparse4DDenoisingOutputs(
                 classification=torch.zeros(1, 2, 4, 2),
