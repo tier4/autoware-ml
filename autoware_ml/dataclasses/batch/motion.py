@@ -129,11 +129,6 @@ class AgentTracksSample(NamedTuple):
         """Number of steps in the window."""
         return self.positions.shape[1]
 
-    @property
-    def states(self) -> AgentStates:
-        """States of every agent at every step."""
-        return AgentStates(self.positions, self.headings, self.velocities)
-
     def transform(self, transformation_matrix: Float[Tensor, "4 4"]) -> AgentTracksSample:
         """
         Move the tracks into another frame, such as the frame of a lidar augmentation.
@@ -154,7 +149,7 @@ class AgentTracksSample(NamedTuple):
         """
 
         matrix = transformation_matrix.to(self.positions)
-        states = self.states.transform(matrix)
+        states = AgentStates(self.positions, self.headings, self.velocities).transform(matrix)
         observed = self.valid[..., None]
         return self._replace(
             positions=torch.where(observed, states.positions, 0.0),
