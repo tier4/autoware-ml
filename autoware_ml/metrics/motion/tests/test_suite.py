@@ -24,6 +24,7 @@ from autoware_ml.metrics.base import EvalStage
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.metrics.filters import CorridorFilter
+from autoware_ml.metrics.motion.eval_output import MotionEvalFrame
 from autoware_ml.metrics.motion.tests.eval_output_fixtures import motion_frame, motion_output
 from autoware_ml.metrics.motion.suite import (
     AgentForecastSummary,
@@ -362,3 +363,27 @@ class TestForecastSummary(unittest.TestCase):
         sample["pred_mode_scores"] = torch.full((1, 3), 1.0 / 3.0)
         with self.assertRaisesRegex(ValueError, "scores 3 modes, pred_trajectories holds 2"):
             motion_frame(sample, torch.ones(1, dtype=torch.bool))
+
+    def test_a_future_of_another_step_count_is_rejected(self) -> None:
+        """
+        Input: a motion frame with two predicted steps and three known ground truth steps.
+        Expected: ValueError naming both step counts.
+        """
+        sample = frame(0.0)
+        sample["gt_futures"] = torch.zeros(1, 3, 2)
+        sample["gt_valid"] = torch.ones(1, 3, dtype=torch.bool)
+        with self.assertRaisesRegex(ValueError, "gt_futures holds 3 steps, pred_trajectories 2"):
+            motion_frame(sample, torch.ones(1, dtype=torch.bool))
+
+    def test_predicted_boxes_without_velocity_are_rejected(self) -> None:
+        """
+        Input: a motion frame whose predicted boxes hold 7 parameters, no velocity.
+        Expected: ValueError, the constant velocity baseline reads the velocity of every box.
+        """
+        sample = motion_frame(frame(0.0), torch.ones(1, dtype=torch.bool))
+        fields = dict(sample)
+        fields["predictions"] = sample.predictions.model_copy(
+            update={"bboxes_3d": sample.predictions.bboxes_3d[:, :7]}
+        )
+        with self.assertRaisesRegex(ValueError, "bboxes_3d need at least 9 parameters"):
+            MotionEvalFrame(**fields)

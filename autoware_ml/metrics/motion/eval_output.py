@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf, model_validator
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
+from autoware_ml.types.geometry import Box3DFieldIndex
 
 
 class MotionEvalFrame(BaseModel):
@@ -31,8 +32,8 @@ class MotionEvalFrame(BaseModel):
     The predicted and the ground truth trajectories of one frame, positions in the frame.
 
     Attributes:
-      predictions: Boxes, scores and labels of the predicted agents, their velocity as their
-        detection estimates it.
+      predictions: Boxes, scores and labels of the predicted agents, 9 or more box parameters
+        each, the velocity as their detection estimates it.
       pred_trajectories: Positions of every mode of every predicted agent per future step.
       pred_mode_scores: Probability of every mode of every predicted agent, summing to one.
       gt_boxes: Ground truth boxes of the agents, 7 or more parameters each.
@@ -92,6 +93,21 @@ class MotionEvalFrame(BaseModel):
                 f"pred_mode_scores scores {self.pred_mode_scores.shape[1]} modes, "
                 f"pred_trajectories holds {self.pred_trajectories.shape[1]}."
             )
+        num_steps = self.pred_trajectories.shape[2]
+        for name, value in (("gt_futures", self.gt_futures), ("gt_valid", self.gt_valid)):
+            if value.shape[1] != num_steps:
+                raise ValueError(
+                    f"{name} holds {value.shape[1]} steps, pred_trajectories {num_steps}."
+                )
+        # The constant velocity baseline moves every prediction at the velocity of its box
+        for name, boxes, min_params in (
+            ("predictions.bboxes_3d", self.predictions.bboxes_3d, Box3DFieldIndex.VELOCITY_Y + 1),
+            ("gt_boxes", self.gt_boxes, Box3DFieldIndex.YAW + 1),
+        ):
+            if boxes.shape[1] < min_params:
+                raise ValueError(
+                    f"{name} need at least {min_params} parameters per box, got {boxes.shape[1]}."
+                )
         if self.step_seconds <= 0:
             raise ValueError(f"step_seconds must be positive, got {self.step_seconds}.")
         return self
