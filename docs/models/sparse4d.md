@@ -28,7 +28,7 @@ The model streams the frames of every scenario in order, so it trains and runs o
 | --------------------------------------------- | ---------------------------- | --------- | -------- | ----- | --------------------------------------- |
 | `multi/sparse4d/t4dataset/base_voxel012_122m` | segmentation3d + detection3d | T4Dataset | Sparse4D | 122 m | Joint segmentation + temporal detection |
 
-The table lists bases. A base declares the classes the model trains and require the taxonomy that folds the labels of the database onto them, so an experiment that binds one lives in an external config root, see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists).
+The table lists bases. A base declares the classes the model trains and requires the taxonomy that folds the labels of the database onto them, so an experiment that binds one lives in an external config root, see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists).
 
 The settings of the bases:
 
