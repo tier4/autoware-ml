@@ -1508,13 +1508,13 @@ that derives data from the sensor, such as the LiDAR depth maps of the cameras.
 with the cameras alone. The input of the absent sensor is masked at test time and nothing is
 retrained.
 
-| Column                | Reads as                                                              |
-| --------------------- | --------------------------------------------------------------------- |
-| both sensors          | the score of the model as deployed                                    |
-| LiDAR only            | what is left without the cameras, the rest is the camera contribution |
-| cameras only          | whether the model survives a LiDAR outage                             |
-| a variant             | part of a sensor missing, for example one camera masked               |
-| Mean of sensor states | one number that rewards a model that works in every sensor state      |
+| Column               | Reads as                                                                      |
+| -------------------- | ----------------------------------------------------------------------------- |
+| both sensors         | the score of the model as deployed                                            |
+| LiDAR only           | what is left without the cameras, the rest is the camera contribution         |
+| cameras only         | whether the model survives a LiDAR outage                                     |
+| a variant            | part of a sensor missing, for example one camera masked                       |
+| Mean of fixed states | the mean of both sensors, LiDAR only and cameras only; variants do not enter  |
 
 ```python
 from autoware_ml.metrics.fusion.missing_modality_table import missing_modality_table

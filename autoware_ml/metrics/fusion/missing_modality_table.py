@@ -149,7 +149,7 @@ class MissingModalityTable(BaseModel):
             "Trained with modality dropout: "
             f"{'yes' if self.trained_with_modality_dropout else 'no'}",
             "",
-            f"| Metric | {_BOTH} | " + " | ".join(states) + " | Mean of sensor states |",
+            f"| Metric | {_BOTH} | " + " | ".join(states) + " | Mean of fixed states |",
             "| --- |" + " ---: |" * (len(states) + 2),
         ]
         for row in self.rows:
@@ -214,8 +214,8 @@ def missing_modality_table(
       MissingModalityTable: One row per compared metric and the metrics left out.
 
     Raises:
-      ValueError: If a variant carries the name of one of the three fixed sensor states, or a
-        pattern matches no metric name.
+      ValueError: If a variant carries the name of one of the three fixed sensor states, no
+        pattern is given, or a pattern matches no metric name.
     """
     reserved = sorted({_BOTH, _LIDAR_ONLY, _CAMERA_ONLY} & set(variants))
     if reserved:

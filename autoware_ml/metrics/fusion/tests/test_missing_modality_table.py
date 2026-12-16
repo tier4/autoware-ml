@@ -78,13 +78,14 @@ class TestMissingModalityTable(unittest.TestCase):
     def test_variants_are_reported_in_the_given_order(self) -> None:
         """Test that further sensor states join every row, without entering the mean.
 
-        Input: the three fixed states and two variants, the front camera masked (0.4375)
-        and the rear camera masked (0.5), for ``mAP`` with 0.5 on both sensors.
-        Expected: two variant scores in the given order with drops -0.0625 and 0.0 and
-        shares 0.875 and 1.0. The mean stays that of the three fixed states.
+        Input: the three fixed states and two variants given out of alphabetical order, the
+        rear camera masked (0.5) and the front camera masked (0.4375), for ``mAP`` with 0.5
+        on both sensors.
+        Expected: two variant scores in the given order with drops 0.0 and -0.0625 and
+        shares 1.0 and 0.875. The mean stays that of the three fixed states.
         Check: ``variant_states``, the variants of the row and ``sensor_state_mean``.
         """
-        variants = {"front camera off": {"mAP": 0.4375}, "rear camera off": {"mAP": 0.5}}
+        variants = {"rear camera off": {"mAP": 0.5}, "front camera off": {"mAP": 0.4375}}
 
         table = missing_modality_table(
             BOTH,
@@ -95,14 +96,14 @@ class TestMissingModalityTable(unittest.TestCase):
             names=["mAP"],
         )
 
-        self.assertEqual(table.variant_states, ("front camera off", "rear camera off"))
+        self.assertEqual(table.variant_states, ("rear camera off", "front camera off"))
         (row,) = table.rows
         self.assertEqual(
             [
                 (variant.state, variant.score, variant.drop, variant.retained)
                 for variant in row.variants
             ],
-            [("front camera off", 0.4375, -0.0625, 0.875), ("rear camera off", 0.5, 0.0, 1.0)],
+            [("rear camera off", 0.5, 0.0, 1.0), ("front camera off", 0.4375, -0.0625, 0.875)],
         )
         self.assertEqual(row.sensor_state_mean, (0.5 + 0.375 + 0.125) / 3)
 
@@ -232,17 +233,22 @@ class TestMissingModalityTable(unittest.TestCase):
                     names=["*"],
                 )
 
-    def test_training_has_to_be_stated(self) -> None:
-        """Test that the table cannot be built without stating the training.
+    def test_training_and_selection_have_to_be_stated(self) -> None:
+        """Test that the table cannot be built without stating the training and the metrics.
 
-        Input: a call with ``names`` but without ``trained_with_modality_dropout``.
-        Expected: a TypeError naming ``trained_with_modality_dropout``, since the argument
-        has no default, and the value given otherwise is recorded on the table.
-        Check: the exception and its message, and the recorded flag of two tables.
+        Input: a call with ``names`` but without ``trained_with_modality_dropout``, and one
+        with the training but without ``names``.
+        Expected: a TypeError naming the missing argument, since neither has a default, and
+        the training given otherwise is recorded on the table.
+        Check: both exceptions and their messages, and the recorded flag of two tables.
         """
         with self.assertRaisesRegex(TypeError, "'trained_with_modality_dropout'"):
             missing_modality_table(  # type: ignore[call-arg]
                 BOTH, LIDAR_ONLY, CAMERA_ONLY, names=["*"]
+            )
+        with self.assertRaisesRegex(TypeError, "'names'"):
+            missing_modality_table(  # type: ignore[call-arg]
+                BOTH, LIDAR_ONLY, CAMERA_ONLY, trained_with_modality_dropout=False
             )
         for trained in (True, False):
             with self.subTest(trained=trained):
@@ -254,6 +260,27 @@ class TestMissingModalityTable(unittest.TestCase):
                     names=["*"],
                 )
                 self.assertIs(table.trained_with_modality_dropout, trained)
+
+    def test_rows_and_left_out_metrics_keep_the_report_order(self) -> None:
+        """Test that rows and left-out metrics keep the report order of the run with both sensors.
+
+        Input: the run with both sensors reports ``mAP_car``, ``mAP``, ``z_missing`` and
+        ``a_nan`` in this order; the LiDAR-only run lists ``mAP`` before ``mAP_car``, has
+        ``a_nan`` as NaN and lacks ``z_missing``.
+        Expected: rows ``mAP_car`` then ``mAP``, and ``z_missing`` left out before ``a_nan``,
+        neither sorted nor in the order of a masked run.
+        Check: the row names and the left-out names in order.
+        """
+        table = missing_modality_table(
+            {"mAP_car": 0.75, "mAP": 0.5, "z_missing": 0.5, "a_nan": 0.5},
+            {"mAP": 0.375, "mAP_car": 0.5, "a_nan": math.nan},
+            {"mAP_car": 0.25, "mAP": 0.125, "z_missing": 0.25, "a_nan": 0.25},
+            trained_with_modality_dropout=False,
+            names=["*"],
+        )
+
+        self.assertEqual([row.name for row in table.rows], ["mAP_car", "mAP"])
+        self.assertEqual([item.name for item in table.not_compared], ["z_missing", "a_nan"])
 
     def test_markdown_states_the_training_above_the_table(self) -> None:
         """Test that the Markdown holds the training line and one column per sensor state.
@@ -280,7 +307,7 @@ class TestMissingModalityTable(unittest.TestCase):
         self.assertEqual(
             lines[2],
             "| Metric | both sensors | LiDAR only | cameras only | front camera off "
-            "| Mean of sensor states |",
+            "| Mean of fixed states |",
         )
         self.assertEqual(lines[3], "| --- | ---: | ---: | ---: | ---: | ---: |")
         self.assertEqual(
@@ -296,10 +323,11 @@ class TestMissingModalityTable(unittest.TestCase):
     def test_markdown_lists_the_metrics_left_out(self) -> None:
         """Test that the Markdown ends with the metrics left out and their reasons.
 
-        Input: the two-metric table with ``mAP_car`` missing from the cameras-only run.
-        Expected: the ``mAP`` row, then an empty line, ``Not compared:``, an empty line and
-        ``mAP_car`` with the run that lacks it.
-        Check: the last five rendered lines.
+        Input: the two-metric table with ``mAP_car`` missing from the cameras-only run,
+        trained without modality dropout.
+        Expected: the training line saying ``no``, then the ``mAP`` row, an empty line,
+        ``Not compared:``, an empty line and ``mAP_car`` with the run that lacks it.
+        Check: the first and the last five rendered lines.
         """
         table = missing_modality_table(
             BOTH,
@@ -309,8 +337,11 @@ class TestMissingModalityTable(unittest.TestCase):
             names=["*"],
         )
 
+        lines = table.to_markdown().splitlines()
+
+        self.assertEqual(lines[0], "Trained with modality dropout: no")
         self.assertEqual(
-            table.to_markdown().splitlines()[-5:],
+            lines[-5:],
             [
                 "| mAP | 0.5000 | 0.3750 (75.0%) | 0.1250 (25.0%) | 0.3333 |",
                 "",
