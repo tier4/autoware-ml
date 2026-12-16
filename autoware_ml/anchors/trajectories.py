@@ -170,8 +170,9 @@ class TrajectoryAnchorBuilder(AnchorBuilder):
             The modes of every class.
 
         Raises:
+            TypeError: If the motion task of a dataset is not a MotionTask.
             ValueError: If a class that takes the futures of a donor has enough for its modes,
-                or its donor too few.
+                its donor too few, or a class without a donor too few.
         """
         class_names = list(self.taxonomy.class_names)
         agents: list[list[Float[np.ndarray, "num_steps 2"]]] = [[] for _ in class_names]
