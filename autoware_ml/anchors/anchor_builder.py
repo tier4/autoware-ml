@@ -1,0 +1,58 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Builders deriving anchors from the datasets of a split."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from typing import ClassVar
+
+import numpy as np
+from jaxtyping import Float
+
+from autoware_ml.datamodule.base_dataset import BaseDataset
+from autoware_ml.types.tasks import TaskType
+
+
+class AnchorBuilder(ABC):
+    """Derive anchors, such as k-means centers of the training boxes, from bound datasets.
+
+    A builder knows no model and no trainer. It reads the records of the datasets it is given
+    through their dataset tasks of :attr:`task_types` and returns the anchors as an array.
+    """
+
+    name: ClassVar[str]
+    task_types: ClassVar[tuple[TaskType, ...]]
+
+    @abstractmethod
+    def hash_repr(self) -> str:
+        """Canonical text of the builder settings, the same for equal settings in every process.
+
+        Returns:
+            The settings of the builder.
+        """
+
+    @abstractmethod
+    def build(self, datasets: Sequence[BaseDataset]) -> Float[np.ndarray, "..."]:
+        """Derive the anchors from some datasets.
+
+        Args:
+            datasets: Bound datasets, each with a dataset task of every type of
+                :attr:`task_types`.
+
+        Returns:
+            The anchors.
+        """

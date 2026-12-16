@@ -130,6 +130,21 @@ class MyModel(ModuleBaseModel):
    (`on_train_epoch_start`, `on_validation_epoch_start`, `on_test_epoch_start`,
    `on_predict_epoch_start`) call `super()` first; the validation and test hooks of the base
    model reset the metric suites.
+   A head that starts from anchors derived from the data, such as k-means anchors of the
+   training boxes, takes them as an `Anchors` submodule (`autoware_ml.models.common.anchors`)
+   and reads its `anchors` tensor:
+   - Trainable anchors are a parameter of the module and the others a buffer, so weights and
+     checkpoints carry them either way. The `ready` flag of the module tells whether they are
+     filled, and weights holding the anchors without their flag, or the reverse, fail to load.
+   - An `AnchorBuilder` (`autoware_ml.anchors.anchor_builder`) derives the anchors from bound
+     datasets through their dataset tasks. It knows no model and no trainer.
+   - The `AnchorFilling` callback (`autoware_ml.callbacks.anchor_filling`) maps the module path
+     of every `Anchors` of the model to its builder. Before training it builds the anchors still
+     empty from the training split into `anchors/` of the cache directory, keyed by the builder
+     settings, the split, the splitter and the data, and fills them on every rank, before a
+     weight averaging callback listed after it copies the model. Anchors filled by weights read
+     no data. A resumed run takes its anchors from the checkpoint, so the callback config passes
+     `resume_checkpoint: ${oc.select:resume_checkpoint,null}`.
 
 ## Step 2: Choose the Data
 
