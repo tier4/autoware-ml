@@ -22,6 +22,7 @@ from typing import NamedTuple
 
 import numpy as np
 import polars as pl
+import torch
 from jaxtyping import Float64
 
 from autoware_ml.databases.schemas.box3d_schemas import Box3DDatasetSchema
@@ -377,6 +378,21 @@ class TestT4AgentTracks(unittest.TestCase):
         """
         agents = tracks(records(jump_frame=10), 0)
         self.assertEqual(agents.valid.tolist(), [[True, True, False], [True, True, True]])
+
+    def test_the_speed_bound_spans_the_steps_a_track_misses(self) -> None:
+        """
+        Input: agents 1 m per step at most, unseen at the first step, then 1.5 m and 2.5 m from
+          the current position at the second, and an agent exactly 1 m away at the first step.
+        Expected: 1.5 m over two steps is plausible, 2.5 m ends the track, the move on the bound
+          is plausible.
+        """
+        plausible = T4AgentTracks._plausible_steps(
+            torch.zeros(3, 3),
+            torch.tensor([[[0.0] * 3, [1.5, 0, 0]], [[0.0] * 3, [2.5, 0, 0]], [[1.0, 0, 0]] * 2]),
+            torch.tensor([[False, True], [False, True], [True, False]]),
+            1.0,
+        )
+        self.assertEqual(plausible.tolist(), [[True, True], [True, False], [True, True]])
 
     def test_a_record_without_boxes_has_no_agents(self) -> None:
         """
