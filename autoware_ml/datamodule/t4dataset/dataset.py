@@ -391,11 +391,10 @@ class T4Dataset(BaseDataset):
             sensor_to_ego = sensor_to_ego @ source_view.sensor_to_frame_matrix.numpy()
         scene_token = self.scene_token(idx, lidar_frame)
         return FrameMetaSample(
+            # The boxes and the points live in the lidar sensor frame, so the map transform
+            # composes the sensor mounting with the ego pose of the frame
             ego2global=torch.tensor(
-                LidarFrameDatasetSchema.points_to_global_matrix(
-                    lidar_frame.lidar_frame_ego_pose_to_global_matrix.astype(np.float64),
-                    sensor_to_ego.astype(np.float64),
-                ),
+                lidar_frame.lidar_frame_ego_pose_to_global_matrix_fp32 @ sensor_to_ego,
                 dtype=torch.float32,
             ),
             scene_token=scene_token,
