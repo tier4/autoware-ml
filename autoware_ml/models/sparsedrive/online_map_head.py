@@ -356,7 +356,8 @@ def check_online_map_head(
     motion_head: MotionHead | None,
     bbox_head: Sparse4DHead,
 ) -> None:
-    """Refuse a motion head reading a map no map head predicts, or a map head of another width.
+    """Refuse a motion head reading a map no map head predicts, or a map head of another width or
+    time gate.
 
     Args:
         online_map_head: Map head to attach, None for none.
@@ -365,7 +366,8 @@ def check_online_map_head(
 
     Raises:
         ValueError: If the motion head has map keys without a map head, or the map head is not as
-            wide as the fused stages.
+            wide as the fused stages or gates its history by other time intervals, which the
+            exported map graph reads from the det graph.
     """
     if motion_head is not None and motion_head.num_map_keys > 0 and online_map_head is None:
         raise ValueError(
@@ -377,6 +379,16 @@ def check_online_map_head(
             f"The map head is {online_map_head.embed_dims} wide, the fused stages it samples "
             f"{bbox_head.embed_dims}."
         )
+    if online_map_head is not None:
+        names = ("default_time_interval", "min_time_interval", "max_time_interval")
+        map_gate = tuple(getattr(online_map_head.instance_bank, name) for name in names)
+        det_gate = tuple(getattr(bbox_head.instance_bank, name) for name in names)
+        if map_gate != det_gate:
+            raise ValueError(
+                f"The map head gates its history by {dict(zip(names, map_gate, strict=True))}, "
+                f"the detection head whose stream inputs it shares by "
+                f"{dict(zip(names, det_gate, strict=True))}."
+            )
 
 
 def online_map_context(

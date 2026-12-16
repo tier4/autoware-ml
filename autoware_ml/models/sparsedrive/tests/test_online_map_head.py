@@ -199,15 +199,27 @@ class TestOnlineMapHead(unittest.TestCase):
 
     def test_a_map_the_model_cannot_attach_is_refused(self) -> None:
         """
-        Input: a motion head reading 3 map queries without a map head, and a 32 wide map head next
-          to a 64 wide detection head.
-        Expected: ValueError for both, a 32 wide detection head with the motion head is accepted.
+        Input: a motion head reading 3 map queries without a map head, a 32 wide map head next to
+          a 64 wide detection head, and next to one keeping its history for at most 1 s instead of
+          2 s.
+        Expected: ValueError for all three, a 32 wide detection head with the time gate of the map
+          head is accepted with the motion head.
         """
         motion_head = build_motion_head(3, num_map_keys=3)
         head = build_head(self.tmp_path)
 
+        def det_head(embed_dims: int = 32, max_time_interval: float = 2.0) -> SimpleNamespace:
+            bank = SimpleNamespace(
+                default_time_interval=0.1,
+                min_time_interval=0.05,
+                max_time_interval=max_time_interval,
+            )
+            return SimpleNamespace(embed_dims=embed_dims, instance_bank=bank)
+
         with self.assertRaisesRegex(ValueError, "no map head predicts them"):
-            check_online_map_head(None, motion_head, SimpleNamespace(embed_dims=32))
+            check_online_map_head(None, motion_head, det_head())
         with self.assertRaisesRegex(ValueError, "the fused stages it samples 64"):
-            check_online_map_head(head, None, SimpleNamespace(embed_dims=64))
-        check_online_map_head(head, motion_head, SimpleNamespace(embed_dims=32))
+            check_online_map_head(head, None, det_head(embed_dims=64))
+        with self.assertRaisesRegex(ValueError, "whose stream inputs it shares"):
+            check_online_map_head(head, None, det_head(max_time_interval=1.0))
+        check_online_map_head(head, motion_head, det_head())
