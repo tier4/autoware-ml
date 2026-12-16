@@ -74,6 +74,8 @@ class LayerNorm(nn.LayerNorm):
         self, input: Float[torch.Tensor, "*batch channels"]
     ) -> Float[torch.Tensor, "*batch channels"]:
         """Normalize in fp32 and cast back to the input dtype."""
+        if input.dtype == torch.float32:
+            return super().forward(input)
         normalized = F.layer_norm(
             input.float(), self.normalized_shape, self.weight, self.bias, self.eps
         )
