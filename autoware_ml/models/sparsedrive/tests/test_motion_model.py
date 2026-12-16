@@ -237,6 +237,50 @@ class TestSparseDriveMotion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "boxes of the detection frames"):
             motion_eval_frames(model.motion_head, model.bbox_head, batch, outputs, None, 3)
 
+    def test_the_motion_head_trains_in_its_group_and_restarts_with_the_streams(self) -> None:
+        """
+        Input: the model with the motion head, after the head began a frame.
+        Expected: every trainable parameter sits in exactly one optimizer group, the motion head
+          ones in their own, and resetting the streams drops the motion history.
+        """
+        model = build_model(self.tmp_path)
+
+        groups = model.build_optimizer_groups()
+        grouped = [id(parameter) for group in groups.values() for parameter in group]
+        trainable = {id(parameter) for parameter in model.parameters() if parameter.requires_grad}
+        self.assertEqual(sorted(grouped), sorted(trainable))
+        self.assertEqual(
+            {id(parameter) for parameter in groups["motion_head"]},
+            {id(p) for p in model.motion_head.parameters() if p.requires_grad},
+        )
+        model.motion_head.begin_frame(torch.zeros(1, 4, 10), None, torch.eye(4)[None])
+        self.assertIsNotNone(model.motion_head._queue_state)
+        model.reset_streams()
+        self.assertIsNone(model.motion_head._queue_state)
+
+    @requires_cuda_spconv
+    def test_the_eval_output_carries_the_motion_frames(self) -> None:
+        """
+        Input: one frame with the tracks of its boxes, the model in eval mode keeping the
+          trajectories of its three most confident queries.
+        Expected: the eval output carries one motion frame with three trajectories and the
+          future of every box.
+        """
+        device = torch.device("cuda")
+        model = build_model(self.tmp_path).to(device).eval()
+        model.motion_eval_queries = 3
+        batch = _frame_with_tracks(device, 100.0)
+
+        with torch.no_grad():
+            eval_output = model.build_eval_output(batch, model(batch))
+
+        assert eval_output.motion is not None
+        self.assertEqual(len(eval_output.motion.frames), 1)
+        frame = eval_output.motion.frames[0]
+        self.assertEqual(frame.pred_trajectories.shape[0], 3)
+        self.assertGreater(frame.gt_boxes.shape[0], 0)
+        self.assertEqual(frame.gt_futures.shape[0], frame.gt_boxes.shape[0])
+
     @requires_cuda_spconv
     def test_the_motion_model_trains_on_a_stream_and_reaches_every_parameter(self) -> None:
         """
