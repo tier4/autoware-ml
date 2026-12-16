@@ -78,6 +78,13 @@ def _build_stages() -> list[SparseStage]:
 
 class TestSparse4DDenoising(unittest.TestCase):
     def test_denoising_queries_targets_and_layout(self) -> None:
+        """
+        Input: two samples of two and one boxes with a budget of 12, so three groups of width four,
+          and a sample without boxes.
+        Expected: positives carry the clean targets, one-hot labels and full regression weights,
+          negatives carry background targets, padding gets no weight, the noise stays within its
+          bounds, and a sample without boxes gives an empty group with an all-false mask.
+        """
         gt_boxes, gt_labels = _build_gt()
         torch.manual_seed(0)
         denoising = build_sparse4d_denoising_queries(
@@ -184,6 +191,11 @@ class TestSparse4DDenoising(unittest.TestCase):
         )
 
     def test_denoising_isolation_keeps_real_outputs_identical(self) -> None:
+        """
+        Input: one frame of two samples, run in eval mode without denoising and in training mode
+          with it.
+        Expected: the regular outputs match, and the denoising outputs have the group shape.
+        """
         head = build_sparse4d_head(make_anchor(), dn_query_budget=12, dropout=0.0, attn_drop=0.0)
         stages = _build_stages()
         gt = _build_gt_batch()
@@ -203,6 +215,12 @@ class TestSparse4DDenoising(unittest.TestCase):
         self.assertEqual(denoised.denoising.prediction.shape, (2, 2, 12, NORMALIZED_BOX3D_DIM))
 
     def test_denoising_loss_terms(self) -> None:
+        """
+        Input: one training frame of two samples with three boxes in total and denoising.
+        Expected: the denoising terms of the first and the last layer are finite and positive, nine
+          positive denoising queries are counted, the total includes the denoising terms, and the
+          anchors get a gradient.
+        """
         head = build_sparse4d_head(make_anchor(), dn_query_budget=12)
         gt = _build_gt_batch()
 
@@ -262,6 +280,11 @@ class TestSparse4DDenoising(unittest.TestCase):
         self.assertTrue(torch.isfinite(losses["loss"]))
 
     def test_denoising_runs_with_temporal_memory(self) -> None:
+        """
+        Input: two frames of one scene per lane with denoising and temporal instances.
+        Expected: both losses are finite and backpropagate, both lanes keep their stream, and the
+          cached state holds regular queries only.
+        """
         head = build_sparse4d_head(make_anchor(), num_temp_instances=2, dn_query_budget=12)
         gt = _build_gt_batch()
 

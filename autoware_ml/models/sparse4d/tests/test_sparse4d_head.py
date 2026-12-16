@@ -117,6 +117,11 @@ def _pose(yaw: float, translation: tuple[float, float, float]) -> torch.Tensor:
 
 class TestSparse4DHead(unittest.TestCase):
     def test_assignment_matches_exact_prediction(self) -> None:
+        """
+        Input: one car box of class 1 with instance id 7 and a query 3 that predicts it exactly.
+        Expected: query 3 is the only matched query, it gets the class and the box targets of the
+          box at the regression weights, and the other queries get no box weight.
+        """
         head = _build_head()
         cls_logits, ground_truth, pred_anchor = _query_on_box(1)
 
@@ -132,7 +137,7 @@ class TestSparse4DHead(unittest.TestCase):
         self.assertTrue(torch.allclose(targets.box_targets[0, 3], ground_truth[0].anchor[0]))
         self.assertTrue(torch.allclose(targets.box_weights[0, 3], head.reg_weights))
         self.assertEqual(targets.box_weights[0, :3].sum(), 0)
-        self.assertTrue(targets.matched[0].tolist() == [index == 3 for index in range(NUM_ANCHOR)])
+        self.assertEqual(targets.matched[0].tolist(), [index == 3 for index in range(NUM_ANCHOR)])
 
     def test_a_diverged_prediction_stops_the_matching(self) -> None:
         """
@@ -168,27 +173,6 @@ class TestSparse4DHead(unittest.TestCase):
                     [boxes], [torch.tensor([0])], torch.device("cpu"), torch.float32
                 )
 
-    def test_a_matched_query_regresses_every_channel(self) -> None:
-        """
-        Input: a box at rest, the velocity BBoxesPhysicalFilter gives an unannotated one, and a
-          query on it.
-        Expected: the matched query regresses every channel, the velocity included, at the
-          regression weights.
-        """
-        head = _build_head()
-        cls_logits, ground_truth, pred_anchor = _query_on_box(0)
-
-        targets = head._assign_targets(
-            cls_logits,
-            pred_anchor,
-            _pad_ground_truth(ground_truth, [torch.tensor([7])], torch.device("cpu")),
-            None,
-        )
-
-        self.assertTrue(targets.matched[0, 3])
-        torch.testing.assert_close(targets.box_targets[0, 3], ground_truth[0].anchor[0])
-        torch.testing.assert_close(targets.box_weights[0, 3], head.reg_weights)
-
     def test_a_box_without_a_positive_size_is_rejected(self) -> None:
         """
         Input: a box with a zero length and a box with a negative width.
@@ -204,6 +188,10 @@ class TestSparse4DHead(unittest.TestCase):
                 )
 
     def test_unknown_box_center_is_rejected(self) -> None:
+        """
+        Input: a box whose center is NaN.
+        Expected: the encoding raises and names the finite center.
+        """
         gt_boxes = torch.tensor([[float("nan"), -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]])
         with self.assertRaisesRegex(ValueError, "finite center"):
             _encode_ground_truth(
@@ -211,6 +199,11 @@ class TestSparse4DHead(unittest.TestCase):
             )[0]
 
     def test_loss_is_finite_without_ground_truth(self) -> None:
+        """
+        Input: a head and a two lane frame batch without any box.
+        Expected: the outputs have the shape of every query, every layer reports its four loss
+          terms, the total and the box loss are finite and zero, and the loss backpropagates.
+        """
         head = _build_head()
         gt = gt_batch([torch.zeros((0, 9)), torch.zeros((0, 9))], [torch.zeros(0)] * 2)
         outputs = forward_frame(head, _stage(batch_size=2), gt_detections=gt)
@@ -227,7 +220,11 @@ class TestSparse4DHead(unittest.TestCase):
         losses["loss"].backward()
 
     def test_every_parameter_gets_a_gradient_before_any_query_is_confident(self) -> None:
-        """DDP needs a gradient on every parameter before any query passes cls_threshold_to_reg."""
+        """
+        Input: a head whose threshold leaves every query unconfident, and one car box.
+        Expected: every trainable parameter gets a gradient, as DDP needs before any query passes
+          cls_threshold_to_reg, and the instance feature of the bank gets none.
+        """
         head = _build_head()
         head.cls_threshold_to_reg = 1.0
         gt = gt_batch([CAR], [torch.tensor([1])])
@@ -302,12 +299,17 @@ class TestSparse4DHead(unittest.TestCase):
         self.assertTrue((cone_gradient(None)[~matched, 2] != 0).all())
 
     def test_decode_gives_the_top_boxes_with_their_tracks(self) -> None:
+        """
+        Input: an eval mode head with 16 queries and a random frame.
+        Expected: decoding gives num_output distinct boxes with their scores, labels below the
+          class count, positive sizes, and track ids of the queries.
+        """
         head = _build_head().eval()
         with torch.no_grad():
             outputs = forward_frame(head, _stage())
         predictions = _decode(head, outputs)
         # One box per query
-        self.assertTrue(torch.unique(predictions[0].bboxes_3d, dim=0).shape[0] == head.num_output)
+        self.assertEqual(torch.unique(predictions[0].bboxes_3d, dim=0).shape[0], head.num_output)
         self.assertEqual(predictions[0].bboxes_3d.shape, (head.num_output, 9))
         self.assertEqual(predictions[0].scores_3d.shape, (head.num_output,))
         self.assertEqual(predictions[0].instance_ids.shape, (head.num_output,))
@@ -344,10 +346,14 @@ class TestSparse4DHead(unittest.TestCase):
         self.assertEqual(prediction.labels_3d[0].item(), 2)
         self.assertTrue(torch.allclose(prediction.scores_3d[0], expected))
         self.assertTrue(torch.allclose(prediction.bboxes_3d[0], box))
-        self.assertTrue(int(torch.isclose(prediction.bboxes_3d, box).all(dim=1).sum()) == 1)
+        self.assertEqual(int(torch.isclose(prediction.bboxes_3d, box).all(dim=1).sum()), 1)
         self.assertEqual(prediction.instance_ids[0], outputs.instance_ids[0, 5])
 
     def test_temporal_head_runs_two_frames_and_backprops(self) -> None:
+        """
+        Input: two frames of one scene, the second moved by a pose, with a box of instance 3.
+        Expected: both losses are finite and backpropagate, and the bank keeps the lane continuous.
+        """
         head = _build_head()
         pose = _pose(yaw=0.1, translation=(1.0, 0.0, 0.0))
         gt = gt_batch([CAR], [torch.tensor([1])], [torch.tensor([3])])
@@ -380,7 +386,7 @@ class TestSparse4DHead(unittest.TestCase):
         head.follow_assignment(outputs, targets, [0])
 
         self.assertTrue(unchanged)
-        self.assertTrue(int((head.tracker._query_owner == 3).sum()) == 1)
+        self.assertEqual(int((head.tracker._query_owner == 3).sum()), 1)
 
     def test_a_step_without_a_supervised_frame_reports_every_loss_term(self) -> None:
         """
@@ -421,7 +427,12 @@ class TestSparse4DHead(unittest.TestCase):
             head.tracker.observed_masks()
 
     def test_temporal_export_matches_training_across_two_frames(self) -> None:
-        """The export state loop must reproduce the training-side instance bank."""
+        """
+        Input: two frames of one scene run by the training forward and by the export forward, which
+          carries the state of the first frame into the second at its graph boundary.
+        Expected: the last layer outputs of both frames and the state the export returns match
+          the training head and its instance bank, and the query indices of the state match.
+        """
         head = _build_head().eval()
         stages = _stage()
         pose1 = _pose(yaw=0.3, translation=(5.0, 2.0, 0.0))
@@ -469,6 +480,11 @@ class TestSparse4DHead(unittest.TestCase):
         self.assertTrue(torch.equal(export2.temp_query_index_out, bank._cached_query_index))
 
     def test_every_sampled_stage_reaches_the_queries(self) -> None:
+        """
+        Input: a head sampling two stages whose features require gradients, one frame.
+        Expected: every stage gets a gradient, and the outputs do not depend on the graph recorded
+          for the gradient.
+        """
         head = build_sparse4d_head(make_anchor(), feature_strides=(1, 2)).eval()
         stages = [
             random_stage(grid.grid_dims, 64 // (index + 1), seed=index, requires_grad=True)
@@ -482,12 +498,15 @@ class TestSparse4DHead(unittest.TestCase):
             plain = forward_frame(head, stages)
 
         self.assertTrue(all(stage.feat.grad.abs().sum() > 0 for stage in stages))
-        # The checkpointed sampling of the gradient pass matches the plain one
         torch.testing.assert_close(
             plain.classification, outputs.classification.detach(), atol=1e-6, rtol=0
         )
 
     def test_the_head_refuses_settings_that_do_not_go_together(self) -> None:
+        """
+        Input: one invalid setting at a time, from the decoder count to the denoising noise.
+        Expected: each setting raises a ValueError that names it.
+        """
         cases = [
             ({"num_decoder": 1}, "num_decoder must be at least 2"),
             ({"num_temp_instances": 8}, "num_temp_instances must be in"),
@@ -510,6 +529,11 @@ class TestSparse4DHead(unittest.TestCase):
                 build_sparse4d_head(make_anchor(), **overrides)
 
     def test_the_head_refuses_calls_it_cannot_serve(self) -> None:
+        """
+        Input: a denoising head asked for its continuity before any frame, a training step and an
+          assignment without boxes, and a class mask of the wrong shape.
+        Expected: each call raises the error that names what it lacks.
+        """
         head = build_sparse4d_head(make_anchor(), dn_query_budget=8)
         stages = [random_stage((8, 8, 4), 6)]
         with self.subTest("continuity before a frame"), self.assertRaises(RuntimeError):

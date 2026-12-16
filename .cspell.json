@@ -78,6 +78,7 @@
     "autouse",
     "avgpool",
     "backprop",
+    "backpropagate",
     "backpropagation",
     "backpropagates",
     "backprops",
