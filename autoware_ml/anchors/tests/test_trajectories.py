@@ -42,11 +42,11 @@ _OFFSETS = {"car": 10.0, "traffic_cone": 0.0, "debris": -5.0}
 
 
 def _taxonomy() -> LabelTaxonomy:
-    """Taxonomy of the three classes."""
+    """Taxonomy of the three classes and of an animal label it does not train."""
     return LabelTaxonomy(
-        LabelVocabulary({name: name for name in _CLASS_NAMES}),
+        LabelVocabulary({name: name for name in [*_CLASS_NAMES, "animal"]}),
         _CLASS_NAMES,
-        {name: name for name in _CLASS_NAMES},
+        {**{name: name for name in _CLASS_NAMES}, "animal": None},
         -1,
     )
 
@@ -92,10 +92,12 @@ def _motion_task(
     key_frames: list[bool],
     read: list[int],
     positions: list[torch.Tensor] | None = None,
+    valid: list[torch.Tensor] | None = None,
 ) -> SimpleNamespace:
-    """Motion task over records with the given boxes, every agent with a complete future.
+    """Motion task over records with the given boxes.
 
-    The agents of a record stay at the origin unless ``positions`` gives their 13 steps.
+    The agents of a record stay at the origin unless ``positions`` gives their 13 steps, and
+    every step is observed unless ``valid`` tells which.
     """
     column = DatasetTableSchema.BOXES_3D.name
     records = pl.DataFrame(
@@ -113,7 +115,7 @@ def _motion_task(
             positions=torch.zeros((count, 13, 3)) if positions is None else positions[index],
             headings=torch.zeros((count, 13)),
             velocities=torch.zeros((count, 13, 2)),
-            valid=torch.ones((count, 13), dtype=torch.bool),
+            valid=torch.ones((count, 13), dtype=torch.bool) if valid is None else valid[index],
             agent_types=torch.zeros(count, dtype=torch.int64),
             agent_roles=torch.zeros(count, dtype=torch.int64),
             track_ids=[str(row) for row in range(count)],
@@ -205,6 +207,28 @@ class TestTrajectoryAnchors(unittest.TestCase):
         )
 
         self.assertEqual([len(class_agents) for class_agents in agents], [1, 0, 0])
+
+    def test_incomplete_far_and_untrained_agents_shape_no_mode(self) -> None:
+        """
+        Input: a key frame with a car with a complete future, a car missing its last step, a
+          car beyond the largest agent distance and an animal the taxonomy does not train.
+        Expected: only the first car gives a future.
+        """
+        agents = [
+            box("complete", "car", fields={Box3DFieldIndex.X: 10.0}),
+            box("incomplete", "car", fields={Box3DFieldIndex.X: 20.0}),
+            box("far", "car", fields={Box3DFieldIndex.X: 60.0}),
+            box("animal", "animal", fields={Box3DFieldIndex.X: 30.0}),
+        ]
+        valid = torch.ones((4, 13), dtype=torch.bool)
+        valid[1, -1] = False
+        motion_task = _motion_task([agents], [True], [], valid=[valid])
+
+        futures = trajectories.collect_agent_futures(motion_task, _taxonomy(), 1, 55.0, frozenset())
+
+        self.assertEqual([len(class_agents) for class_agents in futures], [1, 0, 0])
+        # The kept car sits at the origin of the tracks, 10 m behind its box
+        np.testing.assert_allclose(futures[0][0], np.full((12, 2), [-10.0, 0.0]))
 
     def test_a_donor_with_too_few_futures_is_named(self) -> None:
         """
