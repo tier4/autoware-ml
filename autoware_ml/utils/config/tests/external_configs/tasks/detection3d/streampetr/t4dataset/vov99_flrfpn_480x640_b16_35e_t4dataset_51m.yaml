@@ -16,6 +16,11 @@ experiment_name: vov99_flrfpn_480x640_b16_35e_t4dataset_51m
 # Initialize from the stage-2 checkpoint (--weights), the T4 gen base leaf.
 weights: ???
 
+# A stand-in for the polygons of the external configs, so the tests see them reach both steps.
+ego_vehicle_polygons:
+  db_j6gen2:
+    CAM_FRONT_LEFT: [[0.64, 1.0], [0.73, 0.65], [0.8, 0.65], [1.0, 0.73], [1.0, 1.0]]
+
 trainer:
   devices: 4
   max_epochs: 35
