@@ -172,7 +172,7 @@ _MIN_OCCUPANCY = 0.05
 
 
 class SparseLevelGrid(nn.Module):
-    """Dense voxel grid of one sparse encoder stage, it builds the lookup of the stage voxels."""
+    """Dense voxel grid of one sparse encoder stage that builds the lookup of its voxels."""
 
     def __init__(
         self, point_cloud_range: Sequence[float], grid_size: float, feature_stride: int
