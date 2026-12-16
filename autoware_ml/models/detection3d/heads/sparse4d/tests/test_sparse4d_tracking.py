@@ -136,6 +136,32 @@ class TestSparse4DTracking(unittest.TestCase):
         self.assertFalse(targets.matched[0, 1])
         self.assertEqual(targets.num_pos, 2)
 
+    def test_a_free_slot_does_not_follow_a_box_of_instance_minus_one(self) -> None:
+        """
+        Input: two free slots, owner -1, and one box whose instance id is -1, the id of a query
+          without a track, with a query on the box.
+        Expected: the box is matched once, to the query on it, and no slot takes it.
+        """
+        head = build_sparse4d_head(make_anchor())
+        box = torch.tensor([[5.0, -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]])
+        ground_truth = encode_ground_truth(
+            [box], [torch.tensor([1])], torch.device("cpu"), torch.float32
+        )[0]
+        pred_anchor = torch.randn(1, 8, NORMALIZED_BOX3D_DIM) * 20.0
+        pred_anchor[0, 4] = ground_truth.anchor[0]
+        cls_logits = torch.full((1, 8, 2), -6.0)
+        cls_logits[0, 4, 1] = 6.0
+
+        targets = head._assign_targets(
+            cls_logits,
+            pred_anchor,
+            pad_ground_truth([ground_truth], [torch.tensor([-1])], torch.device("cpu")),
+            np.array([[-1, -1]]),
+        )
+
+        self.assertEqual(targets.num_pos, 1)
+        self.assertTrue(targets.matched[0, 4])
+
     def test_assignment_without_ground_truth_sends_followed_slots_to_background(self) -> None:
         head = build_sparse4d_head(make_anchor())
         ground_truth = encode_ground_truth(
