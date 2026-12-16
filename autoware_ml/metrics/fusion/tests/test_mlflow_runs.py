@@ -15,6 +15,8 @@
 """Unit tests for reading run scores back from MLflow."""
 
 import math
+import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -143,9 +145,38 @@ class TestLoadRunScores(unittest.TestCase):
         """
         missing = Path(self._tmp.name) / "missing" / "mlflow.db"
 
-        with self.assertRaisesRegex(FileNotFoundError, str(missing)):
+        with self.assertRaisesRegex(FileNotFoundError, re.escape(str(missing.resolve()))):
             load_run_scores("0" * 32, f"sqlite:///{missing}", prefix="test/")
         self.assertFalse(missing.parent.exists())
+
+    def test_sqlite_uri_with_a_query_is_opened(self) -> None:
+        """Test that a SQLite URI with query parameters reads the database it names.
+
+        Input: the test store's URI with ``?timeout=30`` appended, one finished run.
+        Expected: the run's metric, not a FileNotFoundError for a file named with the query.
+        Check: the returned mapping.
+        """
+        run_id = self._run([("test/det3d/mAP", 0.5, 0)])
+
+        scores = load_run_scores(run_id, f"{self.tracking_uri}?timeout=30", prefix="test/")
+
+        self.assertEqual(scores, {"test/det3d/mAP": 0.5})
+
+    def test_missing_relative_sqlite_database_names_the_absolute_path(self) -> None:
+        """Test that a relative SQLite URI naming a missing file names the file it resolved to.
+
+        Input: ``sqlite:///missing/mlflow.db`` with the temporary directory as working directory.
+        Expected: a FileNotFoundError naming ``<temporary directory>/missing/mlflow.db``.
+        Check: the exception message.
+        """
+        expected = Path(self._tmp.name).resolve() / "missing" / "mlflow.db"
+        working_directory = os.getcwd()
+        os.chdir(self._tmp.name)
+        try:
+            with self.assertRaisesRegex(FileNotFoundError, re.escape(str(expected))):
+                load_run_scores("0" * 32, "sqlite:///missing/mlflow.db", prefix="test/")
+        finally:
+            os.chdir(working_directory)
 
     def test_empty_run_with_empty_prefix_names_no_prefix(self) -> None:
         """Test that a run without metrics read with an empty prefix names no prefix.

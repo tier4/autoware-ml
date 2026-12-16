@@ -64,7 +64,8 @@ def load_run_scores(run_id: str, tracking_uri: str, *, prefix: str) -> RunScores
         of its metrics, or no metric starts with ``prefix``.
     """
     if tracking_uri.startswith(_SQLITE_SCHEME):
-        database = Path(tracking_uri[len(_SQLITE_SCHEME) :])
+        # The path ends at the query (``?timeout=30``); a relative one starts at the working directory.
+        database = Path(tracking_uri[len(_SQLITE_SCHEME) :].partition("?")[0]).resolve()
         if not database.is_file():
             raise FileNotFoundError(f"The MLflow tracking database {database} does not exist.")
     run = MlflowClient(tracking_uri=tracking_uri).get_run(run_id)
