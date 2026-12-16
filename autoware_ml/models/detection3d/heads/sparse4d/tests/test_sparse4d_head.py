@@ -278,6 +278,22 @@ class TestSparse4DHead(unittest.TestCase):
 
         self.assertLess(yawness[0], yawness[1])
 
+    def test_a_matched_query_below_the_threshold_gets_no_regression(self) -> None:
+        """
+        Input: one car box whose query is matched, with a threshold no class score reaches.
+        Expected: the matched query still counts as a positive and gets its classification loss,
+          but no box loss.
+        """
+        head = _build_head()
+        head.cls_threshold_to_reg = 1.0
+        gt = gt_batch([CAR], [torch.tensor([1])])
+
+        losses = head_loss(head, forward_frame(head, _stage(), gt_detections=gt), gt, [0])
+
+        self.assertEqual(float(losses["layer_-1_loss_bbox"]), 0.0)
+        self.assertGreater(float(losses["layer_-1_loss_cls"]), 0.0)
+        self.assertEqual(float(losses["num_pos"]), 1.0)
+
     def test_an_unannotated_class_gets_no_background_target(self) -> None:
         """
         Input: one car box in a sample whose cones, class 2, are not annotated.
@@ -370,6 +386,26 @@ class TestSparse4DHead(unittest.TestCase):
             losses["loss"].backward()
 
         self.assertEqual(head.instance_bank.lane_continues.tolist(), [True])
+
+    def test_the_slots_carry_the_track_ids_of_the_queries_they_cache(self) -> None:
+        """
+        Input: two frames of one scene with a box of instance 3, the head giving every query a
+          track in the first frame.
+        Expected: the leading slots of the second frame carry the track ids of the queries the
+          bank cached from the first frame.
+        """
+        head = _build_head()
+        gt = gt_batch([CAR], [torch.tensor([1])], [torch.tensor([3])])
+        first = forward_frame(head, _stage(), 100.0, gt, ["scene"])
+        cached = head.instance_bank._cached_query_index
+
+        second = forward_frame(head, _stage(), 100.1, gt, ["scene"])
+
+        self.assertTrue(torch.all(first.instance_ids >= 0))
+        self.assertEqual(
+            second.instance_ids[:, : head.instance_bank.num_temp_instances].tolist(),
+            first.instance_ids.gather(1, cached).tolist(),
+        )
 
     def test_the_slots_follow_an_assignment_only_once_it_is_committed(self) -> None:
         """

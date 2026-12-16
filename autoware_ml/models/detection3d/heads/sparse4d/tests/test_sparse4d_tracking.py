@@ -163,6 +163,28 @@ class TestSparse4DTracking(unittest.TestCase):
         self.assertFalse(targets.matched[0, 1])
         self.assertEqual(targets.num_pos, 2)
 
+    def test_pad_ground_truth_keeps_the_instance_ids_of_every_sample(self) -> None:
+        """
+        Input: two samples with two boxes of instances 7 and 8 and one box of instance 5.
+        Expected: every sample keeps its own boxes and instance ids in order, and the padding of
+          the shorter sample holds the label -1.
+        """
+        boxes = [
+            torch.tensor([[5.0, -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]] * 2),
+            torch.tensor([[-5.0, 3.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]]),
+        ]
+        encoded = encode_ground_truth(
+            boxes, [torch.tensor([0, 1]), torch.tensor([2])], torch.device("cpu"), torch.float32
+        )
+
+        padded = pad_ground_truth(
+            encoded, [torch.tensor([7, 8]), torch.tensor([5])], torch.device("cpu")
+        )
+
+        self.assertEqual(padded.num_boxes, [2, 1])
+        self.assertEqual([ids.tolist() for ids in padded.instance_ids], [[7, 8], [5]])
+        self.assertEqual(padded.labels.tolist(), [[0, 1], [2, -1]])
+
     def test_a_free_slot_does_not_follow_a_box_of_instance_minus_one(self) -> None:
         """
         Input: two free slots, owner -1, and one box whose instance id is -1, the id of a query

@@ -581,6 +581,23 @@ class TestDetection3DHeadOutputs(unittest.TestCase):
         ):
             Detection3DHeadOutputs(center_head_outputs=self.center_head_outputs).streampetr_head()
 
+    def test_holds_sparse4d_outputs_and_names_them_to_other_readers(self) -> None:
+        """
+        Input: a wrapper holding Sparse4D outputs, and one holding CenterHead outputs.
+        Expected: the Sparse4D reader returns the outputs as given, and reading it from the
+        CenterHead outputs names the field that is set and the one requested.
+        Check: compare by identity, and match the ValueError of the Sparse4D reader on the
+        CenterHead outputs.
+        """
+        sparse4d_head_outputs = build_sparse4d_outputs(denoising=None)
+        outputs = Detection3DHeadOutputs(sparse4d_head_outputs=sparse4d_head_outputs)
+
+        self.assertIs(outputs.sparse4d_head(), sparse4d_head_outputs)
+        with self.assertRaisesRegex(
+            ValueError, "in center_head_outputs, not in sparse4d_head_outputs"
+        ):
+            Detection3DHeadOutputs(center_head_outputs=self.center_head_outputs).sparse4d_head()
+
     def test_rejects_streampetr_next_to_another_head_family(self) -> None:
         """
         Input: a wrapper holding CenterHead and StreamPETR outputs together.
