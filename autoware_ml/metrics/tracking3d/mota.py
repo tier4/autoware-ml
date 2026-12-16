@@ -20,11 +20,10 @@ import math
 from collections import defaultdict
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from autoware_ml.metrics.base import EvalStage, Metric
-from autoware_ml.metrics.detection3d.matching import GreedyMatcher
 from autoware_ml.metrics.report import MetricReport
+from autoware_ml.metrics.tracking3d.tracking_matcher import TrackingMatcher
 from autoware_ml.metrics.tracking3d.structures import ClearMotCounts, TrackingFrame, TrackingState
 from autoware_ml.utils.arithmetic import safe_division
 
@@ -127,10 +126,9 @@ class Mota(Metric[TrackingState]):
     ) -> dict[int, int]:
         """Match the boxes of one class in one frame and update the counts.
 
-        The pair of an object in the previous frame carries over, the other boxes are matched one
-        to one by the smallest total distance. A tracked box left unmatched that claims an ignored
-        box of its class, nearest first and in score order as the detection suites claim, counts as
-        neither a match nor a false positive.
+        The boxes are paired by :meth:`TrackingMatcher.clear_mot_match`. A tracked box left
+        unmatched that claims an ignored box of its class counts as neither a match nor a false
+        positive.
 
         Args:
             frame: Boxes of the frame.
@@ -146,34 +144,9 @@ class Mota(Metric[TrackingState]):
         Returns:
             The track every matched ground truth instance of the class was paired with.
         """
-        gt_mask = frame.gt_labels == label
-        pred_mask = frame.pred_labels == label
-        gt_xy, gt_ids = frame.gt_xy[gt_mask], frame.gt_ids[gt_mask]
-        pred_xy, pred_ids = frame.pred_xy[pred_mask], frame.pred_ids[pred_mask]
-        pred_scores = frame.pred_scores[pred_mask]
-        distance = np.linalg.norm(gt_xy[:, None] - pred_xy[None], axis=-1)
-        reachable = distance <= match_distance
-
-        pairs: dict[int, int] = {}
-        claimed: set[int] = set()
-        for gt_index, gt_id in enumerate(gt_ids.tolist()):
-            previous = np.flatnonzero(pred_ids == previous_pairs.get(gt_id, -1))
-            if (
-                previous.size
-                and int(previous[0]) not in claimed
-                and reachable[gt_index, previous[0]]
-            ):
-                pairs[gt_index] = int(previous[0])
-                claimed.add(int(previous[0]))
-        free_gt = [index for index in range(gt_ids.shape[0]) if index not in pairs]
-        free_pred = [index for index in range(pred_ids.shape[0]) if index not in claimed]
-        if free_gt and free_pred:
-            cost = np.where(
-                reachable[np.ix_(free_gt, free_pred)], distance[np.ix_(free_gt, free_pred)], 1e6
-            )
-            for row, col in zip(*linear_sum_assignment(cost), strict=True):
-                if cost[row, col] < 1e6:
-                    pairs[free_gt[row]] = free_pred[col]
+        matcher = TrackingMatcher(frame, label, match_distance)
+        gt_ids, pred_ids = matcher.gt_ids, matcher.pred_ids
+        pairs = matcher.clear_mot_match(previous_pairs)
 
         for gt_index, gt_id in enumerate(gt_ids.tolist()):
             if gt_id not in tracked:
@@ -190,16 +163,10 @@ class Mota(Metric[TrackingState]):
         matched_gt = np.fromiter(pairs.keys(), dtype=np.int64, count=len(pairs))
         matched_pred = np.fromiter(pairs.values(), dtype=np.int64, count=len(pairs))
         unmatched = np.setdiff1d(np.arange(pred_ids.shape[0]), matched_pred)
-        ignored_xy = frame.ignored_xy[frame.ignored_labels == label]
-        num_claimed = 0
-        if unmatched.size and ignored_xy.shape[0]:
-            claim = GreedyMatcher.from_centers(
-                np.zeros((0, 2)), ignored_xy, pred_xy[unmatched], pred_scores[unmatched]
-            ).match(match_distance)
-            num_claimed = int(claim.ignored.sum())
+        num_claimed = int(matcher.claims_ignored(unmatched).sum())
         counts.num_gt += int(gt_ids.shape[0])
         counts.tp += len(pairs)
-        counts.match_distance_sum += float(distance[matched_gt, matched_pred].sum())
+        counts.match_distance_sum += float(matcher.distance[matched_gt, matched_pred].sum())
         counts.fn += int(gt_ids.shape[0]) - len(pairs)
         counts.fp += int(unmatched.size) - num_claimed
         return {
