@@ -1317,6 +1317,34 @@ class TestGlobalBEVRandomFlip(BaseCameraLidarGeometryTestCase):
         )
 
 
+class TestAgentTracksThroughAugmentations(BaseCameraLidarGeometryTestCase):
+    """The agent tracks of a sample follow its boxes through a chain of augmentations."""
+
+    def test_agent_tracks_follow_the_boxes_through_a_chain(self) -> None:
+        """
+        Input: a sample with boxes and one track per box, moved by a global rotation, scale and
+        translation and then by a BEV flip along both axes.
+        Expected: each augmentation moves the tracks once, so the tracks still follow the boxes
+        after the chain, rather than taking the composed augmentation on top of the first one.
+        Check: the current step of every track holds the state of its box.
+        """
+        np.random.seed(0)
+        pipeline = TransformsCompose(
+            [
+                GlobalRotScaleTrans(
+                    yaw_rot_range=[-0.5, 0.5],
+                    scale_ratio_range=[0.9, 1.1],
+                    translation_std=[0.5, 0.5, 0.2],
+                ),
+                GlobalBEVRandomFlip(horizontal_flip_ratio=1.0, vertical_flip_ratio=1.0),
+            ]
+        )
+
+        output = pipeline(with_box_tracks(self.build_multi_task_gt_sample()))
+
+        assert_tracks_follow_boxes(self, output)
+
+
 class TestStreamParameters(BaseCameraLidarGeometryTestCase):
     """The global augmentations applied with the parameters they draw for a stream."""
 
