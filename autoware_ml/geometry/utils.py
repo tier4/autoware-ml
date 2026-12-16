@@ -150,13 +150,13 @@ def transform_points(
     return (matrix[..., :3, :3] * points.unsqueeze(-2)).sum(-1) + matrix[..., :3, 3]
 
 
-def uniform_scale(matrix: Float[Tensor, "4 4"], tolerance: float = 1e-4) -> Float[Tensor, ""]:
+def uniform_scale(matrix: Float[Tensor, "4 4"]) -> Float[Tensor, ""]:
     """Scale of a transform made of a rotation, a flip, a uniform scale and a translation.
+
+    The linear part may deviate from a scaled orthogonal matrix by 1e-4 of the squared scale.
 
     Args:
         matrix: Homogeneous transform ``(4, 4)``.
-        tolerance: Largest deviation of the linear part from a scaled orthogonal matrix,
-            relative to the squared scale.
 
     Returns:
         The scale of the transform, a scalar tensor.
@@ -165,6 +165,7 @@ def uniform_scale(matrix: Float[Tensor, "4 4"], tolerance: float = 1e-4) -> Floa
         ValueError: If the matrix is not homogeneous or its linear part shears or scales the
             axes differently, which would leave sizes, headings and velocities undefined.
     """
+    tolerance = 1e-4
     linear = matrix[:3, :3]
     gram = linear @ linear.T
     squared_scale = gram.diagonal().mean()
