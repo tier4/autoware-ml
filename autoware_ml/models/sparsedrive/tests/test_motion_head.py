@@ -313,6 +313,40 @@ class TestMotionHead(unittest.TestCase):
             second[0] @ torch.tensor([5.0, 1.0, 0.0, 1.0]), torch.tensor([1.0, -3.0, 0.0, 1.0])
         )
 
+    def test_a_query_reads_only_the_most_confident_agents(self) -> None:
+        """
+        Input: one frame where queries 0 to 4 are the five most confident of 12, run again with
+          the feature of query 11 changed and again with the feature of query 0 changed.
+        Expected: changing query 11 leaves the trajectories of the other queries as they were,
+          changing query 0 moves those of query 5.
+        """
+        head = build_motion_head(CLASSES, compute_dtype="float32").eval()
+        encoder = SparseBox3DEncoder(DIMS)
+        feature = torch.randn(1, QUERIES, DIMS)
+        anchor = random_anchor(1)
+        logits = torch.randn(1, QUERIES, CLASSES)
+        logits[0, :5] += 10.0
+
+        def trajectories(changed: int | None) -> torch.Tensor:
+            inputs = feature.clone()
+            if changed is not None:
+                inputs[0, changed] += 1.0
+            head.reset()
+            with torch.no_grad():
+                return head(
+                    inputs,
+                    anchor,
+                    logits,
+                    encoder,
+                    torch.tensor([False]),
+                    None,
+                    torch.eye(4)[None],
+                ).agent_trajectories
+
+        reference = trajectories(None)
+        torch.testing.assert_close(trajectories(11)[:, :11], reference[:, :11])
+        self.assertFalse(torch.allclose(trajectories(0)[:, 5], reference[:, 5]))
+
     def test_the_mode_anchors_turn_with_the_heading(self) -> None:
         """
         Input: every mode anchor ending at (1, 0), query 0 heading along y and query 1 with a
