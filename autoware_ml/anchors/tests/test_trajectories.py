@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Tests for the class donors of the motion anchors."""
+"""Tests for the k-means motion anchors of the agent futures."""
 
 from __future__ import annotations
 
