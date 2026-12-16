@@ -359,6 +359,11 @@ class TestSparse4DModel(unittest.TestCase):
         self.assertTrue(log_dict.call_args.kwargs["on_step"])
 
     def test_the_model_refuses_a_bev_pyramid_of_other_stage_strides(self) -> None:
+        """
+        Input: a model whose pyramid returns the stride 1 stage, given a BEV pyramid that projects
+          only the stride 2 stage.
+        Expected: ValueError naming the stages the BEV pyramid projects.
+        """
         bev = PTv3StageBEVPyramid(
             point_cloud_range=POINT_CLOUD_RANGE,
             grid_size=1.0,
@@ -592,8 +597,9 @@ class TestSparse4DModel(unittest.TestCase):
 
     def test_a_bev_head_graph_exports_to_onnx(self) -> None:
         """
-        Input: the det head graph of three encoder stages whose head samples BEV maps of the two
-          fused stages with a halved level on top, with the voxels of both stages or alone.
+        Input: the det head graph of three encoder stages whose head samples the BEV maps of the
+          two fused stages with a halved level on top, with the voxels of both stages (sparse_bev)
+          or without them (bev).
         Expected: the deploy export traces on CPU with dynamic voxel counts, every decoder layer
           samples the voxels with one aggregation node unless the head reads the BEV maps alone,
           and every BEV level with four row gathers, its bilinear taps.

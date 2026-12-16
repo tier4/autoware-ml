@@ -106,6 +106,12 @@ def _block(**overrides: object) -> SparseDeformableAggregation:
 
 class TestBEVSampling(unittest.TestCase):
     def test_pyramid_projects_the_stages_and_halves_the_encoded_map(self) -> None:
+        """
+        Input: a pyramid that projects the stride 1 and the stride 2 stages and halves the encoded
+          map once, given one stage of each stride on an 8 m grid.
+        Expected: three levels of 8, 4 and 2 cells per side with cells of 1, 2 and 4 m, and the
+          halved level starts 1 m before the range, centered on the cells of the stride 2 map.
+        """
         pyramid = _pyramid(
             stage_strides=(1, 2),
             projected_strides=(1, 2),
@@ -147,6 +153,10 @@ class TestBEVSampling(unittest.TestCase):
         self.assertTrue(torch.allclose(value, torch.ones_like(value)))
 
     def test_pyramid_rejects_a_stride_that_is_not_a_stage(self) -> None:
+        """
+        Input: a pyramid that projects the stride 4 while its stages have the strides 1 and 2.
+        Expected: ValueError naming the projected strides.
+        """
         with self.assertRaisesRegex(ValueError, "projected_strides"):
             _pyramid(stage_strides=(1, 2), projected_strides=(4,))
 
@@ -168,6 +178,11 @@ class TestBEVSampling(unittest.TestCase):
             pyramid([random_stage((8, 8, 2), 5)])
 
     def test_every_parameter_of_every_sampling_mode_trains(self) -> None:
+        """
+        Input: a head of every lidar sampling mode, with one or two stages, trained on one box.
+        Expected: every trainable parameter gets a gradient, and every block holds the voxel
+          weights unless the head is BEV only and the BEV branch unless it is sparse.
+        """
         for lidar_sampling, multiscale in itertools.product(LidarSampling, (False, True)):
             with self.subTest(lidar_sampling=lidar_sampling, multiscale=multiscale):
                 head = _head(lidar_sampling, multiscale)
@@ -266,6 +281,11 @@ class TestBEVSampling(unittest.TestCase):
             head.levels([stage._replace(grid_coord=grid_coord)])
 
     def test_head_rejects_bev_settings_that_do_not_go_together(self) -> None:
+        """
+        Input: a head that samples BEV maps without them, a sparse head given BEV maps and a head
+          with an unknown lidar sampling.
+        Expected: ValueError for each, naming the mismatch.
+        """
         cases = [
             ("bev", False, "'sparse' takes no BEV maps"),
             ("sparse", True, "'sparse' takes no BEV maps"),
@@ -281,10 +301,19 @@ class TestBEVSampling(unittest.TestCase):
                     )
 
     def test_a_block_samples_voxels_bev_maps_or_both(self) -> None:
+        """
+        Input: a deformable block that samples neither the voxels nor BEV maps.
+        Expected: ValueError, the block would have no features to output.
+        """
         with self.assertRaisesRegex(ValueError, "sparse voxels, BEV maps or both"):
             _block(sample_sparse=False)
 
     def test_bev_branch_rejects_settings_and_inputs_it_was_not_built_for(self) -> None:
+        """
+        Input: a BEV branch whose channels do not split into its groups, and a branch of two
+          levels called with no levels.
+        Expected: ValueError for both.
+        """
         with self.assertRaisesRegex(ValueError, "not divisible by 3 groups"):
             BEVDeformableAggregation(
                 embed_dims=32, bev_channels=BEV_CHANNELS, num_groups=3, num_levels=1, num_points=1
