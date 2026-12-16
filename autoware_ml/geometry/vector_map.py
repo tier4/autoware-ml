@@ -65,8 +65,15 @@ class MapClassSource:
         """Check that the class draws on exactly one kind of element.
 
         Raises:
-            ValueError: If both or neither kind is set, or a region token is unknown.
+            ValueError: If both or neither kind is set, either is a single string, or a region
+                token is unknown.
         """
+        # A config scalar instead of a list would split into characters and match nothing
+        if isinstance(self.line_types, str) or isinstance(self.regions, str):
+            raise ValueError(
+                "line_types and regions take a list of tokens, got "
+                f"line_types={self.line_types!r} and regions={self.regions!r}."
+            )
         object.__setattr__(self, "line_types", tuple(self.line_types))
         object.__setattr__(self, "regions", tuple(self.regions))
         if bool(self.line_types) == bool(self.regions):

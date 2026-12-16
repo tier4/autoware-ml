@@ -150,12 +150,15 @@ class TestVectorMap(unittest.TestCase):
 
     def test_a_class_needs_one_known_kind_of_element(self) -> None:
         """
-        Input: a class with both kinds, with none, or with an unknown region token.
+        Input: a class with both kinds, with none, with a single string instead of a list, or
+          with an unknown region token.
         Expected: a ValueError.
         """
         cases = [
             ({"line_types": ("road_border",), "regions": ("crosswalk",)}, "either line_types"),
             ({}, "either line_types"),
+            ({"line_types": "road_border"}, "take a list"),
+            ({"regions": "crosswalk"}, "take a list"),
             ({"regions": ("parking",)}, "Unknown region tokens"),
         ]
         for source, message in cases:
