@@ -229,27 +229,27 @@ def _encode_ground_truth(
         The encoded ground truth of every sample.
 
     Raises:
-        ValueError: If a box has a non-finite center, size, yaw or velocity.
+        ValueError: If a box has a non-finite center, yaw or velocity or a non-positive size.
     """
     boxes = [sample_boxes.to(device=device, dtype=dtype) for sample_boxes in boxes]
-    # The empty leading tensor keeps a batch without samples valid
-    states = torch.cat(
-        [
-            torch.zeros((0, 9), dtype=dtype, device=device),
-            *(sample_boxes[:, :9] for sample_boxes in boxes),
-        ]
+    anchors = [normalize_boxes3d(sample_boxes[:, :9]) for sample_boxes in boxes]
+    # The empty leading tensor keeps a batch without samples valid. The anchors hold the log of
+    # every size, so a zero or negative size fails the check as well.
+    encoded = torch.cat(
+        [torch.zeros((0, NORMALIZED_BOX3D_DIM), dtype=dtype, device=device), *anchors]
     )
-    if not bool(torch.isfinite(states).all()):
+    if not bool(torch.isfinite(encoded).all()):
         raise ValueError(
-            "Every ground truth box needs a finite center, size, yaw and velocity, compose "
-            "BBoxesPhysicalFilter into the pipeline to set an unannotated velocity to zero."
+            "Every ground truth box needs a finite center, size, yaw and velocity and a positive "
+            "size, compose BBoxesPhysicalFilter into the pipeline to set an unannotated velocity "
+            "to zero."
         )
     return [
         _EncodedGroundTruth(
-            anchor=normalize_boxes3d(sample_boxes[:, :9]),
+            anchor=anchor,
             labels=sample_labels.to(device=device, dtype=torch.long),
         )
-        for sample_boxes, sample_labels in zip(boxes, labels, strict=True)
+        for anchor, sample_labels in zip(anchors, labels, strict=True)
     ]
 
 

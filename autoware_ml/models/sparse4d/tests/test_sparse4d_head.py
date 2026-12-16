@@ -189,6 +189,20 @@ class TestSparse4DHead(unittest.TestCase):
         torch.testing.assert_close(targets.box_targets[0, 3], ground_truth[0].anchor[0])
         torch.testing.assert_close(targets.box_weights[0, 3], head.reg_weights)
 
+    def test_a_box_without_a_positive_size_is_rejected(self) -> None:
+        """
+        Input: a box with a zero length and a box with a negative width.
+        Expected: the encoding raises at the box, the log of its size is not finite, instead of
+          failing later in the matching.
+        """
+        for index, size in ((3, 0.0), (4, -1.0)):
+            boxes = CAR.clone()
+            boxes[0, index] = size
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "finite center, size"):
+                _encode_ground_truth(
+                    [boxes], [torch.tensor([0])], torch.device("cpu"), torch.float32
+                )
+
     def test_unknown_box_center_is_rejected(self) -> None:
         gt_boxes = torch.tensor([[float("nan"), -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]])
         with self.assertRaisesRegex(ValueError, "finite center"):
