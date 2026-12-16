@@ -308,6 +308,7 @@
     "seqlens",
     "setdiff",
     "setsid",
+    "signbit",
     "sincos",
     "siou",
     "slurm",
