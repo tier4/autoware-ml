@@ -281,7 +281,7 @@ class MotionHead(nn.Module):
             lidar2global: Poses of the frames with the augmentations folded in ``(B, 4, 4)``.
 
         Returns:
-            The agent trajectories of every frame.
+            The mode logits and the trajectories of every agent of the frame.
         """
         queue_state, carried_index, prev2current = self.begin_frame(
             anchor, carried_index, lidar2global
