@@ -1804,7 +1804,9 @@ class SparseQueryHead(nn.Module, ABC):
 
         Args:
             embed_dims: Instance feature dimension.
-            num_decoder: Number of decoder blocks.
+            num_decoder: Number of decoder blocks, at least two. The temporal instances join the
+                queries after block 0, which reorders them, and the outputs and the cached state
+                follow the order of the last block.
             num_heads: Attention heads of the instance attention.
             num_groups: Feature groups of the deformable aggregation.
             feedforward_channels: Hidden width of the FFN blocks.
@@ -1820,7 +1822,12 @@ class SparseQueryHead(nn.Module, ABC):
             bev_aggregation: Builds the BEV sampling of one block, None without BEV maps.
             sample_sparse: Whether the blocks sample the sparse voxels.
             compute_dtype: Dtype of the instance features between the blocks, a torch dtype name.
+
+        Raises:
+            ValueError: If there are fewer than two decoder blocks.
         """
+        if num_decoder < 2:
+            raise ValueError(f"num_decoder must be at least 2, got {num_decoder}.")
         self.num_decoder = num_decoder
         self.compute_dtype = resolve_dtype(compute_dtype)
         self.bev = bev
@@ -2210,8 +2217,6 @@ class Sparse4DHead(SparseQueryHead):
                 together.
         """
         super().__init__()
-        if num_decoder < 2:
-            raise ValueError(f"num_decoder must be at least 2, got {num_decoder}.")
         lidar_sampling = LidarSampling(lidar_sampling)
         if (bev is None) != (lidar_sampling == LidarSampling.SPARSE):
             raise ValueError(
