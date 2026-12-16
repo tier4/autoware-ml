@@ -13,17 +13,22 @@
 # limitations under the License.
 
 """
-Filters of the 3D bounding boxes of a sample, by class, attribute, range and point count.
+Filters of the 3D bounding boxes of a sample, by class, attribute, range, point count and
+camera coverage.
 The code is modified based on
 https://github.com/open-mmlab/mmdetection3d/blob/main/mmdet3d/datasets/transforms/transforms_3d.py.
 """
 
 from collections.abc import Sequence
+import math
+
 import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.points.base_points import BasePoints
 from autoware_ml.geometry.bbox_3d.base_bbox3d import BaseBBoxes3D
+from autoware_ml.geometry.cameras.base_images import BaseImages
+from autoware_ml.geometry.cameras.visibility import DEFAULT_NEAR, boxes_in_camera_views
 from autoware_ml.transforms.base import BaseTransform
 from autoware_ml.types.geometry import Box3DFieldIndex
 
@@ -149,6 +154,74 @@ class BBoxesRangeFilter(BaseTransform):
         in_range_masks = detection3d_gt_bboxes_3d.in_range_3d(self.point_cloud_range)
         detection3d_gt_bboxes_3d.remove_bboxes(in_range_masks)
 
+        return model_gt_sample
+
+
+class BBoxesCameraVisibleFilter(BaseTransform):
+    """Drop the 3D bounding boxes no camera of the sample can see.
+
+    A vehicle whose cameras leave a sector uncovered (no rear camera, for example) gives a
+    camera model nothing to detect an object there with. A box is kept when a part of it is
+    inside the viewing volume of a camera, see
+    :func:`~autoware_ml.geometry.cameras.visibility.boxes_in_camera_views`: a box in view is
+    never dropped, however close or long it is, and the test knows nothing of occlusion.
+
+    The test is a pinhole test through ``lidar2images`` that ignores the distortion
+    coefficients, so the images must be undistorted.
+
+    The filter reads the projection and the size of the images as they are when it runs, so it
+    belongs after every transform that changes either: the resize, crop, flip, rotation and
+    padding of the images, the rotation, scaling and translation of the scene, and a
+    perturbation of the calibration. A box that projects only onto the padding of an image
+    counts as seen.
+    """
+
+    _required_keys = ["detection3d_gt_bboxes_3d", "camera_image_data"]
+
+    def __init__(self, near: float = DEFAULT_NEAR, pixel_offset: float = 0.0) -> None:
+        """Initialize the BBoxesCameraVisibleFilter transform.
+
+        Args:
+            near: Distance in meters of the near plane from the camera center. A part of a box
+                nearer to the camera than this is not seen.
+            pixel_offset: Offset of the image span, which is
+                ``[-pixel_offset, size - pixel_offset]``, in pixels of the images as they are
+                when the filter runs. Pick the convention of what reads the images. The
+                default 0.0 puts the pixel centers at the half pixel coordinates, the span of
+                the 2D boxes of ``LoadAnnotations2DFromBoxes3D``. 0.5 puts them at the integer
+                pixel coordinates, the convention of ``DepthLSSTransform``, whose frustum
+                samples run from pixel 0 to pixel ``size - 1``.
+        """
+        super().__init__(probability=None)
+        # A NaN would switch the planes off, and an infinite value would drop every box
+        if not (math.isfinite(near) and near > 0.0):
+            raise ValueError("near must be finite and > 0.")
+        if not math.isfinite(pixel_offset):
+            raise ValueError("pixel_offset must be finite.")
+        self.near = float(near)
+        self.pixel_offset = float(pixel_offset)
+
+    def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
+        """Drop the boxes outside the viewing volume of every camera."""
+        # These are checked in the _validate_required_keys()
+        detection3d_gt_bboxes_3d: BaseBBoxes3D = (
+            model_gt_sample.detection3d_gt_bboxes_3d  # type: ignore[reportOptionalMemberAccess]
+        )
+        camera_image_data: BaseImages = (
+            model_gt_sample.camera_image_data  # type: ignore[reportAssignmentType]
+        )
+        if not len(detection3d_gt_bboxes_3d):
+            return model_gt_sample
+
+        height, width = camera_image_data.images.shape[-2:]
+        visible_masks = boxes_in_camera_views(
+            detection3d_gt_bboxes_3d.corners,
+            camera_image_data.lidar2images,
+            (int(height), int(width)),
+            self.near,
+            self.pixel_offset,
+        )
+        detection3d_gt_bboxes_3d.remove_bboxes(visible_masks)
         return model_gt_sample
 
 

@@ -77,6 +77,7 @@ class ClearMotCounts(BaseModel):
         fragmentations: Matches of an object that was matched before but not in its previous frame.
         num_gt: Ground truth boxes.
         num_gt_tracks: Ground truth objects.
+        match_distance_sum: Sum of the BEV center distances of the matches in meters.
     """
 
     model_config = ConfigDict(strict=True)
@@ -88,6 +89,7 @@ class ClearMotCounts(BaseModel):
     fragmentations: int = 0
     num_gt: int = 0
     num_gt_tracks: int = 0
+    match_distance_sum: float = 0.0
 
     def __add__(self, other: ClearMotCounts) -> ClearMotCounts:
         """Sum of the counts of two sets of events."""
@@ -99,6 +101,7 @@ class ClearMotCounts(BaseModel):
             fragmentations=self.fragmentations + other.fragmentations,
             num_gt=self.num_gt + other.num_gt,
             num_gt_tracks=self.num_gt_tracks + other.num_gt_tracks,
+            match_distance_sum=self.match_distance_sum + other.match_distance_sum,
         )
 
     @classmethod
@@ -110,6 +113,14 @@ class ClearMotCounts(BaseModel):
     def mota(self) -> float:
         """Multi-object tracking accuracy, NaN without ground truth."""
         return 1.0 - safe_division(self.fn + self.fp + self.id_switches, self.num_gt)
+
+    @property
+    def motp(self) -> float:
+        """Multi-object tracking precision, the mean BEV center distance of the matches in meters.
+
+        Lower is better. NaN without a match.
+        """
+        return safe_division(self.match_distance_sum, self.tp)
 
     @property
     def recall(self) -> float:
