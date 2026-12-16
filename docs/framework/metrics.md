@@ -222,6 +222,10 @@ detection boxes of a frame, and reads what it needs off the frame's `FrameMetaSa
 that reads it sets `needs_frame_meta`, which makes its suite require the frame metadata, and may
 override `available` to leave out the frames it cannot cover.
 
+A filter that sets `accepts_tensors` gets the points of the segmentation suites as the tensor the
+model produced, on its device, so it can mask them there instead of on a copy in host memory. The
+built-in filters all set it; a filter that leaves it unset keeps getting a NumPy array.
+
 ## Data requirements
 
 The baseline metrics need nothing beyond the model's predictions and the ground truth. Each
