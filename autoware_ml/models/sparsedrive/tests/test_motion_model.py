@@ -348,6 +348,28 @@ class TestSparseDriveMotion(unittest.TestCase):
         self.assertIsNone(eval_output.online_map)
 
     @requires_cuda_spconv
+    def test_the_map_and_motion_heads_run_without_the_trainer_autocast(self) -> None:
+        """
+        Input: a model with the online map head and a motion head reading it, run under bf16
+          autocast as bf16 mixed precision training runs it.
+        Expected: both heads run with autocast off, so their fp32 positions stay fp32.
+        """
+        device = torch.device("cuda")
+        model = build_model(with_map=True).to(device)
+        autocast = {}
+        for name in ("online_map_head", "motion_head"):
+            getattr(model, name).register_forward_pre_hook(
+                lambda module, args, name=name: autocast.update(
+                    {name: torch.is_autocast_enabled("cuda")}
+                )
+            )
+
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            model(_frame_with_tracks(device, 100.0))
+
+        self.assertEqual(autocast, {"online_map_head": False, "motion_head": False})
+
+    @requires_cuda_spconv
     def test_a_supervised_map_head_needs_the_map_elements(self) -> None:
         """
         Input: a frame without map elements, run by a model whose online map head is supervised.
