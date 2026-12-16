@@ -253,9 +253,12 @@ class TestFRNetEvalOutput(unittest.TestCase):
         logits = torch.randn((64, 3), generator=generator).to(torch.bfloat16)
         outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
 
-        eval_output = _make_frnet().build_eval_output(_make_batch(num_points=64), outputs)
+        model = _make_frnet()
+        batch = _make_batch(num_points=64)
+        predictions = model.decode_outputs(batch, outputs)
 
-        (frame,) = eval_output.segmentation3d.frames
+        (frame,) = model.build_eval_output(batch, predictions).segmentation3d.frames
+
         self.assertEqual(frame.scores.dtype, torch.float32)
         torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
         self.assertEqual(frame.pred.tolist(), logits.argmax(dim=1).tolist())
@@ -335,7 +338,7 @@ class TestFRNetDecodeOutputs(unittest.TestCase):
         model = _make_frnet()
         batch = _make_batch(num_points=1)
         predictions = model.decode_outputs(batch, outputs)
-        (frame,) = model.build_eval_output(batch, outputs).segmentation3d.frames
+        (frame,) = model.build_eval_output(batch, predictions).segmentation3d.frames
 
         segmentation = predictions.segmentation3d_predictions
         self.assertEqual(segmentation.pred_probs[0, 0], segmentation.pred_probs[0, 1])

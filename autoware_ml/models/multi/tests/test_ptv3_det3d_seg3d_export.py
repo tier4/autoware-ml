@@ -230,7 +230,8 @@ def test_ptv3_det3d_seg3d_eval_output_scatters_segmentation3d_to_original_points
         ),
     )
 
-    eval_out = model.build_eval_output(batch, outputs)
+    predictions = model.decode_outputs(batch, outputs)
+    eval_out = model.build_eval_output(batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     (frame,) = eval_out.segmentation3d.frames

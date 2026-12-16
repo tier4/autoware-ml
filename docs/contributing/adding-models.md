@@ -106,11 +106,11 @@ class MyModel(ModuleBaseModel):
    the model predicts, and `decode_outputs()` returns a `ModelPredictions` for the predict
    step. A task the model does not predict stays unset.
 
-5. **Metrics read the predictions** - At validation and test `build_eval_output()` decodes the
-   outputs with `decode_outputs()` and pairs the predictions with the ground truth, and the
-   typed `EvalOutput` goes into every attached metric suite. The default pairs the 3D detection
-   and 3D segmentation predictions, so most models do not override it, see
-   [Metrics](../framework/metrics.md).
+5. **Metrics read the predictions** - At validation and test the mixin decodes the outputs
+   with `decode_outputs()` and pairs the predictions with the ground truth in
+   `build_eval_output()`, whose typed `EvalOutput` goes into every attached metric suite. The
+   default pairs the 3D detection and 3D segmentation predictions, so most models do not
+   override it, see [Metrics](../framework/metrics.md).
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
    `_partial_: true` in the YAML config. Override `build_optimizer_groups()` to expose parameter
@@ -173,7 +173,9 @@ record and returns them as a `ModelGTSample`.
 ### Data Flow
 
 ```text
-get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward() -> compute_metrics() / build_eval_output() / decode_outputs()
+get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward()
+forward() -> compute_metrics()                        # losses
+forward() -> decode_outputs() -> build_eval_output()  # predictions, then the metric suites
 ```
 
 1. `get_data_sample()`: return the sensor file paths, calibration and annotations of a record
@@ -183,10 +185,11 @@ get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batc
 4. `ModuleBaseModel.on_after_batch_transfer()`: run the `DataPreprocessor` of the model, which
    turns the batch into the typed `ModelBatchInputs`
 5. `forward()`: model inference/training forward pass
-6. `compute_metrics()` returns the losses, `build_eval_output()` feeds the metric suites at
-   validation and test, and `decode_outputs()` formats the predictions of the predict step. The
-   model owns any output shaping (e.g., voxel-to-point scatter for segmentation) directly
-   inside these methods
+6. `compute_metrics()` returns the losses and `decode_outputs()` gives the predictions, which
+   the predict step returns. The model owns any output shaping (e.g., voxel-to-point scatter
+   for segmentation) directly inside these two methods
+7. `build_eval_output()` pairs the predictions with the ground truth for the metric suites at
+   validation and test
 
 ### Supporting a New Database or Annotation
 
