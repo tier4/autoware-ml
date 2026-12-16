@@ -142,8 +142,9 @@ class Detection2DTask(BaseDatasetTask):
         A box is laid out by Box2DFieldIndex. The records store no object center, so its
         center fields hold the middle of the box. A box of a class the taxonomy does not train
         carries the ignore index, so a pipeline drops it with ``BBoxes2DIgnoreIndexFilter``. A
-        frame without boxes gets no row, an image without objects. The frame ids are not checked against the record: the dataset reads
-        them from the same record, and a frame id the record does not hold also gets no row.
+        frame without boxes gets no row, an image without objects. The frame ids are not
+        checked against the record: the dataset reads them from the same record, and a frame id
+        the record does not hold also gets no row.
 
         Args:
           idx: Index of the record.
