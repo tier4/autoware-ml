@@ -22,13 +22,13 @@ import unittest
 import torch
 import torch.nn as nn
 
-from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
     SparseDeformableAggregation,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
 from autoware_ml.models.detection3d.heads.sparse4d.refinement import SparseBox3DRefinementModule
 from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import SparseLevelGrid
+from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 
 
 EMBED_DIMS = 32
@@ -36,6 +36,11 @@ EMBED_DIMS = 32
 
 class TestSparse4DBlocks(unittest.TestCase):
     def test_keypoints_follow_anchor_yaw(self) -> None:
+        """
+        Input: an anchor at x 10 with a 4 m by 2 m footprint, turned by 90 degrees, and a fixed
+          keypoint at its center and another at a half length offset along its heading.
+        Expected: the offset keypoint is rotated onto the y axis, the center stays in place.
+        """
         generator = SparseBox3DKeyPointsGenerator(
             embed_dims=EMBED_DIMS,
             fix_scale=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
@@ -75,6 +80,13 @@ class TestSparse4DBlocks(unittest.TestCase):
         )
 
     def test_level_sampling_interpolates_and_reads_zeros_off_the_voxels(self) -> None:
+        """
+        Input: one occupied voxel in a 4 m grid of 1 m voxels, keypoints at its center, halfway
+          to an empty neighbour, in an empty cell and outside the grid.
+        Expected: the center reads the voxel, the halfway point half of it with half the occupied
+          weight, the empty cell and the point outside read zeros, and the gradient reaches the
+          voxel features.
+        """
         grid = SparseLevelGrid([0.0, 0.0, 0.0, 4.0, 4.0, 4.0], grid_size=1.0, feature_stride=1)
         feat = torch.tensor([[2.0, -4.0]], requires_grad=True)
         level = grid(feat, torch.tensor([[1, 1, 1]]), torch.tensor([1]))
@@ -120,6 +132,11 @@ class TestSparse4DBlocks(unittest.TestCase):
                 grid(torch.ones((1, 2)), torch.tensor([coord]), torch.tensor([1]))
 
     def test_keypoints_in_empty_space_do_not_dilute_the_aggregated_features(self) -> None:
+        """
+        Input: a tiny anchor whose keypoints fall in an occupied voxel of one stage and in the
+          empty cells of another, with uniform weights.
+        Expected: the aggregated feature equals the occupied voxel feature at full strength.
+        """
         aggregation = SparseDeformableAggregation(
             embed_dims=4,
             num_groups=1,
