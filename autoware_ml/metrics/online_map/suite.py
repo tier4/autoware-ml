@@ -29,6 +29,7 @@ import torch
 from jaxtyping import Bool, Float, Int
 
 from autoware_ml.metrics.base import EvalStage, Metric, MetricFilter, MetricRange, MetricSuite
+from autoware_ml.metrics.detection3d.naming import threshold_token
 from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
 
@@ -176,7 +177,7 @@ class MapVectorAP(Metric[MapState]):
                     for frame_scores, frame_distances in zip(scores, distances, strict=True)
                 ]
                 value = average_precision(np.concatenate(scores), np.concatenate(hits), num_gt)
-                report.record(f"AP_{name}_{threshold}m", value)
+                report.record(f"AP_{name}_{threshold_token(threshold)}", value)
                 values.append(value)
             class_means.append(float(np.mean(values)))
             report.record(f"AP_{name}", class_means[-1])

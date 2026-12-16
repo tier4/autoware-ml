@@ -92,10 +92,10 @@ class TestOnlineMapMetrics(unittest.TestCase):
         first = evaluate([frame([(shifted(20.0), 0.9, 0), (LINE, 0.8, 0)], [(LINE, 0)])])
         second = evaluate([frame([(shifted(0.75), 0.9, 0)], [(LINE, 0)])])
 
-        self.assertAlmostEqual(first["AP_divider_0.5m"], 0.5)
-        self.assertAlmostEqual(first["AP_divider_1.5m"], 0.5)
+        self.assertAlmostEqual(first["AP_divider_0p5m"], 0.5)
+        self.assertAlmostEqual(first["AP_divider_1p5m"], 0.5)
         np.testing.assert_allclose(
-            [second[f"AP_divider_{t}m"] for t in (0.5, 1.0, 1.5)], [0.0, 1.0, 1.0]
+            [second[f"AP_divider_{t}"] for t in ("0p5m", "1m", "1p5m")], [0.0, 1.0, 1.0]
         )
         self.assertAlmostEqual(second["AP_divider"], 2.0 / 3.0)
 
