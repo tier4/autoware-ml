@@ -1740,7 +1740,7 @@ class _DecoderOutputs(NamedTuple):
     Attributes:
         classification: Class logits of every layer over the regular and the denoising queries.
         prediction: Anchor states of every layer over the same queries.
-        quality: Quality logits of every layer over the same queries, none for a head without
+        quality: Quality logits of every layer over the same queries, empty for a head without
             quality.
         instance_feature: Final instance features of the regular queries.
         anchor: Final anchors of the regular queries.
