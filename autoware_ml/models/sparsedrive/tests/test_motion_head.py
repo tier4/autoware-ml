@@ -347,6 +347,27 @@ class TestMotionHead(unittest.TestCase):
         torch.testing.assert_close(trajectories(11)[:, :11], reference[:, :11])
         self.assertFalse(torch.allclose(trajectories(0)[:, 5], reference[:, 5]))
 
+    def test_the_head_computes_in_its_dtype_and_keeps_the_outputs_in_fp32(self) -> None:
+        """
+        Input: a head with the default bf16 compute dtype run on fp32 detection outputs.
+        Expected: the mode queries reach the regression in bf16, the mode logits, the
+          trajectories and the history the head keeps are fp32.
+        """
+        head = build_motion_head(CLASSES)
+        regressed = []
+        hook = head.motion_reg.register_forward_hook(
+            lambda module, inputs, output: regressed.append(inputs[0].dtype)
+        )
+        self.addCleanup(hook.remove)
+
+        outputs = run(head, batch_size=1)
+
+        self.assertEqual(regressed, [torch.bfloat16])
+        self.assertEqual(outputs.agent_mode_logits.dtype, torch.float32)
+        self.assertEqual(outputs.agent_trajectories.dtype, torch.float32)
+        self.assertEqual(head._queue_state.feature.dtype, torch.float32)
+        self.assertEqual(head._queue_state.anchor.dtype, torch.float32)
+
     def test_the_mode_anchors_turn_with_the_heading(self) -> None:
         """
         Input: every mode anchor ending at (1, 0), query 0 heading along y and query 1 with a
