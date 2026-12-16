@@ -1383,6 +1383,20 @@ A metric enters a comparison only when every run reports a finite value for it. 
 listed in the `not_compared` of the result with the run that lacks the value, never dropped
 silently: a run that does not report a metric would otherwise change the outcome unseen.
 
+`load_run_scores` reads the logged metrics of a run back from the MLflow run an `autoware-ml test`
+logged, so the runs need not be copied by hand. It takes the run id, the tracking URI of the working
+directory the run used and a `prefix` such as `test/` that keeps the metrics of one stage. It keeps
+the latest value of every metric, keeps NaN and infinite values as logged and refuses a run that did
+not finish, since a failed run holds only part of its metrics:
+
+```python
+from autoware_ml.metrics.fusion.mlflow_runs import load_run_scores
+
+tracking_uri = "sqlite:///<working directory>/mlruns/mlflow.db"
+fused_scores = load_run_scores("<run id of the fused run>", tracking_uri, prefix="test/")
+lidar_scores = load_run_scores("<run id of the LiDAR-only run>", tracking_uri, prefix="test/")
+```
+
 ### Delta over the best single sensor
 
 `delta_over_best_single_sensor` measures what fusion adds: the score of the fused model minus
