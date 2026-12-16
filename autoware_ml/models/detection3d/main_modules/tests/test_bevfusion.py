@@ -38,6 +38,7 @@ from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.deployment.graphs import GraphTensor
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
+    assert_same_detection3d_predictions,
     assert_specs_export_onnx_with_the_declared_io,
 )
 from autoware_ml.models.detection3d.encoders.bev_middle_encoder import BEVMiddleEncoder
@@ -706,6 +707,28 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
             atol=1e-4,
         )
         self.assertEqual(list(check.deployment_outputs), ["bbox_pred", "score", "label_pred"])
+
+    def test_deployed_predictions_equal_the_predictions_of_forward(self) -> None:
+        """Test that the packed runtime tensors are decoded as forward()'s head outputs are.
+
+        Input: forward()'s head outputs of a single-sample batch, packed by
+            ``export_detection3d_outputs``, so the two decodings start from the same proposals.
+        Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
+            gives: the same boxes, scores and labels.
+        Check: the number of samples, that the sample holds boxes, and every tensor of the
+            sample, exactly.
+        """
+        self.model.eval()
+        batch_inputs = self._build_single_sample_batch_inputs()
+        with torch.no_grad():
+            forward_outputs = self.model(batch_inputs)
+            reference = self.model.decode_outputs(batch_inputs, forward_outputs)
+            deployed = self.model.decode_deployed_outputs(
+                batch_inputs, self._runtime_tensors(forward_outputs)
+            )
+        (sample,) = deployed.detection3d_predictions
+        (expected,) = reference.detection3d_predictions
+        assert_same_detection3d_predictions(sample, expected)
 
     def test_specs_export_onnx_with_the_declared_io(self) -> None:
         """Test that the lidar graph's spec exports an ONNX with the declared inputs and outputs.
