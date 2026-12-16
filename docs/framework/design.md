@@ -361,7 +361,7 @@ changes replaced. The model inputs are a typed `ModelBatchInputs`. It holds the 
 `ModuleBaseModel.on_after_batch_transfer()` applies the preprocessor. Output-side
 shaping (e.g., logits -> probabilities, voxel-to-point scatter) lives
 **inside the model**, not in a framework pipeline: each model handles it in
-its own `forward()`, `compute_metrics()`, `build_eval_output()` and `decode_outputs()`.
+its own `forward()`, `compute_metrics()` and `decode_outputs()`.
 Keeping this logic in the model class avoids invisible load-bearing dependencies
 between config composition and metric correctness.
 
@@ -394,8 +394,8 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     ) -> MappingProxyType[str, Float32[torch.Tensor, " num_losses"]]:
         ...  # abstract, returns at least "loss"
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
-        ...  # the typed eval output the metric suites read, empty by default
+    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
+        ...  # decodes the outputs and pairs them with the ground truth for the metric suites
 
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
