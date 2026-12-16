@@ -31,6 +31,7 @@ from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.datamodule.base_dataset import BaseDataset
 from autoware_ml.datamodule.common.detection3d import flatten_box_fields
 from autoware_ml.datamodule.common.motion import MotionTask
+from autoware_ml.datamodule.t4dataset.agent_tracks import T4AgentTracks
 from autoware_ml.geometry.bbox_3d.exclusion import excluded_boxes, parse_exclusion_rules
 from autoware_ml.types.geometry import Box3DFieldIndex
 from autoware_ml.types.tasks import TaskType
@@ -170,7 +171,7 @@ class TrajectoryAnchorBuilder(AnchorBuilder):
             The modes of every class.
 
         Raises:
-            TypeError: If the motion task of a dataset is not a MotionTask.
+            TypeError: If the motion task of a dataset does not read T4Dataset tracks.
             ValueError: If a class that takes the futures of a donor has enough for its modes,
                 its donor too few, or a class without a donor too few.
         """
@@ -180,10 +181,14 @@ class TrajectoryAnchorBuilder(AnchorBuilder):
         # the model does not learn from teaches no future
         for dataset in (dataset for dataset in datasets if dataset.det3d_supervised):
             motion_task = dataset.dataset_tasks[TaskType.MOTION]
-            if not isinstance(motion_task, MotionTask):
+            # The agents are read next to the boxes, in their order, as T4AgentTracks serves them
+            if not (
+                isinstance(motion_task, MotionTask)
+                and isinstance(motion_task.source, T4AgentTracks)
+            ):
                 raise TypeError(
-                    f"The motion task of {dataset.database_root_path} is "
-                    f"{type(motion_task).__name__}, the trajectory anchors read a MotionTask."
+                    f"The motion task of {dataset.database_root_path} does not read "
+                    "T4AgentTracks, the trajectory anchors read the agents next to their boxes."
                 )
             source_agents = collect_agent_futures(
                 motion_task,

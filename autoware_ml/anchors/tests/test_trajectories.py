@@ -27,7 +27,9 @@ import polars as pl
 import torch
 
 from autoware_ml.anchors import trajectories
+from autoware_ml.datamodule.argoverse2.agent_tracks import Argoverse2AgentTracks
 from autoware_ml.datamodule.common.motion import MotionTask
+from autoware_ml.datamodule.t4dataset.agent_tracks import T4AgentTracks
 from autoware_ml.types.tasks import TaskType
 from autoware_ml.anchors.trajectories import TrajectoryAnchorBuilder
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
@@ -66,7 +68,10 @@ def _anchors(class_donors: dict[str, str]) -> TrajectoryAnchorBuilder:
 
 
 def _build(
-    anchors: TrajectoryAnchorBuilder, counts: dict[str, int], det3d_supervised: bool = True
+    anchors: TrajectoryAnchorBuilder,
+    counts: dict[str, int],
+    det3d_supervised: bool = True,
+    source_type: type = T4AgentTracks,
 ) -> np.ndarray:
     """Build the modes of a split where some classes have a few complete futures, the others 20."""
     rng = np.random.default_rng(0)
@@ -78,6 +83,7 @@ def _build(
         for name in _CLASS_NAMES
     ]
     motion_task = MotionTask.__new__(MotionTask)
+    motion_task.source = source_type.__new__(source_type)
     source = SimpleNamespace(
         database_root_path="db",
         dataset_tasks={TaskType.MOTION: motion_task},
@@ -259,6 +265,15 @@ class TestTrajectoryAnchors(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValueError, "car has 0 samples"):
             _build(_anchors({}), {}, det3d_supervised=False)
+
+    def test_tracks_of_another_dataset_are_refused(self) -> None:
+        """
+        Input: a motion task reading the Argoverse 2 tracks, which come without the boxes.
+        Expected: the agents cannot be matched to the boxes of the records.
+        Check: TypeError naming the tracks the anchors read.
+        """
+        with self.assertRaisesRegex(TypeError, "does not read T4AgentTracks"):
+            _build(_anchors({}), {}, source_type=Argoverse2AgentTracks)
 
     def test_a_donor_outside_the_taxonomy_is_refused(self) -> None:
         """
