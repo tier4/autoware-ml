@@ -60,9 +60,16 @@ def records(x: float, yaw: float) -> pl.DataFrame:
 
 
 def task(
-    root: Path, dataframe: pl.DataFrame, missing_maps: str = "supervised", **kwargs: str
+    root: Path, dataframe: pl.DataFrame, missing_maps: str = "supervised", **kwargs: object
 ) -> OnlineMapTask:
-    """Map task over the fixture classes and a 100 m by 50 m region."""
+    """Map task over the fixture classes and a 100 m by 50 m region, kwargs override settings."""
+    settings = {
+        "roi": (-50.0, -25.0, 50.0, 25.0),
+        "num_points": 20,
+        "min_length": 1.0,
+        "augmentation_margin": 5.0,
+        **kwargs,
+    }
     return OnlineMapTask(
         str(root),
         dataframe,
@@ -70,12 +77,8 @@ def task(
             name: {"line_types": source.line_types, "regions": source.regions}
             for name, source in CLASSES.items()
         },
-        roi=(-50.0, -25.0, 50.0, 25.0),
-        num_points=20,
-        min_length=1.0,
-        augmentation_margin=5.0,
         missing_maps=missing_maps,
-        **kwargs,
+        **settings,
     )
 
 
@@ -135,6 +138,23 @@ class TestOnlineMapTask(unittest.TestCase):
         """
         with self.assertRaisesRegex(FileNotFoundError, "No lanelet map"):
             task(self.tmp_path, records(10.0, 0.0))
+
+    def test_invalid_settings_raise(self) -> None:
+        """
+        Input: an empty region, one point per element, a negative length and a negative margin.
+        Expected: each raises a ValueError when the task is built.
+        """
+        write_map(self.tmp_path / SCENE / "map" / "lanelet2_map.osm")
+        invalid = (
+            {"roi": (50.0, -25.0, -50.0, 25.0)},
+            {"roi": (-50.0, 25.0, 50.0, 25.0)},
+            {"num_points": 1},
+            {"min_length": -1.0},
+            {"augmentation_margin": -1.0},
+        )
+        for settings in invalid:
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                task(self.tmp_path, records(10.0, 0.0), **settings)
 
     def test_the_settings_text_names_the_map_root(self) -> None:
         """
