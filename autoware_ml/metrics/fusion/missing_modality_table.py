@@ -43,7 +43,7 @@ from autoware_ml.metrics.fusion.run_scores import (
 _BOTH = "both sensors"
 _LIDAR_ONLY = "LiDAR only"
 _CAMERA_ONLY = "cameras only"
-# The sensor states the mean over the sensor states averages.
+# Number of fixed sensor states the mean averages: both sensors, LiDAR only, cameras only.
 _NUM_SENSOR_STATES = 3
 
 

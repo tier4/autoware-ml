@@ -1504,9 +1504,9 @@ that derives data from the sensor, such as the LiDAR depth maps of the cameras.
 
 ### Missing-modality table
 
-`missing_modality_table` evaluates one set of weights with both sensors, with the LiDAR alone and
-with the cameras alone. The input of the absent sensor is masked at test time and nothing is
-retrained.
+`missing_modality_table` compares the runs of one set of weights evaluated with both sensors, with
+the LiDAR alone and with the cameras alone. The input of the absent sensor is masked at test time
+and nothing is retrained.
 
 | Column               | Reads as                                                                      |
 | -------------------- | ----------------------------------------------------------------------------- |
@@ -1530,8 +1530,8 @@ table = missing_modality_table(
 print(table.to_markdown())
 ```
 
-Every missing-sensor state reports its `score`, its `drop` against the score with both sensors
-and the share `retained`, the score divided by the one with both sensors. A row also gives the
+Every missing-sensor state reports its `score`, its `drop`, `score - both`, which is negative when
+the score falls, and the share `retained`, `score / both`. A row also gives the
 `camera_contribution` (both sensors minus LiDAR only), the `lidar_contribution` (both sensors
 minus cameras only) and the `sensor_state_mean` of the three fixed states. These are plain
 differences, ratios and means, which read as the columns above say on a metric where higher is

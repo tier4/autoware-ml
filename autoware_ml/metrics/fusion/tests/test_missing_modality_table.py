@@ -35,8 +35,8 @@ class TestMissingModalityTable(unittest.TestCase):
 
         Input: ``mAP`` of 0.5 with both sensors, 0.375 with the LiDAR alone and 0.125 with
         the cameras alone.
-        Expected: LiDAR only drops by 0.125 and keeps 75 %, cameras only drops by 0.375 and
-        keeps 25 %.
+        Expected: LiDAR only has a drop of -0.125 and keeps 75 %, cameras only has a drop of
+        -0.375 and keeps 25 %.
         Check: the state name, the score, the drop and the retained share of both states.
         """
         row = missing_modality_table(
@@ -58,7 +58,7 @@ class TestMissingModalityTable(unittest.TestCase):
         self.assertEqual(row.variants, ())
 
     def test_contributions_and_sensor_state_mean(self) -> None:
-        """Test that the contributions and the mean over the sensor states follow the row.
+        """Test that the contributions and the mean over the fixed states follow the row.
 
         Input: ``mAP_car`` of 0.75 with both sensors, 0.5 with the LiDAR alone and 0.25
         with the cameras alone.
