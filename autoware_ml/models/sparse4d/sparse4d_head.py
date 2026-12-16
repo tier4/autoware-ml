@@ -1493,6 +1493,9 @@ def build_sparse4d_denoising_queries(
 
     Returns:
         The built queries.
+
+    Raises:
+        ValueError: If a box has a non-finite center, yaw or velocity or a non-positive size.
     """
     max_gt = max(boxes.shape[0] for boxes in gt_boxes)
     device = reg_weights.device
@@ -1591,9 +1594,9 @@ class _QualityLosses(NamedTuple):
 class Sparse4DHead(nn.Module):
     """Temporal Sparse4D query head sampling the sparse PTv3 encoder stages.
 
-    Every block attends to the temporal memory and to the other queries, samples the stages at
-    keypoints of its anchors, runs an FFN and refines the anchors. Training needs scene continuous
-    batch slots, a ``StreamingDataModule`` composed with
+    Every block samples the stages at keypoints of its anchors, runs an FFN and refines the anchors.
+    Every block after the first attends to the temporal memory and to the other queries. Training
+    needs scene continuous batch slots, a ``StreamingDataModule`` composed with
     ``/datamodule/streaming@datamodule: default_streaming_datamodule``.
     """
 
@@ -2116,7 +2119,8 @@ class Sparse4DHead(nn.Module):
             ground_truth: Padded ground truth of the batch.
 
         Returns:
-            Classification plus weighted box cost ``(B, N, M)``, the float maximum for padding.
+            Classification plus weighted box cost ``(B, N, M)``, padded boxes included, which the
+            matching never reads.
         """
         cls_cost = self.cls_cost(cls_logits.float(), ground_truth.labels, ground_truth.labels >= 0)
         box_delta = pred_anchor.float()[:, :, None] - ground_truth.anchor[:, None]
@@ -2294,6 +2298,9 @@ class Sparse4DHead(nn.Module):
         Returns:
             The targets of every decoder layer, the last one also names the instance every
             query was matched to.
+
+        Raises:
+            ValueError: If forward() got no detection ground truth.
         """
         device = outputs.prediction.device
         masks = self.tracker.observed_masks()
