@@ -287,6 +287,32 @@ class TestMotionHead(unittest.TestCase):
             reference = fresh(feature, anchor, logits, encoder, torch.tensor([False]), None, poses)
         torch.testing.assert_close(outputs.agent_trajectories, reference.agent_trajectories)
 
+    def test_the_history_moves_from_the_last_frame_into_this_one(self) -> None:
+        """
+        Input: two frames of one lane, the first at the origin, the second moved by (2, 0, 0) and
+          turned by 90 degrees about z.
+        Expected: the identity at the first frame, then the transform that takes the point
+          (5, 1, 0) of the first frame to (1, -3, 0) in the second.
+        """
+        head = build_motion_head(CLASSES)
+        anchor = random_anchor(1)
+        current = torch.tensor(
+            [
+                [0.0, -1.0, 0.0, 2.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+        )
+
+        _, _, first = head.begin_frame(anchor, None, torch.eye(4)[None])
+        _, _, second = head.begin_frame(anchor, None, current[None])
+
+        torch.testing.assert_close(first, torch.eye(4)[None])
+        torch.testing.assert_close(
+            second[0] @ torch.tensor([5.0, 1.0, 0.0, 1.0]), torch.tensor([1.0, -3.0, 0.0, 1.0])
+        )
+
     def test_the_mode_anchors_turn_with_the_heading(self) -> None:
         """
         Input: every mode anchor ending at (1, 0), query 0 heading along y and query 1 with a
