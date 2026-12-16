@@ -52,11 +52,11 @@ class TestInputDtypeLayers(unittest.TestCase):
 
     def test_layers_trace_no_cast_when_the_input_has_their_dtype(self) -> None:
         """
-        Input: fp32 inputs to the linear and convolution layers, traced.
+        Input: fp32 inputs to the linear, convolution and norm layers, traced.
         Expected: no ``aten::to`` in the graphs, so an fp32 export equals the torch layers' one.
         """
-        layers = (Linear(4, 4), Conv2d(4, 4, kernel_size=1))
-        inputs = (torch.randn(2, 4), torch.randn(1, 4, 3, 3))
+        layers = (Linear(4, 4), Conv2d(4, 4, kernel_size=1), LayerNorm(4))
+        inputs = (torch.randn(2, 4), torch.randn(1, 4, 3, 3), torch.randn(2, 4))
         for layer, value in zip(layers, inputs, strict=True):
             with self.subTest(layer=type(layer).__name__):
                 graph = torch.jit.trace(layer.eval(), value).inlined_graph
