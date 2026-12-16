@@ -131,6 +131,21 @@ class TestBEVSampling(unittest.TestCase):
             [level.grid_origin for level in levels], [(0.0, 0.0), (0.0, 0.0), (-1.0, -1.0)]
         )
 
+    def test_pyramid_computes_in_the_dtype_of_bf16_stages(self) -> None:
+        """
+        Input: a training pyramid with a halved level, given bf16 stages with autocast off.
+        Expected: every BEV level is bf16 and the gradient reaches the bf16 stage features.
+        """
+        pyramid = _pyramid(num_downsampled=1, point_cloud_range=[0.0, 0.0, 0.0, 8.0, 8.0, 8.0])
+        stage = random_stage((8, 8, 8), 32)
+        feat = stage.feat.bfloat16().requires_grad_()
+
+        levels = pyramid([stage._replace(feat=feat)])
+        sum(level.feat.float().sum() for level in levels).backward()
+
+        self.assertEqual([level.feat.dtype for level in levels], [torch.bfloat16] * 2)
+        self.assertEqual(feat.grad.dtype, torch.bfloat16)
+
     def test_a_downsampled_level_reads_the_cell_its_convolution_centers_on(self) -> None:
         """
         Input: a halving convolution that copies the center tap, over a map with one hot cell.
