@@ -62,15 +62,17 @@ class _StaticTracks(AgentTracksSource):
         )
 
 
-def _task(source=_StaticTracks, past_steps: int = 1, future_steps: int = 2) -> MotionTask:
-    """Motion task over the records with a window of 0.5 s steps."""
+def _task(
+    source=_StaticTracks, past_steps: int = 1, future_steps: int = 2, step_seconds: float = 0.5
+) -> MotionTask:
+    """Motion task over the records with a window of 0.5 s steps by default."""
     return MotionTask(
         "/unused",
         RECORDS,
         taxonomy=TAXONOMY,
         past_steps=past_steps,
         future_steps=future_steps,
-        step_seconds=0.5,
+        step_seconds=step_seconds,
         source=source,
     )
 
@@ -92,13 +94,15 @@ class TestMotionTask(unittest.TestCase):
 
     def test_a_window_out_of_range_is_rejected(self) -> None:
         """
-        Input: windows with negative past steps and without future steps.
-        Expected: ValueError, a track needs a current step and a future.
+        Input: windows with negative past steps, without future steps, and with a zero period.
+        Expected: ValueError, a track needs a current step, a future and a positive period.
         """
         with self.assertRaisesRegex(ValueError, "no negative past, a future"):
             _task(past_steps=-1)
         with self.assertRaisesRegex(ValueError, "no negative past, a future"):
             _task(future_steps=0)
+        with self.assertRaisesRegex(ValueError, "no negative past, a future"):
+            _task(step_seconds=0.0)
 
     def test_tracks_over_another_window_are_rejected(self) -> None:
         """

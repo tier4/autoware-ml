@@ -385,6 +385,41 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
         with self.assertRaisesRegex(ValueError, "step_seconds=0.15 is not a whole number"):
             dataset.get_data_sample(0)
 
+    def test_a_window_finer_than_the_source_steps_is_refused(self) -> None:
+        """
+        Input: a motion task of 0.05 s steps over the 0.1 s scenarios.
+        Expected: the window cannot take a step between two source steps, so the period is
+        refused when the tracks are read.
+        Check: ValueError naming the period.
+        """
+        dataset = _dataset(self.database, motion_task=_motion_task(0, 4, 0.05)).bind(
+            self.database.load_polars_scenario_dataframe()
+        )
+
+        with self.assertRaisesRegex(ValueError, "step_seconds=0.05 is not a whole number"):
+            dataset.get_data_sample(0)
+
+    def test_the_window_steps_before_the_first_scenario_step_are_invalid(self) -> None:
+        """
+        Input: a motion task of 50 past and 60 future steps of 0.1 s over the scenario "a0",
+        whose current step is 49, so the window starts one step before the scenario.
+        Expected: the first window step lies before the scenario and is invalid with zeros,
+        the other steps follow the focal track at 1 m per step from its current step.
+        Check: the window shape, the current step, the validity and the focal x offsets.
+        """
+        dataset = _dataset(self.database, motion_task=_motion_task(50, 60, 0.1)).bind(
+            self.database.load_polars_scenario_dataframe()
+        )
+
+        agents = dataset.get_data_sample(0).motion_gt_sample.agents
+
+        self.assertEqual(agents.positions.shape, (3, 111, 3))
+        self.assertEqual(agents.current_step_index, 50)
+        self.assertEqual(agents.valid[0].tolist(), [False] + [True] * 110)
+        self.assertEqual(agents.positions[0, 0].tolist(), [0.0, 0.0, 0.0])
+        focal_x = agents.positions[0, 1:, 0] - agents.positions[0, 50, 0]
+        self.assertEqual(focal_x.tolist(), [float(step) for step in range(-49, 61)])
+
 
 class TestArgoverse2DataModule(Argoverse2DatasetTestCase):
     """The data module splits the database by scenario and serves every split."""
