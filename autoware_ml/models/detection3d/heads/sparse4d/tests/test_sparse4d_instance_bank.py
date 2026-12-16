@@ -324,6 +324,29 @@ class TestSparse4DInstanceBank(unittest.TestCase):
                         max_time_interval=max_interval,
                     )
 
+    def test_instance_bank_rejects_anchors_of_another_shape(self) -> None:
+        """
+        Input: anchors of 8 instances given to a bank of 9 instances.
+        Expected: a ValueError stating the shape the bank needs.
+        """
+        anchors = np.zeros((BANK_ANCHORS, NORMALIZED_BOX3D_DIM), dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "the bank needs"):
+            InstanceBank(
+                num_anchor=BANK_ANCHORS + 1,
+                embed_dims=8,
+                anchor=FixedAnchor(anchors),
+                num_temp_instances=NUM_TEMP,
+            )
+
+    def test_instance_bank_lane_continuity_is_unknown_before_the_first_get(self) -> None:
+        """
+        Input: a fresh bank whose lane continuity is read before its first frame.
+        Expected: a RuntimeError, since no frame has been compared yet.
+        """
+        bank = _make_bank()
+        with self.assertRaisesRegex(RuntimeError, "after get"):
+            _ = bank.lane_continues
+
     def test_instance_bank_merge_mixes_cached_and_top_fresh(self) -> None:
         """
         Input: a lane continuing its stream and a restarted one, fresh queries whose feature is
