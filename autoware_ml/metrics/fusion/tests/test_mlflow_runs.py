@@ -21,7 +21,6 @@ from pathlib import Path
 
 from mlflow.tracking import MlflowClient
 
-from autoware_ml.metrics.fusion.delta_over_best_single_sensor import delta_over_best_single_sensor
 from autoware_ml.metrics.fusion.mlflow_runs import load_run_scores
 
 
@@ -60,7 +59,7 @@ class TestLoadRunScores(unittest.TestCase):
         )
 
         self.assertEqual(
-            load_run_scores(run_id, self.tracking_uri),
+            load_run_scores(run_id, self.tracking_uri, prefix=""),
             {"val/mAP": 0.5, "test/det3d/mAP": 0.625},
         )
 
@@ -87,7 +86,9 @@ class TestLoadRunScores(unittest.TestCase):
         run_id = self._run([("test/det3d/mAP_bus_90m_121m", math.nan, 0)])
 
         self.assertTrue(
-            math.isnan(load_run_scores(run_id, self.tracking_uri)["test/det3d/mAP_bus_90m_121m"])
+            math.isnan(
+                load_run_scores(run_id, self.tracking_uri, prefix="")["test/det3d/mAP_bus_90m_121m"]
+            )
         )
 
     def test_unfinished_run_raises(self) -> None:
@@ -101,7 +102,7 @@ class TestLoadRunScores(unittest.TestCase):
             with self.subTest(status=status):
                 run_id = self._run([("test/det3d/mAP", 0.5, 0)], status=status)
                 with self.assertRaisesRegex(ValueError, status):
-                    load_run_scores(run_id, self.tracking_uri)
+                    load_run_scores(run_id, self.tracking_uri, prefix="")
 
     def test_prefix_matching_no_metric_raises(self) -> None:
         """Test that a prefix no metric starts with is refused.
@@ -115,25 +116,45 @@ class TestLoadRunScores(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "test/"):
             load_run_scores(run_id, self.tracking_uri, prefix="test/")
 
-    def test_loaded_runs_feed_a_fusion_comparison(self) -> None:
-        """Test that the loaded mappings go straight into a fusion comparison.
+    def test_infinite_values_are_read_as_infinite(self) -> None:
+        """Test that a metric logged as infinite is read as infinite, not as the stored float.
 
-        Input: a fused run with mAP 0.75 and a LiDAR-only run with mAP 0.625, both finished.
-        Expected: a delta of 0.125 over LiDAR only.
-        Check: the compared name, the name of the best single-sensor model and the delta.
+        Input: a finished run logging ``test/loss`` as +inf and ``test/score`` as -inf, which
+        MLflow's SQL store saves as the largest float of each sign, and ``test/det3d/mAP`` as 0.5.
+        Expected: +inf, -inf and 0.5.
+        Check: the returned mapping.
         """
-        fused = self._run([("test/det3d/mAP", 0.75, 0)])
-        lidar = self._run([("test/det3d/mAP", 0.625, 0)])
-
-        result = delta_over_best_single_sensor(
-            load_run_scores(fused, self.tracking_uri),
-            {"LiDAR only": load_run_scores(lidar, self.tracking_uri)},
-            names=["test/det3d/mAP"],
-            lower_is_better=[],
+        run_id = self._run(
+            [("test/loss", math.inf, 0), ("test/score", -math.inf, 0), ("test/det3d/mAP", 0.5, 0)]
         )
 
-        (row,) = result.slices
         self.assertEqual(
-            (row.name, row.best_single_sensor_model, row.delta),
-            ("test/det3d/mAP", "LiDAR only", 0.125),
+            load_run_scores(run_id, self.tracking_uri, prefix="test/"),
+            {"test/loss": math.inf, "test/score": -math.inf, "test/det3d/mAP": 0.5},
         )
+
+    def test_missing_sqlite_database_raises_and_creates_nothing(self) -> None:
+        """Test that a SQLite URI naming a missing file is refused before MLflow opens it.
+
+        Input: a URI naming ``missing/mlflow.db`` inside the temporary directory.
+        Expected: a FileNotFoundError naming the path, and neither the file nor its directory
+        created.
+        Check: the exception, its message and the file system.
+        """
+        missing = Path(self._tmp.name) / "missing" / "mlflow.db"
+
+        with self.assertRaisesRegex(FileNotFoundError, str(missing)):
+            load_run_scores("0" * 32, f"sqlite:///{missing}", prefix="test/")
+        self.assertFalse(missing.parent.exists())
+
+    def test_empty_run_with_empty_prefix_names_no_prefix(self) -> None:
+        """Test that a run without metrics read with an empty prefix names no prefix.
+
+        Input: a finished run with no metric, prefix ``""``.
+        Expected: a ValueError ending "logged no metric." with no prefix quoted.
+        Check: the exception message.
+        """
+        run_id = self._run([])
+
+        with self.assertRaisesRegex(ValueError, r"logged no metric\.$"):
+            load_run_scores(run_id, self.tracking_uri, prefix="")

@@ -21,35 +21,52 @@ and this module builds that mapping from a run id, so the runs do not have to be
 
 from __future__ import annotations
 
+import math
+import sys
+from pathlib import Path
+
 from mlflow.entities import RunStatus
 from mlflow.tracking import MlflowClient
 
 from autoware_ml.metrics.fusion.run_scores import RunScores
 
+# Scheme of a SQLite tracking URI, followed by the path of the database file.
+_SQLITE_SCHEME = "sqlite:///"
 
-def load_run_scores(run_id: str, tracking_uri: str, prefix: str = "") -> RunScores:
+
+def load_run_scores(run_id: str, tracking_uri: str, *, prefix: str) -> RunScores:
     """
     Read the metrics an evaluation run logged.
 
     A metric logged several times, such as a validation metric logged every epoch, enters
-    with its latest value (highest step, then latest time), which is what a test run logs once.
-    A metric stored as NaN, such as the AP of a class without ground truth in a range window,
-    stays NaN, so the comparisons list it as not finite instead of comparing it.
+    with its latest value (highest step, then latest time); a test run logs each metric once.
+    A metric logged as NaN, such as the AP of a class without ground truth in a range window,
+    or as infinite, such as a diverged loss, keeps that value, so the comparisons list it as
+    not finite instead of comparing it. MLflow's SQL store saves an infinite value as the
+    largest float of its sign and returns it as such, so that value is read as infinite.
 
     Args:
-      run_id: Id of the MLflow run, printed by the run and shown in the MLflow UI.
+      run_id: Id of the MLflow run: the name of the run's directory under
+        ``mlruns/<experiment group>/<experiment>/``, also shown in the MLflow UI.
       tracking_uri: URI of the tracking store holding the run, for example
         ``sqlite:///<working directory>/mlruns/mlflow.db``.
       prefix: Only the metrics whose log name starts with it are read, for example
-        ``test/`` for the metrics of the test stage; empty to read every metric.
+        ``test/`` for the metrics of the test stage. Empty reads every metric, also the
+        ``system/`` metrics (CPU and GPU usage) MLflow logs into the same run.
 
     Returns:
       RunScores: Metric log name to value.
 
     Raises:
+      FileNotFoundError: If the URI names a SQLite database file that does not exist, which
+        MLflow would otherwise create empty.
       ValueError: If the run has not finished, since a failed or running run holds only part
         of its metrics, or no metric starts with ``prefix``.
     """
+    if tracking_uri.startswith(_SQLITE_SCHEME):
+        database = Path(tracking_uri[len(_SQLITE_SCHEME) :])
+        if not database.is_file():
+            raise FileNotFoundError(f"The MLflow tracking database {database} does not exist.")
     run = MlflowClient(tracking_uri=tracking_uri).get_run(run_id)
     if run.info.status != RunStatus.to_string(RunStatus.FINISHED):
         raise ValueError(
@@ -57,8 +74,21 @@ def load_run_scores(run_id: str, tracking_uri: str, prefix: str = "") -> RunScor
             "of its metrics."
         )
     scores = {
-        name: float(value) for name, value in run.data.metrics.items() if name.startswith(prefix)
+        name: _logged_value(value)
+        for name, value in run.data.metrics.items()
+        if name.startswith(prefix)
     }
     if not scores:
-        raise ValueError(f"The MLflow run {run_id} logged no metric starting with {prefix!r}.")
+        raise ValueError(
+            f"The MLflow run {run_id} logged no metric"
+            + (f" starting with {prefix!r}." if prefix else ".")
+        )
     return scores
+
+
+def _logged_value(stored: float) -> float:
+    """The value a metric was logged with, given the value MLflow stored for it."""
+    value = float(stored)
+    if abs(value) == sys.float_info.max:
+        return math.copysign(math.inf, value)
+    return value
