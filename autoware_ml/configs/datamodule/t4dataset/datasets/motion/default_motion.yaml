@@ -10,8 +10,8 @@ step_seconds: 0.5
 source:
   _target_: autoware_ml.datamodule.t4dataset.agent_tracks.T4AgentTracks
   _partial_: true
-  # Largest gap in seconds between a step time and the key frame serving it, a third of a 10 Hz
-  # frame period, so a step never lands on the frame before or after its own
+  # Largest gap in seconds between a step time and the key frame serving it, under a third of a
+  # 10 Hz frame period, so a step never lands on the frame before or after its own
   time_tolerance_seconds: 0.03
   # Largest plausible agent speed in m/s. A farther jump ends the track as an instance id
   # switch, a fast agent below the bound keeps its track
