@@ -22,6 +22,7 @@ import torch
 
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import POINT_CLOUD_RANGE
 from autoware_ml.models.sparse4d.sparse4d_head import (
+    BEVDeformableAggregation,
     Refinement,
     SparseBox3DEncoder,
     SparseBox3DKeyPointsGenerator,
@@ -77,6 +78,19 @@ class TestSparseQueryHead(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "num_decoder must be at least 2"):
             _BareHead(num_decoder=1)
         self.assertEqual(len(_BareHead(num_decoder=2).refine), 2)
+
+    def test_the_decoder_refuses_a_bev_sampling_without_bev_levels(self) -> None:
+        """The BEV sampling of the blocks needs the BEV levels of the frame.
+
+        Input: Blocks with a BEV sampling and no BEV pyramid.
+        Expected: A ValueError.
+        """
+        with self.assertRaisesRegex(ValueError, "BEV levels and the BEV sampling"):
+            _BareHead(
+                bev_aggregation=lambda: BEVDeformableAggregation(
+                    embed_dims=32, channels=32, num_groups=4, num_levels=1, num_points=2
+                )
+            )
 
 
 if __name__ == "__main__":

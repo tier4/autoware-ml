@@ -1824,7 +1824,8 @@ class SparseQueryHead(nn.Module, ABC):
             compute_dtype: Dtype of the instance features between the blocks, a torch dtype name.
 
         Raises:
-            ValueError: If there are fewer than two decoder blocks.
+            ValueError: If there are fewer than two decoder blocks or the BEV levels come without
+                the BEV sampling or the other way round.
         """
         if num_decoder < 2:
             raise ValueError(f"num_decoder must be at least 2, got {num_decoder}.")
@@ -1872,6 +1873,8 @@ class SparseQueryHead(nn.Module, ABC):
             )
 
         self.deformable = nn.ModuleList([deformable_block() for _ in range(num_decoder)])
+        if (bev is None) != (self.deformable[0].bev_aggregation is None):
+            raise ValueError("The BEV levels and the BEV sampling of the blocks go together.")
         self.deformable_norm = nn.ModuleList([LayerNorm(embed_dims) for _ in range(num_decoder)])
         self.ffn = nn.ModuleList(
             [
