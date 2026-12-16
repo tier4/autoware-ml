@@ -239,6 +239,41 @@ class TestMotionHead(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly to a head with a map"):
             run(build_motion_head(CLASSES), batch_size=1, map_context=map_context(0))
 
+    def test_a_head_with_a_map_attends_to_the_most_confident_map_queries(self) -> None:
+        """
+        Input: a head attending to 3 of 6 map queries scored 0.1 to 0.6, run on one frame with the
+          features of query 0 (score 0.1) changed, then with those of query 5 (score 0.6) changed.
+        Expected: the trajectories ignore the least confident query and follow the most confident.
+        """
+        head = build_motion_head(CLASSES, num_map_keys=3).eval()
+        context = map_context(0)._replace(scores=torch.linspace(0.1, 0.6, 6)[None])
+        trajectories = []
+        for query in (None, 0, 5):
+            feature = context.feature.clone()
+            if query is not None:
+                feature[:, query] += 1.0
+            head.reset()
+            torch.manual_seed(0)
+            with torch.no_grad():
+                outputs = run(head, batch_size=1, map_context=context._replace(feature=feature))
+            trajectories.append(outputs.agent_trajectories)
+
+        torch.testing.assert_close(trajectories[1], trajectories[0])
+        self.assertFalse(torch.allclose(trajectories[2], trajectories[0]))
+
+    def test_a_detached_head_passes_no_gradient_into_the_map(self) -> None:
+        """
+        Input: a head built with detach_detection and 3 map keys run on a map context that tracks
+          gradients, then its outputs backpropagated.
+        Expected: the map attention gets gradients, the map context none.
+        """
+        head = build_motion_head(CLASSES, num_map_keys=3, detach_detection=True)
+        context = MapContext(*(tensor.requires_grad_() for tensor in map_context(0)))
+        run(head, batch_size=1, map_context=context).agent_trajectories.sum().backward()
+
+        self.assertTrue(all(tensor.grad is None for tensor in context))
+        self.assertIsNotNone(head.map_attention[0].fc_out.weight.grad)
+
     def test_a_detached_head_trains_without_touching_the_detection(self) -> None:
         """
         Input: a head built with detach_detection run on detection features and an anchor encoder
