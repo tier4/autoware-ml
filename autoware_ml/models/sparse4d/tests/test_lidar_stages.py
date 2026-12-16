@@ -73,6 +73,26 @@ class TestPTv3Det3DFeaturePyramid(unittest.TestCase):
         torch.testing.assert_close(levels[0].feat, expected)
         self.assertTrue(torch.equal(levels[0].grid_coord, grid_coords[0]))
 
+    def test_feature_pyramid_fuses_in_the_compute_dtype(self) -> None:
+        """
+        Input: a three stage chain of fp32 features read by a bf16 pyramid in training.
+        Expected: bf16 fused stages, the projections keep fp32 parameters and gradients.
+        """
+        feats, clusters, grid_coords = build_point_chain()
+        point = rebuild_point_chain(feats, clusters, grid_coords)
+        pyramid = PTv3Det3DFeaturePyramid(
+            stage_channels=(4, 8, 16), out_channels=6, compute_dtype="bfloat16"
+        )
+
+        levels = pyramid(point)
+        sum(level.feat.float().sum() for level in levels).backward()
+
+        self.assertEqual([level.feat.dtype for level in levels], [torch.bfloat16] * 2)
+        for name, parameter in pyramid.named_parameters():
+            with self.subTest(parameter=name):
+                self.assertEqual(parameter.dtype, torch.float32)
+                self.assertEqual(parameter.grad.dtype, torch.float32)
+
     def test_feature_pyramid_needs_two_stages(self) -> None:
         """
         Input: a pyramid built from a single stage.

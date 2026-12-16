@@ -22,6 +22,7 @@ import unittest
 import torch
 import torch.nn as nn
 
+from autoware_ml.models.detection3d.heads.sparse4d.anchor_encoder import SparseBox3DEncoder
 from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
     SparseDeformableAggregation,
     _keypoint_dropout,
@@ -267,3 +268,51 @@ class TestSparse4DBlocks(unittest.TestCase):
 
         torch.testing.assert_close(base[:, 0], masked[:, 0])
         self.assertFalse(torch.allclose(base[:, 1], masked[:, 1]))
+
+    def test_the_blocks_compute_in_bf16_and_keep_the_geometry_and_outputs_fp32(self) -> None:
+        """
+        Input: bf16 instance features, fp32 anchors and an fp32 stage, through every block.
+        Expected: the anchor embedding, the aggregated and the attended features are bf16, the
+          keypoints, the refined anchors, the class and the quality logits are fp32, and every
+          parameter and its gradient stays fp32.
+        """
+        torch.manual_seed(0)
+        encoder = SparseBox3DEncoder(embed_dims=8, compute_dtype="bfloat16")
+        generator = SparseBox3DKeyPointsGenerator(
+            embed_dims=8, fix_scale=[[0.0, 0.0, 0.0]], num_learnable_pts=2
+        )
+        aggregation = SparseDeformableAggregation(
+            embed_dims=8, num_groups=2, num_levels=1, kps_generator=generator
+        )
+        attention = DecoupledInstanceAttention(embed_dims=8, num_heads=2, dropout=0.0)
+        refine = SparseBox3DRefinementModule(embed_dims=8, num_classes=3)
+        grid = SparseLevelGrid([0.0, 0.0, 0.0, 8.0, 8.0, 8.0], grid_size=1.0, feature_stride=1)
+        level = grid(torch.randn((2, 8)), torch.tensor([[4, 4, 4], [5, 4, 4]]), torch.tensor([2]))
+        anchor = torch.zeros((1, 3, NORMALIZED_BOX3D_DIM))
+        anchor[..., :3] = 4.5
+        anchor[..., 7] = 1.0
+        feature = torch.randn((1, 3, 8), dtype=torch.bfloat16)
+
+        anchor_embed = encoder(anchor)
+        key_points = generator(anchor, feature)
+        aggregated = aggregation(feature, anchor, anchor_embed, [level])
+        attended = attention(aggregated, anchor_embed, feature.float(), anchor_embed.float())
+        refined = refine(attended, anchor, anchor_embed, torch.tensor([0.1]))
+        loss = refined.anchor.sum() + refined.cls_logits.sum() + refined.quality.sum()
+        loss.backward()
+
+        for name, value in (
+            ("embed", anchor_embed),
+            ("aggregated", aggregated),
+            ("attn", attended),
+        ):
+            with self.subTest(output=name):
+                self.assertEqual(value.dtype, torch.bfloat16)
+        for name, value in (("key_points", key_points), *zip(refined._fields, refined)):
+            with self.subTest(output=name):
+                self.assertEqual(value.dtype, torch.float32)
+        modules = (encoder, aggregation, attention, refine)
+        for name, parameter in nn.ModuleList(modules).named_parameters():
+            with self.subTest(parameter=name):
+                self.assertEqual(parameter.dtype, torch.float32)
+                self.assertEqual(parameter.grad.dtype, torch.float32)
