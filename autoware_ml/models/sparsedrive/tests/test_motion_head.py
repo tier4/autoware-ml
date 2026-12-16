@@ -31,7 +31,12 @@ from autoware_ml.dataclasses.models.motion.targets import AgentFutureTargets
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 from autoware_ml.models.sparse4d.sparse4d_head import InstanceBank, SparseBox3DEncoder
 from autoware_ml.models.detection3d.task_modules.streaming import pos2posemb2d
-from autoware_ml.models.sparsedrive.motion_head import MotionHead, agent_future_targets
+from autoware_ml.models.sparsedrive.motion_head import (
+    MotionHead,
+    agent_future_targets,
+    motion_eval_frames,
+    motion_forward,
+)
 from autoware_ml.models.sparsedrive.tests.motion_fixtures import build_motion_head
 
 DIMS, QUERIES, CLASSES = 32, 12, 3
@@ -455,3 +460,26 @@ class TestMotionHead(unittest.TestCase):
             agent_future_targets(motion_head, batch(SimpleNamespace(agents=agents)))
         with self.assertRaisesRegex(ValueError, "agent tracks of every sample"):
             agent_future_targets(motion_head, batch(None))
+
+    def test_the_head_refuses_anchors_of_another_shape_and_an_empty_history(self) -> None:
+        """
+        Input: a head of 5 modes over anchors of 6 modes, and a head with queue_length 0.
+        Expected: a ValueError for both, a head would read the wrong anchors or no history.
+        """
+        with self.assertRaisesRegex(ValueError, r"shape \(3, 6, 4, 2\), the head needs"):
+            build_motion_head(CLASSES, agent_modes=5)
+        with self.assertRaisesRegex(ValueError, "queue_length >= 1"):
+            build_motion_head(CLASSES, queue_length=0)
+
+    def test_the_motion_helpers_refuse_a_batch_without_frames(self) -> None:
+        """
+        Input: a batch without frame metadata for the forward pass, and no detection frames for
+          the motion metrics.
+        Expected: a ValueError for both, the head would read no poses and the metrics no boxes.
+        """
+        batch = SimpleNamespace(multi_task_gt_batch=SimpleNamespace(frame_meta_batch=None))
+
+        with self.assertRaisesRegex(ValueError, "frame metadata of every sample"):
+            motion_forward(build_motion_head(CLASSES), None, None, batch)
+        with self.assertRaisesRegex(ValueError, "boxes of the detection frames"):
+            motion_eval_frames(build_motion_head(CLASSES), None, batch, None, None, 3)
