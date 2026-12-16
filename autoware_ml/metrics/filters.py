@@ -53,6 +53,11 @@ from autoware_ml.metrics.geometry.reachability import (
 # collision model so the filter and the TTC provider cannot drift apart.
 DEFAULT_DRIVABLE_REGION: tuple[str, ...] = ("road", "road_shoulder", "crosswalk")
 
+# Shortest length the corridor strip is cut at, in meters. Any positive length gives the
+# same answer for footprints that end at or behind x = 0; a length of 0 would make the
+# strip an invalid, zero-area polygon, for which shapely does not promise right answers.
+_MIN_CORRIDOR_STRIP_LENGTH_M = 1.0
+
 
 def as_numpy(value: Any) -> np.ndarray:
     """Frame metadata as a NumPy array, from any device.
@@ -368,11 +373,10 @@ class CorridorFilter(MetricFilter):
         half_width = self.width_m / 2.0
         corners = bev_corners_batch(boxes)
         # The strip has no length bound, and no geometry library has an
-        # unbounded polygon: truncating it at the batch's own farthest corner
-        # is the same test for every box in the batch.
-        far = float(corners[:, :, 0].max())
-        if far <= 0.0:
-            return np.zeros(boxes.shape[0], dtype=bool)
+        # unbounded polygon: cutting it at or beyond the batch's farthest corner
+        # is the same test for every box in the batch, also when no box reaches
+        # past x = 0 and a box only touches the strip's start.
+        far = max(float(corners[:, :, 0].max()), _MIN_CORRIDOR_STRIP_LENGTH_M)
         # TODO: remove this shapely operation to speed up the evaluation.
         strip = shapely.box(0.0, -half_width, far, half_width)
         footprints = shapely.polygons(corners)

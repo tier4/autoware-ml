@@ -67,6 +67,52 @@ class TestMetricFilterInterface(unittest.TestCase):
         self.assertEqual(corridor_filter.keep_boxes(self.boxes, None).tolist(), [True, False])
         self.assertTrue(corridor_filter.available(None))
 
+    def test_corridor_keeps_a_box_touching_x0_whatever_else_is_in_the_batch(self) -> None:
+        """
+        Test that a box ending exactly at x = 0 is kept alone and in any batch.
+
+        Input: a 3 m corridor and a box spanning x in [-4, 0] on the centerline, alone, next to
+            a box 30 m ahead and next to a box 10 m behind.
+        Expected: touching counts, as it does for points at x = 0, and the answer for one box
+            does not depend on the other boxes of the frame.
+        Check: the touching box is kept in all three batches; the box ahead is kept and the
+            box behind is dropped.
+        """
+        corridor_filter = CorridorFilter(width_m=3.0)
+        touching = [-2.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+        ahead = [30.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+        behind = [-10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+
+        self.assertEqual(corridor_filter.keep_boxes(np.array([touching]), None).tolist(), [True])
+        self.assertEqual(
+            corridor_filter.keep_boxes(np.array([touching, ahead]), None).tolist(), [True, True]
+        )
+        self.assertEqual(
+            corridor_filter.keep_boxes(np.array([touching, behind]), None).tolist(), [True, False]
+        )
+
+    def test_corridor_drops_a_box_just_behind_x0(self) -> None:
+        """
+        Test that a box ending a little behind x = 0 is dropped even with no box ahead.
+
+        Input: a 3 m corridor and a box spanning x in [-4.001, -0.001] on the centerline, alone
+            and next to a box 30 m ahead.
+        Expected: the shortest strip still starts at x = 0, so a box that does not reach it
+            stays outside.
+        Check: the box is dropped in both batches.
+        """
+        corridor_filter = CorridorFilter(width_m=3.0)
+        short_of_ego = [-2.001, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+        ahead = [30.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+
+        self.assertEqual(
+            corridor_filter.keep_boxes(np.array([short_of_ego]), None).tolist(), [False]
+        )
+        self.assertEqual(
+            corridor_filter.keep_boxes(np.array([short_of_ego, ahead]), None).tolist(),
+            [False, True],
+        )
+
     def test_map_backed_filters_raise_without_frame_metadata(self) -> None:
         """
         Input: a region filter and a collision filter, a frame without metadata.
