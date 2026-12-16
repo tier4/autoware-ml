@@ -287,6 +287,43 @@ class TestSparse4DModel(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "anchors are empty, export the weights"):
             model.deployment_graphs()
 
+    def test_epoch_starts_drop_the_cached_streams(self) -> None:
+        """
+        Input: a model that cached the instances of a stream, then the start of a train,
+          validation, test and predict epoch.
+        Expected: every epoch start drops the cached instances, so the next frame of each lane
+          starts a new stream.
+        """
+        model = _build_model()
+        starts = (
+            model.on_train_epoch_start,
+            model.on_validation_epoch_start,
+            model.on_test_epoch_start,
+            model.on_predict_epoch_start,
+        )
+        for start in starts:
+            with self.subTest(start=start.__name__):
+                model.reset_streams()
+                _three_frame_step(model, [False] * 3, [True] * 3)
+                self.assertIsNotNone(model.bbox_head.instance_bank._cached_feature)
+                start()
+                self.assertIsNone(model.bbox_head.instance_bank._cached_feature)
+
+    def test_optimizer_groups_hold_every_trainable_parameter_once(self) -> None:
+        """
+        Input: a model with its parameters trainable.
+        Expected: the optimizer groups hold every trainable parameter exactly once, so no
+          parameter trains outside a group.
+        """
+        model = _build_model()
+        grouped = [
+            parameter for group in model.build_optimizer_groups().values() for parameter in group
+        ]
+        trainable = [parameter for parameter in model.parameters() if parameter.requires_grad]
+
+        self.assertEqual(len(grouped), len(trainable))
+        self.assertEqual({id(p) for p in grouped}, {id(p) for p in trainable})
+
     @requires_cuda_spconv
     def test_temporal_model_trains_on_a_stream_and_reaches_every_parameter(self) -> None:
         """
