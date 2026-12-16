@@ -1502,6 +1502,54 @@ reach of the LiDAR; give that filter its own variable, since `point_cloud_range`
 voxel grid and the head range of the model. A degradation has to sit before every transform
 that derives data from the sensor, such as the LiDAR depth maps of the cameras.
 
+### Missing-modality table
+
+`missing_modality_table` compares the runs of one set of weights evaluated with both sensors, with
+the LiDAR alone and with the cameras alone. The input of the absent sensor is masked at test time
+and nothing is retrained.
+
+| Column               | Reads as                                                                      |
+| -------------------- | ----------------------------------------------------------------------------- |
+| both sensors         | the score of the model as deployed                                            |
+| LiDAR only           | what is left without the cameras, the rest is the camera contribution         |
+| cameras only         | whether the model survives a LiDAR outage                                     |
+| a variant            | part of a sensor missing, for example one camera masked                       |
+| Mean of fixed states | the mean of both sensors, LiDAR only and cameras only; variants do not enter  |
+
+```python
+from autoware_ml.metrics.fusion.missing_modality_table import missing_modality_table
+
+table = missing_modality_table(
+    both=both_scores,
+    lidar_only=scores_with_cameras_masked,
+    camera_only=scores_with_lidar_masked,
+    trained_with_modality_dropout=False,
+    variants={"front camera off": scores_with_front_camera_masked},
+    names=["test/det3d/mAP*", "test/det3d/map_based_nds"],
+)
+print(table.to_markdown())
+```
+
+Every missing-sensor state reports its `score`, its `drop`, `score - both`, which is negative when
+the score falls, and the share `retained`, `score / both`. A row also gives the
+`camera_contribution` (both sensors minus LiDAR only), the `lidar_contribution` (both sensors
+minus cameras only) and the `sensor_state_mean` of the three fixed states. These are plain
+differences, ratios and means, which read as the columns above say on a metric where higher is
+better. On an error metric, such as `ece` or `mATE_*`, the signs flip, so give those metrics a
+table of their own rather than selecting them with `["*"]`.
+
+In `to_markdown` every missing-sensor cell holds the score and, in brackets, the share retained,
+for example `0.3750 (75.0%)`. A metric that scores 0 with both sensors has no share (`retained`
+is NaN) and shows `n/a`. The metrics left out follow the table with their reasons. A variant
+cannot take the name of a fixed sensor state: that raises a `ValueError`.
+
+`trained_with_modality_dropout` has no default. A model that never saw a missing sensor in
+training usually collapses without its LiDAR, one trained with sensors masked at random keeps a
+usable score, so a table means little without it and prints it above its rows.
+
+A small drop without the cameras is ambiguous: the model may be robust, or it may barely use the
+cameras. Read it next to the delta over the best single sensor.
+
 ## Attaching metrics
 
 `model.metric_suites` is a list of metric suites, so a joint segmentation and detection model lists several.
