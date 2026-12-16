@@ -87,6 +87,28 @@ class MotionState:
     miss_distance: float
 
 
+def match_class(
+    frame: MotionFrame, label: int, match_distance: float
+) -> tuple[Int[np.ndarray, " num_matches"], Int[np.ndarray, " num_matches"]]:
+    """Match the predictions of a class to its boxes in one frame, in score order.
+
+    Args:
+        frame: The frame.
+        label: Class to match.
+        match_distance: Largest BEV center distance of a match in meters.
+
+    Returns:
+        The frame rows of the matched predictions and of their boxes.
+    """
+    pred = np.flatnonzero(frame.pred_labels == label)
+    gt = np.flatnonzero(frame.gt_labels == label)
+    # The suite left out the predictions on ignored boxes already
+    is_tp, matched, _ = GreedyMatcher.from_centers(
+        frame.gt_xy[gt], np.zeros((0, 2)), frame.pred_xy[pred], frame.pred_scores[pred]
+    ).match(match_distance)
+    return pred[is_tp], gt[matched[is_tp]]
+
+
 class AgentMotionSummary(Metric[MotionState]):
     """minADE, minFDE, miss rate and EPA per class and their mean over the classes."""
 
@@ -105,28 +127,20 @@ class AgentMotionSummary(Metric[MotionState]):
         for label, name in enumerate(state.class_names):
             ade, fde, hits, false_positives, num_boxes, num_gt = [], [], 0, 0, 0, 0
             for frame in state.frames:
-                pred = frame.pred_labels == label
-                gt = frame.gt_labels == label
-                num_boxes += int(gt.sum())
+                gt_valid = frame.gt_valid[frame.gt_labels == label]
+                num_boxes += len(gt_valid)
                 # Only an agent known at the horizon end can be a hit, so only such agents count
-                num_gt += int(frame.gt_valid[gt][:, -1].sum())
-                # The suite left out the predictions on ignored boxes already
-                is_tp, matched, _ = GreedyMatcher.from_centers(
-                    frame.gt_xy[gt],
-                    np.zeros((0, 2)),
-                    frame.pred_xy[pred],
-                    frame.pred_scores[pred],
-                ).match(state.match_distance)
-                matched_pred = np.flatnonzero(is_tp)
-                matched_gt = matched[matched_pred]
-                false_positives += int(pred.sum()) - len(matched_pred)
-                # A match without a known future is no false positive but can never be a hit
-                known = frame.gt_valid[gt][matched_gt].any(axis=1)
-                trajectories = frame.pred_trajectories[pred][matched_pred][known]
-                futures = frame.gt_futures[gt][matched_gt][known]
-                valid = frame.gt_valid[gt][matched_gt][known]
-                for modes, future, mask in zip(trajectories, futures, valid, strict=True):
-                    errors = np.linalg.norm(modes - future[None], axis=-1)
+                num_gt += int(gt_valid[:, -1].sum())
+                pred_rows, gt_rows = match_class(frame, label, state.match_distance)
+                false_positives += int((frame.pred_labels == label).sum()) - len(pred_rows)
+                for pred_row, gt_row in zip(pred_rows, gt_rows, strict=True):
+                    mask = frame.gt_valid[gt_row]
+                    # A match without a known future is no false positive but can never be a hit
+                    if not mask.any():
+                        continue
+                    errors = np.linalg.norm(
+                        frame.pred_trajectories[pred_row] - frame.gt_futures[gt_row][None], axis=-1
+                    )
                     ade.append(float((errors[:, mask]).mean(axis=1).min()))
                     if mask[-1]:
                         fde.append(float(errors[:, -1].min()))
@@ -244,17 +258,8 @@ class AgentForecastSummary(Metric[MotionState]):
             steps = frame.pred_trajectories.shape[2]
             times = frame.step_seconds * np.arange(1, steps + 1)
             for label in range(len(state.class_names)):
-                pred = np.flatnonzero(frame.pred_labels == label)
-                gt = np.flatnonzero(frame.gt_labels == label)
-                # The suite left out the predictions on ignored boxes already
-                is_tp, matched, _ = GreedyMatcher.from_centers(
-                    frame.gt_xy[gt],
-                    np.zeros((0, 2)),
-                    frame.pred_xy[pred],
-                    frame.pred_scores[pred],
-                ).match(state.match_distance)
-                for pred_row in np.flatnonzero(is_tp):
-                    p, g = pred[pred_row], gt[matched[pred_row]]
+                pred_rows, gt_rows = match_class(frame, label, state.match_distance)
+                for p, g in zip(pred_rows, gt_rows, strict=True):
                     valid = frame.gt_valid[g]
                     if not valid[-1]:
                         continue
