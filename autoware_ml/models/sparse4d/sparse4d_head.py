@@ -1855,7 +1855,8 @@ class Sparse4DHead(nn.Module):
         lidar_sampling = LidarSampling(lidar_sampling)
         if (bev is None) != (lidar_sampling == LidarSampling.SPARSE):
             raise ValueError(
-                f"lidar_sampling {lidar_sampling} needs BEV levels exactly with BEV maps."
+                "lidar_sampling 'sparse' takes no BEV maps, 'sparse_bev' and 'bev' take them, "
+                f"got lidar_sampling '{lidar_sampling}' with bev={bev is not None}."
             )
         if (
             len(reg_weights) != NORMALIZED_BOX3D_DIM

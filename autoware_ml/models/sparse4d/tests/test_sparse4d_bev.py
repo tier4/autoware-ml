@@ -267,8 +267,8 @@ class TestBEVSampling(unittest.TestCase):
 
     def test_head_rejects_bev_settings_that_do_not_go_together(self) -> None:
         cases = [
-            ("bev", False, "BEV maps"),
-            ("sparse", True, "BEV maps"),
+            ("bev", False, "'sparse' takes no BEV maps"),
+            ("sparse", True, "'sparse' takes no BEV maps"),
             ("dense", True, "not a valid LidarSampling"),
         ]
         for lidar_sampling, with_bev, match in cases:
