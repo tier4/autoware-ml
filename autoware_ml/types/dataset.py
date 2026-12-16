@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Enumerations of dataset splits, sweep directions, point cloud file formats and map supervision."""
+"""Enumerations of dataset splits, sweep directions, point cloud formats and map supervision."""
 
 from enum import Enum, StrEnum, auto
 
