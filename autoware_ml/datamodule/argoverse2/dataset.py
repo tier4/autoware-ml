@@ -79,13 +79,15 @@ class Argoverse2Dataset(BaseDataset):
           dataset_records_dataframe: Records of the corpus. None until bound to records.
 
         Raises:
-          ValueError: If a task other than the motion task is configured.
+          ValueError: If the motion task is missing or another task is configured.
         """
 
         task_builders = {TaskType(key): build_task for key, build_task in dataset_tasks.items()}
-        unserved = sorted(str(task) for task in task_builders if task is not TaskType.MOTION)
-        if unserved:
-            raise ValueError(f"Argoverse 2 scenarios serve the motion task only, got {unserved}.")
+        if set(task_builders) != {TaskType.MOTION}:
+            raise ValueError(
+                "Argoverse 2 scenarios serve the motion task only, got "
+                f"{sorted(str(task) for task in task_builders)}."
+            )
         super().__init__(
             database_root_path=database_root_path,
             dataset_records_dataframe=None,
@@ -149,7 +151,7 @@ class Argoverse2Dataset(BaseDataset):
 
         Returns:
           ModelGTSample: The sample naming the source of its scenario, with the agent tracks of
-            the motion task when it is configured, every sensor and box field absent.
+            the motion task, every sensor and box field absent.
         """
 
         row = self.dataset_records_dataframe.row(index, named=True)
@@ -169,7 +171,6 @@ class Argoverse2Dataset(BaseDataset):
             step_seconds=motion.step_seconds,
             num_tracks=motion.num_tracks,
         )
-        motion_task = self.dataset_tasks.get(TaskType.MOTION)
         # The tracks are served in the frame of their source, so the frame of the sample is
         # the global frame itself. Every scenario is annotated, a key frame.
         frame_meta = FrameMetaSample(
@@ -188,9 +189,7 @@ class Argoverse2Dataset(BaseDataset):
             segmentation3d_gt_sample=None,
             frame_meta=frame_meta,
             motion_source_sample=source,
-            motion_gt_sample=(
-                motion_task.get_data_sample(index).motion_gt_sample
-                if motion_task is not None
-                else None
-            ),
+            motion_gt_sample=self.dataset_tasks[TaskType.MOTION]
+            .get_data_sample(index)
+            .motion_gt_sample,
         )

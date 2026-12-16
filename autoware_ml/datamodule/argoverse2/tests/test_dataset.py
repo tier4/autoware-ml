@@ -273,7 +273,7 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
         with self.assertRaisesRegex(ValueError, "carry no Argoverse 2 scenario"):
             Argoverse2Dataset(
                 database_root_path=str(self.database.root_path),
-                dataset_tasks={},
+                dataset_tasks={"motion": _motion_task()},
                 transforms=None,
                 dataset_records_dataframe=pl.concat([records, perception]),
             )
@@ -330,6 +330,20 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
             Argoverse2Dataset(
                 database_root_path=str(self.database.root_path),
                 dataset_tasks={"motion": _motion_task(), "detection3d": _motion_task()},
+                transforms=None,
+            )
+
+    def test_a_dataset_without_the_motion_task_is_refused(self) -> None:
+        """
+        Input: a dataset declared without any task.
+        Expected: the tracks are the only annotation of a scenario, so a dataset that would
+        serve samples without them is refused.
+        Check: ValueError naming the empty task list.
+        """
+        with self.assertRaisesRegex(ValueError, r"motion task only, got \[\]"):
+            Argoverse2Dataset(
+                database_root_path=str(self.database.root_path),
+                dataset_tasks={},
                 transforms=None,
             )
 
