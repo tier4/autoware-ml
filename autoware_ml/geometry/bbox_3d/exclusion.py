@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Box exclusion rules by class and attribute, shared by the box filters, samplers and recipes."""
+"""Box exclusion rules by class and attribute."""
 
 from collections.abc import Sequence
 
