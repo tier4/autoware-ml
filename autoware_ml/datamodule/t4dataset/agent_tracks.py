@@ -95,14 +95,12 @@ class SceneTimeline:
         self.poses: Float64[np.ndarray, "num_records 4 4"] = DatasetTableSchema.record_poses(
             records
         )
-        future_records = self._records_at_offsets(
-            records,
-            [step * step_seconds for step in range(1, agent_steps + 1)],
-            time_tolerance_seconds,
-        )
-        key_frames = DatasetTableSchema.key_frame_flags(records).to_numpy()
-        self._future_records: Int64[np.ndarray, "num_records agent_steps"] = np.where(
-            (future_records >= 0) & key_frames[np.maximum(future_records, 0)], future_records, -1
+        self._future_records: Int64[np.ndarray, "num_records agent_steps"] = (
+            self._key_frames_at_offsets(
+                records,
+                [step * step_seconds for step in range(1, agent_steps + 1)],
+                time_tolerance_seconds,
+            )
         )
 
     def future_record(self, idx: int, step: int) -> int | None:
@@ -157,24 +155,30 @@ class SceneTimeline:
         return dict(zip(gaps[scenario].to_list(), gaps["gap"].to_list(), strict=True))
 
     @staticmethod
-    def _records_at_offsets(
+    def _key_frames_at_offsets(
         records: pl.DataFrame, offsets: Sequence[float], tolerance: float
     ) -> Int64[np.ndarray, "num_records num_offsets"]:
         """
-        Index of the record of the same scenario closest to every record's time plus each offset.
+        Index of the key frame of the same scenario closest to every record's time plus each
+        offset.
 
         Args:
-          records: Records with their scenario and timestamp.
+          records: Records with their scenario, timestamp and lidar frames.
           offsets: Time offsets in seconds.
-          tolerance: Largest gap between the offset time and the matched record.
+          tolerance: Largest gap between the offset time and the matched key frame.
 
         Returns:
-          One record index per record and offset, -1 where no record lies within the tolerance.
+          One record index per record and offset, -1 where no key frame lies within the
+            tolerance.
         """
         scenario = DatasetTableSchema.SCENARIO_ID.name
         time = DatasetTableSchema.TIMESTAMP_SECONDS.name
         table = records.select(scenario, time).with_row_index("record")
-        candidates = table.rename({"record": "found"}).sort(time)
+        candidates = (
+            table.filter(DatasetTableSchema.key_frame_flags(records))
+            .rename({"record": "found"})
+            .sort(time)
+        )
         columns = []
         for offset in offsets:
             queries = table.with_columns(pl.col(time) + offset).sort(time)

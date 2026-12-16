@@ -222,6 +222,29 @@ class TestSceneTimeline(unittest.TestCase):
         self.assertIsNone(timeline.future_record(0, 1))
         self.assertEqual(timeline.future_record(0, 2), 10)
 
+    def test_a_key_frame_serves_a_step_next_to_a_closer_frame_without_boxes(self) -> None:
+        """
+        Input: a key frame every 0.5 s, the key frame of the 0.5 s step 0.02 s late and a frame
+          without boxes 0.005 s after the step time, a tolerance of 0.03 s.
+        Expected: the late key frame serves the 0.5 s step, the closer frame without boxes never
+          does.
+        """
+        time = DatasetTableSchema.TIMESTAMP_SECONDS.name
+        frames = records(key_every=5).with_row_index("row")
+        late_key_frame = frames.with_columns(
+            pl.when(pl.col("row") == 5).then(pl.col(time) + 0.02).otherwise(pl.col(time))
+        ).drop("row")
+        sweep = record(4, pose(MAP_X), np.eye(4), [], key_frame=False)
+        sweep[time] = 100.505
+        timeline = SceneTimeline(
+            pl.concat([late_key_frame, assemble([sweep])]),
+            agent_steps=2,
+            step_seconds=0.5,
+            time_tolerance_seconds=0.03,
+            sparse_key_frames=False,
+        )
+        self.assertEqual(timeline.future_record(0, 1), 5)
+
     def test_the_transform_between_records_keeps_millimeters_far_from_the_map_origin(self) -> None:
         """
         Input: the ego 65 km from the map origin, frame 5 and the first frame of the scene.
