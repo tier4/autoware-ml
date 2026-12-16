@@ -46,7 +46,7 @@ class TestOnlineMapBlocks(unittest.TestCase):
         torch.testing.assert_close(key_points[0, 0, :, :2], expected_xy)
         self.assertEqual(key_points[0, 0, :, 2].tolist(), [0.0, 0.0, 0.5, 0.5] * 3)
 
-    def test_refinement_moves_the_anchor_and_starts_at_a_low_class_prior(self) -> None:
+    def test_refinement_keeps_the_anchor_shape_and_starts_at_a_low_class_prior(self) -> None:
         """
         Input: a refinement module over 4-point anchors and 3 classes.
         Expected: refined anchors of the anchor shape and class probabilities of 0.01.
