@@ -261,13 +261,13 @@ class TestMotionSuite(unittest.TestCase):
 
     def test_a_prediction_column_of_another_agent_count_is_refused(self) -> None:
         """
-        Input: a motion frame of one predicted agent with the labels of two.
+        Input: a motion frame of one predicted agent with the trajectories of two.
         Expected: ValueError naming the column and both counts.
         """
         sample = frame(0.0)
-        sample["pred_labels"] = torch.tensor([0, 0])
+        sample["pred_trajectories"] = sample["pred_trajectories"].repeat(2, 1, 1, 1)
 
-        with self.assertRaisesRegex(ValueError, "Detection3DSamplePredictions|scores_3d|labels_3d"):
+        with self.assertRaisesRegex(ValueError, "pred_trajectories describes 2 agents, expected 1"):
             motion_frame(sample, torch.ones(1, dtype=torch.bool))
 
 
