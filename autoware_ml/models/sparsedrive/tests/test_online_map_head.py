@@ -30,10 +30,12 @@ from autoware_ml.models.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.sparsedrive.online_map_blocks import PolylineInstanceBank
 from autoware_ml.models.sparsedrive.online_map_head import (
     OnlineMapHead,
+    check_online_map_head,
     last_layer_map_context,
     online_map_eval_frames,
     online_map_loss,
 )
+from autoware_ml.models.sparsedrive.tests.motion_fixtures import build_motion_head
 from autoware_ml.models.sparsedrive.tests.online_map_fixtures import NUM_POINTS, build_head
 
 
@@ -186,3 +188,26 @@ class TestOnlineMapHead(unittest.TestCase):
             context = last_layer_map_context(head, run_frame(head, [stage(1)]))
 
         self.assertEqual([tensor.dtype for tensor in context], [torch.float32] * 3)
+
+    def test_an_empty_region_is_refused(self) -> None:
+        """
+        Input: a head over the region (0, 0, 8, 0), empty along y.
+        Expected: ValueError naming the region.
+        """
+        with self.assertRaisesRegex(ValueError, "roi must be"):
+            build_head(self.tmp_path, roi=(0.0, 0.0, 8.0, 0.0))
+
+    def test_a_map_the_model_cannot_attach_is_refused(self) -> None:
+        """
+        Input: a motion head reading 3 map queries without a map head, and a 32 wide map head next
+          to a 64 wide detection head.
+        Expected: ValueError for both, a 32 wide detection head with the motion head is accepted.
+        """
+        motion_head = build_motion_head(3, num_map_keys=3)
+        head = build_head(self.tmp_path)
+
+        with self.assertRaisesRegex(ValueError, "no map head predicts them"):
+            check_online_map_head(None, motion_head, SimpleNamespace(embed_dims=32))
+        with self.assertRaisesRegex(ValueError, "the fused stages it samples 64"):
+            check_online_map_head(head, None, SimpleNamespace(embed_dims=64))
+        check_online_map_head(head, motion_head, SimpleNamespace(embed_dims=32))
