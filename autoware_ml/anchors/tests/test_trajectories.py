@@ -65,7 +65,9 @@ def _anchors(class_donors: dict[str, str]) -> TrajectoryAnchorBuilder:
     )
 
 
-def _build(anchors: TrajectoryAnchorBuilder, counts: dict[str, int]) -> np.ndarray:
+def _build(
+    anchors: TrajectoryAnchorBuilder, counts: dict[str, int], det3d_supervised: bool = True
+) -> np.ndarray:
     """Build the modes of a split where some classes have a few complete futures, the others 20."""
     rng = np.random.default_rng(0)
     futures = [
@@ -76,7 +78,11 @@ def _build(anchors: TrajectoryAnchorBuilder, counts: dict[str, int]) -> np.ndarr
         for name in _CLASS_NAMES
     ]
     motion_task = MotionTask.__new__(MotionTask)
-    source = SimpleNamespace(database_root_path="db", dataset_tasks={TaskType.MOTION: motion_task})
+    source = SimpleNamespace(
+        database_root_path="db",
+        dataset_tasks={TaskType.MOTION: motion_task},
+        det3d_supervised=det3d_supervised,
+    )
     with mock.patch.object(trajectories, "collect_agent_futures", lambda *args: futures):
         return anchors.build([source])
 
@@ -220,6 +226,15 @@ class TestTrajectoryAnchors(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValueError, "debris has 1 samples, 2 modes need more"):
             _build(_anchors({}), {"debris": 1})
+
+    def test_a_dataset_without_box_supervision_gives_no_futures(self) -> None:
+        """
+        Input: one dataset whose boxes the model does not learn from, 20 futures per class.
+        Expected: its futures are not read, so no class has futures to cluster.
+        Check: ValueError naming the first class and its zero futures.
+        """
+        with self.assertRaisesRegex(ValueError, "car has 0 samples"):
+            _build(_anchors({}), {}, det3d_supervised=False)
 
     def test_a_donor_outside_the_taxonomy_is_refused(self) -> None:
         """

@@ -163,7 +163,8 @@ class TrajectoryAnchorBuilder(AnchorBuilder):
         """Cluster the complete futures of every class in the datasets into modes.
 
         Args:
-            datasets: Bound datasets with the motion task.
+            datasets: Bound datasets with the motion task, those whose boxes the model learns
+                from are read.
 
         Returns:
             The modes of every class.
@@ -174,7 +175,9 @@ class TrajectoryAnchorBuilder(AnchorBuilder):
         """
         class_names = list(self.taxonomy.class_names)
         agents: list[list[Float[np.ndarray, "num_steps 2"]]] = [[] for _ in class_names]
-        for dataset in datasets:
+        # The motion head learns the futures of the ground truth boxes, a dataset whose boxes
+        # the model does not learn from teaches no future
+        for dataset in (dataset for dataset in datasets if dataset.det3d_supervised):
             motion_task = dataset.dataset_tasks[TaskType.MOTION]
             if not isinstance(motion_task, MotionTask):
                 raise TypeError(
