@@ -71,6 +71,37 @@ class TestGainDegradationCurve(unittest.TestCase):
 
         self.assertEqual([curve.gain_change for curve in result.curves], [0.25, 0.375])
 
+    def test_falling_gain_and_levels_out_of_alphabetical_order(self) -> None:
+        """Test that a negative gain keeps its sign and the levels keep the order given.
+
+        Input: an error metric ``ece`` that the fused model keeps lower than the LiDAR-only
+        model, at levels ``clean``, ``50 % dropped`` and ``90 % dropped`` (given in an order
+        that sorting would change): fused 0.125, 0.25, 0.375, LiDAR only 0.25, 0.375, 0.75.
+        Expected: gains -0.125, -0.125 and -0.375, a change of -0.25, the levels in the given
+        order, and negative cells in the Markdown table.
+        Check: ``levels``, the gains, ``gain_change`` and the rendered row.
+        """
+        fused = {
+            "clean": {"ece": 0.125},
+            "50 % dropped": {"ece": 0.25},
+            "90 % dropped": {"ece": 0.375},
+        }
+        lidar = {
+            "clean": {"ece": 0.25},
+            "50 % dropped": {"ece": 0.375},
+            "90 % dropped": {"ece": 0.75},
+        }
+
+        result = gain_degradation_curve(fused, lidar, names=["ece"])
+
+        self.assertEqual(result.levels, ("clean", "50 % dropped", "90 % dropped"))
+        (curve,) = result.curves
+        self.assertEqual([point.gain for point in curve.points], [-0.125, -0.125, -0.375])
+        self.assertEqual(curve.gain_change, -0.25)
+        self.assertEqual(
+            result.to_markdown().splitlines()[2], "| ece | -0.1250 | -0.1250 | -0.3750 | -0.2500 |"
+        )
+
     def test_names_select_the_compared_metrics(self) -> None:
         """Test that only the metrics a pattern matches get a curve.
 

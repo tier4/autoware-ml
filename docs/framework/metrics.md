@@ -1456,8 +1456,9 @@ gain(level) = score_fused(level) - score_single_sensor(level)
 ```
 
 The first level of the curve shows how much fusion adds to a healthy sensor, the last one how
-much the other sensor makes up for when this one fails. `gain_change` is the difference of the
-two.
+much the other sensor makes up for when this one fails. `gain_change` of each curve is the gain
+at the last level minus the gain at the first: on a metric where higher is better a positive
+value means fusion helps more as the sensor degrades.
 
 ```python
 from autoware_ml.metrics.fusion.gain_degradation_curve import gain_degradation_curve
@@ -1497,8 +1498,9 @@ autoware-ml test --config-name <task>/<model>/<config> --weights <path> lidar_dr
 ```
 
 `RandomDropout` thins out the points and `PointsRangeFilter` with a shrinking range cuts the
-reach of the LiDAR. A degradation has to sit before every transform that derives data from the
-sensor, such as the LiDAR depth maps of the cameras.
+reach of the LiDAR; give that filter its own variable, since `point_cloud_range` also sets the
+voxel grid and the head range of the model. A degradation has to sit before every transform
+that derives data from the sensor, such as the LiDAR depth maps of the cameras.
 
 ## Attaching metrics
 

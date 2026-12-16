@@ -88,7 +88,8 @@ class GainDegradationCurves(BaseModel):
       levels: Labels of the degradation levels, from clean to most degraded.
       curves: One curve per compared metric, in the order the fused run of the first level
         reports them.
-      not_compared: The selected metrics left out, each with its reason.
+      not_compared: The selected metrics left out, each with its reason, in the order the runs
+        first report them.
     """
 
     model_config = ConfigDict(frozen=True, strict=True)
@@ -168,20 +169,19 @@ def gain_degradation_curve(
         if gap is not None:
             not_compared.append(NotCompared(name=name, reason=gap))
             continue
-        curves.append(
-            GainCurve(
-                name=name,
-                points=tuple(
-                    CurvePoint(
-                        level=level,
-                        fused=float(fused[level][name]),
-                        single_sensor=float(single_sensor[level][name]),
-                        gain=float(fused[level][name]) - float(single_sensor[level][name]),
-                    )
-                    for level in levels
-                ),
+        points = []
+        for level in levels:
+            fused_value = float(fused[level][name])
+            single_sensor_value = float(single_sensor[level][name])
+            points.append(
+                CurvePoint(
+                    level=level,
+                    fused=fused_value,
+                    single_sensor=single_sensor_value,
+                    gain=fused_value - single_sensor_value,
+                )
             )
-        )
+        curves.append(GainCurve(name=name, points=tuple(points)))
     return GainDegradationCurves(
         levels=levels, curves=tuple(curves), not_compared=tuple(not_compared)
     )
