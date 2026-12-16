@@ -30,8 +30,8 @@ _UNREACHABLE_COST = 1e6
 class TrackingMatcher:
     """Ground truth and tracked boxes of one class in one frame, gated by BEV center distance.
 
-    The distances and the pairs within reach depend on no earlier frame, so every tracking metric
-    reads them from here and runs the assignment it defines on top.
+    The distances and the pairs within reach depend on no earlier frame. On top of them the
+    matcher runs the CLEAR MOT match and decides which tracked boxes claim an ignored box.
 
     Attributes:
         gt_ids: Instance ids of the ground truth boxes of the class.
@@ -81,7 +81,9 @@ class TrackingMatcher:
         pairs: dict[int, int] = {}
         claimed: set[int] = set()
         for gt_index, gt_id in enumerate(self.gt_ids.tolist()):
-            previous = np.flatnonzero(self.pred_ids == previous_tracks.get(gt_id, -1))
+            if gt_id not in previous_tracks:
+                continue
+            previous = np.flatnonzero(self.pred_ids == previous_tracks[gt_id])
             if (
                 previous.size
                 and int(previous[0]) not in claimed
@@ -91,13 +93,12 @@ class TrackingMatcher:
                 claimed.add(int(previous[0]))
         free_gt = [index for index in range(self.gt_ids.shape[0]) if index not in pairs]
         free_pred = [index for index in range(self.pred_ids.shape[0]) if index not in claimed]
-        if free_gt and free_pred:
-            free = np.ix_(free_gt, free_pred)
-            cost = np.where(self.reachable[free], self.distance[free], _UNREACHABLE_COST)
-            rows, cols = linear_sum_assignment(cost)
-            for row, col in zip(rows.tolist(), cols.tolist(), strict=True):
-                if cost[row, col] < _UNREACHABLE_COST:
-                    pairs[free_gt[row]] = free_pred[col]
+        free = np.ix_(free_gt, free_pred)
+        cost = np.where(self.reachable[free], self.distance[free], _UNREACHABLE_COST)
+        rows, cols = linear_sum_assignment(cost)
+        for row, col in zip(rows.tolist(), cols.tolist(), strict=True):
+            if cost[row, col] < _UNREACHABLE_COST:
+                pairs[free_gt[row]] = free_pred[col]
         return pairs
 
     def claims_ignored(
@@ -115,8 +116,6 @@ class TrackingMatcher:
             Whether every selected tracked box claims an ignored box, in the order of
             ``pred_indices``.
         """
-        if not pred_indices.size or not self._ignored_xy.shape[0]:
-            return np.zeros(pred_indices.shape[0], dtype=bool)
         return (
             GreedyMatcher.from_centers(
                 np.zeros((0, 2)),

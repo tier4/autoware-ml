@@ -126,8 +126,9 @@ class Mota(Metric[TrackingState]):
     ) -> dict[int, int]:
         """Match the boxes of one class in one frame and update the counts.
 
-        The boxes are paired by :meth:`TrackingMatcher.clear_mot_match`. A tracked box left unmatched
-        that claims an ignored box of its class counts as neither a match nor a false positive.
+        The boxes are paired by :meth:`TrackingMatcher.clear_mot_match`. A tracked box left
+        unmatched that claims an ignored box of its class counts as neither a match nor a false
+        positive.
 
         Args:
             frame: Boxes of the frame.
