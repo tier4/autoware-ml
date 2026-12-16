@@ -1,0 +1,261 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Gating, CLEAR MOT match and ignored box claims of the tracking matcher."""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from autoware_ml.metrics.tracking3d.tracking_matcher import TrackingMatcher
+from autoware_ml.metrics.tracking3d.structures import TrackingFrame
+
+
+def _xy(xs: list[float], ys: list[float] | None = None) -> np.ndarray:
+    """BEV centers, on the x axis by default."""
+    centers = np.zeros((len(xs), 2))
+    centers[:, 0] = xs
+    if ys is not None:
+        centers[:, 1] = ys
+    return centers
+
+
+def _frame(
+    gt_x: list[float],
+    gt_ids: list[int],
+    pred_x: list[float],
+    pred_ids: list[int],
+    gt_labels: list[int] | None = None,
+    pred_labels: list[int] | None = None,
+    pred_scores: list[float] | None = None,
+    ignored_x: list[float] | None = None,
+    ignored_labels: list[int] | None = None,
+    pred_y: list[float] | None = None,
+) -> TrackingFrame:
+    """One frame of boxes on the x axis, class 0, a 0.9 score and no ignored box by default."""
+    ignored_x = ignored_x or []
+    return TrackingFrame(
+        gt_xy=_xy(gt_x),
+        gt_labels=np.array(gt_labels or [0 for _ in gt_x], dtype=np.int64),
+        gt_ids=np.array(gt_ids, dtype=np.int64),
+        pred_xy=_xy(pred_x, pred_y),
+        pred_labels=np.array(pred_labels or [0 for _ in pred_x], dtype=np.int64),
+        pred_ids=np.array(pred_ids, dtype=np.int64),
+        pred_scores=np.array(pred_scores or [0.9 for _ in pred_x], dtype=np.float64),
+        ignored_xy=_xy(ignored_x),
+        ignored_labels=np.array(ignored_labels or [0 for _ in ignored_x], dtype=np.int64),
+    )
+
+
+class TestGating(unittest.TestCase):
+    """The boxes of the class and the pairs within reach."""
+
+    def test_the_matcher_holds_the_boxes_of_its_class_alone(self) -> None:
+        """
+        Input: a ground truth and a tracked box of class 0 and of class 1, matched for class 1.
+        Expected: the ids and the one distance of the class 1 boxes.
+        """
+        frame = _frame(
+            [0.0, 10.0], [1, 2], [0.5, 11.5], [7, 8], gt_labels=[0, 1], pred_labels=[0, 1]
+        )
+        matcher = TrackingMatcher(frame, 1, 2.0)
+
+        self.assertEqual(matcher.gt_ids.tolist(), [2])
+        self.assertEqual(matcher.pred_ids.tolist(), [8])
+        self.assertEqual(matcher.distance.tolist(), [[1.5]])
+
+    def test_the_distance_is_the_norm_of_both_bev_axes(self) -> None:
+        """
+        Input: a ground truth box at the origin and a tracked box 3 m along x and 4 m along y.
+        Expected: a distance of 5 m.
+        """
+        matcher = TrackingMatcher(_frame([0.0], [1], [3.0], [7], pred_y=[4.0]), 0, 5.0)
+
+        self.assertEqual(matcher.distance.tolist(), [[5.0]])
+
+    def test_a_pair_at_the_match_distance_is_within_reach_and_one_beyond_is_not(self) -> None:
+        """
+        Input: one ground truth box, tracked boxes 2.0 m and 2.5 m from it, a 2.0 m match distance.
+        Expected: the first pair is reachable, the second is not.
+        """
+        matcher = TrackingMatcher(_frame([0.0], [1], [2.0, 2.5], [7, 8]), 0, 2.0)
+
+        self.assertEqual(matcher.reachable.tolist(), [[True, False]])
+
+    def test_a_class_without_boxes_gives_empty_pairs(self) -> None:
+        """
+        Input: a frame without a box, matched for class 0.
+        Expected: an empty distance matrix and no pair.
+        """
+        matcher = TrackingMatcher(_frame([], [], [], []), 0, 2.0)
+
+        self.assertEqual(matcher.distance.shape, (0, 0))
+        self.assertEqual(matcher.clear_mot_match({}), {})
+
+
+class TestClearMotMatch(unittest.TestCase):
+    """The one to one pairs of CLEAR MOT."""
+
+    def test_the_previous_track_keeps_its_object_over_a_nearer_track(self) -> None:
+        """
+        Input: one object, track 8 at 0.1 m, then track 7 at 1.5 m that held the object in the
+          previous frame.
+        Expected: the object stays with track 7, and takes track 8 without a previous pair.
+        """
+        matcher = TrackingMatcher(_frame([0.0], [1], [0.1, 1.5], [8, 7]), 0, 2.0)
+
+        self.assertEqual(matcher.clear_mot_match({1: 7}), {0: 1})
+        self.assertEqual(matcher.clear_mot_match({}), {0: 0})
+
+    def test_a_previous_track_out_of_reach_gives_way(self) -> None:
+        """
+        Input: one object, its previous track 7 at 2.5 m and track 8 at 0.5 m.
+        Expected: the object is paired with track 8.
+        """
+        matcher = TrackingMatcher(_frame([0.0], [1], [2.5, 0.5], [7, 8]), 0, 2.0)
+
+        self.assertEqual(matcher.clear_mot_match({1: 7}), {0: 1})
+
+    def test_the_free_boxes_pair_by_the_smallest_total_distance(self) -> None:
+        """
+        Input: objects at 0 and 3, a track at 1 within reach of both and a track at -2 within
+          reach of the first alone.
+        Expected: both objects are paired, the first with the far track, where pairing every
+          object with its nearest track would leave the second without one.
+        """
+        matcher = TrackingMatcher(_frame([0.0, 3.0], [1, 2], [1.0, -2.0], [7, 8]), 0, 2.0)
+
+        self.assertEqual(matcher.clear_mot_match({}), {0: 1, 1: 0})
+
+    def test_a_free_object_takes_the_nearest_of_the_tracks_within_reach(self) -> None:
+        """
+        Input: one object, tracks 0.1 m and 1.5 m from it, in either order.
+        Expected: the object is paired with the track at 0.1 m in both orders.
+        """
+        near_first = TrackingMatcher(_frame([0.0], [1], [0.1, 1.5], [7, 8]), 0, 2.0)
+        near_last = TrackingMatcher(_frame([0.0], [1], [1.5, 0.1], [7, 8]), 0, 2.0)
+
+        self.assertEqual(near_first.clear_mot_match({}), {0: 0})
+        self.assertEqual(near_last.clear_mot_match({}), {0: 1})
+
+    def test_boxes_out_of_reach_stay_without_a_pair(self) -> None:
+        """
+        Input: one object and one track 5 m from it.
+        Expected: no pair.
+        """
+        matcher = TrackingMatcher(_frame([0.0], [1], [5.0], [7]), 0, 2.0)
+
+        self.assertEqual(matcher.clear_mot_match({}), {})
+
+    def test_a_carried_over_track_is_taken_from_the_free_boxes(self) -> None:
+        """
+        Input: objects at 0 and 1, track 7 at 0.9 that held the first in the previous frame.
+        Expected: track 7 stays with the first object, the second, though nearer, gets no pair.
+        """
+        matcher = TrackingMatcher(_frame([0.0, 1.0], [1, 2], [0.9], [7]), 0, 2.0)
+
+        self.assertEqual(matcher.clear_mot_match({1: 7}), {0: 0})
+
+    def test_a_track_two_objects_held_carries_over_to_the_first_alone(self) -> None:
+        """
+        Input: objects at 0 and 1, track 7 at 0.5 given as the previous track of both.
+        Expected: track 7 is paired with the first object alone.
+        """
+        matcher = TrackingMatcher(_frame([0.0, 1.0], [1, 2], [0.5], [7]), 0, 2.0)
+
+        self.assertEqual(matcher.clear_mot_match({1: 7, 2: 7}), {0: 0})
+
+    def test_an_object_without_a_previous_track_carries_no_track_over(self) -> None:
+        """
+        Input: one object without a previous pair, a box of track id -1 at 1.5 m and track 8 at
+          0.1 m.
+        Expected: the object takes the nearer track 8.
+        """
+        matcher = TrackingMatcher(_frame([0.0], [1], [1.5, 0.1], [-1, 8]), 0, 2.0)
+
+        self.assertEqual(matcher.clear_mot_match({}), {0: 1})
+
+
+class TestClaimsIgnored(unittest.TestCase):
+    """The tracked boxes that claim an ignored box."""
+
+    def test_the_claims_follow_the_order_of_the_selected_boxes(self) -> None:
+        """
+        Input: tracked boxes at 0, 20 and 40, ignored boxes at 0 and 40, the boxes at 40 and 20
+          selected in this order.
+        Expected: the box at 40 claims, the box at 20 does not, and the unselected box at 0 is
+          left out.
+        """
+        frame = _frame([], [], [0.0, 20.0, 40.0], [7, 8, 9], ignored_x=[0.0, 40.0])
+        matcher = TrackingMatcher(frame, 0, 2.0)
+
+        self.assertEqual(matcher.claims_ignored(np.array([2, 1])).tolist(), [True, False])
+
+    def test_one_ignored_box_goes_to_the_best_scored_track(self) -> None:
+        """
+        Input: two tracked boxes within reach of one ignored box, scored 0.6 and 0.9.
+        Expected: the box scored 0.9 claims it, the other does not.
+        """
+        frame = _frame([], [], [0.1, 0.5], [7, 8], pred_scores=[0.6, 0.9], ignored_x=[0.0])
+        matcher = TrackingMatcher(frame, 0, 2.0)
+
+        self.assertEqual(matcher.claims_ignored(np.array([0, 1])).tolist(), [False, True])
+
+    def test_the_scores_follow_the_selected_boxes(self) -> None:
+        """
+        Input: tracked boxes scored 0.6, 0.5 and 0.9, the first and the last within reach of one
+          ignored box and selected last first.
+        Expected: the box scored 0.9 claims it, the box scored 0.6 does not.
+        """
+        frame = _frame(
+            [], [], [0.1, 20.0, 0.5], [7, 8, 9], pred_scores=[0.6, 0.5, 0.9], ignored_x=[0.0]
+        )
+        matcher = TrackingMatcher(frame, 0, 2.0)
+
+        self.assertEqual(matcher.claims_ignored(np.array([2, 0])).tolist(), [True, False])
+
+    def test_an_ignored_box_of_another_class_is_not_claimed(self) -> None:
+        """
+        Input: a tracked box of class 0 on an ignored box of class 1.
+        Expected: no claim.
+        """
+        frame = _frame([], [], [0.0], [7], ignored_x=[0.0], ignored_labels=[1])
+        matcher = TrackingMatcher(frame, 0, 2.0)
+
+        self.assertEqual(matcher.claims_ignored(np.array([0])).tolist(), [False])
+
+    def test_a_class_without_an_ignored_box_gives_no_claim(self) -> None:
+        """
+        Input: two tracked boxes and no ignored box.
+        Expected: no claim.
+        """
+        matcher = TrackingMatcher(_frame([], [], [0.0, 1.0], [7, 8]), 0, 2.0)
+
+        self.assertEqual(matcher.claims_ignored(np.array([0, 1])).tolist(), [False, False])
+
+    def test_no_selected_box_gives_an_empty_mask(self) -> None:
+        """
+        Input: an ignored box and an empty selection of tracked boxes.
+        Expected: an empty mask.
+        """
+        frame = _frame([], [], [0.0], [7], ignored_x=[0.0])
+        matcher = TrackingMatcher(frame, 0, 2.0)
+
+        self.assertEqual(matcher.claims_ignored(np.array([], dtype=np.int64)).tolist(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
