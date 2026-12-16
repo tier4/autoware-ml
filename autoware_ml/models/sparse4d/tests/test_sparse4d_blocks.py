@@ -23,10 +23,12 @@ import torch
 import torch.nn as nn
 
 from autoware_ml.models.sparse4d.sparse4d_head import (
+    DecoupledInstanceAttention,
     SparseBox3DKeyPointsGenerator,
     SparseBox3DRefinementModule,
     SparseDeformableAggregation,
     SparseLevelGrid,
+    _keypoint_dropout,
 )
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 
@@ -163,3 +165,103 @@ class TestSparse4DBlocks(unittest.TestCase):
 
         # Half the keypoints sample the empty stage, the feature still reads at full strength
         self.assertTrue(torch.allclose(both[0, 0], feat[0], atol=1e-5))
+
+    def test_a_stage_stride_coarsens_the_grid_and_the_voxels(self) -> None:
+        """
+        Input: an 8 m grid of 1 m voxels pooled by a stride of 2, and a stage voxel at (1, 1, 1)
+          sampled at its center, 3 m.
+        Expected: a 4 by 4 by 4 grid of 2 m cells, the keypoint reads the stage voxel at full
+          weight, and a stride below one is refused.
+        """
+        grid = SparseLevelGrid([0.0, 0.0, 0.0, 8.0, 8.0, 8.0], grid_size=1.0, feature_stride=2)
+        level = grid(torch.tensor([[3.0, 4.0]]), torch.tensor([[1, 1, 1]]), torch.tensor([1]))
+
+        sampled, occupancy = level.sample(torch.full((1, 1, 1, 3), 3.0))
+
+        self.assertEqual(grid.grid_dims, (4, 4, 4))
+        self.assertEqual(level.voxel_size, 2.0)
+        self.assertTrue(torch.allclose(sampled[0, 0, 0], torch.tensor([3.0, 4.0])))
+        self.assertTrue(torch.allclose(occupancy, torch.ones((1, 1, 1))))
+        with self.assertRaisesRegex(ValueError, "feature_stride must be positive"):
+            SparseLevelGrid([0.0, 0.0, 0.0, 8.0, 8.0, 8.0], grid_size=1.0, feature_stride=0)
+
+    def test_learnable_keypoints_stay_within_half_the_box_size(self) -> None:
+        """
+        Input: a fixed keypoint at the center of a 2 m cube and two learnable keypoints.
+        Expected: the keypoints come out as (B, N, P, 3) with P the fixed plus the learnable
+          count, and every learnable offset stays within half the box size of the center.
+        """
+        generator = SparseBox3DKeyPointsGenerator(
+            embed_dims=EMBED_DIMS, fix_scale=[[0.0, 0.0, 0.0]], num_learnable_pts=2
+        )
+        anchor = torch.zeros((1, 3, NORMALIZED_BOX3D_DIM))
+        anchor[..., 3:6] = math.log(2.0)
+        anchor[..., 7] = 1.0
+
+        key_points = generator(anchor, torch.randn((1, 3, EMBED_DIMS)))
+
+        self.assertEqual(generator.num_pts, 3)
+        self.assertEqual(tuple(key_points.shape), (1, 3, 3, 3))
+        self.assertTrue(bool((key_points.abs() <= 1.0).all()))
+
+    def test_keypoint_dropout_drops_whole_samples_in_training_only(self) -> None:
+        """
+        Input: uniform weights over 8 samples and 2 groups, dropout 0.5 in training and in eval.
+        Expected: eval returns the weights unchanged. Training drops whole samples, shared by the
+          groups, and rescales the kept ones to twice their weight, so every value is 0 or 0.5.
+        """
+        weights = torch.full((1, 8, 8, 2), 0.25)
+        torch.manual_seed(0)
+
+        dropped = _keypoint_dropout(weights, 0.5, training=True)
+
+        self.assertTrue(torch.equal(_keypoint_dropout(weights, 0.5, training=False), weights))
+        self.assertTrue(torch.equal(dropped[..., 0], dropped[..., 1]))
+        self.assertTrue(set(dropped.unique().tolist()) <= {0.0, 0.5})
+        self.assertTrue(bool((dropped == 0).any()) and bool((dropped > 0).any()))
+
+    def test_keys_hidden_by_the_padding_mask_do_not_reach_the_output(self) -> None:
+        """
+        Input: a decoupled attention block reading two keys, the second one hidden by the padding
+          mask, with its features changed.
+        Expected: the output of every query stays the same.
+        """
+        torch.manual_seed(0)
+        block = DecoupledInstanceAttention(embed_dims=8, num_heads=2, dropout=0.0).eval()
+        feature = torch.randn((1, 3, 8))
+        anchor_embed = torch.randn((1, 3, 8))
+        key_feature = torch.randn((1, 2, 8))
+        key_embed = torch.randn((1, 2, 8))
+        changed = key_feature.clone()
+        changed[:, 1] += 10.0
+        padding = torch.tensor([[False, True]])
+
+        with torch.no_grad():
+            base = block(feature, anchor_embed, key_feature, key_embed, key_padding_mask=padding)
+            masked = block(feature, anchor_embed, changed, key_embed, key_padding_mask=padding)
+
+        torch.testing.assert_close(base, masked)
+
+    def test_the_attention_mask_blocks_the_keys_it_marks_for_one_query(self) -> None:
+        """
+        Input: a decoupled attention block with a mask that blocks the second key for the first
+          query only, the second key changed.
+        Expected: the first query stays the same, the second query reads the change.
+        """
+        torch.manual_seed(0)
+        block = DecoupledInstanceAttention(embed_dims=8, num_heads=2, dropout=0.0).eval()
+        feature = torch.randn((1, 3, 8))
+        anchor_embed = torch.randn((1, 3, 8))
+        key_feature = torch.randn((1, 2, 8))
+        key_embed = torch.randn((1, 2, 8))
+        changed = key_feature.clone()
+        changed[:, 1] += 10.0
+        mask = torch.zeros((3, 2), dtype=torch.bool)
+        mask[0, 1] = True
+
+        with torch.no_grad():
+            base = block(feature, anchor_embed, key_feature, key_embed, attn_mask=mask)
+            masked = block(feature, anchor_embed, changed, key_embed, attn_mask=mask)
+
+        torch.testing.assert_close(base[:, 0], masked[:, 0])
+        self.assertFalse(torch.allclose(base[:, 1], masked[:, 1]))
