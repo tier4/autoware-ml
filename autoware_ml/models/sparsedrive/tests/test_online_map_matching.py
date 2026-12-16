@@ -99,3 +99,28 @@ class TestOnlineMapMatching(unittest.TestCase):
         self.assertEqual(targets.cls_targets[0, :2].argmax(dim=-1).tolist(), [0, 2])
         expected = (torch.stack([pred[0], pred[1]]) + 10.0) / 20.0
         torch.testing.assert_close(targets.point_targets[0, :2], expected)
+
+    def test_a_diverged_prediction_fails_the_matching(self) -> None:
+        """
+        Input: one element and a query with a NaN point.
+        Expected: a ValueError instead of a matching on a cost that is not finite.
+        """
+        pred = torch.zeros(1, 2, 3, 2)
+        pred[0, 0, 1, 0] = float("nan")
+        ground_truth = OnlineMapGTBatch(
+            points=LINE[None, None],
+            labels=torch.tensor([[0]]),
+            closed=torch.tensor([[False]]),
+            has_map=torch.tensor([True]),
+        )
+
+        with self.assertRaisesRegex(ValueError, "not finite"):
+            assign_polylines(
+                torch.zeros(1, 2, 3),
+                pred,
+                ground_truth,
+                ROI,
+                ClassificationCost(),
+                line_cost_weight=10.0,
+                beta=0.01,
+            )
