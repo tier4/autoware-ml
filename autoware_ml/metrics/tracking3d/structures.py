@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Frames, states and CLEAR MOT counts of the 3D tracking metrics."""
+"""Frames, states and event counts of the 3D tracking metrics."""
 
 from __future__ import annotations
 
@@ -131,6 +131,56 @@ class ClearMotCounts(BaseModel):
     def precision(self) -> float:
         """Share of the tracked boxes that are matched, NaN without a tracked box."""
         return safe_division(self.tp, self.tp + self.fp)
+
+
+class IdentityCounts(BaseModel):
+    """Identity match counts, which every stream and class add to.
+
+    Attributes:
+        idtp: Ground truth boxes matched to a box of the track their object is paired with.
+        idfp: Tracked boxes matched to no box of the object their track is paired with and
+            claiming no ignored box.
+        idfn: Ground truth boxes matched to no box of the track their object is paired with.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+    idtp: int = 0
+    idfp: int = 0
+    idfn: int = 0
+
+    def __add__(self, other: IdentityCounts) -> IdentityCounts:
+        """Sum of the counts of two sets of boxes."""
+        return IdentityCounts(
+            idtp=self.idtp + other.idtp,
+            idfp=self.idfp + other.idfp,
+            idfn=self.idfn + other.idfn,
+        )
+
+    @classmethod
+    def total(cls, counts: Iterable[IdentityCounts]) -> IdentityCounts:
+        """Sum of the counts of every class."""
+        return sum(counts, cls())
+
+    @property
+    def num_gt(self) -> int:
+        """Ground truth boxes."""
+        return self.idtp + self.idfn
+
+    @property
+    def idf1(self) -> float:
+        """Identity F1, NaN without a ground truth box and a tracked box."""
+        return safe_division(2 * self.idtp, 2 * self.idtp + self.idfp + self.idfn)
+
+    @property
+    def idp(self) -> float:
+        """Share of the tracked boxes that are identity matches, NaN without a tracked box."""
+        return safe_division(self.idtp, self.idtp + self.idfp)
+
+    @property
+    def idr(self) -> float:
+        """Share of the ground truth boxes that are identity matches, NaN without ground truth."""
+        return safe_division(self.idtp, self.num_gt)
 
 
 class TrackingState(BaseModel):

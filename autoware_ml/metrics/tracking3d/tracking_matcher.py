@@ -30,8 +30,9 @@ _UNREACHABLE_COST = 1e6
 class TrackingMatcher:
     """Ground truth and tracked boxes of one class in one frame, gated by BEV center distance.
 
-    The distances and the pairs within reach depend on no earlier frame. On top of them the
-    matcher runs the CLEAR MOT match and decides which tracked boxes claim an ignored box.
+    The distances and the pairs within reach depend on no earlier frame, the identity metrics
+    read them directly. On top of them the matcher runs the CLEAR MOT match and decides which
+    tracked boxes claim an ignored box.
 
     Attributes:
         gt_ids: Instance ids of the ground truth boxes of the class.
