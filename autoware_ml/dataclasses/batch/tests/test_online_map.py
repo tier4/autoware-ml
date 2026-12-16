@@ -134,6 +134,28 @@ class TestOnlineMap(unittest.TestCase):
         self.assertEqual(unmapped.labels.shape, (1, 0))
         self.assertEqual(unmapped.has_map.tolist(), [False])
 
+    def test_a_mapped_frame_without_elements_in_the_region_stays_supervised(self) -> None:
+        """
+        Input: a mapped frame whose only element lies outside the region, and a mapped frame
+          without any element.
+        Expected: both frames are flagged with a map and hold no slot, so they supervise the
+          absence of map elements.
+        """
+        outside = elements(([(60.0, 0.0), (65.0, 0.0)], 1, False))
+        empty = FrameMapElements(
+            points=np.zeros((0, 2)),
+            lengths=np.zeros(0, dtype=np.int64),
+            labels=np.zeros(0, dtype=np.int64),
+            areas=np.zeros(0, dtype=bool),
+        )
+
+        batch = OnlineMapGTBatch.collate_gt_samples(
+            [OnlineMapGTSample(outside, SPEC), OnlineMapGTSample(empty, SPEC)], [None, None]
+        )
+
+        self.assertEqual(batch.has_map.tolist(), [True, True])
+        self.assertEqual(batch.points.shape, (2, 0, 5, 2))
+
     def test_a_region_leaving_the_crop_square_raises(self) -> None:
         """
         Input: a crop square of half size 50 while the region corners lie 56 m from the origin.
