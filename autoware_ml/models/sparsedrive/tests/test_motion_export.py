@@ -36,12 +36,12 @@ from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
     make_anchor,
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
-from autoware_ml.models.sparsedrive.instance_queue import QueueState
 from autoware_ml.models.sparsedrive.tests.motion_fixtures import build_motion_head
 from autoware_ml.models.sparsedrive.model import SparseDriveModel
 from autoware_ml.models.sparsedrive.motion_head import (
     MOTION_EXPORT_INPUT_NAMES,
     MOTION_EXPORT_OUTPUT_NAMES,
+    MOTION_STATE_OUTPUT_NAMES,
 )
 from autoware_ml.models.segmentation3d.encoders.voxel import SweepSplitVoxelFeatureEncoder
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
@@ -85,9 +85,9 @@ class TestMotionExport(unittest.TestCase):
     def test_the_motion_graph_predicts_a_stream_like_the_head(self) -> None:
         """
         Input: the motion export module run over two frames of one stream, the history of the first
-          frame feeding the second.
+          frame feeding the second, and the head carrying its own history over the same frames.
         Expected: the graph takes no encoder stage, the detection graph also returns the instance
-          features, every output of both frames matches the head stepping on the same detections.
+          features, every output of both frames matches the head and the history it keeps.
         """
         device = torch.device("cuda")
         model = build_model(self.tmp_path).to(device).eval()
@@ -98,8 +98,10 @@ class TestMotionExport(unittest.TestCase):
         self.assertEqual(specs["det3d_head"].output_names[-1], "instance_feature")
 
         head = model.motion_head
+        head.reset()
         state = list(spec.args[3:7])
         queries = spec.args[0].shape[1]
+        pose = torch.eye(4, device=device)[None]
         for frame in range(2):
             generator = torch.Generator().manual_seed(frame)
             prediction = spec.args[1].cpu() + torch.randn(spec.args[1].shape, generator=generator)
@@ -109,26 +111,23 @@ class TestMotionExport(unittest.TestCase):
                 prediction.to(device),
                 torch.randn(1, queries, CLASSES, generator=generator).to(device),
             ]
-            stream = [
-                torch.randint(0, queries, (1, TEMPORAL), generator=generator).to(device),
-                torch.full((1,), float(frame > 0), device=device),
-                torch.eye(4, device=device)[None],
-            ]
+            carried_index = torch.randint(0, queries, (1, TEMPORAL), generator=generator)
+            carried_index = carried_index.to(device)
+            continues = torch.tensor([frame > 0], device=device)
             with torch.no_grad():
-                outputs = spec.module(*detections, *state, *stream)
-                reference, next_state = head.step(
+                outputs = spec.module(*detections, *state, carried_index, continues.float(), pose)
+                reference = head(
                     *detections,
                     spec.module.bbox_head.anchor_encoder,
-                    QueueState(*state),
-                    stream[1] > 0.5,
-                    stream[0],
-                    stream[2],
+                    continues,
+                    carried_index if frame > 0 else None,
+                    pose,
                 )
             named = dict(zip(spec.output_names, outputs, strict=True))
             torch.testing.assert_close(named["agent_trajectories"], reference.agent_trajectories)
             torch.testing.assert_close(named["agent_mode_logits"], reference.agent_mode_logits)
-            for name, expected in zip(MOTION_EXPORT_OUTPUT_NAMES[2:], next_state, strict=True):
-                torch.testing.assert_close(named[name], expected)
+            for name, expected in zip(MOTION_STATE_OUTPUT_NAMES, head._queue_state, strict=True):
+                torch.testing.assert_close(named[name], expected, msg=name)
             state = list(outputs[2:])
 
     @requires_cuda_spconv
