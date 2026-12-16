@@ -324,6 +324,23 @@ class TestSparse4DInstanceBank(unittest.TestCase):
                         max_time_interval=max_interval,
                     )
 
+    def test_instance_bank_rejects_a_confidence_decay_outside_the_unit_interval(self) -> None:
+        """
+        Input: a negative, a zero and a growing confidence decay.
+        Expected: a ValueError each, instead of NaN, dropped or growing cached confidences.
+        """
+        anchors = np.zeros((BANK_ANCHORS, NORMALIZED_BOX3D_DIM), dtype=np.float32)
+        for confidence_decay in (-0.5, 0.0, 1.5):
+            with self.subTest(confidence_decay=confidence_decay):
+                with self.assertRaisesRegex(ValueError, "confidence_decay must be in"):
+                    InstanceBank(
+                        num_anchor=BANK_ANCHORS,
+                        embed_dims=8,
+                        anchor=FixedAnchor(anchors),
+                        num_temp_instances=NUM_TEMP,
+                        confidence_decay=confidence_decay,
+                    )
+
     def test_instance_bank_rejects_anchors_of_another_shape(self) -> None:
         """
         Input: anchors of 8 instances given to a bank of 9 instances.

@@ -183,7 +183,7 @@ class InstanceBank(nn.Module):
 
         Raises:
             ValueError: If the anchors have another shape, the temporal instances do not fit the
-                anchors or the time gate is empty.
+                anchors, the time gate is empty or the confidence decay leaves ``(0, 1]``.
         """
         super().__init__()
         if tuple(anchor.anchors.shape) != (num_anchor, NORMALIZED_BOX3D_DIM):
@@ -201,6 +201,8 @@ class InstanceBank(nn.Module):
                 "The time gate needs 0 < min_time_interval < max_time_interval, got "
                 f"{min_time_interval} and {max_time_interval}."
             )
+        if not 0 < confidence_decay <= 1:
+            raise ValueError(f"confidence_decay must be in (0, 1], got {confidence_decay}.")
         self.num_anchor = num_anchor
         self.embed_dims = embed_dims
         self.num_temp_instances = num_temp_instances
