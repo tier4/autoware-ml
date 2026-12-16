@@ -104,3 +104,24 @@ class TestInstanceQueue(unittest.TestCase):
         forward[0, 0, 3] = -2.0
         state = advance_queue(state, torch.tensor([True]), torch.arange(2)[None], forward, 1)
         self.assertEqual(queue_history(state)[1][0, 0, 0, 0].item(), 8.0)
+
+    def test_a_restart_drops_a_non_finite_history(self) -> None:
+        """
+        Input: an entry pushed with non-finite features and anchors, then a lane restart.
+        Expected: the history read after the restart is finite.
+        """
+        state = advance_queue(
+            QueueState.empty(1, 2, QUERIES, DIMS, 1, torch.device("cpu")),
+            torch.tensor([True]),
+            torch.zeros(1, 0, dtype=torch.long),
+            IDENTITY,
+            1,
+        )
+        nan = float("nan")
+        state = push_queue(
+            state, torch.full((1, QUERIES, DIMS), nan), torch.full((1, QUERIES, 10), nan), 1
+        )
+        state = advance_queue(state, torch.tensor([False]), torch.arange(2)[None], IDENTITY, 1)
+        feature, anchor, _ = queue_history(state)
+        self.assertTrue(feature.isfinite().all())
+        self.assertTrue(anchor.isfinite().all())

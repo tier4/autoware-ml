@@ -109,9 +109,10 @@ def advance_queue(
         prev2current.to(state.anchor.dtype),
     ).reshape(state.anchor.shape)
     # No in-place writes, a state built under trainer.validate or test is an inference tensor
+    # Selected, not multiplied, so a restart also drops a non-finite history
     return QueueState(
-        feature=state.feature,
-        anchor=anchor,
+        feature=state.feature.masked_fill(restart[:, None, None, None], 0.0),
+        anchor=anchor.masked_fill(restart[:, None, None, None], 0.0),
         query_map=torch.where(restart[:, None, None], torch.full_like(query_map, -1), query_map),
         count=torch.where(restart, torch.zeros_like(state.count), state.count),
         age=torch.where(restart, torch.full_like(state.age, stride), state.age + 1),
