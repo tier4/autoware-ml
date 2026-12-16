@@ -44,7 +44,7 @@ class OnlineMapEvalFrame(BaseModel):
     pred_labels: Int[torch.Tensor, " num_preds"]
     gt_points: Float[torch.Tensor, "num_gts num_points 2"]
     gt_labels: Int[torch.Tensor, " num_gts"]
-    scored: bool = True
+    scored: bool
 
     @model_validator(mode="after")
     def _check_rows(self) -> OnlineMapEvalFrame:

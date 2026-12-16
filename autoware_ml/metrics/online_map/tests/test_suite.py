@@ -42,6 +42,7 @@ def shifted(offset: float) -> Float64[np.ndarray, "5 2"]:
 def frame(
     preds: list[tuple[Float64[np.ndarray, "5 2"], float, int]],
     gts: list[tuple[Float64[np.ndarray, "5 2"], int]],
+    scored: bool = True,
 ) -> dict:
     """One frame of predictions (points, score, label) and ground truth (points, label)."""
     return {
@@ -50,6 +51,7 @@ def frame(
         "pred_labels": torch.tensor([label for _, _, label in preds]),
         "gt_points": torch.tensor(np.stack([g for g, _ in gts]), dtype=torch.float32),
         "gt_labels": torch.tensor([label for _, label in gts]),
+        "scored": scored,
     }
 
 
@@ -109,3 +111,14 @@ class TestOnlineMapMetrics(unittest.TestCase):
         self.assertAlmostEqual(report["AP_divider"], 1.0)
         self.assertNotIn("AP_boundary", report)
         self.assertAlmostEqual(report["mAP"], 1.0)
+
+    def test_a_frame_without_the_scored_flag_is_refused(self) -> None:
+        """
+        Input: a frame built without saying whether the metrics score it.
+        Expected: a validation error, so a padding frame cannot be scored by default.
+        """
+        fields = frame([(LINE, 0.9, 0)], [(LINE, 0)])
+        del fields["scored"]
+
+        with self.assertRaisesRegex(ValueError, "scored"):
+            OnlineMapEvalFrame(**fields)
