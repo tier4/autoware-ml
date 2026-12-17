@@ -32,7 +32,7 @@ from jaxtyping import Float
 
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DHeadOutputs
-from autoware_ml.models.sparse4d.sparse4d_head import Sparse4DHead
+from autoware_ml.models.sparse4d.sparse4d_head import DenoisingQueryGenerator, Sparse4DHead
 from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
     build_sparse4d_head,
     forward_frame,
@@ -71,7 +71,7 @@ def _forward_batch() -> tuple[Sparse4DHead, Sparse4DHeadOutputs, Detection3DGTBa
         point_cloud_range=_POINT_CLOUD_RANGE,
         feature_strides=(2,),
         num_temp_instances=8,
-        dn_query_budget=12,
+        denoising=DenoisingQueryGenerator(query_budget=12),
         compute_dtype="float32",
     ).train()
     gt = gt_batch(list(_BOXES), list(_LABELS))
