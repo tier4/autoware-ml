@@ -377,25 +377,31 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertTrue(torch.isinf(anchors[0, 0]).all())
         self.assertTrue(torch.isfinite(anchors[0, 1]).all())
 
-    def test_box_loss_of_a_layer_also_trains_the_previous_box_head(self) -> None:
-        """Test that the box loss of a layer also trains the previous box head.
+    def test_losses_of_a_layer_train_only_its_own_and_the_previous_box_head(self) -> None:
+        """Test that the losses of a layer train only its own and the previous box head.
 
-        Input: a decoder in training without denoising, and a loss on the boxes of its
-        second layer only.
-        Expected: the loss reaches the box heads of the first and second layers (look
-        forward twice) but not of the third.
-        Check: the gradients of the three box heads.
+        Input: a decoder in training without denoising, and a loss on the boxes and logits of
+        its last layer only.
+        Expected: the loss reaches the box heads of the last two layers (look forward twice)
+        but not of the first, and the input projection through the memory. The initial
+        queries and boxes are detached, so it does not reach the query selection.
+        Check: the modules with a nonzero gradient.
         """
         decoder = self._decoder(num_denoising=0).train()
 
         out = decoder(self._feats())
-        out.all_bbox_preds[1].sum().backward()
+        (out.all_bbox_preds[-1].sum() + out.all_cls_scores[-1].sum()).backward()
 
         reached = [
-            any(p.grad is not None and p.grad.abs().sum() > 0 for p in head.parameters())
-            for head in decoder.dec_bbox_head
+            any(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
+            for module in (
+                *decoder.dec_bbox_head,
+                decoder.input_proj,
+                decoder.enc_output,
+                decoder.enc_bbox_head,
+            )
         ]
-        self.assertEqual(reached, [True, True, False])
+        self.assertEqual(reached, [False, True, True, True, False, False])
 
     def test_gradients_reach_every_parameter_even_without_boxes(self) -> None:
         """Test that gradients reach every parameter, even without boxes.
