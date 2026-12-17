@@ -128,6 +128,28 @@ class TestIdentityPairing(unittest.TestCase):
 
         self.assertEqual(report["idf1"], 1.0)
 
+    def test_the_counts_of_every_stream_add_up(self) -> None:
+        """
+        Input: a stream with an object on track 5 and a stream with an object and a track 50 m
+          from it.
+        Expected: one match, one miss and one false positive over both streams, an IDF1 of 1/2.
+        """
+        streams = [
+            [tracking_frame([0.0], [1], [0.0], [5])],
+            [tracking_frame([0.0], [1], [50.0], [5])],
+        ]
+        report = _report(streams)
+
+        self.assertEqual(report["idf1"], 0.5)
+
+    def test_a_stream_without_frames_adds_nothing(self) -> None:
+        """
+        Input: a stream without a frame next to a stream with an object on track 5.
+        Expected: an IDF1 of 1, and every metric NaN for the empty stream alone.
+        """
+        self.assertEqual(_report([[], [tracking_frame([0.0], [1], [0.0], [5])]])["idf1"], 1.0)
+        self.assertTrue(math.isnan(_report([[]])["idf1"]))
+
 
 class TestIdentityCounts(unittest.TestCase):
     """The boxes the identity counts hold."""
@@ -192,6 +214,37 @@ class TestIdentityCounts(unittest.TestCase):
         self.assertEqual(report["idp"], 1.0)
         self.assertEqual(report["idr"], 0.5)
 
+    def test_a_box_on_an_object_under_another_track_claims_no_ignored_box(self) -> None:
+        """
+        Input: an object with an ignored box 1 m from it, on track 5 over three frames and on
+          track 6 in the fourth.
+        Expected: the box of track 6 is on the object, so it stays a false positive next to the
+          ignored box, and every metric is 3/4 as without the ignored box.
+        """
+        frames = [
+            tracking_frame([0.0], [1], [0.0], [track_id], ignored_x=[1.0])
+            for track_id in (5, 5, 5, 6)
+        ]
+        report = _report([frames])
+
+        self.assertEqual(report["idp"], 0.75)
+        self.assertEqual(report["idr"], 0.75)
+        self.assertEqual(report["idf1"], 0.75)
+
+    def test_a_second_track_on_an_object_is_left_out_on_an_ignored_box(self) -> None:
+        """
+        Input: an object on track 5 over two frames, in the second with track 6 at 0.5 m from it
+          and an ignored box at 1 m.
+        Expected: track 6 gets no ground truth box in its frame and claims the ignored box, so
+          ID precision is 1, and 2/3 without the ignored box.
+        """
+        first = tracking_frame([0.0], [1], [0.0], [5])
+        report = _report([[first, tracking_frame([0.0], [1], [0.0, 0.5], [5, 6], ignored_x=[1.0])]])
+        report_without = _report([[first, tracking_frame([0.0], [1], [0.0, 0.5], [5, 6])]])
+
+        self.assertEqual(report["idp"], 1.0)
+        self.assertEqual(report_without["idp"], 2 / 3)
+
     def test_a_box_below_the_score_threshold_leaves(self) -> None:
         """
         Input: an object on track 5 and a track scored 0.4 without an object.
@@ -212,6 +265,17 @@ class TestIdentityCounts(unittest.TestCase):
         self.assertEqual(report["idf1"], 0.0)
         self.assertEqual(report["idp"], 0.0)
         self.assertTrue(math.isnan(report["idr"]))
+
+    def test_ground_truth_without_a_track_scores_zero_and_no_precision(self) -> None:
+        """
+        Input: one frame with a ground truth box and no track.
+        Expected: an IDF1 and an ID recall of 0, an undefined ID precision.
+        """
+        report = _report([[tracking_frame([0.0], [1], [], [])]])
+
+        self.assertEqual(report["idf1"], 0.0)
+        self.assertEqual(report["idr"], 0.0)
+        self.assertTrue(math.isnan(report["idp"]))
 
     def test_frames_without_boxes_are_undefined(self) -> None:
         """

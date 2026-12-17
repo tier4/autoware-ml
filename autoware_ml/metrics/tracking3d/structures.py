@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Self
 
 import numpy as np
 from jaxtyping import Float, Int64
@@ -66,7 +67,24 @@ class TrackingFrame(BaseModel):
         )
 
 
-class ClearMotCounts(BaseModel):
+class _Counts(BaseModel):
+    """Counts that add up field by field, over classes and streams."""
+
+    model_config = ConfigDict(strict=True)
+
+    def __add__(self, other: Self) -> Self:
+        """Sum of every count of both."""
+        return type(self).model_validate(
+            {name: getattr(self, name) + getattr(other, name) for name in type(self).model_fields}
+        )
+
+    @classmethod
+    def total(cls, counts: Iterable[Self]) -> Self:
+        """Sum of every count over ``counts``."""
+        return sum(counts, cls())
+
+
+class ClearMotCounts(_Counts):
     """CLEAR MOT event counts, which the matching of every frame adds to in place.
 
     Attributes:
@@ -80,8 +98,6 @@ class ClearMotCounts(BaseModel):
         match_distance_sum: Sum of the BEV center distances of the matches in meters.
     """
 
-    model_config = ConfigDict(strict=True)
-
     tp: int = 0
     fp: int = 0
     fn: int = 0
@@ -90,24 +106,6 @@ class ClearMotCounts(BaseModel):
     num_gt: int = 0
     num_gt_tracks: int = 0
     match_distance_sum: float = 0.0
-
-    def __add__(self, other: ClearMotCounts) -> ClearMotCounts:
-        """Sum of the counts of two sets of events."""
-        return ClearMotCounts(
-            tp=self.tp + other.tp,
-            fp=self.fp + other.fp,
-            fn=self.fn + other.fn,
-            id_switches=self.id_switches + other.id_switches,
-            fragmentations=self.fragmentations + other.fragmentations,
-            num_gt=self.num_gt + other.num_gt,
-            num_gt_tracks=self.num_gt_tracks + other.num_gt_tracks,
-            match_distance_sum=self.match_distance_sum + other.match_distance_sum,
-        )
-
-    @classmethod
-    def total(cls, counts: Iterable[ClearMotCounts]) -> ClearMotCounts:
-        """Sum of the counts of every class."""
-        return sum(counts, cls())
 
     @property
     def mota(self) -> float:
@@ -133,34 +131,19 @@ class ClearMotCounts(BaseModel):
         return safe_division(self.tp, self.tp + self.fp)
 
 
-class IdentityCounts(BaseModel):
+class IdentityCounts(_Counts):
     """Identity match counts, which every stream and class add to.
 
     Attributes:
         idtp: Ground truth boxes matched to a box of the track their object is paired with.
-        idfp: Tracked boxes matched to no box of the object their track is paired with and
-            claiming no ignored box.
+        idfp: Tracked boxes matched to no box of the object their track is paired with, without
+            the boxes ``Mota`` counts as neither a match nor a false positive.
         idfn: Ground truth boxes matched to no box of the track their object is paired with.
     """
-
-    model_config = ConfigDict(strict=True)
 
     idtp: int = 0
     idfp: int = 0
     idfn: int = 0
-
-    def __add__(self, other: IdentityCounts) -> IdentityCounts:
-        """Sum of the counts of two sets of boxes."""
-        return IdentityCounts(
-            idtp=self.idtp + other.idtp,
-            idfp=self.idfp + other.idfp,
-            idfn=self.idfn + other.idfn,
-        )
-
-    @classmethod
-    def total(cls, counts: Iterable[IdentityCounts]) -> IdentityCounts:
-        """Sum of the counts of every class."""
-        return sum(counts, cls())
 
     @property
     def num_gt(self) -> int:
@@ -169,7 +152,7 @@ class IdentityCounts(BaseModel):
 
     @property
     def idf1(self) -> float:
-        """Identity F1, NaN without a ground truth box and a tracked box."""
+        """Identity F1, NaN without any box."""
         return safe_division(2 * self.idtp, 2 * self.idtp + self.idfp + self.idfn)
 
     @property
