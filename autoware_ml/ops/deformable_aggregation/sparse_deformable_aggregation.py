@@ -50,6 +50,23 @@ class LevelSamples(NamedTuple):
     occupancy: Float[torch.Tensor, "batch_size num_queries num_points"]
 
 
+class CornerLookup(NamedTuple):
+    """The 8 cells around every keypoint of one sparse stage.
+
+    Attributes:
+        rows: Feature row of every corner, ``EMPTY_ROW`` for empty or outside cells.
+        weights: Trilinear weight of every corner.
+    """
+
+    rows: Integer[torch.Tensor, "batch_size num_queries num_points 8"]
+    weights: Float[torch.Tensor, "batch_size num_queries num_points 8"]
+
+    @property
+    def occupancy(self) -> Float[torch.Tensor, "batch_size num_queries num_points"]:
+        """Interpolation weight of every keypoint that landed on occupied voxels."""
+        return (self.weights * (self.rows != EMPTY_ROW)).sum(dim=-1)
+
+
 @dataclass(frozen=True)
 class SparseLevel:
     """Features of one sparse encoder stage with the voxel lookup of its dense grid.
@@ -69,10 +86,48 @@ class SparseLevel:
     grid_origin: tuple[float, float, float]
     voxel_size: float
 
+    def lookup_corners(
+        self, key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"]
+    ) -> CornerLookup:
+        """Find the feature rows and the trilinear weights of the 8 cells around every keypoint.
+
+        Args:
+            key_points: Metric keypoints ``(B, N, P, 3)``.
+
+        Returns:
+            The feature rows and the weights of the corners of every keypoint.
+        """
+        size_x, size_y, size_z = self.grid_dims
+        num_cells = size_x * size_y * size_z
+        batch_size = key_points.shape[0]
+        device = self.index_grid.device
+        origin = device_constant(self.grid_origin, key_points.dtype, key_points.device)
+        continuous = (key_points - origin) / self.voxel_size - 0.5
+        base_cell = continuous.floor()
+        fraction = continuous - base_cell
+        corners = device_constant(CORNERS, torch.long, device)
+        cells = base_cell.long()[..., None, :] + corners
+        upper_corner = device_constant(CORNERS, torch.bool, device)
+        factor = torch.where(upper_corner, fraction[..., None, :], 1.0 - fraction[..., None, :])
+        # The product of the three axis factors written out: the backward of prod() checks its input
+        # for zeros on the host and then takes a cumulative product, both slow at this size
+        weights = factor[..., 0] * factor[..., 1] * factor[..., 2]
+        upper = device_constant(self.grid_dims, torch.long, device)
+        in_bounds = ((cells >= 0) & (cells < upper)).all(dim=-1)
+        batch_offsets = torch.arange(batch_size, device=device).view(-1, 1, 1, 1) * num_cells
+        flat = ((cells[..., 2] * size_y + cells[..., 1]) * size_x + cells[..., 0]) + batch_offsets
+        rows = torch.where(
+            in_bounds, self.index_grid[flat.clamp(0, batch_size * num_cells - 1)], EMPTY_ROW
+        )
+        return CornerLookup(rows=rows, weights=weights)
+
     def sample(
         self, key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"]
     ) -> LevelSamples:
         """Sample the stage trilinearly at metric keypoints, empty cells read zeros.
+
+        With autograd on, the fused kernels of :class:`_WeightedGather` keep no gathered rows for
+        backward.
 
         Args:
             key_points: Metric keypoints ``(B, N, P, 3)``.
@@ -81,97 +136,13 @@ class SparseLevel:
             Sampled features ``(B, N, P, C)`` and the interpolation weight on occupied voxels
             ``(B, N, P)``.
         """
-        return _sample_level(
-            self.feat,
-            self.index_grid,
-            key_points,
-            self.grid_dims,
-            self.grid_origin,
-            self.voxel_size,
-        )
-
-
-class CornerLookup(NamedTuple):
-    """The 8 cells around every keypoint of one sparse stage.
-
-    Attributes:
-        rows: Feature row of every corner, ``EMPTY_ROW`` for empty or outside cells.
-        weights: Trilinear weight of every corner.
-    """
-
-    rows: Integer[torch.Tensor, "batch_size num_queries num_points 8"]
-    weights: Float[torch.Tensor, "batch_size num_queries num_points 8"]
-
-
-def _lookup_corners(
-    index_grid: Int32[torch.Tensor, " num_cells"],
-    key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
-    grid_dims: tuple[int, int, int],
-    grid_origin: tuple[float, float, float],
-    voxel_size: float,
-) -> CornerLookup:
-    """Find the feature rows and the trilinear weights of the 8 cells around every keypoint.
-
-    Args:
-        index_grid: Feature row of every cell of the dense grid of every sample, ``EMPTY_ROW``
-            for empty cells.
-        key_points: Metric keypoints ``(B, N, P, 3)``.
-        grid_dims: Cells of the grid along x, y and z.
-        grid_origin: Metric corner of the grid.
-        voxel_size: Cell size in meters.
-
-    Returns:
-        The feature rows and the weights of the corners of every keypoint.
-    """
-    size_x, size_y, size_z = grid_dims
-    num_cells = size_x * size_y * size_z
-    batch_size = key_points.shape[0]
-    device = index_grid.device
-    origin = device_constant(grid_origin, key_points.dtype, key_points.device)
-    continuous = (key_points - origin) / voxel_size - 0.5
-    base_cell = continuous.floor()
-    fraction = continuous - base_cell
-    corners = device_constant(CORNERS, torch.long, device)
-    cells = base_cell.long()[..., None, :] + corners
-    upper_corner = device_constant(CORNERS, torch.bool, device)
-    factor = torch.where(upper_corner, fraction[..., None, :], 1.0 - fraction[..., None, :])
-    # The product of the three axis factors written out: the backward of prod() checks its input
-    # for zeros on the host and then takes a cumulative product, both slow at this size
-    weights = factor[..., 0] * factor[..., 1] * factor[..., 2]
-    upper = device_constant(grid_dims, torch.long, device)
-    in_bounds = ((cells >= 0) & (cells < upper)).all(dim=-1)
-    batch_offsets = torch.arange(batch_size, device=device).view(-1, 1, 1, 1) * num_cells
-    flat = ((cells[..., 2] * size_y + cells[..., 1]) * size_x + cells[..., 0]) + batch_offsets
-    rows = torch.where(in_bounds, index_grid[flat.clamp(0, batch_size * num_cells - 1)], EMPTY_ROW)
-    return CornerLookup(rows=rows, weights=weights)
-
-
-def _occupancy(corners: CornerLookup) -> Float[torch.Tensor, "batch_size num_queries num_points"]:
-    """Sum the trilinear weights of the occupied corners of every keypoint.
-
-    Args:
-        corners: Feature rows and weights of the corners.
-
-    Returns:
-        Interpolation weight of every keypoint that landed on occupied voxels.
-    """
-    return (corners.weights * (corners.rows != EMPTY_ROW)).sum(dim=-1)
-
-
-def _sample_level(
-    feat: Float[torch.Tensor, "num_rows channels"],
-    index_grid: Int32[torch.Tensor, " num_cells"],
-    key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
-    grid_dims: tuple[int, int, int],
-    grid_origin: tuple[float, float, float],
-    voxel_size: float,
-) -> LevelSamples:
-    """Interpolate the features of the 8 cells around every keypoint, see :class:`SparseLevel`."""
-    corners = _lookup_corners(index_grid, key_points, grid_dims, grid_origin, voxel_size)
-    gathered = F.embedding(corners.rows, feat, padding_idx=EMPTY_ROW)
-    return LevelSamples(
-        features=(gathered * corners.weights[..., None]).sum(dim=-2), occupancy=_occupancy(corners)
-    )
+        corners = self.lookup_corners(key_points)
+        if torch.is_grad_enabled():
+            features = _WeightedGather.apply(self.feat, corners.rows, corners.weights)
+        else:
+            gathered = F.embedding(corners.rows, self.feat, padding_idx=EMPTY_ROW)
+            features = (gathered * corners.weights[..., None]).sum(dim=-2)
+        return LevelSamples(features=features, occupancy=corners.occupancy)
 
 
 class _WeightedGather(Function):
@@ -274,29 +245,6 @@ class _WeightedGather(Function):
         return grad_feat, None, grad_weights
 
 
-def _sample_stage(
-    level: SparseLevel, key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"]
-) -> LevelSamples:
-    """Sample one stage, without keeping the gathered rows for backward when it trains.
-
-    Args:
-        level: The sampled stage.
-        key_points: Metric keypoints ``(B, N, P, 3)``.
-
-    Returns:
-        The samples of the stage at the keypoints.
-    """
-    if torch.is_grad_enabled():
-        corners = _lookup_corners(
-            level.index_grid, key_points, level.grid_dims, level.grid_origin, level.voxel_size
-        )
-        return LevelSamples(
-            features=_WeightedGather.apply(level.feat, corners.rows, corners.weights),
-            occupancy=_occupancy(corners),
-        )
-    return level.sample(key_points)
-
-
 def _aggregate(
     key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
     weights: Float[torch.Tensor, "batch_size num_queries num_samples num_groups"],
@@ -306,7 +254,7 @@ def _aggregate(
     """Weighted sum of the samples of every level, divided by the weight on occupied voxels."""
     batch_size, num_anchor, num_samples, num_groups = weights.shape
     channels = levels[0].feat.shape[1]
-    samples = [_sample_stage(level, key_points) for level in levels]
+    samples = [level.sample(key_points) for level in levels]
     sampled = torch.cat([sample.features for sample in samples], dim=2).reshape(
         batch_size, num_anchor, num_samples, num_groups, channels // num_groups
     )

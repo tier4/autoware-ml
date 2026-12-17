@@ -26,6 +26,7 @@ from unittest import mock
 import onnx
 import torch
 import torch.nn as nn
+from jaxtyping import Float, Int32
 from onnx import helper
 
 from autoware_ml.ops.deformable_aggregation.sparse_deformable_aggregation import (
@@ -50,8 +51,10 @@ def _random_level(
 
 
 def _reference(
-    key_points: torch.Tensor, weights: torch.Tensor, levels: list[SparseLevel]
-) -> torch.Tensor:
+    key_points: Float[torch.Tensor, "1 num_queries num_points 3"],
+    weights: Float[torch.Tensor, "1 num_queries num_samples num_groups"],
+    levels: list[SparseLevel],
+) -> Float[torch.Tensor, "1 num_queries channels"]:
     """Loop over anchors, samples and corners as the TensorRT plugin does."""
     _, num_anchor, num_points, _ = key_points.shape
     num_groups = weights.shape[-1]
@@ -89,15 +92,30 @@ def _reference(
 
 
 class _TwoLevelAggregation(nn.Module):
+    """Aggregation over a fine and a coarse level, the module the export tests trace."""
+
     def forward(
         self,
-        key_points: torch.Tensor,
-        weights: torch.Tensor,
-        feat_fine: torch.Tensor,
-        feat_coarse: torch.Tensor,
-        grid_fine: torch.Tensor,
-        grid_coarse: torch.Tensor,
-    ) -> torch.Tensor:
+        key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
+        weights: Float[torch.Tensor, "batch_size num_queries num_samples num_groups"],
+        feat_fine: Float[torch.Tensor, "num_fine_rows channels"],
+        feat_coarse: Float[torch.Tensor, "num_coarse_rows channels"],
+        grid_fine: Int32[torch.Tensor, " num_fine_cells"],
+        grid_coarse: Int32[torch.Tensor, " num_coarse_cells"],
+    ) -> Float[torch.Tensor, "batch_size num_queries channels"]:
+        """Aggregate both levels at the keypoints.
+
+        Args:
+            key_points: Metric keypoints.
+            weights: Weight of every sample and channel group.
+            feat_fine: Features of the fine level, the first row zeros.
+            feat_coarse: Features of the coarse level, the first row zeros.
+            grid_fine: Feature row of every cell of the fine grid.
+            grid_coarse: Feature row of every cell of the coarse grid.
+
+        Returns:
+            The aggregated feature of every query.
+        """
         levels = [
             SparseLevel(feat_fine, grid_fine, (4, 4, 2), GRID_ORIGIN, 0.5),
             SparseLevel(feat_coarse, grid_coarse, (2, 2, 1), GRID_ORIGIN, 1.0),
