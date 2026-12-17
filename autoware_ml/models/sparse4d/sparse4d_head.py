@@ -2000,7 +2000,7 @@ class Sparse4DHead(nn.Module):
         classification = torch.stack(decoded.classification, dim=1)
         prediction = torch.stack(decoded.prediction, dim=1)
         quality = torch.stack(decoded.quality, dim=1)
-        scores = self._query_scores(classification[:, -1, :num_query], quality[:, -1, :num_query])
+        scores = self.query_scores(classification[:, -1, :num_query], quality[:, -1, :num_query])
         instance_ids = self.tracker.assign_track_ids(scores.detach().float().max(dim=-1).values)
         return Sparse4DHeadOutputs(
             classification=classification[:, :, :num_query],
@@ -2322,7 +2322,7 @@ class Sparse4DHead(nn.Module):
             targets: Targets of every decoder layer from :meth:`assign`.
             lanes: Batch lane of every sample.
         """
-        scores = self.query_scores(outputs).detach()
+        scores = self.query_scores(outputs.classification[:, -1], outputs.quality[:, -1]).detach()
         self.tracker.set_query_owners(
             lanes, targets[-1].assigned_instance, scores.float().max(dim=-1).values
         )
@@ -2474,25 +2474,20 @@ class Sparse4DHead(nn.Module):
         )
         return loss_dict
 
-    def query_scores(
-        self, outputs: Sparse4DHeadOutputs
-    ) -> Float[torch.Tensor, "batch_size num_queries num_classes"]:
-        """Detection score of every query and class of the last layer.
-
-        Args:
-            outputs: Raw head outputs from :meth:`forward`.
-
-        Returns:
-            The class probabilities weighted by the centerness.
-        """
-        return self._query_scores(outputs.classification[:, -1], outputs.quality[:, -1])
-
     @staticmethod
-    def _query_scores(
+    def query_scores(
         cls_logits: Float[torch.Tensor, "batch_size num_queries num_classes"],
         quality: Float[torch.Tensor, "batch_size num_queries 2"],
     ) -> Float[torch.Tensor, "batch_size num_queries num_classes"]:
-        """Class probability times centerness of every query and class."""
+        """Detection score of every query and class, the class probability times the centerness.
+
+        Args:
+            cls_logits: Class logits of the last layer ``(B, N, num_classes)``.
+            quality: Quality logits of the last layer ``(B, N, 2)``.
+
+        Returns:
+            The score of every query and class ``(B, N, num_classes)``.
+        """
         return (
             cls_logits.float().sigmoid()
             * quality[..., QualityChannel.CENTERNESS].float().sigmoid()[..., None]
@@ -2513,7 +2508,9 @@ class Sparse4DHead(nn.Module):
         """
         outputs = outputs.sparse4d_head()
         # The centerness is per query, so the best class is the one with the largest logit
-        scores, labels = self.query_scores(outputs).max(dim=-1)
+        scores, labels = self.query_scores(
+            outputs.classification[:, -1], outputs.quality[:, -1]
+        ).max(dim=-1)
         pred_anchor = outputs.prediction[:, -1]
 
         results = []
