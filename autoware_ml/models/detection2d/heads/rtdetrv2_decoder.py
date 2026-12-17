@@ -315,7 +315,9 @@ class RTDETRv2Decoder(nn.Module):
         enc_outputs_logits = self.enc_score_head(output_memory)
         enc_outputs_coord_unact = self.enc_bbox_head(output_memory) + anchors
 
-        # Class-aware selection: the tokens with the highest score of any class.
+        # Class-aware selection: the tokens with the highest score of any class. As in the
+        # official code, the zeroed border tokens all share one score and are not excluded, so
+        # they are selected when fewer than num_queries other tokens score higher.
         _, topk_ind = torch.topk(enc_outputs_logits.max(-1).values, self.num_queries, dim=-1)
         topk_ind = topk_ind.unsqueeze(-1)
         enc_topk_bbox_unact = enc_outputs_coord_unact.gather(
