@@ -23,8 +23,7 @@ from unittest import mock
 import numpy as np
 from jaxtyping import Float
 
-from autoware_ml.anchors import polylines
-from autoware_ml.anchors.polylines import PolylineAnchorBuilder
+from autoware_ml.anchors.polylines import KMeansPolylineAnchorBuilder
 from autoware_ml.dataclasses.batch.online_map import OnlineMapGTSample, VectorMapSpec
 from autoware_ml.datamodule.common.online_map import OnlineMapTask
 from autoware_ml.geometry.vector_map import FrameMapElements
@@ -62,7 +61,7 @@ def _line_sample(start: float) -> OnlineMapGTSample:
 
 class TestPolylineAnchors(unittest.TestCase):
     def setUp(self) -> None:
-        self.anchors = PolylineAnchorBuilder(**SETTINGS)
+        self.anchors = KMeansPolylineAnchorBuilder(**SETTINGS)
 
     def _build(
         self, centroids: Float[np.ndarray, "num_elements 2"], online_map_task: bool = True
@@ -70,7 +69,9 @@ class TestPolylineAnchors(unittest.TestCase):
         map_task = (
             mock.create_autospec(OnlineMapTask, instance=True) if online_map_task else object()
         )
-        with mock.patch.object(polylines, "collect_centroids", lambda *args: centroids):
+        with mock.patch.object(
+            KMeansPolylineAnchorBuilder, "collect_centroids", lambda *args: centroids
+        ):
             return self.anchors.build(_split(map_task))
 
     def test_the_anchors_are_straight_segments_through_the_clustered_centroids(self) -> None:
@@ -116,8 +117,8 @@ class TestPolylineAnchors(unittest.TestCase):
         mapped = SimpleNamespace(osm_paths=["map.osm", None], get_gt_sample=samples.__getitem__)
         unmapped = SimpleNamespace(osm_paths=[None], get_gt_sample=samples.__getitem__)
 
-        np.testing.assert_allclose(polylines.collect_centroids(mapped, 1), [[5.0, 0.0]])
-        self.assertEqual(polylines.collect_centroids(unmapped, 1).shape, (0, 2))
+        np.testing.assert_allclose(self.anchors.collect_centroids(mapped), [[5.0, 0.0]])
+        self.assertEqual(self.anchors.collect_centroids(unmapped).shape, (0, 2))
 
     def test_the_stride_reads_every_stride_th_record(self) -> None:
         """
@@ -129,7 +130,10 @@ class TestPolylineAnchors(unittest.TestCase):
         map_task = SimpleNamespace(osm_paths=["map.osm"] * 5, get_gt_sample=samples.__getitem__)
 
         np.testing.assert_allclose(
-            polylines.collect_centroids(map_task, 2), [[5.0, 0.0], [25.0, 0.0], [45.0, 0.0]]
+            KMeansPolylineAnchorBuilder(**{**SETTINGS, "record_stride": 2}).collect_centroids(
+                map_task
+            ),
+            [[5.0, 0.0], [25.0, 0.0], [45.0, 0.0]],
         )
 
     def test_every_builder_setting_tells_the_cache_key_apart(self) -> None:
@@ -138,8 +142,10 @@ class TestPolylineAnchors(unittest.TestCase):
           changed.
         Expected: equal canonical text for equal settings, other text for every change.
         """
-        self.assertEqual(PolylineAnchorBuilder(**SETTINGS).hash_repr(), self.anchors.hash_repr())
+        self.assertEqual(
+            KMeansPolylineAnchorBuilder(**SETTINGS).hash_repr(), self.anchors.hash_repr()
+        )
         for name, value in SETTINGS.items():
             with self.subTest(setting=name):
-                changed = PolylineAnchorBuilder(**{**SETTINGS, name: value + 1})
+                changed = KMeansPolylineAnchorBuilder(**{**SETTINGS, name: value + 1})
                 self.assertNotEqual(changed.hash_repr(), self.anchors.hash_repr())

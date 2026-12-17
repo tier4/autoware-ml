@@ -35,50 +35,7 @@ from autoware_ml.types.tasks import TaskType
 logger = logging.getLogger(__name__)
 
 
-def collect_centroids(
-    map_task: OnlineMapTask, record_stride: int
-) -> Float[np.ndarray, "num_elements 2"]:
-    """Centroids of the elements in the mapped region of every read record with a map.
-
-    Args:
-        map_task: Map elements of the records.
-        record_stride: Every how many records one is read.
-
-    Returns:
-        Centroids ``(E, 2)``.
-    """
-    mapped = [
-        record
-        for record in range(0, len(map_task.osm_paths), record_stride)
-        if map_task.osm_paths[record] is not None
-    ]
-    centroids = [np.zeros((0, 2))]
-    for record in mapped:
-        sample = map_task.get_gt_sample(record)
-        points, _, _ = vectorize(sample.elements, np.eye(4), sample.spec)
-        centroids.append(points.mean(axis=1))
-    return np.concatenate(centroids)
-
-
-def straight_anchors(
-    centroids: Float[np.ndarray, "num_anchors 2"], num_points: int, length: float
-) -> Float[np.ndarray, "num_anchors polyline_dims"]:
-    """Straight polylines along x through every centroid.
-
-    Args:
-        centroids: Anchor centers ``(A, 2)``.
-        num_points: Points of every polyline.
-        length: Length of every polyline in meters.
-
-    Returns:
-        Anchors ``(A, 2 * num_points)`` in the flattened polyline layout.
-    """
-    offsets = np.zeros((num_points, 2))
-    offsets[:, 0] = np.linspace(-length / 2, length / 2, num_points)
-    return (centroids[:, None] + offsets[None]).reshape(len(centroids), -1)
-
-
-class PolylineAnchorBuilder(AnchorBuilder):
+class KMeansPolylineAnchorBuilder(AnchorBuilder):
     """Straight polylines through the k-means centroids of the map elements.
 
     Every anchor is a segment along the frame x axis through its centroid (Sun et al.,
@@ -146,11 +103,53 @@ class PolylineAnchorBuilder(AnchorBuilder):
                     f"The online map task of {dataset.database_root_path} is "
                     f"{type(map_task).__name__}, the polyline anchors read an OnlineMapTask."
                 )
-            source_centroids = collect_centroids(map_task, self.record_stride)
+            source_centroids = self.collect_centroids(map_task)
             logger.info(f"{dataset.database_root_path}: {len(source_centroids):,} map elements")
             centroids.append(source_centroids)
         points = torch.from_numpy(np.concatenate(centroids)).float()
         if len(points) < self.num_anchors:
             raise ValueError(f"{len(points)} map elements cannot seed {self.num_anchors} anchors.")
         clusters, _ = kmeans(points, self.num_anchors, self.iterations, self.seed)
-        return straight_anchors(clusters.numpy(), self.num_points, self.segment_length)
+        return self.straight_anchors(clusters.numpy())
+
+    def collect_centroids(self, map_task: OnlineMapTask) -> Float[np.ndarray, "num_elements 2"]:
+        """Centroids of the elements in the mapped region of every read record with a map.
+
+        Every ``record_stride``-th record is read.
+
+        Args:
+            map_task: Map elements of the records.
+
+        Returns:
+            Centroids ``(E, 2)``.
+        """
+        mapped = [
+            record
+            for record in range(0, len(map_task.osm_paths), self.record_stride)
+            if map_task.osm_paths[record] is not None
+        ]
+        centroids = [np.zeros((0, 2))]
+        for record in mapped:
+            sample = map_task.get_gt_sample(record)
+            points, _, _ = vectorize(sample.elements, np.eye(4), sample.spec)
+            centroids.append(points.mean(axis=1))
+        return np.concatenate(centroids)
+
+    def straight_anchors(
+        self, centroids: Float[np.ndarray, "num_anchors 2"]
+    ) -> Float[np.ndarray, "num_anchors polyline_dims"]:
+        """Straight polylines along x through every centroid.
+
+        Every polyline has ``num_points`` points over ``segment_length`` meters.
+
+        Args:
+            centroids: Anchor centers ``(A, 2)``.
+
+        Returns:
+            Anchors ``(A, 2 * num_points)`` in the flattened polyline layout.
+        """
+        offsets = np.zeros((self.num_points, 2))
+        offsets[:, 0] = np.linspace(
+            -self.segment_length / 2, self.segment_length / 2, self.num_points
+        )
+        return (centroids[:, None] + offsets[None]).reshape(len(centroids), -1)
