@@ -40,11 +40,25 @@ def _cached_constant(
 def device_constant(
     values: tuple, dtype: torch.dtype, device: torch.device
 ) -> Shaped[torch.Tensor, "..."]:
-    """Return a small constant tensor on the device, made once per process outside tracing.
+    """Return a small constant tensor on the device, built once per process and then reused.
 
-    Building it in every call copies it from the host, and a copy from pageable host memory waits
-    for all queued GPU work. A tensor made while TorchScript tracing belongs to that trace, so the
-    trace gets a fresh one. torch.export takes the cached tensor.
+    ``torch.tensor(values, device="cuda")`` copies the values from host memory, and that copy
+    waits until the GPU has finished all queued work. Called every step, it stalls the CPU each
+    time and leaves the GPU idle until the next kernels are launched. A cached constant is copied
+    only once.
+
+    Use it where code that runs every step turns fixed values into a tensor, such as a grid
+    origin, a grid size or corner offsets. An ``nn.Module`` can keep its own constants in a
+    registered buffer instead. Values that change between calls gain nothing from the cache, and
+    large tensors do not belong in it.
+
+    Every caller with the same values, dtype and device gets the same tensor, so never modify it
+    in place. While TorchScript tracing for ONNX export it builds a fresh tensor, so the constant
+    becomes part of the traced graph.
+
+    Example:
+        origin = device_constant(self.grid_origin, points.dtype, points.device)
+        cells = ((points - origin) / voxel_size).floor()
 
     Args:
         values: Values of the constant, nested tuples for more than one dimension.
@@ -52,7 +66,7 @@ def device_constant(
         device: Device of the constant.
 
     Returns:
-        The constant on the device. Callers must not modify it in place.
+        The constant on the device, shared by every caller.
     """
     if torch.jit.is_tracing():
         return torch.tensor(values, dtype=dtype, device=device)
