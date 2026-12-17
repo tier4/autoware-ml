@@ -643,7 +643,9 @@ def segmentation3d_eval_output(
         coord=points[scored, :3],
         pred_labels=point_logits.argmax(dim=1),
         target_labels=_point_labels(label_batch).long()[scored],
-        scores=torch.softmax(point_logits, dim=1),
+        # The metrics run outside autocast, where the softmax would keep half precision,
+        # whose rows miss a sum of one by more than the point cloud suite accepts.
+        scores=torch.softmax(point_logits, dim=1, dtype=torch.float32),
         frame_ids=point_batch.batch_indices.long()[scored],
         num_frames=point_batch.batch_size,
         batch_inputs=batch_inputs,

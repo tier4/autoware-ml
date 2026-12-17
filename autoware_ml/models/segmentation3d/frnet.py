@@ -308,7 +308,9 @@ class FRNet(ModuleBaseModel):
                 coord=point_batch.points[:, :3],
                 pred_labels=point_logits.argmax(dim=1),
                 target_labels=_point_labels(batch),
-                scores=torch.softmax(point_logits, dim=1),
+                # The metrics run outside autocast, where the softmax would keep half precision,
+                # whose rows miss a sum of one by more than the point cloud suite accepts.
+                scores=torch.softmax(point_logits, dim=1, dtype=torch.float32),
                 frame_ids=concat_frame_ids(offset, point_index),
                 num_frames=int(offset.shape[0]),
                 batch_inputs=batch,
