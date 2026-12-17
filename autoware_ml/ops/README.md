@@ -20,8 +20,8 @@ bookkeeping, it should not live in `ops/`.
 - `deformable_aggregation/`
   - multi-level sparse voxel sampling at the keypoints of Sparse4D anchors
   - exports as one `autoware::SparseDeformableAggregation` node per decoder layer
-  - BEV variant samples dense BEV maps at the same keypoints, exports as one ONNX `GridSample`
-    per level and needs no plugin
+  - BEV variant samples dense BEV maps at the same keypoints, exports as `Gather` nodes and plain
+    arithmetic and needs no plugin
 - `diff_iou_rotated/`
   - differentiable IoU of rotated 2D/3D boxes. The polygon construction and the vertex
     sorting kernel are adapted from mmcv; the candidate deduplication, the geometry
