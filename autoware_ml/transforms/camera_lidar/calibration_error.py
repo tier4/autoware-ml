@@ -40,6 +40,8 @@ from autoware_ml.transforms.base import BaseTransform
 from autoware_ml.transforms.camera_lidar.camera_lidar import apply_camera_frame_noises
 from autoware_ml.utils.calibration import CalibrationStatus
 
+# cspell:ignore rotvec
+
 # Key of the LiDAR's draw, in place of a camera name.
 _LIDAR_KEY = "LIDAR"
 # A rotation by 180 degrees or more about one axis equals a smaller one about the opposite axis.
