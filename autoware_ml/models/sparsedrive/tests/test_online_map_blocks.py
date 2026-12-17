@@ -21,6 +21,7 @@ import unittest
 import torch
 
 from autoware_ml.models.sparsedrive.online_map_blocks import (
+    SparsePolylineEncoder,
     SparsePolylineKeyPointsGenerator,
     SparsePolylineRefinementModule,
 )
@@ -77,3 +78,21 @@ class TestOnlineMapBlocks(unittest.TestCase):
         refined, _ = module(torch.randn(1, 1, 8), anchor, torch.zeros(1, 1, 8))
 
         torch.testing.assert_close(refined, anchor + torch.tensor([12.5, 6.25, 12.5, 6.25]))
+
+    def test_polyline_positions_reach_the_encoder_in_fp32(self) -> None:
+        """
+        Input: polyline anchors around 100 m, where bf16 rounds positions to 0.5 m.
+        Expected: the first position layer receives the exact fp32 points and the embedding comes
+        out in the bf16 compute dtype.
+        """
+        torch.manual_seed(0)
+        encoder = SparsePolylineEncoder(16, 2)
+        anchor = torch.tensor([[100.2, 0.1, 110.3, 0.2], [100.24, 1.1, 120.2, 1.2]])
+        received = []
+        encoder.pos_fc[0].register_forward_pre_hook(lambda module, args: received.append(args[0]))
+
+        embedding = encoder(anchor)
+
+        self.assertEqual(received[0].dtype, torch.float32)
+        self.assertTrue(torch.equal(received[0], anchor))
+        self.assertEqual(embedding.dtype, torch.bfloat16)
