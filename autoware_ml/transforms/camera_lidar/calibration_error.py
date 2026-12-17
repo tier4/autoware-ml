@@ -26,14 +26,19 @@ from __future__ import annotations
 
 import hashlib
 import math
+from typing import cast
 
+from jaxtyping import Float64
 import numpy as np
+from scipy.spatial.transform import Rotation
 import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
-from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
+from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.geometry.points.base_points import BasePoints
 from autoware_ml.transforms.base import BaseTransform
+from autoware_ml.transforms.camera_lidar.camera_lidar import apply_camera_frame_noises
+from autoware_ml.utils.calibration import CalibrationStatus
 
 # Key of the LiDAR's draw, in place of a camera name.
 _LIDAR_KEY = "LIDAR"
@@ -43,7 +48,7 @@ _MAX_ROTATION_DEG = 180.0
 
 def error_transform(
     rotation_deg: float, translation_m: float, seed: int, key: str, timestamp: float
-) -> np.ndarray:
+) -> Float64[np.ndarray, "4 4"]:
     """
     The 4x4 rigid transform of one calibration error.
 
@@ -52,15 +57,15 @@ def error_transform(
     every dataloader worker.
 
     Args:
-      rotation_deg: Rotation angle about the drawn axis, in degrees.
-      translation_m: Length of the shift along the drawn direction, in metres.
-      seed: Seed of the draw.
-      key: What the error belongs to, a camera name or ``"LIDAR"``.
-      timestamp: Timestamp of the image or the point cloud, in seconds.
+        rotation_deg: Rotation angle about the drawn axis, in degrees.
+        translation_m: Length of the shift along the drawn direction, in metres.
+        seed: Seed of the draw.
+        key: What the error belongs to, a camera name or ``"LIDAR"``.
+        timestamp: Timestamp of the image or the point cloud, in seconds.
 
     Returns:
-      np.ndarray: The float64 transform, rotation in the upper left 3x3 block and the shift
-      in the last column.
+        The float64 transform, rotation in the upper left 3x3 block and the shift in the last
+        column.
     """
     digest = hashlib.sha256(f"{seed}|{key}|{timestamp:.6f}".encode()).digest()
     rng = np.random.default_rng(int.from_bytes(digest[:8], "little"))
@@ -68,13 +73,8 @@ def error_transform(
     axis /= np.linalg.norm(axis)
     direction = rng.normal(size=3)
     direction /= np.linalg.norm(direction)
-    theta = math.radians(rotation_deg)
-    cross = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]])
     transform = np.eye(4)
-    # Rodrigues' formula: rotation by theta about the unit axis.
-    transform[:3, :3] = (
-        np.eye(3) + math.sin(theta) * cross + (1.0 - math.cos(theta)) * (cross @ cross)
-    )
+    transform[:3, :3] = Rotation.from_rotvec(math.radians(rotation_deg) * axis).as_matrix()
     transform[:3, 3] = translation_m * direction
     return transform
 
@@ -85,7 +85,11 @@ class SensorCalibrationError(BaseTransform):
     Camera error: each camera's extrinsics are composed with its own error transform ``E_c``,
     acting in the camera frame as in ``CalibrationMisalignment``,
     ``lidar2cam' = E_c @ lidar2cam``. The images stay as they are, so the model projects
-    between LiDAR and images with a wrong calibration.
+    between LiDAR and images with a wrong calibration. ``E_c`` is composed into ``noises``,
+    as the misalignment augmentation records its noise, so ``LidarCameraFusion`` still finds
+    the true camera center; when the sample carries ``calibration_statuses``, every camera is
+    marked miscalibrated. In a pipeline with ``CalibrationMisalignment`` the transform goes
+    after it, since that one overwrites the statuses.
 
     LiDAR error: one error transform ``E_l`` per frame moves the LiDAR points,
     ``p' = R p + t``, and every camera follows, ``lidar2cam' = lidar2cam @ inv(E_l)``, so
@@ -104,9 +108,18 @@ class SensorCalibrationError(BaseTransform):
     stream is not modelled.
 
     Required keys:
-        - camera_image_data, when a camera error is set or the sample has cameras and a
-          LiDAR error is set.
+        - camera_image_data, when a camera error is set.
         - point_cloud_data, when a LiDAR error is set.
+
+    Optional keys:
+        - camera_image_data, when only a LiDAR error is set: the cameras follow the points.
+
+    Generated keys:
+        - point_cloud_data: moved by the LiDAR error.
+        - camera_image_data.lidar2cams / lidar2images: changed by both errors.
+        - camera_image_data.noises: ``E_c``, composed with the noise already there.
+        - camera_image_data.calibration_statuses: all miscalibrated after a camera error,
+          when the sample carries them.
     """
 
     def __init__(
@@ -169,29 +182,13 @@ class SensorCalibrationError(BaseTransform):
         Returns:
             Updated ModelGTSample instance. The point cloud is moved in place.
         """
-        lidar_error = None
-        if self.moves_lidar:
-            # This is checked in the _validate_required_keys()
-            point_cloud_data: BasePoints = (
-                model_gt_sample.point_cloud_data  # type: ignore[reportOptionalMemberAccess]
-            )
-            lidar_error = error_transform(
-                self.lidar_rotation_deg,
-                self.lidar_translation_m,
-                self.seed,
-                _LIDAR_KEY,
-                float(point_cloud_data.timestamp),
-            )
-            coords = point_cloud_data.coords.double()
-            rotation = torch.from_numpy(lidar_error[:3, :3])
-            shift = torch.from_numpy(lidar_error[:3, 3])
-            point_cloud_data.coords = (coords @ rotation.T + shift).to(point_cloud_data.points)
+        if not (self.moves_cameras or self.moves_lidar):
+            return model_gt_sample
 
         camera_image_data = model_gt_sample.camera_image_data
-        if camera_image_data is None or not (self.moves_cameras or self.moves_lidar):
-            return model_gt_sample
-        lidar2cams = camera_image_data.lidar2cams.double()
         if self.moves_cameras:
+            # This is checked in the _validate_required_keys()
+            camera_image_data = cast(BaseImages, camera_image_data)
             camera_errors = np.stack(
                 [
                     error_transform(
@@ -208,19 +205,41 @@ class SensorCalibrationError(BaseTransform):
                     )
                 ]
             )
-            lidar2cams = torch.from_numpy(camera_errors) @ lidar2cams
-        if lidar_error is not None:
-            lidar2cams = lidar2cams @ torch.from_numpy(np.linalg.inv(lidar_error))
-        lidar2cams = lidar2cams.to(camera_image_data.lidar2cams.dtype)
-        return model_gt_sample._replace(
-            camera_image_data=BaseImages.model_validate(
-                camera_image_data.model_copy(
-                    update={
-                        "lidar2cams": lidar2cams,
-                        "lidar2images": compose_lidar2images(
-                            camera_image_data.augmented_camera_intrinsics, lidar2cams
-                        ),
-                    }
+            calibration_statuses = (
+                None
+                if camera_image_data.calibration_statuses is None
+                else torch.full_like(
+                    camera_image_data.calibration_statuses, CalibrationStatus.MISCALIBRATED.value
                 )
             )
-        )
+            camera_image_data = apply_camera_frame_noises(
+                camera_image_data,
+                torch.from_numpy(camera_errors).to(camera_image_data.lidar2cams),
+                calibration_statuses,
+            )
+
+        if self.moves_lidar:
+            # This is checked in the _validate_required_keys()
+            point_cloud_data: BasePoints = (
+                model_gt_sample.point_cloud_data  # type: ignore[reportOptionalMemberAccess]
+            )
+            lidar_error = error_transform(
+                self.lidar_rotation_deg,
+                self.lidar_translation_m,
+                self.seed,
+                _LIDAR_KEY,
+                float(point_cloud_data.timestamp),
+            )
+            # Points are rows, so they take the transposed rotation.
+            point_cloud_data.rotate(
+                torch.from_numpy(lidar_error[:3, :3].T).to(point_cloud_data.points)
+            )
+            point_cloud_data.translate(
+                torch.from_numpy(lidar_error[:3, 3]).to(point_cloud_data.points)
+            )
+            if camera_image_data is not None:
+                camera_image_data = camera_image_data.update_lidar_transformation_matrices(
+                    torch.from_numpy(np.linalg.inv(lidar_error)).to(camera_image_data.lidar2cams)
+                )
+
+        return model_gt_sample._replace(camera_image_data=camera_image_data)

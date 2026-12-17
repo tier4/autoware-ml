@@ -28,24 +28,33 @@ from autoware_ml.transforms.camera_lidar.calibration_error import (
     SensorCalibrationError,
     error_transform,
 )
+from autoware_ml.transforms.camera_lidar.camera_lidar import LidarCameraFusion
 from autoware_ml.types.geometry import PointFeatureName
+from autoware_ml.utils.calibration import CalibrationStatus
 
 CAMERA_NAMES = ("CAM_FRONT", "CAM_LEFT", "CAM_BACK")
 HEIGHT = 8
 WIDTH = 12
 FOCAL_LENGTH = 10.0
+# Scale of the image-space resize the fixture's augmented intrinsics stand for.
+RESIZE_SCALE = 0.5
 POINTS = [[0.0, 0.0, 5.0, 0.25], [1.0, 0.0, 5.0, 0.5], [0.0, 1.0, 6.0, 0.75]]
 
 
-def build_sample(with_points: bool = True, with_cameras: bool = True) -> ModelGTSample:
+def build_sample(
+    with_points: bool = True, with_cameras: bool = True, with_statuses: bool = False
+) -> ModelGTSample:
     """Build a sample with three points and three cameras at distinct poses.
 
     Every camera is shifted from the LiDAR origin by its index plus one along x and has its own
-    image timestamp, so the draws of the cameras differ.
+    image timestamp, so the draws of the cameras differ. The images count as resized by
+    ``RESIZE_SCALE``: the augmented intrinsics differ from the raw ones, and ``lidar2images``
+    is built from the augmented ones, as after an image-space transform.
 
     Args:
         with_points: Whether the sample carries the point cloud.
         with_cameras: Whether the sample carries the cameras.
+        with_statuses: Whether the cameras carry ``calibration_statuses``, all calibrated.
 
     Returns:
         ModelGTSample holding the requested parts and no ground-truth boxes.
@@ -69,8 +78,20 @@ def build_sample(with_points: bool = True, with_cameras: bool = True) -> ModelGT
             [[FOCAL_LENGTH, 0.0, WIDTH / 2], [0.0, FOCAL_LENGTH, HEIGHT / 2], [0.0, 0.0, 1.0]],
             dtype=torch.float32,
         ).repeat(num_cameras, 1, 1)
+        augmented_camera_intrinsics = camera_intrinsics.clone()
+        augmented_camera_intrinsics[:, :2] *= RESIZE_SCALE
+        image_augmentation_matrices = BaseImages.identity_image_augmentation_matrices(
+            camera_intrinsics
+        )
+        image_augmentation_matrices[:, 0, 0] = RESIZE_SCALE
+        image_augmentation_matrices[:, 1, 1] = RESIZE_SCALE
         lidar2cams = torch.eye(4, dtype=torch.float32).repeat(num_cameras, 1, 1)
         lidar2cams[:, 0, 3] = torch.arange(1, num_cameras + 1, dtype=torch.float32)
+        calibration_statuses = None
+        if with_statuses:
+            calibration_statuses = torch.full(
+                (num_cameras,), CalibrationStatus.CALIBRATED.value, dtype=torch.int64
+            )
         camera_image_data = BaseImages(
             images=torch.ones((num_cameras, 3, HEIGHT, WIDTH), dtype=torch.float32),
             timestamps=torch.tensor(
@@ -79,14 +100,13 @@ def build_sample(with_points: bool = True, with_cameras: bool = True) -> ModelGT
             ),
             camera_intrinsics=camera_intrinsics,
             camera_names=list(CAMERA_NAMES),
-            lidar2images=compose_lidar2images(camera_intrinsics, lidar2cams),
+            lidar2images=compose_lidar2images(augmented_camera_intrinsics, lidar2cams),
             lidar2cams=lidar2cams,
             distortion_models=["plumb_bob"] * num_cameras,
             distortion_coefficients=[torch.zeros(5) for _ in range(num_cameras)],
-            augmented_camera_intrinsics=camera_intrinsics.clone(),
-            image_augmentation_matrices=BaseImages.identity_image_augmentation_matrices(
-                camera_intrinsics
-            ),
+            augmented_camera_intrinsics=augmented_camera_intrinsics,
+            image_augmentation_matrices=image_augmentation_matrices,
+            calibration_statuses=calibration_statuses,
         )
     return ModelGTSample(
         lidar_point_cloud_samples=None,
@@ -231,6 +251,102 @@ class TestSensorCalibrationError(unittest.TestCase):
                 result.camera_image_data.augmented_camera_intrinsics,
                 result.camera_image_data.lidar2cams,
             ),
+        )
+
+    def test_camera_error_without_points(self) -> None:
+        """Test that a camera error also applies to a sample without points.
+
+        Input: a sample with cameras only and a camera rotation of 1 degree.
+        Expected: every camera's error has a 1 degree rotation, no point cloud.
+        Check: the angle per camera (float32 tolerance) and the point cloud.
+        """
+        sample = build_sample(with_points=False)
+        before = copy.deepcopy(sample)
+
+        result = SensorCalibrationError(camera_rotation_deg=1.0)(sample)
+
+        for error in camera_errors(before, result):
+            self.assertAlmostEqual(rotation_angle_deg(error[:3, :3]), 1.0, delta=1e-3)
+        self.assertIsNone(result.point_cloud_data)
+
+    def test_camera_error_is_recorded_as_noise(self) -> None:
+        """Test that a camera error is composed into ``noises`` and marks every camera.
+
+        Input: a sample with calibration statuses whose extrinsics already carry a noise
+        ``N`` (a 0.3 m shift along y), and a camera error of 2 degrees and 0.5 m.
+        Expected: ``noises`` equals ``E_c @ N`` for every camera, every status is
+        miscalibrated, and ``LidarCameraFusion.camera_center_in_lidar`` still finds the true
+        camera center, ``(-(i + 1), 0, 0)`` for camera i.
+        Check: the noises, the statuses and the centers within float32 tolerance.
+        """
+        sample = build_sample(with_statuses=True)
+        old_noise = torch.eye(4).repeat(len(CAMERA_NAMES), 1, 1)
+        old_noise[:, 1, 3] = 0.3
+        noisy_lidar2cams = old_noise @ sample.camera_image_data.lidar2cams
+        sample = sample._replace(
+            camera_image_data=BaseImages.model_validate(
+                sample.camera_image_data.model_copy(
+                    update={
+                        "lidar2cams": noisy_lidar2cams,
+                        "lidar2images": compose_lidar2images(
+                            sample.camera_image_data.augmented_camera_intrinsics,
+                            noisy_lidar2cams,
+                        ),
+                        "noises": old_noise,
+                    }
+                )
+            )
+        )
+        before = copy.deepcopy(sample)
+
+        result = SensorCalibrationError(camera_rotation_deg=2.0, camera_translation_m=0.5)(sample)
+
+        images = result.camera_image_data
+        timestamps = before.camera_image_data.timestamps.tolist()
+        for index, (name, timestamp) in enumerate(zip(CAMERA_NAMES, timestamps)):
+            np.testing.assert_allclose(
+                images.noises[index].double().numpy(),
+                error_transform(2.0, 0.5, 0, name, timestamp) @ old_noise[index].double().numpy(),
+                atol=1e-5,
+            )
+            np.testing.assert_allclose(
+                LidarCameraFusion.camera_center_in_lidar(
+                    images.lidar2cams[index].double().numpy(),
+                    images.noises[index].double().numpy(),
+                ),
+                [-(index + 1.0), 0.0, 0.0],
+                atol=1e-5,
+            )
+        torch.testing.assert_close(
+            images.calibration_statuses,
+            torch.full((len(CAMERA_NAMES),), CalibrationStatus.MISCALIBRATED.value),
+        )
+
+    def test_camera_error_keeps_missing_statuses_missing(self) -> None:
+        """Test that a camera error adds no statuses to a sample that has none.
+
+        Input: a sample without calibration statuses and a camera shift of 0.1 m.
+        Expected: no statuses, so the sample batches with samples the error skipped.
+        Check: the statuses are None.
+        """
+        result = SensorCalibrationError(camera_translation_m=0.1)(build_sample())
+
+        self.assertIsNone(result.camera_image_data.calibration_statuses)
+
+    def test_lidar_error_keeps_noises_and_statuses(self) -> None:
+        """Test that a LiDAR error leaves the noise record and the statuses as they are.
+
+        Input: a sample with calibrated statuses and no noise, and a LiDAR error of 1 degree.
+        Expected: still no noise and every camera still calibrated, since cameras and points
+        agree with each other.
+        Check: the noises and the statuses.
+        """
+        result = SensorCalibrationError(lidar_rotation_deg=1.0)(build_sample(with_statuses=True))
+
+        self.assertIsNone(result.camera_image_data.noises)
+        torch.testing.assert_close(
+            result.camera_image_data.calibration_statuses,
+            torch.full((len(CAMERA_NAMES),), CalibrationStatus.CALIBRATED.value),
         )
 
     def test_camera_error_follows_error_transform(self) -> None:

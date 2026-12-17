@@ -277,10 +277,11 @@ These draw for every frame on its own, with the flag on as well:
 | `RandomDropout`                 | points dropped                                                |
 | `PointsRandomShuffle`           | order of the points                                           |
 | `LoadMultiSweepPointsFromFile`  | sweeps picked with a random `selection`                       |
+| `SensorCalibrationError`        | axis and direction of the error, from `seed` and timestamp    |
 | their `probability`             | whether the transform is applied                              |
 
-Every other transform draws nothing. `CalibrationMisalignment` therefore gives every frame of a
-scene another miscalibration, which a real drive does not have. `ShuffleCameraOrder` has to run
+Every other transform draws nothing. `CalibrationMisalignment` and `SensorCalibrationError`
+therefore give every frame of a scene another miscalibration, which a real drive does not have. `ShuffleCameraOrder` has to run
 after a per-camera `ResizeCropFlipRotImage` or `CoverResizeCropFlipRotImage` in a consistent
 stream: the image augmentation of a camera belongs to its position in the camera order, which the
 shuffle changes from frame to frame.
@@ -351,7 +352,10 @@ every frame's axis and only the size changes.
 | `seed`                 | seed of the axes and directions, the same for every magnitude of a sweep               |
 
 A camera error changes only the extrinsics, so the model projects between points and images with
-a wrong calibration. A LiDAR error moves the points and changes every camera by the inverse, so
+a wrong calibration. It is recorded in `noises` like the noise of `CalibrationMisalignment`, so
+`LidarCameraFusion` still finds the true camera center, and when the sample carries
+`calibration_statuses` every camera is marked miscalibrated; in a pipeline with
+`CalibrationMisalignment`, put the transform after it, since that one overwrites the statuses. A LiDAR error moves the points and changes every camera by the inverse, so
 points and images still agree while the whole rig is off against the ground truth, which stays
 where it is: a wrong LiDAR-to-vehicle calibration. The transform goes after the image-space
 transforms, since it rebuilds `lidar2images` from `augmented_camera_intrinsics`, and before the
