@@ -148,7 +148,8 @@ def transform_points(
         The transformed points ``(..., 3)``.
     """
     # Elementwise products, since a float32 matmul follows the global precision, TF32 on CUDA.
-    return (matrix[..., :3, :3] * points.unsqueeze(-2)).sum(-1) + matrix[..., :3, 3]
+    homogeneous = torch.cat([points, torch.ones_like(points[..., :1])], dim=-1)
+    return (matrix * homogeneous.unsqueeze(-2)).sum(-1)[..., :3]
 
 
 def uniform_scale(matrix: Float[Tensor, "4 4"]) -> Float[Tensor, ""]:
