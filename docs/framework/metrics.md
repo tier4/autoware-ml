@@ -149,7 +149,7 @@ optional, so a model fills the one(s) its task produces.
 | `coord`         | point coordinates                                                                        | always                                            |
 | `pred`          | predicted class of every point                                                           | always                                            |
 | `target`        | ground truth class of every point, ignore index included                                 | always                                            |
-| `scores`        | softmax probability of every class per point                                             | `Segmentation3DPointCloudMetricSuite` is attached |
+| `scores`        | softmax probability of every class per point, float32                                    | `Segmentation3DPointCloudMetricSuite` is attached |
 | `is_padding`    | the frame only pads a streaming lane                                                     | always (defaults to `False`)                      |
 | `key_frame`     | the frame is a key frame of its scene, a frame between key frames carries no annotations | always                                            |
 | `frame_meta`    | the frame's `FrameMetaSample`                                                            | a region filter                                   |
