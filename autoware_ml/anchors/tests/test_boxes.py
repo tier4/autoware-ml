@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 
-from autoware_ml.anchors.boxes import BoxAnchorBuilder, cluster_boxes, load_gt_boxes
+from autoware_ml.anchors.boxes import KMeansBoxAnchorBuilder
 from autoware_ml.databases.schemas.box3d_schemas import Box3DDatasetSchema
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
@@ -88,23 +88,30 @@ def _car_records(rows: list[list[float]]) -> pl.DataFrame:
     return _records([("car", True, row) for row in rows])
 
 
-def _builder(num_anchors: int, max_samples: int = 10) -> BoxAnchorBuilder:
+def _builder(
+    num_anchors: int,
+    max_samples: int = 10,
+    iterations: int = 5,
+    taxonomy: LabelTaxonomy = _CAR_TAXONOMY,
+) -> KMeansBoxAnchorBuilder:
     """
-    Box anchor builder over the car taxonomy in the test range.
+    Box anchor builder in the test range, over the car taxonomy by default.
 
     Args:
       num_anchors: Number of anchors.
       max_samples: Most boxes the clustering reads.
+      iterations: Number of k-means iterations.
+      taxonomy: Detection taxonomy of the trained classes.
 
     Returns:
-      BoxAnchorBuilder: The builder.
+      KMeansBoxAnchorBuilder: The builder.
     """
-    return BoxAnchorBuilder(
-        taxonomy=_CAR_TAXONOMY,
+    return KMeansBoxAnchorBuilder(
+        taxonomy=taxonomy,
         num_anchors=num_anchors,
         point_cloud_range=_RANGE,
         max_samples=max_samples,
-        iterations=5,
+        iterations=iterations,
         seed=0,
     )
 
@@ -141,8 +148,8 @@ class TestBoxAnchors(unittest.TestCase):
             [rng.normal(20.0, 0.1, (50, 3)), np.full((50, 3), 4.0), np.zeros((50, 1))], 1
         )
 
-        anchors = cluster_boxes(
-            np.concatenate([near, far]).astype(np.float32), 2, iterations=10, seed=0
+        anchors = _builder(2, iterations=10).cluster_boxes(
+            np.concatenate([near, far]).astype(np.float32)
         )
 
         order = np.argsort(anchors[:, 0])
@@ -161,7 +168,7 @@ class TestBoxAnchors(unittest.TestCase):
             [5.0, 2.0, 0.5, float("nan"), 2.0, 1.5, 0.0, 0.0, 0.0, 0.0],
         ]
 
-        boxes = load_gt_boxes(_car_records(rows), _CAR_TAXONOMY, _RANGE)
+        boxes = _builder(1).load_gt_boxes(_car_records(rows))
 
         np.testing.assert_array_equal(boxes, np.asarray([rows[0][:7]], dtype=np.float32))
 
@@ -180,7 +187,7 @@ class TestBoxAnchors(unittest.TestCase):
         car = [1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0, 0.0]
         records = _records([("car", True, car), ("car", False, car), ("pedestrian", True, car)])
 
-        boxes = load_gt_boxes(records, taxonomy, _RANGE)
+        boxes = _builder(1, taxonomy=taxonomy).load_gt_boxes(records)
 
         np.testing.assert_array_equal(boxes, np.asarray([car[:7]], dtype=np.float32))
 
@@ -196,7 +203,7 @@ class TestBoxAnchors(unittest.TestCase):
             dtype=np.float32,
         )
 
-        anchors = cluster_boxes(boxes, 2, iterations=3, seed=0)
+        anchors = _builder(2, iterations=3).cluster_boxes(boxes)
 
         np.testing.assert_allclose(anchors[:, 3:6], np.full((2, 3), np.log(2.0)), rtol=1e-6)
 
@@ -206,7 +213,7 @@ class TestBoxAnchors(unittest.TestCase):
         Expected: ValueError naming the six values the range needs.
         """
         with self.assertRaisesRegex(ValueError, "must have 6 values"):
-            BoxAnchorBuilder(
+            KMeansBoxAnchorBuilder(
                 taxonomy=_CAR_TAXONOMY,
                 num_anchors=1,
                 point_cloud_range=_RANGE[:5],
@@ -220,7 +227,7 @@ class TestBoxAnchors(unittest.TestCase):
         Input: two builders with equal settings and one with another seed.
         Expected: equal canonical text for the equal builders, other text for the other seed.
         """
-        other_seed = BoxAnchorBuilder(
+        other_seed = KMeansBoxAnchorBuilder(
             taxonomy=_CAR_TAXONOMY,
             num_anchors=2,
             point_cloud_range=_RANGE,

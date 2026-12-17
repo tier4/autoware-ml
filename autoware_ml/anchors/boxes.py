@@ -39,88 +39,7 @@ from autoware_ml.types.geometry import Box3DCenterCoordinateType, Box3DFieldInde
 from autoware_ml.types.tasks import TaskType
 
 
-def load_gt_boxes(
-    records: pl.DataFrame, taxonomy: LabelTaxonomy, point_cloud_range: Sequence[float]
-) -> Float32[np.ndarray, "num_boxes 7"]:
-    """Load the valid, physical and in range ground truth boxes ``(N, 7)`` of some records.
-
-    Args:
-        records: Dataset records holding the boxes.
-        taxonomy: Detection taxonomy, boxes of a fine label it trains are kept.
-        point_cloud_range: Range ``[x_min, y_min, z_min, x_max, y_max, z_max]`` of the
-            sampled voxel grid, boxes centered outside it are dropped.
-
-    Returns:
-        Array of ``[cx, cy, cz, l, w, h, yaw]`` rows.
-    """
-    trained = [fine for fine, name in taxonomy.class_mapping.items() if name is not None]
-    valid = Box3DDatasetSchema.BOX3D_VALID.name
-    label = Box3DDatasetSchema.BOX3D_LABEL_NAME.name
-    params = Box3DDatasetSchema.BOX3D_PARAMS.name
-    num_points = Box3DDatasetSchema.BOX3D_NUM_LIDAR_POINTS.name
-    instance_id = Box3DDatasetSchema.BOX3D_INSTANCE_ID.name
-    fields = [valid, label, params, num_points, instance_id]
-    _, box_fields = flatten_box_fields(records, fields)
-    trained_boxes = box_fields.filter(pl.col(valid) & pl.col(label).is_in(trained))
-    class_indices = {name: taxonomy.class_index(name) for name in trained}
-    bbox_params = trained_boxes[params].to_numpy().astype(np.float32)
-    labels = trained_boxes[label].replace_strict(class_indices, return_dtype=pl.Int32)
-    gt_boxes = LidarBBoxes3D.from_numpy(
-        bbox_params=bbox_params.reshape(-1, len(Box3DFieldIndex)),
-        bbox_labels=labels.to_numpy(),
-        bbox_label_names=trained_boxes[label].to_list(),
-        bbox_num_lidar_points=trained_boxes[num_points].to_numpy(),
-        bbox_instance_ids=box_instance_ids(trained_boxes[instance_id]),
-        bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
-    )
-    # The anchors take the log of the sizes, the shape rule of the box filters applies
-    physical = gt_boxes.valid_physical_masks
-    boxes = gt_boxes.bbox_params[physical, : Box3DFieldIndex.YAW + 1].numpy()
-    centers = boxes[:, Box3DFieldIndex.X : Box3DFieldIndex.Z + 1]
-    range_min = np.asarray(point_cloud_range[:3], dtype=np.float32)
-    range_max = np.asarray(point_cloud_range[3:], dtype=np.float32)
-    in_range = ((centers >= range_min) & (centers < range_max)).all(axis=1)
-    return boxes[in_range]
-
-
-def cluster_boxes(
-    boxes: Float32[np.ndarray, "num_boxes 7"], num_anchors: int, iterations: int, seed: int
-) -> Float32[np.ndarray, "num_anchors anchor_dim"]:
-    """Cluster box centers into anchors in the Sparse4D anchor layout, on the CPU.
-
-    Args:
-        boxes: Ground truth boxes ``(N, 7)`` as ``[cx, cy, cz, l, w, h, yaw]``.
-        num_anchors: Number of anchors.
-        iterations: Number of k-means iterations.
-        seed: Seed of the initial centroid draw.
-
-    Returns:
-        Anchors ``(num_anchors, 10)`` as
-        ``[cx, cy, cz, ln l, ln w, ln h, sin yaw, cos yaw, vx, vy]``. The size of an anchor
-        is the mean log size of its cluster, or of every box for an empty cluster.
-
-    Raises:
-        ValueError: If there are fewer boxes than anchors.
-    """
-    if boxes.shape[0] < num_anchors:
-        raise ValueError(f"{boxes.shape[0]} boxes cannot seed {num_anchors} anchors.")
-    boxes_tensor = torch.from_numpy(boxes)
-    centers = boxes_tensor[:, Box3DFieldIndex.X : Box3DFieldIndex.Z + 1]
-    centroids, assignments = kmeans(centers, num_anchors, iterations, seed)
-
-    log_dims = boxes_tensor[:, Box3DFieldIndex.LENGTH : Box3DFieldIndex.HEIGHT + 1].log()
-    cluster_log_dims, counts = cluster_means(log_dims, assignments, num_anchors)
-    anchors = torch.zeros((num_anchors, NORMALIZED_BOX3D_DIM))
-    anchors[:, NormalizedBox3DChannel.X : NormalizedBox3DChannel.Z + 1] = centroids
-    anchors[:, NormalizedBox3DChannel.LOG_LENGTH : NormalizedBox3DChannel.LOG_HEIGHT + 1] = (
-        torch.where(counts[:, None] > 0, cluster_log_dims, log_dims.mean(dim=0))
-    )
-    # Identity heading
-    anchors[:, NormalizedBox3DChannel.COS_YAW] = 1.0
-    return anchors.numpy()
-
-
-class BoxAnchorBuilder(AnchorBuilder):
+class KMeansBoxAnchorBuilder(AnchorBuilder):
     """K-means anchors of the box centers in range, with the mean log size of every cluster."""
 
     name = "sparse4d_boxes"
@@ -184,10 +103,8 @@ class BoxAnchorBuilder(AnchorBuilder):
         # Only the datasets whose boxes the model learns from seed the anchors
         boxes = np.concatenate(
             [
-                load_gt_boxes(
-                    dataset.dataset_tasks[TaskType.DETECTION3D].dataset_records_dataframe,
-                    self.taxonomy,
-                    self.point_cloud_range,
+                self.load_gt_boxes(
+                    dataset.dataset_tasks[TaskType.DETECTION3D].dataset_records_dataframe
                 )
                 for dataset in datasets
                 if dataset.det3d_supervised
@@ -198,4 +115,78 @@ class BoxAnchorBuilder(AnchorBuilder):
         rng = np.random.default_rng(self.seed)
         if boxes.shape[0] > self.max_samples:
             boxes = boxes[rng.choice(boxes.shape[0], self.max_samples, replace=False)]
-        return cluster_boxes(boxes, self.num_anchors, self.iterations, self.seed)
+        return self.cluster_boxes(boxes)
+
+    def load_gt_boxes(self, records: pl.DataFrame) -> Float32[np.ndarray, "num_boxes 7"]:
+        """Load the valid, physical and in range ground truth boxes ``(N, 7)`` of some records.
+
+        Boxes of a fine label the taxonomy trains are kept, those centered outside the point
+        cloud range are dropped.
+
+        Args:
+            records: Dataset records holding the boxes.
+
+        Returns:
+            Array of ``[cx, cy, cz, l, w, h, yaw]`` rows.
+        """
+        trained = [fine for fine, name in self.taxonomy.class_mapping.items() if name is not None]
+        valid = Box3DDatasetSchema.BOX3D_VALID.name
+        label = Box3DDatasetSchema.BOX3D_LABEL_NAME.name
+        params = Box3DDatasetSchema.BOX3D_PARAMS.name
+        num_points = Box3DDatasetSchema.BOX3D_NUM_LIDAR_POINTS.name
+        instance_id = Box3DDatasetSchema.BOX3D_INSTANCE_ID.name
+        fields = [valid, label, params, num_points, instance_id]
+        _, box_fields = flatten_box_fields(records, fields)
+        trained_boxes = box_fields.filter(pl.col(valid) & pl.col(label).is_in(trained))
+        class_indices = {name: self.taxonomy.class_index(name) for name in trained}
+        bbox_params = trained_boxes[params].to_numpy().astype(np.float32)
+        labels = trained_boxes[label].replace_strict(class_indices, return_dtype=pl.Int32)
+        gt_boxes = LidarBBoxes3D.from_numpy(
+            bbox_params=bbox_params.reshape(-1, len(Box3DFieldIndex)),
+            bbox_labels=labels.to_numpy(),
+            bbox_label_names=trained_boxes[label].to_list(),
+            bbox_num_lidar_points=trained_boxes[num_points].to_numpy(),
+            bbox_instance_ids=box_instance_ids(trained_boxes[instance_id]),
+            bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
+        )
+        # The anchors take the log of the sizes, the shape rule of the box filters applies
+        physical = gt_boxes.valid_physical_masks
+        boxes = gt_boxes.bbox_params[physical, : Box3DFieldIndex.YAW + 1].numpy()
+        centers = boxes[:, Box3DFieldIndex.X : Box3DFieldIndex.Z + 1]
+        range_min = np.asarray(self.point_cloud_range[:3], dtype=np.float32)
+        range_max = np.asarray(self.point_cloud_range[3:], dtype=np.float32)
+        in_range = ((centers >= range_min) & (centers < range_max)).all(axis=1)
+        return boxes[in_range]
+
+    def cluster_boxes(
+        self, boxes: Float32[np.ndarray, "num_boxes 7"]
+    ) -> Float32[np.ndarray, "num_anchors anchor_dim"]:
+        """Cluster box centers into anchors in the Sparse4D anchor layout, on the CPU.
+
+        Args:
+            boxes: Ground truth boxes ``(N, 7)`` as ``[cx, cy, cz, l, w, h, yaw]``.
+
+        Returns:
+            Anchors ``(num_anchors, 10)`` as
+            ``[cx, cy, cz, ln l, ln w, ln h, sin yaw, cos yaw, vx, vy]``. The size of an anchor
+            is the mean log size of its cluster, or of every box for an empty cluster.
+
+        Raises:
+            ValueError: If there are fewer boxes than anchors.
+        """
+        if boxes.shape[0] < self.num_anchors:
+            raise ValueError(f"{boxes.shape[0]} boxes cannot seed {self.num_anchors} anchors.")
+        boxes_tensor = torch.from_numpy(boxes)
+        centers = boxes_tensor[:, Box3DFieldIndex.X : Box3DFieldIndex.Z + 1]
+        centroids, assignments = kmeans(centers, self.num_anchors, self.iterations, self.seed)
+
+        log_dims = boxes_tensor[:, Box3DFieldIndex.LENGTH : Box3DFieldIndex.HEIGHT + 1].log()
+        cluster_log_dims, counts = cluster_means(log_dims, assignments, self.num_anchors)
+        anchors = torch.zeros((self.num_anchors, NORMALIZED_BOX3D_DIM))
+        anchors[:, NormalizedBox3DChannel.X : NormalizedBox3DChannel.Z + 1] = centroids
+        anchors[:, NormalizedBox3DChannel.LOG_LENGTH : NormalizedBox3DChannel.LOG_HEIGHT + 1] = (
+            torch.where(counts[:, None] > 0, cluster_log_dims, log_dims.mean(dim=0))
+        )
+        # Identity heading
+        anchors[:, NormalizedBox3DChannel.COS_YAW] = 1.0
+        return anchors.numpy()
