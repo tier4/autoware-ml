@@ -290,7 +290,9 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                 memory, tuple(tuple(shape) for shape in spatial_shapes)
             )
 
-        torch.testing.assert_close(as_tuples[3], as_lists[3], rtol=0, atol=0)
+        torch.testing.assert_close(
+            as_tuples.enc_topk_bboxes, as_lists.enc_topk_bboxes, rtol=0, atol=0
+        )
 
     def test_rejects_an_eval_spatial_size_not_a_multiple_of_every_stride(self) -> None:
         """Test that an eval_spatial_size some stride does not divide is refused.

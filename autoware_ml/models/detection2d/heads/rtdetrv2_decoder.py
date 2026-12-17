@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import copy
+from dataclasses import dataclass
 import math
 
 from jaxtyping import Bool, Float, Float32, Int
@@ -52,6 +53,26 @@ from autoware_ml.models.detection2d.task_modules.denoising import (
     ContrastiveDenoisingQueries,
     build_contrastive_denoising_queries,
 )
+
+
+@dataclass(frozen=True)
+class RTDETRv2DecoderInput:
+    """Initial queries of the decoder layers and the query selection outputs for its loss.
+
+    Attributes:
+        content: Initial content of every decoder query, the denoising queries first,
+            detached from the query selection.
+        ref_points_unact: Inverse sigmoid of the initial ``(cx, cy, w, h)`` box of every
+            decoder query, the denoising queries first, detached from the query selection.
+        enc_topk_logits: Class logits the query selection gave the selected tokens.
+        enc_topk_bboxes: Normalized ``(cx, cy, w, h)`` boxes the query selection gave the
+            selected tokens.
+    """
+
+    content: Float[Tensor, "batch_size num_decoder_queries hidden_dim"]
+    ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"]
+    enc_topk_logits: Float[Tensor, "batch_size num_queries num_classes"]
+    enc_topk_bboxes: Float[Tensor, "batch_size num_queries 4"]
 
 
 class RTDETRv2MLP(nn.Module):
@@ -512,12 +533,7 @@ class RTDETRv2Decoder(nn.Module):
         memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
         spatial_shapes: Sequence[Sequence[int]],
         denoising: ContrastiveDenoisingQueries | None = None,
-    ) -> tuple[
-        Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
-        Float[Tensor, "batch_size num_decoder_queries 4"],
-        Float[Tensor, "batch_size num_queries num_classes"],
-        Float[Tensor, "batch_size num_queries 4"],
-    ]:
+    ) -> RTDETRv2DecoderInput:
         """Score every memory token and select the top ``num_queries`` as initial queries.
 
         Args:
@@ -526,9 +542,7 @@ class RTDETRv2Decoder(nn.Module):
             denoising: Denoising queries to put in front of the selected ones.
 
         Returns:
-            The initial query content and the inverse sigmoid of the initial boxes, the
-            denoising queries first, both detached from the query selection; and the logits
-            and the boxes the query selection gave the selected tokens, for its loss.
+            The initial queries and the query selection outputs.
         """
         # Compared as lists: a tuple never equals the list of the cache.
         cache_fits = [list(shape) for shape in spatial_shapes] == self._anchor_spatial_shapes
@@ -571,7 +585,12 @@ class RTDETRv2Decoder(nn.Module):
             ref_points_unact = torch.concat([boxes_unact, ref_points_unact], dim=1)
             content = torch.concat([denoising.content, content], dim=1)
 
-        return content, ref_points_unact, enc_topk_logits, enc_topk_bboxes
+        return RTDETRv2DecoderInput(
+            content=content,
+            ref_points_unact=ref_points_unact,
+            enc_topk_logits=enc_topk_logits,
+            enc_topk_bboxes=enc_topk_bboxes,
+        )
 
     def forward(
         self,
@@ -620,12 +639,10 @@ class RTDETRv2Decoder(nn.Module):
                 box_noise_scale=self.box_noise_scale,
             )
 
-        content, ref_points_unact, enc_topk_logits, enc_topk_bboxes = self._get_decoder_input(
-            memory, spatial_shapes, denoising
-        )
+        decoder_input = self._get_decoder_input(memory, spatial_shapes, denoising)
         out_bboxes, out_logits = self.decoder(
-            content,
-            ref_points_unact,
+            decoder_input.content,
+            decoder_input.ref_points_unact,
             memory,
             spatial_shapes,
             self.dec_bbox_head,
@@ -651,7 +668,7 @@ class RTDETRv2Decoder(nn.Module):
         return RTDETRv2HeadOutputs(
             all_cls_scores=out_logits,
             all_bbox_preds=out_bboxes,
-            encoder_cls_scores=enc_topk_logits,
-            encoder_bbox_preds=enc_topk_bboxes,
+            encoder_cls_scores=decoder_input.enc_topk_logits,
+            encoder_bbox_preds=decoder_input.enc_topk_bboxes,
             denoising=denoising_outputs,
         )
