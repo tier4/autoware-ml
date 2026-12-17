@@ -188,6 +188,7 @@
     "keepdims",
     "killpg",
     "kmax",
+    "kmeans",
     "KRSC",
     "ksize",
     "LAPACK",
