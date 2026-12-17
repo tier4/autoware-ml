@@ -517,8 +517,6 @@ class Point3DRoPE(nn.Module):
             over the head axis.
         """
         if self.cos_table is not None:
-            # TensorRT fuses Sin/Cos into the rotation and evaluates them for every head;
-            # one gather per channel from a flat constant table costs a load instead.
             width = self.inv_freq.numel() + 1
             index = grid_coord.long()[:, self.lookup_axis] * width + self.lookup_column
             return self.cos_table[index].unsqueeze(1), self.sin_table[index].unsqueeze(1)
