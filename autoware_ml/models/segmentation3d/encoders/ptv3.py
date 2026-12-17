@@ -481,6 +481,7 @@ class Point3DRoPE(nn.Module):
         # Per head channel: the coordinate axis and the frequency column it reads in the
         # lookup tables; the unrotated tail reads the extra zero-frequency column.
         frequency_count = self.inv_freq.numel()
+        self.lookup_width = frequency_count + 1
         lookup_axis = torch.zeros(self.head_dim, dtype=torch.long)
         lookup_column = torch.full((self.head_dim,), frequency_count, dtype=torch.long)
         for axis in range(3):
@@ -517,8 +518,7 @@ class Point3DRoPE(nn.Module):
             over the head axis.
         """
         if self.cos_table is not None:
-            width = self.inv_freq.numel() + 1
-            index = grid_coord.long()[:, self.lookup_axis] * width + self.lookup_column
+            index = grid_coord.long()[:, self.lookup_axis] * self.lookup_width + self.lookup_column
             return self.cos_table[index].unsqueeze(1), self.sin_table[index].unsqueeze(1)
         position = grid_coord.to(self.inv_freq.dtype)
         angles = [
