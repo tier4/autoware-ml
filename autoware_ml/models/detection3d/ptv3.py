@@ -30,7 +30,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
-from jaxtyping import Float, Int64, Integer
+from jaxtyping import Float, Integer
 from torch.onnx.operators import shape_as_tensor
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
@@ -316,11 +316,10 @@ class PTv3Det3DBEVNeck(nn.Module):
 def det3d_head_export_input_names(stage_count: int, finest_stage: int) -> list[str]:
     """Return the split det-head export input names of the stages from ``finest_stage`` on."""
     stages = range(finest_stage, stage_count)
-    return [
-        *(f"point_feat_{stage}" for stage in stages),
-        *(f"pooling_cluster_{stage}" for stage in stages[:-1]),
-        *(f"point_grid_coord_{stage}" for stage in stages[:-1]),
-    ]
+    feat_names = [f"point_feat_{stage}" for stage in stages]
+    cluster_names = [f"pooling_cluster_{stage}" for stage in stages[:-1]]
+    grid_coord_names = [f"point_grid_coord_{stage}" for stage in stages[:-1]]
+    return feat_names + cluster_names + grid_coord_names
 
 
 def det3d_head_export_dynamic_axes(
@@ -328,20 +327,21 @@ def det3d_head_export_dynamic_axes(
 ) -> dict[str, dict[int, str]]:
     """Build the dynamic axes of the split det-head export inputs from ``finest_stage`` on."""
     stages = range(finest_stage, stage_count)
-    return {
-        **{f"point_feat_{stage}": {0: stage_voxel_axis_name(stage)} for stage in stages},
-        **{
-            f"pooling_cluster_{stage}": {0: f"serialized_pooling_{stage}_in_voxels"}
-            for stage in stages[:-1]
-        },
-        **{f"point_grid_coord_{stage}": {0: stage_voxel_axis_name(stage)} for stage in stages[:-1]},
+    feat_axes = {f"point_feat_{stage}": {0: stage_voxel_axis_name(stage)} for stage in stages}
+    cluster_axes = {
+        f"pooling_cluster_{stage}": {0: f"serialized_pooling_{stage}_in_voxels"}
+        for stage in stages[:-1]
     }
+    grid_coord_axes = {
+        f"point_grid_coord_{stage}": {0: stage_voxel_axis_name(stage)} for stage in stages[:-1]
+    }
+    return feat_axes | cluster_axes | grid_coord_axes
 
 
 def rebuild_point_chain(
-    feats: Sequence[Float[torch.Tensor, "_ _"]],
-    clusters: Sequence[Integer[torch.Tensor, " _"]],
-    grid_coords: Sequence[Integer[torch.Tensor, "_ 3"]],
+    feats: Sequence[Float[torch.Tensor, "stage_voxels channels"]],
+    clusters: Sequence[Integer[torch.Tensor, " stage_voxels"]],
+    grid_coords: Sequence[Integer[torch.Tensor, "stage_voxels 3"]],
 ) -> Point:
     """Rebuild the deepest point and its pooling chain from the split det-head export inputs.
 
@@ -365,21 +365,21 @@ def rebuild_point_chain(
             f"Expected the clusters and voxel coordinates of {len(feats) - 1} stages, got "
             f"{len(clusters)} and {len(grid_coords)}."
         )
-    point = Point(feat=feats[0], grid_coord=grid_coords[0], offset=_single_offset(feats[0]))
+    # The offsets of the single sample are its voxel count, read from the shape so it stays dynamic
+    parent = Point(
+        feat=feats[0],
+        grid_coord=grid_coords[0],
+        offset=shape_as_tensor(feats[0])[:1].to(feats[0].device),
+    )
     for feat, grid_coord, cluster in zip(feats[1:-1], grid_coords[1:], clusters[:-1], strict=True):
-        point = Point(
+        parent = Point(
             feat=feat,
             grid_coord=grid_coord,
-            offset=_single_offset(feat),
-            pooling_parent=point,
+            offset=shape_as_tensor(feat)[:1].to(feat.device),
+            pooling_parent=parent,
             pooling_inverse=cluster,
         )
-    return Point(feat=feats[-1], pooling_parent=point, pooling_inverse=clusters[-1])
-
-
-def _single_offset(feat: Float[torch.Tensor, "_ _"]) -> Int64[torch.Tensor, " 1"]:
-    """Batch offsets of a single sample export graph."""
-    return shape_as_tensor(feat)[:1].to(feat.device)
+    return Point(feat=feats[-1], pooling_parent=parent, pooling_inverse=clusters[-1])
 
 
 class PTv3Det3DHeadExportModule(ExportModule):
