@@ -653,20 +653,16 @@ class Sparse4DHeadExportModule(nn.Module):
     def forward(
         self, *inputs: Shaped[torch.Tensor, "..."]
     ) -> tuple[Shaped[torch.Tensor, "..."], ...]:
-        """Decode one frame and return the configured outputs."""
-        outputs = self.frame_outputs(*inputs)._asdict()
-        return tuple(outputs[name] for name in self.output_names)
-
-    def frame_outputs(self, *inputs: Shaped[torch.Tensor, "..."]) -> Sparse4DFrameOutputs:
         """Fuse the encoder stages and decode one frame with the bank state of the last one.
 
         Args:
             *inputs: Stage features, pooling clusters, voxel coordinates and the bank state.
 
         Returns:
-            The outputs of :meth:`Sparse4DHead.forward_temporal_export`.
+            The configured outputs of :meth:`Sparse4DHead.forward_temporal_export`, in order.
         """
         fused = fuse_export_stages(self.det_fusion, inputs)
-        return self.bbox_head.forward_temporal_export(
+        outputs = self.bbox_head.forward_temporal_export(
             fused.stages, TemporalStateInputs(*fused.rest)
-        )
+        )._asdict()
+        return tuple(outputs[name] for name in self.output_names)
