@@ -32,14 +32,12 @@ class QueueState(NamedTuple):
         feature: Detached features of every entry ``(B, L, Q, C)``, newest entry first.
         anchor: Anchors of every entry in the frame of the latest advance ``(B, L, Q, 10)``.
         query_map: Query of every entry each current query maps to ``(B, L, Q)``, -1 for none.
-        count: Entries every lane holds ``(B,)``.
         age: Frames since the newest entry of every lane ``(B,)``.
     """
 
     feature: Float[torch.Tensor, "batch_size history_length num_queries embed_dims"]
     anchor: Float[torch.Tensor, "batch_size history_length num_queries anchor_dim"]
     query_map: Int64[torch.Tensor, "batch_size history_length num_queries"]
-    count: Int64[torch.Tensor, " batch_size"]
     age: Int64[torch.Tensor, " batch_size"]
 
     @staticmethod
@@ -72,7 +70,6 @@ class QueueState(NamedTuple):
             query_map=torch.full(
                 (batch_size, length, num_queries), -1, dtype=torch.long, device=device
             ),
-            count=torch.zeros(batch_size, dtype=torch.long, device=device),
             age=torch.full((batch_size,), stride, dtype=torch.long, device=device),
         )
 
@@ -114,7 +111,6 @@ def advance_queue(
         feature=state.feature.masked_fill(restart[:, None, None, None], 0.0),
         anchor=anchor.masked_fill(restart[:, None, None, None], 0.0),
         query_map=torch.where(restart[:, None, None], torch.full_like(query_map, -1), query_map),
-        count=torch.where(restart, torch.zeros_like(state.count), state.count),
         age=torch.where(restart, torch.full_like(state.age, stride), state.age + 1),
     )
 
@@ -145,8 +141,7 @@ def queue_history(state: QueueState) -> QueueHistory:
     index = state.query_map.clamp(min=0)
     feature = state.feature.gather(2, index[..., None].expand(-1, -1, -1, state.feature.shape[-1]))
     anchor = state.anchor.gather(2, index[..., None].expand(-1, -1, -1, NORMALIZED_BOX3D_DIM))
-    entry = torch.arange(state.query_map.shape[1], device=index.device)
-    valid = (state.query_map >= 0) & (entry[None, :, None] < state.count[:, None, None])
+    valid = state.query_map >= 0
     return QueueHistory(feature.transpose(1, 2), anchor.transpose(1, 2), valid.transpose(1, 2))
 
 
@@ -168,7 +163,7 @@ def push_queue(
         The history with the new entries.
     """
     due = state.age >= stride
-    batch_size, length, total = state.query_map.shape
+    batch_size, _, total = state.query_map.shape
 
     def rolled(
         previous: Shaped[torch.Tensor, "batch_size history_length ..."],
@@ -182,6 +177,5 @@ def push_queue(
         feature=rolled(state.feature, feature.detach()),
         anchor=rolled(state.anchor, anchor.detach()),
         query_map=rolled(state.query_map, identity),
-        count=torch.where(due & (state.count < length), state.count + 1, state.count),
         age=torch.where(due, torch.zeros_like(state.age), state.age),
     )
