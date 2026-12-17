@@ -56,7 +56,7 @@ DEFAULT_DRIVABLE_REGION: tuple[str, ...] = ("road", "road_shoulder", "crosswalk"
 # Shortest length the corridor strip is cut at, in meters. Any positive length gives the
 # same answer for footprints that end at or behind x = 0; a length of 0 would make the
 # strip an invalid, zero-area polygon, for which shapely does not promise right answers.
-_MIN_CORRIDOR_STRIP_LENGTH_M = 1.0
+_MIN_CORRIDOR_STRIP_LENGTH_M = 1e-3
 
 
 def as_numpy(value: Any) -> np.ndarray:
