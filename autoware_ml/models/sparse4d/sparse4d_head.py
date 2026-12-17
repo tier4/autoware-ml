@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import math
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from enum import IntEnum, StrEnum
 from typing import NamedTuple
@@ -1143,65 +1144,38 @@ class SparseLevelGrid(nn.Module):
 
 
 class SparseDeformableAggregation(nn.Module):
-    """Sample sparse voxel features at anchor keypoints with learned weights.
+    """Sample lidar features at the keypoints of the anchors and add them to the instances.
 
-    Keypoints interpolate trilinearly over every sampled stage, the weights normalize over the
-    stages and the keypoints of every feature group. Keypoints in empty space read zeros, so the
-    weighted sum is divided by the weight that landed on occupied voxels. A BEV branch samples
-    dense BEV maps at the same keypoints and adds to the voxel features, or replaces them.
-
-    The weights, the keypoints and the sampled features are fp32, the projections run in the
-    dtype of the instance features.
+    The block samples the sparse voxels, dense BEV maps or both at the same keypoints and adds the
+    projected samples of both.
     """
 
     def __init__(
         self,
         *,
-        embed_dims: int,
-        num_groups: int,
-        num_levels: int,
         kps_generator: SparseBox3DKeyPointsGenerator,
-        proj_drop: float = 0.0,
-        attn_drop: float = 0.0,
+        sparse_aggregation: SparseVoxelAggregation | None = None,
         bev_aggregation: BEVDeformableAggregation | None = None,
-        sample_sparse: bool = True,
+        proj_drop: float = 0.0,
     ) -> None:
-        """Initialize the sparse deformable aggregation branch.
+        """Initialize the deformable aggregation block.
 
         Args:
-            embed_dims: Instance and voxel feature dimension.
-            num_groups: Number of feature groups sharing one weight.
-            num_levels: Number of sampled encoder stages.
             kps_generator: Shared keypoint generator.
-            proj_drop: Dropout on the output projection.
-            attn_drop: Probability of dropping whole keypoints in training.
-            bev_aggregation: BEV map sampling at the same keypoints, None without BEV maps.
-            sample_sparse: Whether the block samples the sparse voxels.
+            sparse_aggregation: Sparse voxel sampling at the keypoints, None without it.
+            bev_aggregation: BEV map sampling at the keypoints, None without BEV maps.
+            proj_drop: Dropout on the aggregated features.
 
         Raises:
-            ValueError: If the features do not split into the groups or the block samples no
-                lidar features.
+            ValueError: If the block samples no lidar features.
         """
         super().__init__()
-        if embed_dims % num_groups != 0:
-            raise ValueError(f"embed_dims {embed_dims} not divisible by num_groups {num_groups}.")
-        if not sample_sparse and bev_aggregation is None:
+        if sparse_aggregation is None and bev_aggregation is None:
             raise ValueError("The block samples the sparse voxels, BEV maps or both.")
-        self.num_levels = num_levels
         self.kps_generator = kps_generator
-        self.num_pts: int = kps_generator.num_pts
-        self.attn_drop = attn_drop
-        self.sample_sparse = sample_sparse
-        # A BEV only block has no voxel weights, every parameter must train under DDP
-        self.weights_fc: Linear | None = (
-            Linear(embed_dims, num_groups * num_levels * self.num_pts) if sample_sparse else None
-        )
-        self.output_proj: Linear | None = Linear(embed_dims, embed_dims) if sample_sparse else None
-        self.proj_drop = nn.Dropout(proj_drop)
+        self.sparse_aggregation = sparse_aggregation
         self.bev_aggregation = bev_aggregation
-        if self.weights_fc is not None:
-            nn.init.zeros_(self.weights_fc.weight)
-            nn.init.zeros_(self.weights_fc.bias)
+        self.proj_drop = nn.Dropout(proj_drop)
 
     def forward(
         self,
@@ -1211,7 +1185,7 @@ class SparseDeformableAggregation(nn.Module):
         levels: Sequence[SparseLevel],
         bev_levels: Sequence[BEVLevel] = (),
     ) -> Float[torch.Tensor, "batch_size num_queries embed_dims"]:
-        """Aggregate sparse voxel features into the instance features.
+        """Aggregate lidar features into the instance features.
 
         Args:
             instance_feature: Instance features ``(B, N, C)``.
@@ -1230,17 +1204,11 @@ class SparseDeformableAggregation(nn.Module):
             if self.bev_aggregation is None
             else self.bev_aggregation(query, key_points, bev_levels)
         )
-        if self.sample_sparse:
-            weights = _keypoint_dropout(
-                _group_softmax(self.weights_fc(query).float(), self.num_levels * self.num_pts),
-                self.attn_drop,
-                self.training,
-            )
-            features = sparse_deformable_aggregation(key_points, weights, levels, _MIN_OCCUPANCY)
-            output = self.output_proj(features.to(query.dtype))
-            output = output if bev is None else output + bev
-        else:
+        if self.sparse_aggregation is None:
             output = bev
+        else:
+            output = self.sparse_aggregation(query, key_points, levels)
+            output = output if bev is None else output + bev
         return instance_feature + self.proj_drop(output)
 
 
@@ -1264,40 +1232,45 @@ def _keypoint_dropout(
     return weights * mask / (1.0 - drop)
 
 
-class BEVDeformableAggregation(nn.Module):
-    """Sample dense BEV maps at the keypoints' (x, y) with learned weights per level and point."""
+class KeypointAggregation(nn.Module, ABC):
+    """Sample one feature source at the keypoints with learned weights and project the sum.
+
+    The weights normalize over the levels and the keypoints of every feature group, and whole
+    samples drop in training. The weights, the keypoints and the sampled features are fp32, the
+    projections run in the dtype of the query.
+    """
 
     def __init__(
         self,
         *,
         embed_dims: int,
-        bev_channels: int,
+        channels: int,
         num_groups: int,
         num_levels: int,
         num_points: int,
         attn_drop: float = 0.0,
     ) -> None:
-        """Initialize the BEV branch.
+        """Initialize the keypoint aggregation.
 
         Args:
             embed_dims: Instance feature dimension.
-            bev_channels: Feature dimension of the BEV maps.
+            channels: Feature dimension of the sampled levels.
             num_groups: Number of feature groups sharing one weight.
-            num_levels: Number of sampled BEV levels.
+            num_levels: Number of sampled levels.
             num_points: Keypoints per instance.
             attn_drop: Probability of dropping whole samples in training.
 
         Raises:
-            ValueError: If the BEV channels do not split into the groups.
+            ValueError: If the channels do not split into the groups.
         """
         super().__init__()
-        if bev_channels % num_groups != 0:
-            raise ValueError(f"bev_channels {bev_channels} not divisible by {num_groups} groups.")
+        if channels % num_groups != 0:
+            raise ValueError(f"channels {channels} not divisible by num_groups {num_groups}.")
         self.num_levels = num_levels
         self.num_samples: int = num_levels * num_points
         self.attn_drop = attn_drop
         self.weights_fc = Linear(embed_dims, num_groups * self.num_samples)
-        self.output_proj = Linear(bev_channels, embed_dims)
+        self.output_proj = Linear(channels, embed_dims)
         nn.init.zeros_(self.weights_fc.weight)
         nn.init.zeros_(self.weights_fc.bias)
 
@@ -1305,30 +1278,70 @@ class BEVDeformableAggregation(nn.Module):
         self,
         query: Float[torch.Tensor, "batch_size num_queries embed_dims"],
         key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
-        levels: Sequence[BEVLevel],
+        levels: Sequence[SparseLevel] | Sequence[BEVLevel],
     ) -> Float[torch.Tensor, "batch_size num_queries embed_dims"]:
-        """Aggregate the BEV samples of the keypoints into instance features.
+        """Aggregate the samples of the keypoints into instance features.
 
         Args:
             query: Instance features with the anchor embedding ``(B, N, C)``.
             key_points: Metric keypoints ``(B, N, P, 3)``.
-            levels: BEV levels, finest first.
+            levels: Sampled levels, finest first.
 
         Returns:
-            BEV features of the instances ``(B, N, C)``.
+            Sampled features of the instances ``(B, N, C)``.
 
         Raises:
-            ValueError: If the number of levels does not match the branch.
+            ValueError: If the number of levels does not match the aggregation.
         """
         if len(levels) != self.num_levels:
-            raise ValueError(f"The BEV branch samples {self.num_levels} levels, got {len(levels)}.")
+            raise ValueError(
+                f"{type(self).__name__} samples {self.num_levels} levels, got {len(levels)}."
+            )
         weights = _keypoint_dropout(
             _group_softmax(self.weights_fc(query).float(), self.num_samples),
             self.attn_drop,
             self.training,
         )
-        features = bev_deformable_aggregation(key_points, weights, levels)
-        return self.output_proj(features.to(query.dtype))
+        return self.output_proj(self._aggregate(key_points, weights, levels).to(query.dtype))
+
+    @abstractmethod
+    def _aggregate(
+        self,
+        key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
+        weights: Float[torch.Tensor, "batch_size num_queries num_samples num_groups"],
+        levels: Sequence[SparseLevel] | Sequence[BEVLevel],
+    ) -> Float[torch.Tensor, "batch_size num_queries channels"]:
+        """Weighted sum of the samples of every keypoint over the levels."""
+
+
+class SparseVoxelAggregation(KeypointAggregation):
+    """Sample the sparse voxels of the encoder stages at the keypoints.
+
+    Keypoints interpolate trilinearly over every sampled stage. Keypoints in empty space read
+    zeros, so the weighted sum is divided by the weight that landed on occupied voxels.
+    """
+
+    def _aggregate(
+        self,
+        key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
+        weights: Float[torch.Tensor, "batch_size num_queries num_samples num_groups"],
+        levels: Sequence[SparseLevel],
+    ) -> Float[torch.Tensor, "batch_size num_queries channels"]:
+        """Weighted sum of the voxel samples, divided by the weight on occupied voxels."""
+        return sparse_deformable_aggregation(key_points, weights, levels, _MIN_OCCUPANCY)
+
+
+class BEVDeformableAggregation(KeypointAggregation):
+    """Sample dense BEV maps at the keypoints' (x, y), the height of a keypoint is not read."""
+
+    def _aggregate(
+        self,
+        key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
+        weights: Float[torch.Tensor, "batch_size num_queries num_samples num_groups"],
+        levels: Sequence[BEVLevel],
+    ) -> Float[torch.Tensor, "batch_size num_queries channels"]:
+        """Weighted sum of the bilinear BEV samples."""
+        return bev_deformable_aggregation(key_points, weights, levels)
 
 
 class DecoupledInstanceAttention(nn.Module):
@@ -1924,27 +1937,33 @@ class Sparse4DHead(nn.Module):
         self.deformable = nn.ModuleList(
             [
                 SparseDeformableAggregation(
-                    embed_dims=embed_dims,
-                    num_groups=num_groups,
-                    num_levels=len(feature_strides),
                     kps_generator=SparseBox3DKeyPointsGenerator(
                         embed_dims=embed_dims,
                         fix_scale=fix_scale,
                         num_learnable_pts=num_learnable_pts,
                     ),
-                    proj_drop=dropout,
-                    attn_drop=attn_drop,
+                    # The BEV sampling initializes first, as it did inside the block
                     bev_aggregation=None
                     if bev is None
                     else BEVDeformableAggregation(
                         embed_dims=embed_dims,
-                        bev_channels=bev.channels,
+                        channels=bev.channels,
                         num_groups=num_groups,
                         num_levels=bev.num_levels,
                         num_points=len(fix_scale) + num_learnable_pts,
                         attn_drop=attn_drop,
                     ),
-                    sample_sparse=self.sample_sparse,
+                    sparse_aggregation=SparseVoxelAggregation(
+                        embed_dims=embed_dims,
+                        channels=embed_dims,
+                        num_groups=num_groups,
+                        num_levels=len(feature_strides),
+                        num_points=len(fix_scale) + num_learnable_pts,
+                        attn_drop=attn_drop,
+                    )
+                    if self.sample_sparse
+                    else None,
+                    proj_drop=dropout,
                 )
                 for _ in range(num_decoder)
             ]

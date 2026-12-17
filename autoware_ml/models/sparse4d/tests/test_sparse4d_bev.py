@@ -91,19 +91,6 @@ def _head(
     )
 
 
-def _block(**overrides: object) -> SparseDeformableAggregation:
-    kwargs: dict[str, object] = {
-        "embed_dims": 32,
-        "num_groups": 4,
-        "num_levels": 1,
-        "kps_generator": SparseBox3DKeyPointsGenerator(
-            embed_dims=32, fix_scale=((0.0, 0.0, 0.0),), num_learnable_pts=0
-        ),
-    }
-    kwargs.update(overrides)
-    return SparseDeformableAggregation(**kwargs)
-
-
 class TestBEVSampling(unittest.TestCase):
     def test_pyramid_projects_the_stages_and_halves_the_encoded_map(self) -> None:
         """
@@ -218,7 +205,9 @@ class TestBEVSampling(unittest.TestCase):
                 ]
                 self.assertEqual(missing, [])
                 for block in head.deformable:
-                    self.assertIs(block.weights_fc is None, lidar_sampling == LidarSampling.BEV)
+                    self.assertIs(
+                        block.sparse_aggregation is None, lidar_sampling == LidarSampling.BEV
+                    )
                     self.assertIs(
                         block.bev_aggregation is None, lidar_sampling == LidarSampling.SPARSE
                     )
@@ -321,7 +310,11 @@ class TestBEVSampling(unittest.TestCase):
         Expected: ValueError, the block would have no features to output.
         """
         with self.assertRaisesRegex(ValueError, "sparse voxels, BEV maps or both"):
-            _block(sample_sparse=False)
+            SparseDeformableAggregation(
+                kps_generator=SparseBox3DKeyPointsGenerator(
+                    embed_dims=32, fix_scale=((0.0, 0.0, 0.0),), num_learnable_pts=0
+                )
+            )
 
     def test_bev_branch_rejects_settings_and_inputs_it_was_not_built_for(self) -> None:
         """
@@ -329,12 +322,12 @@ class TestBEVSampling(unittest.TestCase):
           levels called with no levels.
         Expected: ValueError for both.
         """
-        with self.assertRaisesRegex(ValueError, "not divisible by 3 groups"):
+        with self.assertRaisesRegex(ValueError, "not divisible by num_groups 3"):
             BEVDeformableAggregation(
-                embed_dims=32, bev_channels=BEV_CHANNELS, num_groups=3, num_levels=1, num_points=1
+                embed_dims=32, channels=BEV_CHANNELS, num_groups=3, num_levels=1, num_points=1
             )
         branch = BEVDeformableAggregation(
-            embed_dims=32, bev_channels=BEV_CHANNELS, num_groups=4, num_levels=2, num_points=1
+            embed_dims=32, channels=BEV_CHANNELS, num_groups=4, num_levels=2, num_points=1
         )
         with self.assertRaisesRegex(ValueError, "2 levels"):
             branch(torch.zeros(1, 1, 32), torch.zeros(1, 1, 1, 3), [])
