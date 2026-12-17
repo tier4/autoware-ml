@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for the ground truth boxes the detection suite ignores below its point filter."""
+"""Unit tests for the ground truth boxes the detection suite ignores outside its point filter."""
 
 import unittest
 
@@ -231,6 +231,119 @@ class TestIgnoredBoxes(unittest.TestCase):
         report = suite.result(EvalStage.VAL)
 
         self.assertEqual(report.metric_value(MetricKey(name="num_gts_car")), 2.0)
+
+
+def _band_suite(min_num_points: int, max_num_points: int | None) -> Detection3DMetricSuite:
+    """A car suite that counts the boxes inside one band of lidar point counts."""
+    return Detection3DMetricSuite(
+        components=[BoxCounts(), MeanAP(stages=("val",), thresholds=(2.0,))],
+        class_names=_CLASS_NAMES,
+        min_num_points=min_num_points,
+        max_num_points=max_num_points,
+        ranges=(MetricRange("0-100m", 0.0, 100.0),),
+    )
+
+
+def _band_report(
+    suite: Detection3DMetricSuite,
+    pred_xs: tuple[float, ...],
+    gt_xs: tuple[float, ...],
+    gt_points: list[int],
+) -> MetricReport:
+    """Score one frame of cars on the x axis, the predictions scored in falling order."""
+    suite.update(
+        detection_eval_output(
+            [
+                detection_frame(
+                    prediction(
+                        _boxes(*pred_xs),
+                        torch.linspace(0.9, 0.5, len(pred_xs)),
+                        torch.zeros(len(pred_xs), dtype=torch.long),
+                    ),
+                    _boxes(*gt_xs),
+                    torch.zeros(len(gt_xs), dtype=torch.long),
+                    torch.tensor(gt_points),
+                )
+            ]
+        )
+    )
+    return suite.result(EvalStage.VAL)
+
+
+class TestPointCountBand(unittest.TestCase):
+    """A suite with both point bounds scores one band of point counts."""
+
+    def test_a_band_counts_only_the_boxes_inside_it(self) -> None:
+        """Test that a band of 2 to 9 points counts its boxes and ignores the boxes outside.
+
+        Input: cars at 10 m with 5 points, at 30 m with 20 points and at 50 m with 1 point, and a
+          prediction on each, those on the 30 m and the 50 m car scored above the one at 10 m.
+        Expected: only the 10 m car counts. The predictions on the cars above and below the band
+          claim ignored boxes, so they are no false positives.
+        Check: one GT box and an AP of 1.
+        """
+        report = _band_report(_band_suite(2, 9), (30.5, 50.5, 10.5), (10.0, 30.0, 50.0), [5, 20, 1])
+
+        self.assertEqual(report.metric_value(MetricKey(name="num_gts_car")), 1.0)
+        self.assertAlmostEqual(_ap(report), 1.0)
+
+    def test_the_upper_bound_counts_a_box_that_holds_exactly_that_many_points(self) -> None:
+        """Test that a box with exactly max_num_points points counts and one more point does not.
+
+        Input: a band of 2 to 9 points, cars with 9 and with 10 points.
+        Expected: the car with 9 points counts, the car with 10 is ignored.
+        Check: one GT box.
+        """
+        report = _band_report(_band_suite(2, 9), (), (10.0, 30.0), [9, 10])
+
+        self.assertEqual(report.metric_value(MetricKey(name="num_gts_car")), 1.0)
+
+    def test_adjacent_bands_split_the_boxes_between_them(self) -> None:
+        """Test that the bands 0 to 1, 2 to 9 and 10 or more points count every box once.
+
+        Input: cars with 0, 1, 2, 9, 10 and 300 points, scored by the three bands.
+        Expected: the bands count two boxes each, six in all, as many as the frame holds.
+        Check: two GT boxes in every band.
+        """
+        gt_xs = (10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
+        gt_points = [0, 1, 2, 9, 10, 300]
+        for low, high in ((0, 1), (2, 9), (10, None)):
+            with self.subTest(band=(low, high)):
+                report = _band_report(_band_suite(low, high), (), gt_xs, gt_points)
+                self.assertEqual(report.metric_value(MetricKey(name="num_gts_car")), 2.0)
+
+    def test_an_upper_bound_below_the_lower_bound_is_refused(self) -> None:
+        """Test that a band whose upper bound lies below its lower bound fails at build.
+
+        Input: min_num_points 10 and max_num_points 9.
+        Expected: a ValueError naming both bounds.
+        """
+        with self.assertRaisesRegex(ValueError, r"max_num_points \(9\).*min_num_points \(10\)"):
+            _band_suite(10, 9)
+
+    def test_an_upper_bound_alone_needs_the_point_counts(self) -> None:
+        """Test that a suite with only an upper bound asks for the point counts and fails without.
+
+        Input: a suite with max_num_points 1 and no lower bound, then a frame without point
+          counts.
+        Expected: the suite requires the point counts and refuses the frame.
+        Check: the requirement flag and a ValueError at update.
+        """
+        suite = _band_suite(0, 1)
+
+        self.assertTrue(suite.requirements().gt_num_points)
+        with self.assertRaisesRegex(ValueError, "carries no gt_num_points"):
+            suite.update(
+                detection_eval_output(
+                    [
+                        detection_frame(
+                            prediction(_boxes(), torch.zeros(0), torch.zeros(0, dtype=torch.long)),
+                            _boxes(10.0),
+                            torch.zeros(1, dtype=torch.long),
+                        )
+                    ]
+                )
+            )
 
 
 class TestGroupedIgnoredBoxes(unittest.TestCase):
