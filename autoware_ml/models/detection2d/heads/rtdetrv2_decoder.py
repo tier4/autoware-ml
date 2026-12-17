@@ -687,17 +687,18 @@ class RTDETRv2Decoder(nn.Module):
         gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"] | None = None,
         num_valid_boxes: Int[Tensor, " batch_size"] | None = None,
     ) -> RTDETRv2HeadOutputs:
-        """Predict the boxes and class logits of the queries.
+        """Run :meth:`forward_training` in training and :meth:`forward_inference` otherwise.
 
         Args:
             feats: Encoder output of every level of ``feat_channels``, exactly one per level,
                 with at least ``num_queries`` tokens in all (the token count is not checked).
             gt_labels: Class index of every box of every image, padded past the valid count;
-                required in training with denoising.
+                required in training with denoising, not used at inference.
             gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
-                size, padded past the valid count; required in training with denoising.
+                size, padded past the valid count; required in training with denoising, not
+                used at inference.
             num_valid_boxes: Number of valid boxes of every image; required in training with
-                denoising.
+                denoising, not used at inference.
 
         Returns:
             The predictions of every decoder layer, the query selection and the denoising
@@ -707,10 +708,40 @@ class RTDETRv2Decoder(nn.Module):
             ValueError: If ``feats`` does not hold one map per level, or the ground truth is
                 missing in training with denoising.
         """
+        if self.training:
+            return self.forward_training(feats, gt_labels, gt_boxes, num_valid_boxes)
+        return self.forward_inference(feats)
+
+    def forward_training(
+        self,
+        feats: Sequence[Float[Tensor, "batch_size channels height width"]],
+        gt_labels: Int[Tensor, "batch_size max_num_boxes"] | None = None,
+        gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"] | None = None,
+        num_valid_boxes: Int[Tensor, " batch_size"] | None = None,
+    ) -> RTDETRv2HeadOutputs:
+        """Predict with every decoder layer, the query selection and the denoising queries.
+
+        Args:
+            feats: Encoder output of every level of ``feat_channels``, exactly one per level,
+                with at least ``num_queries`` tokens in all (the token count is not checked).
+            gt_labels: Class index of every box of every image, padded past the valid count;
+                required with denoising.
+            gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
+                size, padded past the valid count; required with denoising.
+            num_valid_boxes: Number of valid boxes of every image; required with denoising.
+
+        Returns:
+            The predictions of every decoder layer, the query selection and the denoising
+            queries, for the losses.
+
+        Raises:
+            ValueError: If ``feats`` does not hold one map per level, or the ground truth is
+                missing with denoising.
+        """
         memory, spatial_shapes = self._get_encoder_input(feats)
 
         denoising = None
-        if self.training and self.num_denoising > 0:
+        if self.num_denoising > 0:
             if gt_labels is None or gt_boxes is None or num_valid_boxes is None:
                 raise ValueError(
                     "Training with denoising needs gt_labels, gt_boxes and num_valid_boxes."
@@ -728,7 +759,7 @@ class RTDETRv2Decoder(nn.Module):
             )
 
         decoder_input = self._get_decoder_input(memory, spatial_shapes, denoising)
-        out_bboxes, out_logits = self.decoder(
+        out_bboxes, out_logits = self.decoder.forward_training(
             decoder_input.content,
             decoder_input.ref_points_unact,
             memory,
@@ -738,9 +769,6 @@ class RTDETRv2Decoder(nn.Module):
             self.query_pos_head,
             attn_mask=denoising.attn_mask if denoising is not None else None,
         )
-
-        if not self.training:
-            return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
 
         denoising_outputs = None
         if denoising is not None:
@@ -760,3 +788,31 @@ class RTDETRv2Decoder(nn.Module):
             encoder_bbox_preds=decoder_input.enc_topk_bboxes,
             denoising=denoising_outputs,
         )
+
+    def forward_inference(
+        self, feats: Sequence[Float[Tensor, "batch_size channels height width"]]
+    ) -> RTDETRv2HeadOutputs:
+        """Predict with the ``eval_idx`` decoder layer.
+
+        Args:
+            feats: Encoder output of every level of ``feat_channels``, exactly one per level,
+                with at least ``num_queries`` tokens in all (the token count is not checked).
+
+        Returns:
+            The predictions of the ``eval_idx`` layer.
+
+        Raises:
+            ValueError: If ``feats`` does not hold one map per level.
+        """
+        memory, spatial_shapes = self._get_encoder_input(feats)
+        decoder_input = self._get_decoder_input(memory, spatial_shapes)
+        out_bboxes, out_logits = self.decoder.forward_inference(
+            decoder_input.content,
+            decoder_input.ref_points_unact,
+            memory,
+            spatial_shapes,
+            self.dec_bbox_head,
+            self.dec_score_head,
+            self.query_pos_head,
+        )
+        return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
