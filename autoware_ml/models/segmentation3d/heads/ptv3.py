@@ -661,7 +661,7 @@ def segmentation3d_predict_outputs(
 
     Returns:
         The predicted label and the class probabilities of every current-frame point inside
-        the voxel grid, in batch order.
+        the voxel grid, in batch order, and the mask of those points.
     """
     point_batch, voxels_data, _ = voxelized_points(batch_inputs)
     point_voxel_indices = voxels_data.point_voxel_indices
@@ -670,4 +670,6 @@ def segmentation3d_predict_outputs(
     point_probs = torch.softmax(
         gather_point_logits(seg3d_logits, point_voxel_indices, scored), dim=1
     )
-    return Segmentation3DPredictions(pred_labels=point_probs.argmax(dim=1), pred_probs=point_probs)
+    return Segmentation3DPredictions(
+        pred_labels=point_probs.argmax(dim=1), pred_probs=point_probs, point_mask=scored
+    )
