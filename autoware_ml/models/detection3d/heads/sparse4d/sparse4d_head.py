@@ -55,8 +55,8 @@ from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import
     SparseDeformableAggregation,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.denoising import (
+    DenoisingQueryGenerator,
     Sparse4DDenoisingQueries,
-    build_sparse4d_denoising_queries,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import (
     MatchingGroundTruth,
@@ -183,12 +183,7 @@ class Sparse4DHead(nn.Module):
         min_time_interval: float = 0.05,
         max_time_interval: float = 2.0,
         confidence_decay: float = 0.36,
-        dn_query_budget: int = 0,
-        dn_noise_center: float = 0.5,
-        dn_noise_center_neg: float = 1.0,
-        dn_noise_size: float = 0.2,
-        dn_noise_yaw: float = 0.39,
-        dn_noise_velocity: float = 1.0,
+        denoising: DenoisingQueryGenerator | None = None,
         compute_dtype: str = "bfloat16",
     ) -> None:
         """Initialize the Sparse4D head.
@@ -233,22 +228,15 @@ class Sparse4DHead(nn.Module):
             min_time_interval: Smallest frame gap that keeps the state of a slot.
             max_time_interval: Largest frame gap that keeps the state of a slot.
             confidence_decay: Decay of the cached instance confidence per second.
-            dn_query_budget: Approximate number of denoising queries appended
-                per sample in training steps, ``0`` turns denoising off.
-            dn_noise_center: Upper bound of the positive center offset
-                magnitude, as a fraction of the box half extent.
-            dn_noise_center_neg: Upper bound of the negative center offset,
-                negatives are displaced by ``U(dn_noise_center, dn_noise_center_neg)``.
-            dn_noise_size: Half range of the uniform log size jitter.
-            dn_noise_yaw: Half range of the uniform heading rotation in radians.
-            dn_noise_velocity: Half range of the uniform velocity jitter in m/s.
+            denoising: Builds the denoising queries appended in training steps, None trains
+                without them.
             compute_dtype: Dtype of the instance features and the layers that read them, a
                 torch dtype name. Training and the export compute in it, the anchors, keypoints,
                 sampled features and outputs stay fp32.
 
         Raises:
-            ValueError: If there are fewer than two decoder blocks, the weights do not cover the
-                anchor channels or the denoising settings do not go together.
+            ValueError: If there are fewer than two decoder blocks or the weights do not cover the
+                anchor channels.
         """
         super().__init__()
         if num_decoder < 2:
@@ -261,15 +249,6 @@ class Sparse4DHead(nn.Module):
                 f"reg_weights and match_reg_weights need {NORMALIZED_BOX3D_DIM} entries, got "
                 f"{len(reg_weights)} and {len(match_reg_weights)}."
             )
-        if dn_query_budget < 0:
-            raise ValueError(f"dn_query_budget must be non-negative, got {dn_query_budget}.")
-        if dn_query_budget > 0 and not 0.0 < dn_noise_center < dn_noise_center_neg:
-            raise ValueError(
-                f"Denoising needs 0 < dn_noise_center < dn_noise_center_neg, got "
-                f"{dn_noise_center} and {dn_noise_center_neg}."
-            )
-        if min(dn_noise_size, dn_noise_yaw, dn_noise_velocity) < 0.0:
-            raise ValueError("Denoising noise half ranges must be non-negative.")
         self.num_classes = num_classes
         self.embed_dims = embed_dims
         self.num_decoder = num_decoder
@@ -281,12 +260,7 @@ class Sparse4DHead(nn.Module):
         self.loss_yns_weight = loss_yns_weight
         self.cls_threshold_to_reg = cls_threshold_to_reg
         self.num_output = num_output
-        self.dn_query_budget = dn_query_budget
-        self.dn_noise_center = dn_noise_center
-        self.dn_noise_center_neg = dn_noise_center_neg
-        self.dn_noise_size = dn_noise_size
-        self.dn_noise_yaw = dn_noise_yaw
-        self.dn_noise_velocity = dn_noise_velocity
+        self.denoising = denoising
         self.compute_dtype = resolve_dtype(compute_dtype)
         self.reg_weights: Float[torch.Tensor, " anchor_dim"]
         self.register_buffer(
@@ -510,7 +484,7 @@ class Sparse4DHead(nn.Module):
         Raises:
             ValueError: If a denoising training step misses the ground truth.
         """
-        if self.training and self.dn_query_budget > 0 and gt_detections is None:
+        if self.training and self.denoising is not None and gt_detections is None:
             raise ValueError("Denoising training steps need the ground truth boxes.")
         batch_size = stages[0].offset.shape[0]
         state = self.instance_bank.get(batch_size, timestamps_seconds, lidar2global, scene_tokens)
@@ -518,13 +492,13 @@ class Sparse4DHead(nn.Module):
         self.tracker.begin_frame(
             self.instance_bank.lane_continues, self.instance_bank.carried_query_index, num_query
         )
-        denoising = None
+        denoising_queries = None
         if gt_detections is not None:
             observed = self.tracker.observe(
                 gt_detections.valid_bboxes_instance_ids(), gt_detections.valid_bboxes_num_points()
             )
-            if self.training and self.dn_query_budget > 0:
-                denoising = build_sparse4d_denoising_queries(
+            if self.training and self.denoising is not None:
+                denoising_queries = self.denoising(
                     [
                         boxes[mask]
                         for boxes, mask in zip(
@@ -539,16 +513,10 @@ class Sparse4DHead(nn.Module):
                     ],
                     num_query=num_query,
                     num_classes=self.num_classes,
-                    query_budget=self.dn_query_budget,
                     reg_weights=self.reg_weights,
-                    noise_center=self.dn_noise_center,
-                    noise_center_neg=self.dn_noise_center_neg,
-                    noise_size=self.dn_noise_size,
-                    noise_yaw=self.dn_noise_yaw,
-                    noise_velocity=self.dn_noise_velocity,
                 )
 
-        decoded = self._decode(self.levels(stages), state, denoising)
+        decoded = self._decode(self.levels(stages), state, denoising_queries)
         self.instance_bank.cache(
             decoded.instance_feature, decoded.anchor, decoded.cls_logits, lidar2global
         )
@@ -565,14 +533,14 @@ class Sparse4DHead(nn.Module):
             instance_ids=instance_ids,
             instance_feature=decoded.instance_feature,
             denoising=None
-            if denoising is None
+            if denoising_queries is None
             else Sparse4DDenoisingOutputs(
                 classification=classification[:, :, num_query:],
                 prediction=prediction[:, :, num_query:],
-                cls_targets=denoising.cls_targets,
-                box_targets=denoising.box_targets,
-                box_weights=denoising.box_weights,
-                cls_weights=denoising.cls_weights,
+                cls_targets=denoising_queries.cls_targets,
+                box_targets=denoising_queries.box_targets,
+                box_weights=denoising_queries.box_weights,
+                cls_weights=denoising_queries.cls_weights,
             ),
         )
 

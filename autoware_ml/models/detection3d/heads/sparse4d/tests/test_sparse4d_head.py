@@ -27,6 +27,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
     Sparse4DHeadOutputs,
 )
+from autoware_ml.models.detection3d.heads.sparse4d.denoising import DenoisingQueryGenerator
 from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import (
     EncodedGroundTruth,
     encode_ground_truth,
@@ -433,7 +434,7 @@ class TestSparse4DHead(unittest.TestCase):
         Expected: the same terms in the same order, zero over no frame and still in the graph, so
           every rank logs the same keys whatever frames it trains on.
         """
-        head = _build_head(dn_query_budget=8)
+        head = _build_head(denoising=DenoisingQueryGenerator(query_budget=8))
         gt = gt_batch([CAR], [torch.tensor([1])], [torch.tensor([3])])
         outputs = forward_frame(head, _stage(), gt_detections=gt)
 
@@ -531,7 +532,9 @@ class TestSparse4DHead(unittest.TestCase):
         """
         gt = gt_batch([CAR], [torch.tensor([1])])
         for name, dtype in (("bfloat16", torch.bfloat16), ("float32", torch.float32)):
-            head = _build_head(compute_dtype=name, dn_query_budget=4)
+            head = _build_head(
+                compute_dtype=name, denoising=DenoisingQueryGenerator(query_budget=4)
+            )
             ffn_dtypes: list[torch.dtype] = []
             for ffn in head.ffn:
                 ffn.register_forward_hook(
@@ -581,7 +584,7 @@ class TestSparse4DHead(unittest.TestCase):
 
     def test_the_head_refuses_settings_that_do_not_go_together(self) -> None:
         """
-        Input: one invalid setting at a time, from the decoder count to the denoising noise.
+        Input: one invalid setting at a time, from the decoder count to the regression weights.
         Expected: each setting raises a ValueError that names it.
         """
         cases = [
@@ -594,12 +597,6 @@ class TestSparse4DHead(unittest.TestCase):
             ({"point_cloud_range": [0.0, 0.0, 0.0, 8.0, 8.0]}, "6 values"),
             ({"num_groups": 3}, "not divisible by num_groups"),
             ({"reg_weights": (1.0,) * 9}, "reg_weights and match_reg_weights need"),
-            ({"dn_query_budget": -1}, "dn_query_budget must be non-negative"),
-            (
-                {"dn_query_budget": 8, "dn_noise_center": 1.0, "dn_noise_center_neg": 0.5},
-                "dn_noise_center < dn_noise_center_neg",
-            ),
-            ({"dn_noise_size": -0.1}, "half ranges must be non-negative"),
         ]
         for overrides, match in cases:
             with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, match):
@@ -611,7 +608,7 @@ class TestSparse4DHead(unittest.TestCase):
           assignment without boxes, and a class mask of the wrong shape.
         Expected: each call raises the error that names what it lacks.
         """
-        head = build_sparse4d_head(make_anchor(), dn_query_budget=8)
+        head = build_sparse4d_head(make_anchor(), denoising=DenoisingQueryGenerator(query_budget=8))
         stages = [random_stage((8, 8, 4), 6)]
         with self.subTest("continuity before a frame"), self.assertRaises(RuntimeError):
             head.instance_bank.lane_continues

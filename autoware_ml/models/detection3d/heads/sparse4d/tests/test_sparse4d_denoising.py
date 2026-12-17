@@ -22,7 +22,7 @@ import torch
 
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DDenoisingOutputs
-from autoware_ml.models.detection3d.heads.sparse4d.denoising import build_sparse4d_denoising_queries
+from autoware_ml.models.detection3d.heads.sparse4d.denoising import DenoisingQueryGenerator
 from autoware_ml.models.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
@@ -87,14 +87,12 @@ class TestSparse4DDenoising(unittest.TestCase):
         """
         gt_boxes, gt_labels = _build_gt()
         torch.manual_seed(0)
-        denoising = build_sparse4d_denoising_queries(
+        denoising = DenoisingQueryGenerator(query_budget=12, **_NOISE_KWARGS)(
             gt_boxes,
             gt_labels,
             num_query=8,
             num_classes=2,
-            query_budget=12,
             reg_weights=_REG_WEIGHTS,
-            **_NOISE_KWARGS,
         )
 
         # budget 12 with max_gt 2 gives 3 groups of width 4 (2 positive and 2 negative).
@@ -143,14 +141,12 @@ class TestSparse4DDenoising(unittest.TestCase):
             velocity_jitter = (pos_anchor[:, 8:10] - encoded_sample0[:, 8:10]).abs()
             self.assertTrue(torch.all(velocity_jitter <= 1.0 + 1e-6))
 
-        empty = build_sparse4d_denoising_queries(
+        empty = DenoisingQueryGenerator(query_budget=12, **_NOISE_KWARGS)(
             [torch.zeros((0, 9))],
             [torch.zeros((0,), dtype=torch.long)],
             num_query=8,
             num_classes=2,
-            query_budget=12,
             reg_weights=_REG_WEIGHTS,
-            **_NOISE_KWARGS,
         )
         self.assertEqual(empty.anchor.shape, (1, 0, NORMALIZED_BOX3D_DIM))
         self.assertEqual(empty.attn_mask.shape, (8, 8))
@@ -163,7 +159,12 @@ class TestSparse4DDenoising(unittest.TestCase):
         Expected: the denoising outputs of the first sample are the same in both cases, its
           padding slots are never attended to.
         """
-        head = build_sparse4d_head(make_anchor(), dn_query_budget=2, dropout=0.0, attn_drop=0.0)
+        head = build_sparse4d_head(
+            make_anchor(),
+            denoising=DenoisingQueryGenerator(query_budget=2),
+            dropout=0.0,
+            attn_drop=0.0,
+        )
         stages = _build_stages()
         first = [[2.5, 3.0, 0.2, 1.8, 0.9, 1.6, 0.1, 0.5, -0.2]]
         second_one = [[4.0, 2.0, 0.0, 1.0, 1.0, 1.8, 1.2, 0.1, 0.1]]
@@ -200,7 +201,12 @@ class TestSparse4DDenoising(unittest.TestCase):
           with it.
         Expected: the regular outputs match, and the denoising outputs have the group shape.
         """
-        head = build_sparse4d_head(make_anchor(), dn_query_budget=12, dropout=0.0, attn_drop=0.0)
+        head = build_sparse4d_head(
+            make_anchor(),
+            denoising=DenoisingQueryGenerator(query_budget=12),
+            dropout=0.0,
+            attn_drop=0.0,
+        )
         stages = _build_stages()
         gt = _build_gt_batch()
 
@@ -225,7 +231,9 @@ class TestSparse4DDenoising(unittest.TestCase):
           positive denoising queries are counted, the total includes the denoising terms, and the
           anchors get a gradient.
         """
-        head = build_sparse4d_head(make_anchor(), dn_query_budget=12)
+        head = build_sparse4d_head(
+            make_anchor(), denoising=DenoisingQueryGenerator(query_budget=12)
+        )
         gt = _build_gt_batch()
 
         torch.manual_seed(0)
@@ -250,7 +258,9 @@ class TestSparse4DDenoising(unittest.TestCase):
         Expected: the negatives of that sample get no gradient toward class 0, its positives and the
         negatives of the first sample do.
         """
-        head = build_sparse4d_head(make_anchor(), dn_query_budget=12)
+        head = build_sparse4d_head(
+            make_anchor(), denoising=DenoisingQueryGenerator(query_budget=12)
+        )
         gt = _build_gt_batch()
         torch.manual_seed(0)
         outputs = forward_frame(head, _build_stages(), gt_detections=gt)
@@ -273,7 +283,9 @@ class TestSparse4DDenoising(unittest.TestCase):
         Expected: an empty denoising group with zero terms, and the same loss terms as the step
           with boxes.
         """
-        head = build_sparse4d_head(make_anchor(), dn_query_budget=12)
+        head = build_sparse4d_head(
+            make_anchor(), denoising=DenoisingQueryGenerator(query_budget=12)
+        )
         gt = gt_batch([torch.zeros((0, 9))] * 2, [torch.zeros((0,), dtype=torch.long)] * 2)
 
         outputs = forward_frame(head, _build_stages(), gt_detections=gt)
@@ -284,7 +296,9 @@ class TestSparse4DDenoising(unittest.TestCase):
         self.assertEqual(losses["layer_-1_loss_dn_bbox"], 0.0)
         self.assertTrue(torch.isfinite(losses["loss"]))
 
-        boxed = build_sparse4d_head(make_anchor(), dn_query_budget=12)
+        boxed = build_sparse4d_head(
+            make_anchor(), denoising=DenoisingQueryGenerator(query_budget=12)
+        )
         boxes = _build_gt_batch()
         boxed_losses = head_loss(
             boxed, forward_frame(boxed, _build_stages(), gt_detections=boxes), boxes, [0, 1]
@@ -297,7 +311,9 @@ class TestSparse4DDenoising(unittest.TestCase):
         Expected: both losses are finite and backpropagate, both lanes keep their stream, and the
           cached state holds regular queries only.
         """
-        head = build_sparse4d_head(make_anchor(), num_temp_instances=2, dn_query_budget=12)
+        head = build_sparse4d_head(
+            make_anchor(), num_temp_instances=2, denoising=DenoisingQueryGenerator(query_budget=12)
+        )
         gt = _build_gt_batch()
 
         for frame_index in range(2):
@@ -314,6 +330,24 @@ class TestSparse4DDenoising(unittest.TestCase):
             int(head.instance_bank._cached_query_index.max()), head.instance_bank.num_anchor
         )
 
+    def test_denoising_refuses_settings_that_do_not_go_together(self) -> None:
+        """
+        Input: one invalid setting at a time, from the query budget to the noise half ranges.
+        Expected: each setting raises a ValueError that names it.
+        """
+        cases = [
+            ({"query_budget": 0}, "query_budget must be positive"),
+            ({"noise_center": 0.0}, "0 < noise_center < noise_center_neg"),
+            ({"noise_center": 1.0, "noise_center_neg": 0.5}, "0 < noise_center < noise_center_neg"),
+            ({"noise_size": -0.1}, "half ranges must be non-negative"),
+            ({"noise_yaw": -0.1}, "half ranges must be non-negative"),
+            ({"noise_velocity": -0.1}, "half ranges must be non-negative"),
+        ]
+        for overrides, match in cases:
+            settings = {"query_budget": 12, **overrides}
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, match):
+                DenoisingQueryGenerator(**settings)
+
     def test_denoising_refuses_a_non_finite_velocity(self) -> None:
         """
         Input: ground truth with an infinite velocity, which would noise into non-finite anchors.
@@ -322,12 +356,10 @@ class TestSparse4DDenoising(unittest.TestCase):
         gt_boxes, gt_labels = _build_gt()
         gt_boxes[1][0, 7] = float("inf")
         with self.assertRaisesRegex(ValueError, "BBoxesPhysicalFilter"):
-            build_sparse4d_denoising_queries(
+            DenoisingQueryGenerator(query_budget=12, **_NOISE_KWARGS)(
                 gt_boxes,
                 gt_labels,
                 num_query=8,
                 num_classes=2,
-                query_budget=12,
                 reg_weights=_REG_WEIGHTS,
-                **_NOISE_KWARGS,
             )

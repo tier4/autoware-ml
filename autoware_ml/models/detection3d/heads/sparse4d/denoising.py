@@ -62,159 +62,175 @@ def _signed_uniform(
     return magnitude * sign
 
 
-def _noise_denoising_anchors(
-    encoded_gt: Float[torch.Tensor, "num_gt_boxes anchor_dim"],
-    num_groups: int,
-    *,
-    center_low: float,
-    center_high: float,
-    noise_size: float,
-    noise_yaw: float,
-    noise_velocity: float,
-) -> Float[torch.Tensor, "num_groups num_gt_boxes anchor_dim"]:
-    """Corrupt encoded ground truth boxes with noise relative to the box size.
-
-    Args:
-        encoded_gt: Clean anchor space boxes ``(M, 10)``.
-        num_groups: Number of independent noised copies ``G``.
-        center_low: Lower bound of the per axis center offset magnitude.
-        center_high: Upper bound of the per axis center offset magnitude.
-        noise_size: Half range of the uniform log size jitter.
-        noise_yaw: Half range of the uniform heading rotation in radians.
-        noise_velocity: Half range of the uniform velocity jitter in m/s.
-
-    Returns:
-        Noised anchors ``(G, M, 10)``.
-    """
-    device = encoded_gt.device
-    num_gt = encoded_gt.shape[0]
-    noised = encoded_gt[None].repeat(num_groups, 1, 1)
-
-    half_extent = (
-        noised[..., NormalizedBox3DChannel.LOG_LENGTH : NormalizedBox3DChannel.LOG_HEIGHT + 1].exp()
-        / 2.0
-    )
-    units = _signed_uniform((num_groups, num_gt, 3), center_low, center_high, device)
-    offsets = units * half_extent
-    sin_yaw = noised[..., NormalizedBox3DChannel.SIN_YAW].clone()
-    cos_yaw = noised[..., NormalizedBox3DChannel.COS_YAW].clone()
-    noised[..., NormalizedBox3DChannel.X] += offsets[..., 0] * cos_yaw - offsets[..., 1] * sin_yaw
-    noised[..., NormalizedBox3DChannel.Y] += offsets[..., 0] * sin_yaw + offsets[..., 1] * cos_yaw
-    noised[..., NormalizedBox3DChannel.Z] += offsets[..., 2]
-
-    noised[..., NormalizedBox3DChannel.LOG_LENGTH : NormalizedBox3DChannel.LOG_HEIGHT + 1] += (
-        _signed_uniform((num_groups, num_gt, 3), 0.0, noise_size, device)
-    )
-
-    theta = _signed_uniform((num_groups, num_gt), 0.0, noise_yaw, device)
-    noised[..., NormalizedBox3DChannel.SIN_YAW] = sin_yaw * theta.cos() + cos_yaw * theta.sin()
-    noised[..., NormalizedBox3DChannel.COS_YAW] = cos_yaw * theta.cos() - sin_yaw * theta.sin()
-
-    noised[..., NormalizedBox3DChannel.VELOCITY_X : NormalizedBox3DChannel.VELOCITY_Y + 1] += (
-        _signed_uniform((num_groups, num_gt, 2), 0.0, noise_velocity, device)
-    )
-    return noised
-
-
-@torch.no_grad()
-def build_sparse4d_denoising_queries(
-    gt_boxes: Sequence[Float[torch.Tensor, "_num_gt_boxes box_dim"]],
-    gt_labels: Sequence[Integer[torch.Tensor, " _num_gt_boxes"]],
-    *,
-    num_query: int,
-    num_classes: int,
-    query_budget: int,
-    reg_weights: Float[torch.Tensor, " anchor_dim"],
-    noise_center: float,
-    noise_center_neg: float,
-    noise_size: float,
-    noise_yaw: float,
-    noise_velocity: float,
-) -> Sparse4DDenoisingQueries:
+class DenoisingQueryGenerator:
     """Build noised ground truth queries with their targets fixed at construction.
 
-    Groups follow the DINO budget ``max(query_budget // (2 * max_gt), 1)``. A batch without
-    boxes gets an empty group, so every training step reports the same denoising terms.
-
-    Args:
-        gt_boxes: Ground truth boxes ``(M, >=9)`` of every sample.
-        gt_labels: Ground truth labels ``(M,)`` of every sample.
-        num_query: Number of regular queries before the denoising tail.
-        num_classes: Number of detection classes.
-        query_budget: Approximate denoising query count per sample.
-        reg_weights: Regression weight of every anchor channel ``(10,)``, it
-            also gives the device and the type of every built tensor.
-        noise_center: Upper bound of the positive center offset magnitude, as
-            a fraction of the box half extent.
-        noise_center_neg: Upper bound of the negative center offset magnitude,
-            negatives are displaced by ``U(noise_center, noise_center_neg)``.
-        noise_size: Half range of the uniform log size jitter.
-        noise_yaw: Half range of the uniform heading rotation in radians.
-        noise_velocity: Half range of the uniform velocity jitter in m/s.
-
-    Returns:
-        The built queries.
-
-    Raises:
-        ValueError: If a box has a non-finite center, yaw or velocity or a non-positive size.
+    Every group holds noised positives followed by displaced negatives. The noise is relative to
+    the box size. Groups follow the DINO budget ``max(query_budget // (2 * max_gt), 1)``. A batch
+    without boxes gets an empty group, so every training step reports the same denoising terms.
     """
-    max_gt = max(boxes.shape[0] for boxes in gt_boxes)
-    device = reg_weights.device
-    group_width = 2 * max_gt
-    num_groups = max(query_budget // group_width, 1) if group_width else 1
-    total = num_groups * group_width
-    batch_size = len(gt_boxes)
 
-    anchor = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
-    cls_targets = reg_weights.new_zeros((batch_size, total, num_classes), dtype=torch.float32)
-    box_targets = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
-    box_weights = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
-    cls_weights = reg_weights.new_zeros((batch_size, total))
+    def __init__(
+        self,
+        *,
+        query_budget: int,
+        noise_center: float = 0.5,
+        noise_center_neg: float = 1.0,
+        noise_size: float = 0.2,
+        noise_yaw: float = 0.39,
+        noise_velocity: float = 1.0,
+    ) -> None:
+        """Initialize the denoising query generator.
 
-    group_offsets = torch.arange(num_groups, device=device) * group_width
-    encoded = encode_ground_truth(gt_boxes, gt_labels, device, reg_weights.dtype)
-    for sample_index, ground_truth in enumerate(encoded):
-        num_gt = ground_truth.anchor.shape[0]
-        if num_gt == 0:
-            continue
+        Args:
+            query_budget: Approximate number of denoising queries per sample.
+            noise_center: Upper bound of the positive center offset magnitude, as a fraction of
+                the box half extent.
+            noise_center_neg: Upper bound of the negative center offset magnitude, negatives are
+                displaced by ``U(noise_center, noise_center_neg)``.
+            noise_size: Half range of the uniform log size jitter.
+            noise_yaw: Half range of the uniform heading rotation in radians.
+            noise_velocity: Half range of the uniform velocity jitter in m/s.
 
-        positive = _noise_denoising_anchors(
-            ground_truth.anchor,
-            num_groups,
-            center_low=0.0,
-            center_high=noise_center,
-            noise_size=noise_size,
-            noise_yaw=noise_yaw,
-            noise_velocity=noise_velocity,
+        Raises:
+            ValueError: If the budget is not positive, the center bounds are not increasing or a
+                half range is negative.
+        """
+        if query_budget <= 0:
+            raise ValueError(f"query_budget must be positive, got {query_budget}.")
+        if not 0.0 < noise_center < noise_center_neg:
+            raise ValueError(
+                f"Denoising needs 0 < noise_center < noise_center_neg, got {noise_center} and "
+                f"{noise_center_neg}."
+            )
+        if min(noise_size, noise_yaw, noise_velocity) < 0.0:
+            raise ValueError("Denoising noise half ranges must be non-negative.")
+        self.query_budget = query_budget
+        self.noise_center = noise_center
+        self.noise_center_neg = noise_center_neg
+        self.noise_size = noise_size
+        self.noise_yaw = noise_yaw
+        self.noise_velocity = noise_velocity
+
+    def _noise_anchors(
+        self,
+        encoded_gt: Float[torch.Tensor, "num_gt_boxes anchor_dim"],
+        num_groups: int,
+        center_low: float,
+        center_high: float,
+    ) -> Float[torch.Tensor, "num_groups num_gt_boxes anchor_dim"]:
+        """Corrupt encoded ground truth boxes with noise relative to the box size.
+
+        Args:
+            encoded_gt: Clean anchor space boxes ``(M, 10)``.
+            num_groups: Number of independent noised copies ``G``.
+            center_low: Lower bound of the per axis center offset magnitude.
+            center_high: Upper bound of the per axis center offset magnitude.
+
+        Returns:
+            Noised anchors ``(G, M, 10)``.
+        """
+        device = encoded_gt.device
+        num_gt = encoded_gt.shape[0]
+        noised = encoded_gt[None].repeat(num_groups, 1, 1)
+        size = slice(NormalizedBox3DChannel.LOG_LENGTH, NormalizedBox3DChannel.LOG_HEIGHT + 1)
+        velocity = slice(NormalizedBox3DChannel.VELOCITY_X, NormalizedBox3DChannel.VELOCITY_Y + 1)
+
+        half_extent = noised[..., size].exp() / 2.0
+        units = _signed_uniform((num_groups, num_gt, 3), center_low, center_high, device)
+        offsets = units * half_extent
+        sin_yaw = noised[..., NormalizedBox3DChannel.SIN_YAW].clone()
+        cos_yaw = noised[..., NormalizedBox3DChannel.COS_YAW].clone()
+        noised[..., NormalizedBox3DChannel.X] += (
+            offsets[..., 0] * cos_yaw - offsets[..., 1] * sin_yaw
         )
-        negative = _noise_denoising_anchors(
-            ground_truth.anchor,
-            num_groups,
-            center_low=noise_center,
-            center_high=noise_center_neg,
-            noise_size=noise_size,
-            noise_yaw=noise_yaw,
-            noise_velocity=noise_velocity,
+        noised[..., NormalizedBox3DChannel.Y] += (
+            offsets[..., 0] * sin_yaw + offsets[..., 1] * cos_yaw
         )
+        noised[..., NormalizedBox3DChannel.Z] += offsets[..., 2]
 
-        pos_index = (group_offsets[:, None] + torch.arange(num_gt, device=device)[None]).reshape(-1)
-        neg_index = pos_index + max_gt
-        anchor[sample_index, pos_index] = positive.reshape(-1, NORMALIZED_BOX3D_DIM)
-        anchor[sample_index, neg_index] = negative.reshape(-1, NORMALIZED_BOX3D_DIM)
-        cls_targets[sample_index, pos_index, ground_truth.labels.repeat(num_groups)] = 1.0
-        box_targets[sample_index, pos_index] = ground_truth.anchor.repeat(num_groups, 1)
-        box_weights[sample_index, pos_index] = reg_weights
-        cls_weights[sample_index, pos_index] = 1.0
-        cls_weights[sample_index, neg_index] = 1.0
+        noised[..., size] += _signed_uniform((num_groups, num_gt, 3), 0.0, self.noise_size, device)
 
-    attn_mask = build_denoising_attention_mask(
-        num_query, num_groups, group_width, device, denoising_first=False
-    )
-    return Sparse4DDenoisingQueries(
-        anchor=anchor,
-        cls_targets=cls_targets,
-        box_targets=box_targets,
-        box_weights=box_weights,
-        cls_weights=cls_weights,
-        attn_mask=attn_mask,
-    )
+        theta = _signed_uniform((num_groups, num_gt), 0.0, self.noise_yaw, device)
+        noised[..., NormalizedBox3DChannel.SIN_YAW] = sin_yaw * theta.cos() + cos_yaw * theta.sin()
+        noised[..., NormalizedBox3DChannel.COS_YAW] = cos_yaw * theta.cos() - sin_yaw * theta.sin()
+
+        noised[..., velocity] += _signed_uniform(
+            (num_groups, num_gt, 2), 0.0, self.noise_velocity, device
+        )
+        return noised
+
+    @torch.no_grad()
+    def __call__(
+        self,
+        gt_boxes: Sequence[Float[torch.Tensor, "_num_gt_boxes box_dim"]],
+        gt_labels: Sequence[Integer[torch.Tensor, " _num_gt_boxes"]],
+        *,
+        num_query: int,
+        num_classes: int,
+        reg_weights: Float[torch.Tensor, " anchor_dim"],
+    ) -> Sparse4DDenoisingQueries:
+        """Build the denoising queries of a batch.
+
+        Args:
+            gt_boxes: Ground truth boxes ``(M, >=9)`` of every sample.
+            gt_labels: Ground truth labels ``(M,)`` of every sample.
+            num_query: Number of regular queries before the denoising tail.
+            num_classes: Number of detection classes.
+            reg_weights: Regression weight of every anchor channel ``(10,)``, it also gives the
+                device and the type of every built tensor.
+
+        Returns:
+            The built queries.
+
+        Raises:
+            ValueError: If a box has a non-finite center, yaw or velocity or a non-positive size.
+        """
+        max_gt = max(boxes.shape[0] for boxes in gt_boxes)
+        device = reg_weights.device
+        group_width = 2 * max_gt
+        num_groups = max(self.query_budget // group_width, 1) if group_width else 1
+        total = num_groups * group_width
+        batch_size = len(gt_boxes)
+
+        anchor = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
+        cls_targets = reg_weights.new_zeros((batch_size, total, num_classes), dtype=torch.float32)
+        box_targets = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
+        box_weights = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
+        cls_weights = reg_weights.new_zeros((batch_size, total))
+
+        group_offsets = torch.arange(num_groups, device=device) * group_width
+        encoded = encode_ground_truth(gt_boxes, gt_labels, device, reg_weights.dtype)
+        for sample_index, ground_truth in enumerate(encoded):
+            num_gt = ground_truth.anchor.shape[0]
+            if num_gt == 0:
+                continue
+
+            positive = self._noise_anchors(ground_truth.anchor, num_groups, 0.0, self.noise_center)
+            negative = self._noise_anchors(
+                ground_truth.anchor, num_groups, self.noise_center, self.noise_center_neg
+            )
+
+            pos_index = (
+                group_offsets[:, None] + torch.arange(num_gt, device=device)[None]
+            ).reshape(-1)
+            neg_index = pos_index + max_gt
+            anchor[sample_index, pos_index] = positive.reshape(-1, NORMALIZED_BOX3D_DIM)
+            anchor[sample_index, neg_index] = negative.reshape(-1, NORMALIZED_BOX3D_DIM)
+            cls_targets[sample_index, pos_index, ground_truth.labels.repeat(num_groups)] = 1.0
+            box_targets[sample_index, pos_index] = ground_truth.anchor.repeat(num_groups, 1)
+            box_weights[sample_index, pos_index] = reg_weights
+            cls_weights[sample_index, pos_index] = 1.0
+            cls_weights[sample_index, neg_index] = 1.0
+
+        attn_mask = build_denoising_attention_mask(
+            num_query, num_groups, group_width, device, denoising_first=False
+        )
+        return Sparse4DDenoisingQueries(
+            anchor=anchor,
+            cls_targets=cls_targets,
+            box_targets=box_targets,
+            box_weights=box_weights,
+            cls_weights=cls_weights,
+            attn_mask=attn_mask,
+        )
