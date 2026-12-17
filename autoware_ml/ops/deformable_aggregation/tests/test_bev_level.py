@@ -20,7 +20,7 @@ import unittest
 
 import torch
 
-from autoware_ml.dataclasses.models.detection3d.bev_level import BEVLevel
+from autoware_ml.ops.deformable_aggregation.bev_deformable_aggregation import BEVLevel
 
 
 class TestBEVLevel(unittest.TestCase):

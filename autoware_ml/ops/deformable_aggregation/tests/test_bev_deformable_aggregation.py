@@ -24,8 +24,8 @@ import onnxruntime
 import torch
 import torch.nn as nn
 
-from autoware_ml.dataclasses.models.detection3d.bev_level import BEVLevel
 from autoware_ml.ops.deformable_aggregation.bev_deformable_aggregation import (
+    BEVLevel,
     bev_deformable_aggregation,
 )
 
