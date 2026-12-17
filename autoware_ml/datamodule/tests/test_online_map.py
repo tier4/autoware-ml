@@ -113,24 +113,6 @@ class TestOnlineMapTask(unittest.TestCase):
         self.assertAlmostEqual(sample.spec.crop_half_size, np.hypot(50.0, 25.0) + 5.0, delta=1e-4)
         self.assertLessEqual(np.abs(elements.points).max(), sample.spec.crop_half_size)
 
-    def test_maps_can_live_under_their_own_root(self) -> None:
-        """
-        Input: the scene map under a separate root that the task names,
-          none under the database root.
-        Expected: the task reads the map from that root.
-        """
-        write_map(self.tmp_path / "maps" / SCENE / "map" / "lanelet2_map.osm")
-
-        map_task = task(
-            self.tmp_path / "points",
-            records(10.0, np.pi / 2),
-            map_root_path=str(self.tmp_path / "maps"),
-        )
-
-        self.assertEqual(
-            map_task.osm_paths, [str(self.tmp_path / "maps" / SCENE / "map" / "lanelet2_map.osm")]
-        )
-
     def test_a_scene_without_a_map_raises(self) -> None:
         """
         Input: a record of a scene that ships no map, missing_maps supervised.
@@ -155,21 +137,6 @@ class TestOnlineMapTask(unittest.TestCase):
         for settings in invalid:
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 task(self.tmp_path, records(10.0, 0.0), **settings)
-
-    def test_the_settings_text_names_the_map_root(self) -> None:
-        """
-        Input: the same records read from the database root and from a separate map root.
-        Expected: equal settings give equal texts, another map root another text.
-        """
-        write_map(self.tmp_path / SCENE / "map" / "lanelet2_map.osm")
-        write_map(self.tmp_path / "maps" / SCENE / "map" / "lanelet2_map.osm")
-        dataframe = records(10.0, 0.0)
-
-        own = task(self.tmp_path, dataframe).hash_repr()
-        apart = task(self.tmp_path, dataframe, map_root_path=str(self.tmp_path / "maps"))
-
-        self.assertEqual(own, task(self.tmp_path, dataframe).hash_repr())
-        self.assertNotEqual(own, apart.hash_repr())
 
     def test_an_unsupervised_scene_without_a_map_gives_no_elements(self) -> None:
         """

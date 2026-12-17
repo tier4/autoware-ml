@@ -56,7 +56,6 @@ class OnlineMapTask(BaseDatasetTask):
         min_length: float,
         augmentation_margin: float,
         missing_maps: MissingMaps | str,
-        map_root_path: str | None = None,
     ) -> None:
         """
         Initialize the task and resolve the map of every record.
@@ -70,8 +69,6 @@ class OnlineMapTask(BaseDatasetTask):
           min_length: Shortest piece of an element the region cut keeps, in meters.
           augmentation_margin: Distance the augmentation may move the region corners by.
           missing_maps: Whether a scene without a map raises or trains without map supervision.
-          map_root_path: Root holding the scene directories with the maps, when the maps live
-            apart from the point clouds. None reads them from the database root.
 
         Raises:
           ValueError: If the region, the point count, the length, the margin or missing_maps is
@@ -97,14 +94,11 @@ class OnlineMapTask(BaseDatasetTask):
         )
         super().__init__(database_root_path, dataset_records_dataframe)
         self.missing_maps: MissingMaps = MissingMaps(missing_maps)
-        self.map_root_path: str | None = map_root_path
         records = self.dataset_records_dataframe
         self.poses: Float64[np.ndarray, "num_records 4 4"] = DatasetTableSchema.record_poses(
             records
         )
-        resolve = T4LaneletMapResolver(
-            database_root_path if map_root_path is None else map_root_path
-        )
+        resolve = T4LaneletMapResolver(database_root_path)
         scenes = (
             records.select(
                 pl.col(DatasetTableSchema.LIDAR_FRAMES.name)
@@ -133,14 +127,12 @@ class OnlineMapTask(BaseDatasetTask):
         Canonical text of the task settings.
 
         Returns:
-          str: The classes, the region, the resampling, the crop, the missing map rule and the
-          map root.
+          str: The classes, the region, the resampling, the crop and the missing map rule.
         """
         return (
             f"{type(self).__name__}(classes={self.class_sources}, roi={self.spec.roi}, "
             f"num_points={self.spec.num_points}, min_length={self.spec.min_length}, "
-            f"crop_half_size={self.spec.crop_half_size}, missing_maps={self.missing_maps}, "
-            f"map_root_path={self.map_root_path})"
+            f"crop_half_size={self.spec.crop_half_size}, missing_maps={self.missing_maps})"
         )
 
     def select_columns(self, dataset_records_dataframe: pl.DataFrame) -> pl.DataFrame:
