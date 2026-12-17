@@ -30,7 +30,6 @@ dropped: they are generated from ``eval_spatial_size`` here instead of being sav
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from collections.abc import Sequence
 import copy
 import math
@@ -46,6 +45,7 @@ from autoware_ml.dataclasses.models.detection2d.head_outputs import (
     RTDETRv2HeadOutputs,
 )
 from autoware_ml.models.common.functional import inverse_sigmoid
+from autoware_ml.models.common.layers.conv import build_conv_norm
 from autoware_ml.models.detection2d.layers.ms_deformable_attention import MSDeformableAttention
 from autoware_ml.models.detection2d.task_modules.denoising import (
     INVERSE_SIGMOID_EPS,
@@ -85,6 +85,31 @@ class RTDETRv2MLP(nn.Module):
         for layer in self.layers[:-1]:
             x = self.act(layer(x))
         return self.layers[-1](x)
+
+
+class RTDETRv2EncoderOutput(nn.Module):
+    """Linear projection and layer norm of the encoder tokens, the official ``enc_output``."""
+
+    def __init__(self, hidden_dim: int) -> None:
+        """Initialize the projection.
+
+        Args:
+            hidden_dim: Token dimension, kept by the projection.
+        """
+        super().__init__()
+        self.proj = nn.Linear(hidden_dim, hidden_dim)
+        self.norm = nn.LayerNorm(hidden_dim)
+
+    def forward(self, x: Float[Tensor, "*batch hidden_dim"]) -> Float[Tensor, "*batch hidden_dim"]:
+        """Project and normalize the tokens.
+
+        Args:
+            x: Encoder tokens.
+
+        Returns:
+            The projected and normalized tokens.
+        """
+        return self.norm(self.proj(x))
 
 
 class RTDETRv2DecoderLayer(nn.Module):
@@ -351,15 +376,7 @@ class RTDETRv2Decoder(nn.Module):
         self.anchor_border_margin = anchor_border_margin
 
         self.input_proj = nn.ModuleList(
-            nn.Sequential(
-                OrderedDict(
-                    [
-                        ("conv", nn.Conv2d(channels, hidden_dim, 1, bias=False)),
-                        ("norm", nn.BatchNorm2d(hidden_dim)),
-                    ]
-                )
-            )
-            for channels in feat_channels
+            build_conv_norm(channels, hidden_dim, 1) for channels in feat_channels
         )
 
         decoder_layer = RTDETRv2DecoderLayer(
@@ -378,11 +395,7 @@ class RTDETRv2Decoder(nn.Module):
 
         self.query_pos_head = RTDETRv2MLP(4, 2 * hidden_dim, hidden_dim, 2)
 
-        self.enc_output = nn.Sequential(
-            OrderedDict(
-                [("proj", nn.Linear(hidden_dim, hidden_dim)), ("norm", nn.LayerNorm(hidden_dim))]
-            )
-        )
+        self.enc_output = RTDETRv2EncoderOutput(hidden_dim)
         self.enc_score_head = nn.Linear(hidden_dim, num_classes)
         self.enc_bbox_head = RTDETRv2MLP(hidden_dim, hidden_dim, 4, 3)
 
@@ -423,11 +436,11 @@ class RTDETRv2Decoder(nn.Module):
             nn.init.constant_(score_head.bias, bias)
             nn.init.constant_(bbox_head.layers[-1].weight, 0)
             nn.init.constant_(bbox_head.layers[-1].bias, 0)
-        nn.init.xavier_uniform_(self.enc_output[0].weight)
+        nn.init.xavier_uniform_(self.enc_output.proj.weight)
         nn.init.xavier_uniform_(self.query_pos_head.layers[0].weight)
         nn.init.xavier_uniform_(self.query_pos_head.layers[1].weight)
         for proj in self.input_proj:
-            nn.init.xavier_uniform_(proj[0].weight)
+            nn.init.xavier_uniform_(proj.conv.weight)
 
     def _get_encoder_input(
         self, feats: Sequence[Float[Tensor, "batch_size channels height width"]]
