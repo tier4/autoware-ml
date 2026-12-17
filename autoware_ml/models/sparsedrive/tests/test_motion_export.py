@@ -64,7 +64,7 @@ requires_cuda_spconv = unittest.skipUnless(
 
 
 def build_model(
-    tmp_path: Path, compute_dtype: str = "bfloat16", patch_sizes: Sequence[int] | None = None
+    compute_dtype: str = "bfloat16", patch_sizes: Sequence[int] | None = None
 ) -> SparseDriveModel:
     """A small model with the agent motion head, every branch computing in ``compute_dtype``."""
     return SparseDriveModel(
@@ -100,7 +100,7 @@ class TestMotionExport(unittest.TestCase):
           features, every output of both frames matches the head and the history it keeps.
         """
         device = torch.device("cuda")
-        model = build_model(self.tmp_path).to(device).eval()
+        model = build_model().to(device).eval()
         specs = model.build_export_specs(build_inputs(device=device))
         spec = specs["motion_head"]
         self.assertEqual(spec.input_names, list(MOTION_EXPORT_INPUT_NAMES))
@@ -149,7 +149,7 @@ class TestMotionExport(unittest.TestCase):
         The branches compute in fp32, ONNX Runtime has no CPU kernels for bf16.
         """
         device = torch.device("cuda")
-        model = build_model(self.tmp_path, compute_dtype="float32").to(device).eval()
+        model = build_model(compute_dtype="float32").to(device).eval()
         spec = model.build_export_specs(build_inputs(device=device))["motion_head"]
         onnx_cfg = OmegaConf.create(
             {"opset_version": 17, "dynamo": False, "do_constant_folding": False}
@@ -200,7 +200,7 @@ class TestMotionExport(unittest.TestCase):
         """
         device = torch.device("cuda")
         batch = frame_inputs(device, 100.0)
-        model = build_model(self.tmp_path, patch_sizes=whole_level_patch_sizes(batch))
+        model = build_model(patch_sizes=whole_level_patch_sizes(batch))
         model = model.to(device).eval()
         detection_tensors = _deployed_tensors(model)
 

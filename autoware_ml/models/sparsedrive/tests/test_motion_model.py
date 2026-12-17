@@ -16,9 +16,7 @@
 
 from __future__ import annotations
 
-import tempfile
 import unittest
-from pathlib import Path
 
 import torch
 
@@ -174,17 +172,12 @@ def _two_frame_step(
 class TestSparseDriveMotion(unittest.TestCase):
     """The losses and the eval output of the SparseDrive model with its motion head."""
 
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp_path = Path(tmp.name)
-
     def test_the_model_refuses_a_motion_head_of_other_classes(self) -> None:
         """
         Input: a motion head with anchors of three classes over a detection head of two.
         Expected: ValueError naming both class counts.
         """
-        model = build_model(self.tmp_path)
+        model = build_model()
 
         with self.assertRaisesRegex(
             ValueError, "anchors for 3 classes, the detection head predicts 2"
@@ -209,7 +202,7 @@ class TestSparseDriveMotion(unittest.TestCase):
           the frame, the futures follow the box slots, the frame without boxes is empty and
           a batch without detection frames is refused.
         """
-        model = build_model(self.tmp_path).eval()
+        model = build_model().eval()
         with torch.no_grad():
             batch, outputs, detection = _two_frame_step(model)
 
@@ -243,7 +236,7 @@ class TestSparseDriveMotion(unittest.TestCase):
         Expected: every trainable parameter sits in exactly one optimizer group, the motion head
           ones in their own, and resetting the streams drops the motion history.
         """
-        model = build_model(self.tmp_path)
+        model = build_model()
 
         groups = model.build_optimizer_groups()
         grouped = [id(parameter) for group in groups.values() for parameter in group]
@@ -267,7 +260,7 @@ class TestSparseDriveMotion(unittest.TestCase):
           future of every box.
         """
         device = torch.device("cuda")
-        model = build_model(self.tmp_path).to(device).eval()
+        model = build_model().to(device).eval()
         model.motion_eval_queries = 3
         batch = _frame_with_tracks(device, 100.0)
 
@@ -289,7 +282,7 @@ class TestSparseDriveMotion(unittest.TestCase):
           every frame.
         """
         device = torch.device("cuda")
-        model = build_model(self.tmp_path).to(device)
+        model = build_model().to(device)
 
         for frame_index in range(2):
             model.zero_grad()
