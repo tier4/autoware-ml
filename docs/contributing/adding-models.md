@@ -106,8 +106,10 @@ class MyModel(ModuleBaseModel):
    the model predicts, and `decode_outputs()` returns a `ModelPredictions` for the predict
    step. A task the model does not predict stays unset.
 
-5. **Metrics read `build_eval_output()`** - At validation and test the mixin feeds the typed
-   `EvalOutput` it returns into every attached metric suite, see
+5. **Metrics read the predictions** - At validation and test `build_eval_output()` decodes the
+   outputs with `decode_outputs()` and pairs the predictions with the ground truth, and the
+   typed `EvalOutput` goes into every attached metric suite. The default pairs the 3D detection
+   and 3D segmentation predictions, so most models do not override it, see
    [Metrics](../framework/metrics.md).
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
@@ -468,8 +470,7 @@ data_preprocessor:
     the data they change replaced.
 
 Output-side shaping (logits -> probabilities, decoder scatter, voxel-to-point mapping, etc.) belongs
-**inside the model** - in `forward()`, `compute_metrics()`, `build_eval_output()` or
-`decode_outputs()`.
+**inside the model** - in `forward()`, `compute_metrics()` or `decode_outputs()`.
 
 ## Step 6: Train and Deploy
 
