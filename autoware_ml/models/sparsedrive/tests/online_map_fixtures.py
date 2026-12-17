@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 
 from autoware_ml.models.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
@@ -27,7 +25,7 @@ POINT_CLOUD_RANGE = [0.0, 0.0, -2.0, 8.0, 8.0, 2.0]
 NUM_POINTS = 4
 
 
-def build_head(tmp_path: Path, **overrides: object) -> OnlineMapHead:
+def build_head(**overrides: object) -> OnlineMapHead:
     """A small map head over the 8 m test grid with straight anchors along x."""
     rng = np.random.default_rng(0)
     starts = rng.uniform(1.0, 5.0, size=(6, 1, 2))

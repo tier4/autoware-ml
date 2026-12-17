@@ -17,9 +17,7 @@
 from __future__ import annotations
 
 import math
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 
 import torch
@@ -86,18 +84,13 @@ def map_batch(has_map: list[bool]) -> SimpleNamespace:
 
 
 class TestOnlineMapHead(unittest.TestCase):
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp_path = Path(tmp.name)
-
     def test_training_steps_fit_the_elements(self) -> None:
         """
         Input: 10 Adam steps on one batch with two elements in one sample and none in the other.
         Expected: two matches per layer and the summed loss falls below half its start.
         """
         torch.manual_seed(0)
-        head = build_head(self.tmp_path)
+        head = build_head()
         optimizer = torch.optim.Adam(head.parameters(), lr=5e-3)
         stages = [stage(2)]
 
@@ -127,7 +120,7 @@ class TestOnlineMapHead(unittest.TestCase):
         moved = PolylineInstanceBank.project_anchor(anchor, torch.ones(1), previous_to_current)
 
         torch.testing.assert_close(moved, torch.tensor([[[1.0, 1.0, 1.0, 2.0]]]))
-        head = build_head(self.tmp_path).eval()
+        head = build_head().eval()
         second_frames = []
         for seed in range(2):
             head.reset()
@@ -164,7 +157,7 @@ class TestOnlineMapHead(unittest.TestCase):
         Expected: the loss equals the loss of the first lane alone, only the first frame is scored.
         """
         torch.manual_seed(0)
-        head = build_head(self.tmp_path)
+        head = build_head()
         outputs = run_frame(head, [stage(2)])
         first = torch.tensor([True, False])
 
@@ -187,7 +180,7 @@ class TestOnlineMapHead(unittest.TestCase):
           graph output.
         """
         torch.manual_seed(0)
-        head = build_head(self.tmp_path, compute_dtype="bfloat16").eval()
+        head = build_head(compute_dtype="bfloat16").eval()
         with torch.no_grad():
             context = last_layer_map_context(head, run_frame(head, [stage(1)]))
 
@@ -199,7 +192,7 @@ class TestOnlineMapHead(unittest.TestCase):
         Expected: ValueError naming the region.
         """
         with self.assertRaisesRegex(ValueError, "roi must be"):
-            build_head(self.tmp_path, roi=(0.0, 0.0, 8.0, 0.0))
+            build_head(roi=(0.0, 0.0, 8.0, 0.0))
 
     def test_a_map_the_model_cannot_attach_is_refused(self) -> None:
         """
@@ -210,7 +203,7 @@ class TestOnlineMapHead(unittest.TestCase):
           head is accepted with the motion head.
         """
         motion_head = build_motion_head(3, num_map_keys=3)
-        head = build_head(self.tmp_path)
+        head = build_head()
 
         def det_head(embed_dims: int = 32, max_time_interval: float = 2.0) -> SimpleNamespace:
             bank = SimpleNamespace(
