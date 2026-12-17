@@ -39,63 +39,7 @@ from autoware_ml.types.tasks import TaskType
 logger = logging.getLogger(__name__)
 
 
-def collect_agent_futures(
-    motion_task: MotionTask,
-    taxonomy: LabelTaxonomy,
-    record_stride: int,
-    max_agent_distance: float,
-    exclusion_rules: frozenset[tuple[str, str]],
-) -> list[list[Float[np.ndarray, "num_steps 2"]]]:
-    """Gather the complete futures of the agents per class.
-
-    Args:
-        motion_task: Agent tracks of the records, one agent per box in the order of the boxes.
-        taxonomy: Detection taxonomy, boxes of a fine label it does not train are skipped.
-        record_stride: Every how many key-frame records one is read.
-        max_agent_distance: Largest BEV distance of a kept agent from the sensor.
-        exclusion_rules: Class and attribute pairs of the boxes the training pipeline drops.
-
-    Returns:
-        Agent futures ``(T, 2)`` in the frame of the agent per class.
-    """
-    records = motion_task.dataset_records_dataframe
-    label = Box3DDatasetSchema.BOX3D_LABEL_NAME.name
-    params = Box3DDatasetSchema.BOX3D_PARAMS.name
-    attributes = Box3DDatasetSchema.BOX3D_ATTRIBUTES.name
-    offsets, boxes = flatten_box_fields(records, [label, params, attributes])
-    names = boxes[label].to_list()
-    box_params = boxes[params].to_numpy().reshape(-1, len(Box3DFieldIndex))
-    excluded = excluded_boxes(names, boxes[attributes].to_list(), exclusion_rules)
-    agents: list[list[Float[np.ndarray, "num_steps 2"]]] = [[] for _ in taxonomy.class_names]
-    # Only key frames carry boxes, so the stride counts key frames
-    key_frames = DatasetTableSchema.key_frame_flags(records).to_numpy()
-    for record in np.flatnonzero(key_frames)[::record_stride].tolist():
-        tracks = motion_task.get_data_sample(record).motion_gt_sample.agents
-        future = slice(tracks.current_step_index + 1, None)
-        complete = tracks.valid[:, future].all(dim=1).numpy()
-        positions = tracks.positions[:, future, :2].numpy()
-        for row in np.flatnonzero(complete):
-            box = int(offsets[record]) + int(row)
-            class_name = taxonomy.class_name(names[box])
-            center = box_params[box, :2]
-            if excluded[box] or class_name is None or np.hypot(*center) > max_agent_distance:
-                continue
-            yaw = box_params[box, Box3DFieldIndex.YAW]
-            offset = positions[row] - center
-            cos, sin = np.cos(yaw), np.sin(yaw)
-            agents[taxonomy.class_names.index(class_name)].append(
-                np.stack(
-                    [
-                        offset[:, 0] * cos + offset[:, 1] * sin,
-                        -offset[:, 0] * sin + offset[:, 1] * cos,
-                    ],
-                    -1,
-                )
-            )
-    return agents
-
-
-class TrajectoryAnchorBuilder(AnchorBuilder):
+class KMeansTrajectoryAnchorBuilder(AnchorBuilder):
     """K-means modes of the complete agent futures of every class, in the frame of the agent."""
 
     name = "motion_trajectories"
@@ -190,13 +134,7 @@ class TrajectoryAnchorBuilder(AnchorBuilder):
                     f"The motion task of {dataset.database_root_path} does not read "
                     "T4AgentTracks, the trajectory anchors read the agents next to their boxes."
                 )
-            source_agents = collect_agent_futures(
-                motion_task,
-                self.taxonomy,
-                self.record_stride,
-                self.max_agent_distance,
-                self.exclusion_rules,
-            )
+            source_agents = self.collect_agent_futures(motion_task)
             for class_index, futures in enumerate(source_agents):
                 agents[class_index].extend(futures)
             logger.info(
@@ -223,3 +161,60 @@ class TrajectoryAnchorBuilder(AnchorBuilder):
             for futures, name in zip(agents, class_names, strict=True)
         ]
         return np.stack(modes)
+
+    def collect_agent_futures(
+        self, motion_task: MotionTask
+    ) -> list[list[Float[np.ndarray, "num_steps 2"]]]:
+        """Gather the complete futures of the agents per class.
+
+        Every ``record_stride``-th key-frame record is read. Boxes of a fine label the taxonomy
+        does not train, boxes the exclusion rules drop and agents farther than
+        ``max_agent_distance`` from the sensor are skipped.
+
+        Args:
+            motion_task: Agent tracks of the records, one agent per box in the order of the boxes.
+
+        Returns:
+            Agent futures ``(T, 2)`` in the frame of the agent per class.
+        """
+        records = motion_task.dataset_records_dataframe
+        label = Box3DDatasetSchema.BOX3D_LABEL_NAME.name
+        params = Box3DDatasetSchema.BOX3D_PARAMS.name
+        attributes = Box3DDatasetSchema.BOX3D_ATTRIBUTES.name
+        offsets, boxes = flatten_box_fields(records, [label, params, attributes])
+        names = boxes[label].to_list()
+        box_params = boxes[params].to_numpy().reshape(-1, len(Box3DFieldIndex))
+        excluded = excluded_boxes(names, boxes[attributes].to_list(), self.exclusion_rules)
+        agents: list[list[Float[np.ndarray, "num_steps 2"]]] = [
+            [] for _ in self.taxonomy.class_names
+        ]
+        # Only key frames carry boxes, so the stride counts key frames
+        key_frames = DatasetTableSchema.key_frame_flags(records).to_numpy()
+        for record in np.flatnonzero(key_frames)[:: self.record_stride].tolist():
+            tracks = motion_task.get_data_sample(record).motion_gt_sample.agents
+            future = slice(tracks.current_step_index + 1, None)
+            complete = tracks.valid[:, future].all(dim=1).numpy()
+            positions = tracks.positions[:, future, :2].numpy()
+            for row in np.flatnonzero(complete):
+                box = int(offsets[record]) + int(row)
+                class_name = self.taxonomy.class_name(names[box])
+                center = box_params[box, :2]
+                if (
+                    excluded[box]
+                    or class_name is None
+                    or np.hypot(*center) > self.max_agent_distance
+                ):
+                    continue
+                yaw = box_params[box, Box3DFieldIndex.YAW]
+                offset = positions[row] - center
+                cos, sin = np.cos(yaw), np.sin(yaw)
+                agents[self.taxonomy.class_names.index(class_name)].append(
+                    np.stack(
+                        [
+                            offset[:, 0] * cos + offset[:, 1] * sin,
+                            -offset[:, 0] * sin + offset[:, 1] * cos,
+                        ],
+                        -1,
+                    )
+                )
+        return agents

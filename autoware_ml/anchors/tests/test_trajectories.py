@@ -26,12 +26,11 @@ import numpy as np
 import polars as pl
 import torch
 
-from autoware_ml.anchors import trajectories
 from autoware_ml.datamodule.argoverse2.agent_tracks import Argoverse2AgentTracks
 from autoware_ml.datamodule.common.motion import MotionTask
 from autoware_ml.datamodule.t4dataset.agent_tracks import T4AgentTracks
 from autoware_ml.types.tasks import TaskType
-from autoware_ml.anchors.trajectories import TrajectoryAnchorBuilder
+from autoware_ml.anchors.trajectories import KMeansTrajectoryAnchorBuilder
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
 from autoware_ml.dataclasses.batch.motion import AgentTracksSample, MotionGTSample
@@ -53,22 +52,26 @@ def _taxonomy() -> LabelTaxonomy:
     )
 
 
-def _anchors(class_donors: dict[str, str]) -> TrajectoryAnchorBuilder:
+def _anchors(
+    class_donors: dict[str, str],
+    record_stride: int = 1,
+    filter_attributes: list[list[str]] | None = None,
+) -> KMeansTrajectoryAnchorBuilder:
     """Builder of two modes over the three classes."""
-    return TrajectoryAnchorBuilder(
+    return KMeansTrajectoryAnchorBuilder(
         taxonomy=_taxonomy(),
         num_modes=2,
-        record_stride=1,
+        record_stride=record_stride,
         max_agent_distance=55.0,
         iterations=5,
         seed=0,
         class_donors=class_donors,
-        filter_attributes=[],
+        filter_attributes=filter_attributes or [],
     )
 
 
 def _build(
-    anchors: TrajectoryAnchorBuilder,
+    anchors: KMeansTrajectoryAnchorBuilder,
     counts: dict[str, int],
     det3d_supervised: bool = True,
     source_type: type = T4AgentTracks,
@@ -89,7 +92,9 @@ def _build(
         dataset_tasks={TaskType.MOTION: motion_task},
         det3d_supervised=det3d_supervised,
     )
-    with mock.patch.object(trajectories, "collect_agent_futures", lambda *args: futures):
+    with mock.patch.object(
+        KMeansTrajectoryAnchorBuilder, "collect_agent_futures", lambda *args: futures
+    ):
         return anchors.build([source])
 
 
@@ -187,7 +192,7 @@ class TestTrajectoryAnchors(unittest.TestCase):
             [[] for _ in range(6)], [index % 2 == 0 for index in range(6)], read
         )
 
-        trajectories.collect_agent_futures(motion_task, _taxonomy(), 2, 55.0, frozenset())
+        _anchors({}, record_stride=2).collect_agent_futures(motion_task)
 
         self.assertEqual(sorted(set(read)), [0, 4])
 
@@ -208,9 +213,9 @@ class TestTrajectoryAnchors(unittest.TestCase):
         ]
         motion_task = _motion_task([cars], [True], [])
 
-        agents = trajectories.collect_agent_futures(
-            motion_task, _taxonomy(), 1, 55.0, frozenset({("car", "vehicle_state.parked")})
-        )
+        agents = _anchors(
+            {}, filter_attributes=[["car", "vehicle_state.parked"]]
+        ).collect_agent_futures(motion_task)
 
         self.assertEqual([len(class_agents) for class_agents in agents], [1, 0, 0])
 
@@ -230,7 +235,7 @@ class TestTrajectoryAnchors(unittest.TestCase):
         valid[1, -1] = False
         motion_task = _motion_task([agents], [True], [], valid=[valid])
 
-        futures = trajectories.collect_agent_futures(motion_task, _taxonomy(), 1, 55.0, frozenset())
+        futures = _anchors({}).collect_agent_futures(motion_task)
 
         self.assertEqual([len(class_agents) for class_agents in futures], [1, 0, 0])
         # The kept car sits at the origin of the tracks, 10 m behind its box
@@ -294,7 +299,7 @@ class TestTrajectoryAnchors(unittest.TestCase):
         positions[0, :, 1] = torch.arange(13.0)
         motion_task = _motion_task([[car]], [True], [], positions=[positions])
 
-        agents = trajectories.collect_agent_futures(motion_task, _taxonomy(), 1, 55.0, frozenset())
+        agents = _anchors({}).collect_agent_futures(motion_task)
 
         expected = np.stack([np.arange(1.0, 13.0), np.zeros(12)], axis=-1)
         np.testing.assert_allclose(agents[0][0], expected, atol=1e-5)
