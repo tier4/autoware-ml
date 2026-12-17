@@ -248,26 +248,6 @@ class Sparse4DModel(PTv3BaseModel):
                 "from weights holding them."
             )
 
-    def on_train_epoch_start(self) -> None:
-        """Start new streams for the shuffled scenes of the epoch."""
-        super().on_train_epoch_start()
-        self.reset_streams()
-
-    def on_validation_epoch_start(self) -> None:
-        """Start new streams for the validation scenes, after the metrics are reset."""
-        super().on_validation_epoch_start()
-        self.reset_streams()
-
-    def on_test_epoch_start(self) -> None:
-        """Start new streams for the test scenes, after the metrics are reset."""
-        super().on_test_epoch_start()
-        self.reset_streams()
-
-    def on_predict_epoch_start(self) -> None:
-        """Start new streams for the predict scenes."""
-        super().on_predict_epoch_start()
-        self.reset_streams()
-
     def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
         """Run one shared PTv3 encoder pass and branch into both heads.
 
