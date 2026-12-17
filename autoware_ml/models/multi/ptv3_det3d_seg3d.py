@@ -322,7 +322,8 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             outputs: Raw outputs returned by :meth:`forward`.
 
         Returns:
-            The decoded boxes of every sample and the label of every original point.
+            The decoded boxes of every sample and the label of every current-frame point
+            inside the voxel grid.
         """
         detection3d_predictions = self.bbox_head.decode_outputs(outputs=outputs.detection3d())
         return ModelPredictions(
