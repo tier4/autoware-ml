@@ -20,7 +20,10 @@ import unittest
 
 import numpy as np
 
-from autoware_ml.metrics.tracking3d.tracking_matcher import TrackingMatcher
+from autoware_ml.metrics.tracking3d.tracking_matcher import (
+    ClearMotStreamMatcher,
+    TrackingMatcher,
+)
 from autoware_ml.metrics.tracking3d.tests.tracking_frame_fixtures import tracking_frame
 
 
@@ -223,3 +226,87 @@ class TestClaimsIgnored(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestClearMotStreamMatcher(unittest.TestCase):
+    """The CLEAR MOT match over the frames of a stream."""
+
+    def test_the_pair_of_the_previous_frame_carries_over(self) -> None:
+        """
+        Input: one object on track 7 in the first frame, then track 8 at 0.1 m and track 7 at
+          1.5 m in the second.
+        Expected: the object is paired with track 7 in both frames.
+        """
+        stream_matcher = ClearMotStreamMatcher(2.0)
+        first = stream_matcher.match(tracking_frame([0.0], [1], [0.0], [7]))
+        second = stream_matcher.match(tracking_frame([0.0], [1], [0.1, 1.5], [8, 7]))
+
+        self.assertEqual(first[0].pairs, {0: 0})
+        self.assertEqual(second[0].pairs, {0: 1})
+
+    def test_a_pair_older_than_the_previous_frame_does_not_carry_over(self) -> None:
+        """
+        Input: one object on track 7, a frame without a tracked box, then track 8 at 0.1 m and
+          track 7 at 1.5 m.
+        Expected: the object takes the nearer track 8 in the last frame.
+        """
+        stream_matcher = ClearMotStreamMatcher(2.0)
+        stream_matcher.match(tracking_frame([0.0], [1], [0.0], [7]))
+        stream_matcher.match(tracking_frame([0.0], [1], [], []))
+        last = stream_matcher.match(tracking_frame([0.0], [1], [0.1, 1.5], [8, 7]))
+
+        self.assertEqual(last[0].pairs, {0: 0})
+
+    def test_a_new_matcher_carries_no_pair_of_another_stream(self) -> None:
+        """
+        Input: one object on track 7 matched by one matcher, then track 8 at 0.1 m and track 7 at
+          1.5 m matched by a new matcher.
+        Expected: the object takes the nearer track 8.
+        """
+        ClearMotStreamMatcher(2.0).match(tracking_frame([0.0], [1], [0.0], [7]))
+        matches = ClearMotStreamMatcher(2.0).match(tracking_frame([0.0], [1], [0.1, 1.5], [8, 7]))
+
+        self.assertEqual(matches[0].pairs, {0: 0})
+
+    def test_an_unpaired_box_on_an_ignored_box_is_left_out(self) -> None:
+        """
+        Input: one object with a tracked box on it, a tracked box on an ignored box and a tracked
+          box on nothing.
+        Expected: the last two are unpaired, the one on the ignored box alone is left out.
+        """
+        frame = tracking_frame([0.0], [1], [0.0, 20.0, 40.0], [7, 8, 9], ignored_x=[20.0])
+        match = ClearMotStreamMatcher(2.0).match(frame)[0]
+
+        self.assertEqual(match.pairs, {0: 0})
+        self.assertEqual(match.unpaired.tolist(), [1, 2])
+        self.assertEqual(match.left_out.tolist(), [1])
+
+    def test_every_class_with_a_box_is_matched_apart(self) -> None:
+        """
+        Input: a ground truth box of class 0 and a tracked box of class 2 at one place, and an
+          ignored box of class 1.
+        Expected: a match of class 0 and of class 2 in class order, neither with a pair, and none
+          of class 1.
+        """
+        frame = tracking_frame(
+            [0.0],
+            [1],
+            [0.0],
+            [7],
+            gt_labels=[0],
+            pred_labels=[2],
+            ignored_x=[10.0],
+            ignored_labels=[1],
+        )
+        matches = ClearMotStreamMatcher(2.0).match(frame)
+
+        self.assertEqual(list(matches), [0, 2])
+        self.assertEqual(matches[0].pairs, {})
+        self.assertEqual(matches[2].unpaired.tolist(), [0])
+
+    def test_a_frame_without_boxes_gives_no_match(self) -> None:
+        """
+        Input: a frame without a box.
+        Expected: no class is matched.
+        """
+        self.assertEqual(ClearMotStreamMatcher(2.0).match(tracking_frame([], [], [], [])), {})
