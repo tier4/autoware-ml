@@ -37,7 +37,10 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.losses.detection3d.focal import SigmoidFocalLoss
 from autoware_ml.models.detection3d.task_modules.assigners import HungarianAssigner3D
-from autoware_ml.models.common.functional import inverse_sigmoid
+from autoware_ml.models.common.functional import (
+    build_denoising_attention_mask,
+    inverse_sigmoid,
+)
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NMSFreeBBoxCoder3D,
     denormalize_boxes3d,
@@ -69,7 +72,7 @@ def identity_poses(batch_size: int, count: int, device: torch.device) -> torch.T
     return torch.eye(4, device=device).expand(batch_size, count, 4, 4)
 
 
-class DenoisingQueries(NamedTuple):
+class StreamPETRDenoisingQueries(NamedTuple):
     """Bookkeeping of the denoising queries of one training forward.
 
     Attributes:
@@ -81,10 +84,10 @@ class DenoisingQueries(NamedTuple):
         pad_size: Number of denoising slots leading the query set of every sample.
     """
 
-    known_labels: torch.Tensor
-    known_boxes: torch.Tensor
-    batch_indices: torch.Tensor
-    slot_indices: torch.Tensor
+    known_labels: Int[torch.Tensor, " num_known"]
+    known_boxes: Float[torch.Tensor, "num_known 9"]
+    batch_indices: Int[torch.Tensor, " num_known"]
+    slot_indices: Int[torch.Tensor, " num_known"]
     pad_size: int
 
 
@@ -807,9 +810,13 @@ class StreamPETRHead(nn.Module):
     def prepare_for_dn(
         self,
         batch_size: int,
-        gt_boxes: list[torch.Tensor] | None,
-        gt_labels: list[torch.Tensor] | None,
-    ) -> tuple[torch.Tensor, torch.Tensor | None, DenoisingQueries | None]:
+        gt_boxes: list[Float[torch.Tensor, "num_boxes 9"]] | None,
+        gt_labels: list[Int[torch.Tensor, " num_boxes"]] | None,
+    ) -> tuple[
+        Float[torch.Tensor, "batch_size num_slots 3"],
+        Bool[torch.Tensor, "num_slots+num_propagated num_slots+num_entries"] | None,
+        StreamPETRDenoisingQueries | None,
+    ]:
         """Lead the learnable reference points with denoising queries in training.
 
         Every ground-truth box of the batch is replicated ``scalar`` times, its center
@@ -817,6 +824,12 @@ class StreamPETRHead(nn.Module):
         set; the attention mask keeps the denoising groups and the detection queries from
         seeing each other. Outside training, without denoising or without any box the
         reference points are returned unchanged.
+
+        Args:
+            batch_size: Number of samples.
+            gt_boxes: Metric ``[cx, cy, cz, l, w, h, yaw, vx, vy]`` ground-truth boxes of every
+                sample; ``None`` without ground truth.
+            gt_labels: Class of every ground-truth box of every sample; ``None`` likewise.
 
         Returns:
             The per-sample reference points, the self-attention mask (``None`` without
@@ -881,16 +894,9 @@ class StreamPETRHead(nn.Module):
         )
         padded_reference_points[(known_batch_idx, map_known_indice)] = known_bbox_center
 
-        dn_size = pad_size + self.num_queries
-        attn_mask = torch.zeros(dn_size, dn_size, dtype=torch.bool, device=reference_points.device)
-        attn_mask[pad_size:, :pad_size] = True
-        for group_index in range(self.scalar):
-            start = single_pad * group_index
-            end = single_pad * (group_index + 1)
-            if group_index > 0:
-                attn_mask[start:end, :start] = True
-            if group_index < self.scalar - 1:
-                attn_mask[start:end, end:pad_size] = True
+        attn_mask = build_denoising_attention_mask(
+            self.num_queries, self.scalar, single_pad, reference_points.device, denoising_first=True
+        )
 
         # Hybrid self-attention rows cover the propagated queries and its keys
         # additionally cover the non-propagated temporal memory.
@@ -903,7 +909,7 @@ class StreamPETRHead(nn.Module):
         temporal_attn_mask[pad_size:, :pad_size] = True
         attn_mask = temporal_attn_mask
 
-        denoising = DenoisingQueries(
+        denoising = StreamPETRDenoisingQueries(
             known_labels=known_labels,
             known_boxes=known_boxes,
             batch_indices=known_batch_idx,
