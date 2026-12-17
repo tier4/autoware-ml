@@ -510,7 +510,7 @@ class RTDETRv2Decoder(nn.Module):
     def _get_decoder_input(
         self,
         memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
-        spatial_shapes: list[list[int]],
+        spatial_shapes: Sequence[Sequence[int]],
         denoising: ContrastiveDenoisingQueries | None = None,
     ) -> tuple[
         Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
@@ -530,7 +530,9 @@ class RTDETRv2Decoder(nn.Module):
             denoising queries first, both detached from the query selection; and the logits
             and the boxes the query selection gave the selected tokens, for its loss.
         """
-        if not self.training and spatial_shapes == self._anchor_spatial_shapes:
+        # Compared as lists: a tuple never equals the list of the cache.
+        cache_fits = [list(shape) for shape in spatial_shapes] == self._anchor_spatial_shapes
+        if not self.training and cache_fits:
             anchors, valid_mask = self.anchors, self.valid_mask
         else:
             anchors, valid_mask = self._generate_anchors(spatial_shapes)

@@ -271,6 +271,27 @@ class TestRTDETRv2Decoder(unittest.TestCase):
 
                     self.assertEqual(torch.allclose(a, b), same)
 
+    def test_cached_anchors_are_used_for_level_sizes_of_any_sequence_type(self) -> None:
+        """Test that the cache is used whether the level sizes come as lists or tuples.
+
+        Input: a decoder cached for 64 x 96 whose cached anchors are replaced by a marker, and
+        its query selection run at inference on the same memory with the level sizes as a
+        list of lists and as a tuple of tuples.
+        Expected: both use the marker, so they select the same boxes.
+        Check: the query selection boxes of both calls.
+        """
+        decoder = self._decoder().eval()
+        with torch.no_grad():
+            decoder.anchors.fill_(0.0)
+            memory, spatial_shapes = decoder._get_encoder_input(self._feats())
+
+            as_lists = decoder._get_decoder_input(memory, spatial_shapes)
+            as_tuples = decoder._get_decoder_input(
+                memory, tuple(tuple(shape) for shape in spatial_shapes)
+            )
+
+        torch.testing.assert_close(as_tuples[3], as_lists[3], rtol=0, atol=0)
+
     def test_rejects_an_eval_spatial_size_not_a_multiple_of_every_stride(self) -> None:
         """Test that an eval_spatial_size some stride does not divide is refused.
 
