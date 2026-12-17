@@ -427,15 +427,14 @@ class InstanceBank(nn.Module):
             temp_valid=gate,
         )
 
-    @staticmethod
     def merge_temporal(
+        self,
         instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"],
         anchor: Float[torch.Tensor, "batch_size num_queries anchor_dim"],
         cls_logits: Float[torch.Tensor, "batch_size num_queries num_classes"],
         temp_feature: Float[torch.Tensor, "batch_size num_temp_instances embed_dims"],
         temp_anchor: Float[torch.Tensor, "batch_size num_temp_instances anchor_dim"],
         gate: Float[torch.Tensor, " batch_size"],
-        num_temp_instances: int,
     ) -> InstanceQueries:
         """Merge the propagated instances into the working set after block 0.
 
@@ -448,12 +447,11 @@ class InstanceBank(nn.Module):
             temp_feature: Propagated instance features ``(B, K, C)``.
             temp_anchor: Propagated (warped) anchors ``(B, K, 10)``.
             gate: Continuity gate of every lane ``(B,)`` in ``{0, 1}``.
-            num_temp_instances: Size ``K`` of the temporal block.
 
         Returns:
             The merged instance features and anchors, the temporal block leading.
         """
-        num_fresh = instance_feature.shape[1] - num_temp_instances
+        num_fresh = instance_feature.shape[1] - self.num_temp_instances
         # 16-bit logits near the top tie, fp32 keeps the ranking
         confidence = cls_logits.float().max(dim=-1).values
         order = confidence.argsort(dim=1, descending=True)
@@ -479,15 +477,13 @@ class InstanceBank(nn.Module):
             anchor=torch.cat([temporal_anchor, gather(anchor, top_index)], dim=1),
         )
 
-    @staticmethod
     def select_temporal_state(
+        self,
         instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"],
         anchor: Float[torch.Tensor, "batch_size num_queries anchor_dim"],
         cls_logits: Float[torch.Tensor, "batch_size num_queries num_classes"],
         prev_confidence: Float[torch.Tensor, "batch_size num_temp_instances"],
-        confidence_decay: float,
         time_interval: Float[torch.Tensor, " batch_size"],
-        num_temp_instances: int,
     ) -> TemporalSelection:
         """Select the most confident instances as the state of the next frame.
 
@@ -499,25 +495,23 @@ class InstanceBank(nn.Module):
             cls_logits: Class logits of the last layer ``(B, N, num_classes)``.
             prev_confidence: Previous confidence of the temporal block
                 ``(B, K)``, zeros for reset slots.
-            confidence_decay: Decay per second.
             time_interval: Frame gaps ``(B,)`` in seconds.
-            num_temp_instances: Size ``K`` of the temporal state.
 
         Returns:
             The state of the next frame and the query every state slot was selected from.
         """
         confidence = cls_logits.float().max(dim=-1).values.sigmoid()
-        decay = torch.pow(confidence_decay, time_interval.to(confidence.dtype))
+        decay = torch.pow(self.confidence_decay, time_interval.to(confidence.dtype))
         decayed = torch.cat(
             [
                 prev_confidence * decay[:, None],
-                torch.zeros_like(confidence[:, num_temp_instances:]),
+                torch.zeros_like(confidence[:, self.num_temp_instances :]),
             ],
             dim=1,
         )
         confidence = torch.maximum(confidence, decayed)
 
-        top_confidence, top_index = confidence.topk(num_temp_instances, dim=1)
+        top_confidence, top_index = confidence.topk(self.num_temp_instances, dim=1)
         index = top_index[..., None]
         # The anchor width is a constant of the exported graph
         return TemporalSelection(
@@ -547,9 +541,7 @@ class InstanceBank(nn.Module):
             anchor,
             cls_logits,
             self._temp_prev_confidence,
-            self.confidence_decay,
             self._temp_time_interval,
-            self.num_temp_instances,
         )
         self._cached_feature = selection.feature.detach()
         self._cached_anchor = selection.anchor.detach()

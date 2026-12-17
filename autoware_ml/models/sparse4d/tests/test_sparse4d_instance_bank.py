@@ -260,14 +260,13 @@ class TestSparse4DInstanceBank(unittest.TestCase):
         )
 
         state = bank.get(1, timestamp + 0.1, pose, ["other"])
-        merged = InstanceBank.merge_temporal(
+        merged = bank.merge_temporal(
             torch.ones((1, BANK_ANCHORS, 8)),
             torch.zeros((1, BANK_ANCHORS, NORMALIZED_BOX3D_DIM)),
             torch.zeros((1, BANK_ANCHORS, 3)),
             state.temp_feature,
             state.temp_anchor,
             state.temp_valid,
-            NUM_TEMP,
         )
 
         self.assertTrue(torch.all(state.temp_feature == 0) and torch.all(state.temp_anchor == 0))
@@ -404,14 +403,13 @@ class TestSparse4DInstanceBank(unittest.TestCase):
         logits = torch.arange(BANK_ANCHORS, dtype=torch.float32).flip(0)[None, :, None]
         logits = logits.expand(-1, -1, 3).contiguous()
 
-        merged = InstanceBank.merge_temporal(
+        merged = bank.merge_temporal(
             fresh_feature,
             fresh_anchor,
             logits,
             state.temp_feature,
             state.temp_anchor,
             state.temp_valid,
-            NUM_TEMP,
         )
         # Leading block holds the propagated (cached) features, tail the top fresh.
         self.assertTrue(torch.all(merged.instance_feature[0, :NUM_TEMP] == 7.0))
@@ -419,14 +417,13 @@ class TestSparse4DInstanceBank(unittest.TestCase):
 
         fresh_feature = torch.arange(BANK_ANCHORS, dtype=torch.float32)[None, :, None]
         fresh_feature = fresh_feature.expand(2, -1, 8).contiguous()
-        merged = InstanceBank.merge_temporal(
+        merged = bank.merge_temporal(
             fresh_feature,
             torch.zeros((2, BANK_ANCHORS, NORMALIZED_BOX3D_DIM)),
             logits.expand(2, -1, -1),
             state.temp_feature.expand(2, -1, -1),
             state.temp_anchor.expand(2, -1, -1),
             torch.tensor([1.0, 0.0]),
-            NUM_TEMP,
         )
         num_fresh = BANK_ANCHORS - NUM_TEMP
         top = list(range(num_fresh))
