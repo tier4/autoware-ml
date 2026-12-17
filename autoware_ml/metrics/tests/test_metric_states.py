@@ -45,13 +45,16 @@ class TestDetection3DSample(unittest.TestCase):
     """Unit tests for the shape and dtype contract of one detection frame."""
 
     def setUp(self) -> None:
-        """Set up the fields of a frame with two predictions and one ground truth box."""
+        """Set up the fields of a frame with two predictions, one ground truth box and one
+        ignored ground truth box."""
         self.fields = {
             "pred_boxes": torch.zeros((2, 9), dtype=torch.float32),
             "pred_scores": torch.tensor([0.9, 0.4], dtype=torch.float32),
             "pred_labels": torch.tensor([0, 1], dtype=torch.long),
             "gt_boxes": torch.zeros((1, 9), dtype=torch.float32),
             "gt_labels": torch.tensor([0], dtype=torch.long),
+            "ignored_gt_boxes": torch.zeros((1, 9), dtype=torch.float32),
+            "ignored_gt_labels": torch.tensor([0], dtype=torch.long),
         }
 
     def test_valid_frame_keeps_the_tensors_it_was_given(self) -> None:
@@ -80,6 +83,8 @@ class TestDetection3DSample(unittest.TestCase):
             pred_labels=torch.zeros(0, dtype=torch.long),
             gt_boxes=torch.zeros((0, 7), dtype=torch.float32),
             gt_labels=torch.zeros(0, dtype=torch.long),
+            ignored_gt_boxes=torch.zeros((0, 7), dtype=torch.float32),
+            ignored_gt_labels=torch.zeros(0, dtype=torch.long),
         )
         self.assertEqual(sample.pred_boxes.shape[0], 0)
         self.assertEqual(sample.gt_boxes.shape[0], 0)
@@ -113,6 +118,7 @@ class TestDetection3DSample(unittest.TestCase):
             "pred_scores": torch.zeros(3, dtype=torch.float32),
             "pred_labels": torch.zeros(1, dtype=torch.long),
             "gt_labels": torch.zeros(2, dtype=torch.long),
+            "ignored_gt_labels": torch.zeros(2, dtype=torch.long),
             "pred_ttc": torch.zeros(1, dtype=torch.float32),
             "gt_ttc": torch.zeros(2, dtype=torch.float32),
         }
@@ -151,12 +157,13 @@ class TestDetection3DSample(unittest.TestCase):
 
     def test_boxes_with_fewer_than_seven_parameters_are_rejected(self) -> None:
         """
-        Input: the valid frame with six parameters per predicted or ground truth box.
+        Input: the valid frame with six parameters per predicted, ground truth or ignored
+        ground truth box.
         Expected: the matching reads the yaw at column six, so narrower boxes fail at
         construction instead of inside the matching.
         Check: pydantic raises and the message names the side.
         """
-        for name, rows in (("pred_boxes", 2), ("gt_boxes", 1)):
+        for name, rows in (("pred_boxes", 2), ("gt_boxes", 1), ("ignored_gt_boxes", 1)):
             with self.subTest(field=name):
                 fields = dict(self.fields)
                 fields[name] = torch.zeros((rows, 6), dtype=torch.float32)

@@ -12,88 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared frame-local matching and weighted-AP helpers for the detection metrics.
+"""Weighted average precision shared by the criticality metrics.
 
 The reachability time-to-collision and its risk weight live in
-:mod:`autoware_ml.metrics.geometry.reachability`, and the criticality metrics read a per-box TTC the suite has already computed. This module holds only the
-stateless NumPy pieces several metrics share, the greedy center-distance match
-and the weighted average precision, so they are tested without the suite.
+:mod:`autoware_ml.metrics.geometry.reachability`, and the criticality metrics read a per-box
+TTC the suite has already computed. The frame matching they share is
+:class:`autoware_ml.metrics.detection3d.matching.GreedyMatcher`. This module holds only the
+stateless weighted average precision, so it is tested without the suite.
 """
 
 from __future__ import annotations
 
 import numpy as np
-
-
-def greedy_match_thresholds(
-    gt_centers: np.ndarray,
-    pred_centers: np.ndarray,
-    pred_scores: np.ndarray,
-    thresholds: tuple[float, ...],
-) -> dict[float, tuple[np.ndarray, np.ndarray]]:
-    """Score-ordered greedy center-distance matching at several thresholds.
-
-    The distance matrix, the candidate order, and the score order are threshold
-    independent, so they are built once and each threshold runs only its own
-    claim pass.
-
-    Args:
-        gt_centers: Ground-truth BEV centers, shape ``(M, 2+)``.
-        pred_centers: Predicted BEV centers, shape ``(N, 2+)``.
-        pred_scores: Prediction confidences, shape ``(N,)``.
-        thresholds: Center-distance match thresholds in meters.
-
-    Returns:
-        Mapping of threshold to ``(is_tp, matched_gt)`` arrays aligned to the
-        predictions in their original order. ``is_tp`` is a boolean mask and
-        ``matched_gt`` holds the matched ground-truth index, ``-1`` for
-        non-matches.
-    """
-    num_pred = pred_centers.shape[0]
-    empty = {
-        threshold: (np.zeros(num_pred, dtype=bool), np.full(num_pred, -1, dtype=np.int64))
-        for threshold in thresholds
-    }
-    if num_pred == 0 or gt_centers.shape[0] == 0:
-        return empty
-    distances = np.linalg.norm(pred_centers[:, None, :2] - gt_centers[None, :, :2], axis=2)
-    # Candidates in ascending distance order, computed once: each claim pass
-    # then only walks a row past its claimed entries. The stable sort keeps
-    # the lowest index first among equal distances, the argmin tie rule.
-    candidates = np.argsort(distances, axis=1, kind="stable").tolist()
-    score_order = np.argsort(-pred_scores, kind="stable")
-    for threshold, (is_tp, matched_gt) in empty.items():
-        claimed = np.zeros(gt_centers.shape[0], dtype=bool)
-        for pred_index in score_order:
-            row = distances[pred_index]
-            for candidate in candidates[pred_index]:
-                if row[candidate] > threshold:
-                    break
-                if claimed[candidate]:
-                    continue
-                is_tp[pred_index] = True
-                matched_gt[pred_index] = candidate
-                claimed[candidate] = True
-                break
-    return empty
-
-
-def greedy_match(
-    gt_centers: np.ndarray, pred_centers: np.ndarray, pred_scores: np.ndarray, threshold: float
-) -> tuple[np.ndarray, np.ndarray]:
-    """Score-ordered greedy center-distance matching for one frame and class.
-
-    Args:
-        gt_centers: Ground-truth BEV centers ``(G, 2)``.
-        pred_centers: Prediction BEV centers ``(P, 2)``.
-        pred_scores: Prediction confidences ``(P,)``.
-        threshold: Maximum center distance for a match, in meters.
-
-    Returns:
-        ``(is_tp, matched_gt)`` aligned to the predictions in their original
-        order, with the matched GT index ``-1`` for unmatched predictions.
-    """
-    return greedy_match_thresholds(gt_centers, pred_centers, pred_scores, (threshold,))[threshold]
 
 
 def weighted_average_precision(

@@ -30,9 +30,8 @@ dropped: they are generated from ``eval_spatial_size`` here instead of being sav
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from collections.abc import Sequence
-import copy
+from dataclasses import dataclass
 import math
 
 from jaxtyping import Bool, Float, Float32, Int
@@ -48,7 +47,13 @@ from autoware_ml.dataclasses.models.detection2d.head_outputs import (
 from autoware_ml.geometry.bbox_2d.base_bbox2d import BaseBBoxes2D
 from autoware_ml.losses.detection2d.varifocal import VarifocalLoss
 from autoware_ml.models.common.functional import inverse_sigmoid
-from autoware_ml.models.detection2d.layers.ms_deformable_attention import MSDeformableAttention
+from autoware_ml.models.common.layers.conv import build_conv_norm
+from autoware_ml.models.detection2d.layers.rtdetrv2_decoder_layers import (
+    RTDETRv2DecoderLayer,
+    RTDETRv2EncoderOutput,
+    RTDETRv2MLP,
+    RTDETRv2RefinementDecoder,
+)
 from autoware_ml.models.detection2d.task_modules.assigners import HungarianAssigner2D
 from autoware_ml.models.detection2d.task_modules.denoising import (
     INVERSE_SIGMOID_EPS,
@@ -60,228 +65,24 @@ from autoware_ml.models.detection3d.task_modules.match_costs import Classificati
 from autoware_ml.utils.distributed import reduce_mean_count
 
 
-class RTDETRv2MLP(nn.Module):
-    """Linear layers with a ReLU between each two, the official ``MLP``."""
+@dataclass(frozen=True)
+class RTDETRv2DecoderInput:
+    """Initial queries of the decoder layers and the query selection outputs for its loss.
 
-    def __init__(self, input_dim: int, hidden_dim: int, output_dim: int, num_layers: int) -> None:
-        """Initialize the MLP.
-
-        Args:
-            input_dim: Input dimension.
-            hidden_dim: Output dimension of every layer but the last.
-            output_dim: Output dimension.
-            num_layers: Number of linear layers.
-        """
-        super().__init__()
-        dims = [hidden_dim] * (num_layers - 1)
-        self.layers = nn.ModuleList(
-            nn.Linear(n, k) for n, k in zip([input_dim, *dims], [*dims, output_dim])
-        )
-        self.act = nn.ReLU(inplace=True)
-
-    def forward(self, x: Float[Tensor, "*batch input_dim"]) -> Float[Tensor, "*batch output_dim"]:
-        """Apply the layers.
-
-        Args:
-            x: Input features.
-
-        Returns:
-            Output features.
-        """
-        for layer in self.layers[:-1]:
-            x = self.act(layer(x))
-        return self.layers[-1](x)
-
-
-class RTDETRv2DecoderLayer(nn.Module):
-    """Post-norm decoder layer: self-attention, deformable cross-attention, ReLU FFN.
-
-    This is the official ``TransformerDecoderLayer``, named apart from ``torch.nn``'s.
+    Attributes:
+        content: Initial content of every decoder query, the denoising queries first,
+            detached from the query selection.
+        ref_points_unact: Inverse sigmoid of the initial ``(cx, cy, w, h)`` box of every
+            decoder query, the denoising queries first, detached from the query selection.
+        enc_topk_logits: Class logits the query selection gave the selected tokens.
+        enc_topk_bboxes: Normalized ``(cx, cy, w, h)`` boxes the query selection gave the
+            selected tokens.
     """
 
-    def __init__(
-        self,
-        d_model: int = 256,
-        num_heads: int = 8,
-        dim_feedforward: int = 1024,
-        dropout: float = 0.0,
-        num_levels: int = 4,
-        num_points: int | Sequence[int] = 4,
-    ) -> None:
-        """Initialize the layer.
-
-        Args:
-            d_model: Query dimension.
-            num_heads: Number of attention heads.
-            dim_feedforward: Hidden dimension of the feed-forward network.
-            dropout: Dropout probability.
-            num_levels: Number of memory levels.
-            num_points: Sampling points per head and level, or one count per level.
-        """
-        super().__init__()
-        self.self_attn = nn.MultiheadAttention(
-            d_model, num_heads, dropout=dropout, batch_first=True
-        )
-        self.dropout1 = nn.Dropout(dropout)
-        self.norm1 = nn.LayerNorm(d_model)
-
-        self.cross_attn = MSDeformableAttention(d_model, num_heads, num_levels, num_points)
-        self.dropout2 = nn.Dropout(dropout)
-        self.norm2 = nn.LayerNorm(d_model)
-
-        self.linear1 = nn.Linear(d_model, dim_feedforward)
-        self.activation = nn.ReLU(inplace=True)
-        self.dropout3 = nn.Dropout(dropout)
-        self.linear2 = nn.Linear(dim_feedforward, d_model)
-        self.dropout4 = nn.Dropout(dropout)
-        self.norm3 = nn.LayerNorm(d_model)
-
-        nn.init.xavier_uniform_(self.linear1.weight)
-        nn.init.xavier_uniform_(self.linear2.weight)
-
-    def forward(
-        self,
-        target: Float[Tensor, "batch_size num_decoder_queries d_model"],
-        reference_points: Float[Tensor, "batch_size num_decoder_queries 1 4"],
-        memory: Float[Tensor, "batch_size num_tokens d_model"],
-        memory_spatial_shapes: Sequence[Sequence[int]],
-        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
-        query_pos_embed: Float[Tensor, "batch_size num_decoder_queries d_model"] | None = None,
-    ) -> Float[Tensor, "batch_size num_decoder_queries d_model"]:
-        """Update the queries.
-
-        Args:
-            target: Query content.
-            reference_points: ``(cx, cy, w, h)`` reference box of every query, normalized by
-                the image size.
-            memory: Encoder tokens of every level, flattened row by row and concatenated
-                level by level.
-            memory_spatial_shapes: ``(height, width)`` of each memory level.
-            attn_mask: Self-attention mask, True where attention is blocked.
-            query_pos_embed: Query position embedding, added to the self-attention queries and
-                keys and to the cross-attention queries.
-
-        Returns:
-            Updated query content.
-        """
-        q = k = target if query_pos_embed is None else target + query_pos_embed
-        attended, _ = self.self_attn(q, k, value=target, attn_mask=attn_mask, need_weights=False)
-        target = self.norm1(target + self.dropout1(attended))
-
-        query = target if query_pos_embed is None else target + query_pos_embed
-        attended = self.cross_attn(query, reference_points, memory, memory_spatial_shapes)
-        target = self.norm2(target + self.dropout2(attended))
-
-        ffn = self.linear2(self.dropout3(self.activation(self.linear1(target))))
-        return self.norm3(target + self.dropout4(ffn))
-
-
-class RTDETRv2RefinementDecoder(nn.Module):
-    """Decoder layers with iterative box refinement, the official ``TransformerDecoder``.
-
-    Every layer predicts a box offset relative to the box of the previous layer. Training
-    runs every layer and returns all of their predictions for the auxiliary losses.
-    Inference stops after ``eval_idx``, so a model trained with N layers can be deployed
-    with fewer.
-    """
-
-    def __init__(
-        self, decoder_layer: RTDETRv2DecoderLayer, num_layers: int, eval_idx: int = -1
-    ) -> None:
-        """Initialize the decoder.
-
-        Args:
-            decoder_layer: Layer to replicate.
-            num_layers: Number of layers.
-            eval_idx: Index of the layer whose prediction inference returns; negative
-                values count from the end.
-
-        Raises:
-            ValueError: If ``eval_idx`` selects no layer.
-        """
-        super().__init__()
-        if not -num_layers <= eval_idx < num_layers:
-            raise ValueError(
-                f"eval_idx must select one of the {num_layers} layers, got {eval_idx}."
-            )
-        self.layers = nn.ModuleList([copy.deepcopy(decoder_layer) for _ in range(num_layers)])
-        self.eval_idx = eval_idx if eval_idx >= 0 else num_layers + eval_idx
-
-    def forward(
-        self,
-        target: Float[Tensor, "batch_size num_decoder_queries d_model"],
-        ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"],
-        memory: Float[Tensor, "batch_size num_tokens d_model"],
-        memory_spatial_shapes: Sequence[Sequence[int]],
-        bbox_head: nn.ModuleList,
-        score_head: nn.ModuleList,
-        query_pos_head: nn.Module,
-        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
-    ) -> tuple[
-        Float[Tensor, "num_outputs batch_size num_decoder_queries 4"],
-        Float[Tensor, "num_outputs batch_size num_decoder_queries num_classes"],
-    ]:
-        """Run the layers.
-
-        Args:
-            target: Initial query content.
-            ref_points_unact: Inverse sigmoid of the initial ``(cx, cy, w, h)`` boxes.
-            memory: Encoder tokens of every level, flattened and concatenated.
-            memory_spatial_shapes: ``(height, width)`` of each memory level.
-            bbox_head: Box refinement head of every layer.
-            score_head: Classification head of every layer.
-            query_pos_head: Maps a normalized box to a query position embedding.
-            attn_mask: Self-attention mask, True where attention is blocked.
-
-        Returns:
-            Boxes and logits of every layer in training, of the ``eval_idx`` layer only at
-            inference.
-        """
-        dec_out_bboxes = []
-        dec_out_logits = []
-        # The layers read the boxes detached; ref_points keeps their gradient for the loss.
-        ref_points_detach = F.sigmoid(ref_points_unact)
-        ref_points = ref_points_detach
-
-        output = target
-        for i, layer in enumerate(self.layers):
-            query_pos_embed = query_pos_head(ref_points_detach)
-            output = layer(
-                output,
-                ref_points_detach.unsqueeze(2),
-                memory,
-                memory_spatial_shapes,
-                attn_mask,
-                query_pos_embed,
-            )
-            inter_ref_bbox = F.sigmoid(
-                bbox_head[i](output) + inverse_sigmoid(ref_points_detach, eps=INVERSE_SIGMOID_EPS)
-            )
-
-            # Training: every layer, for the auxiliary losses. Inference: eval_idx only.
-            if self.training:
-                dec_out_logits.append(score_head[i](output))
-                if i == 0:
-                    # The initial boxes are already detached.
-                    dec_out_bboxes.append(inter_ref_bbox)
-                else:
-                    # Look forward twice (DINO): inter_ref_bbox with the gradient of the
-                    # previous boxes, so this loss also trains the previous layer.
-                    dec_out_bboxes.append(
-                        F.sigmoid(
-                            bbox_head[i](output)
-                            + inverse_sigmoid(ref_points, eps=INVERSE_SIGMOID_EPS)
-                        )
-                    )
-            elif i == self.eval_idx:
-                dec_out_logits.append(score_head[i](output))
-                dec_out_bboxes.append(inter_ref_bbox)
-                break
-
-            ref_points = inter_ref_bbox
-            ref_points_detach = inter_ref_bbox.detach()
-
-        return torch.stack(dec_out_bboxes), torch.stack(dec_out_logits)
+    content: Float[Tensor, "batch_size num_decoder_queries hidden_dim"]
+    ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"]
+    enc_topk_logits: Float[Tensor, "batch_size num_queries num_classes"]
+    enc_topk_bboxes: Float[Tensor, "batch_size num_queries 4"]
 
 
 class RTDETRv2Decoder(nn.Module):
@@ -382,15 +183,7 @@ class RTDETRv2Decoder(nn.Module):
         self.loss_giou_weight = loss_giou_weight
 
         self.input_proj = nn.ModuleList(
-            nn.Sequential(
-                OrderedDict(
-                    [
-                        ("conv", nn.Conv2d(channels, hidden_dim, 1, bias=False)),
-                        ("norm", nn.BatchNorm2d(hidden_dim)),
-                    ]
-                )
-            )
-            for channels in feat_channels
+            build_conv_norm(channels, hidden_dim, 1) for channels in feat_channels
         )
 
         decoder_layer = RTDETRv2DecoderLayer(
@@ -409,11 +202,7 @@ class RTDETRv2Decoder(nn.Module):
 
         self.query_pos_head = RTDETRv2MLP(4, 2 * hidden_dim, hidden_dim, 2)
 
-        self.enc_output = nn.Sequential(
-            OrderedDict(
-                [("proj", nn.Linear(hidden_dim, hidden_dim)), ("norm", nn.LayerNorm(hidden_dim))]
-            )
-        )
+        self.enc_output = RTDETRv2EncoderOutput(hidden_dim)
         self.enc_score_head = nn.Linear(hidden_dim, num_classes)
         self.enc_bbox_head = RTDETRv2MLP(hidden_dim, hidden_dim, 4, 3)
 
@@ -454,11 +243,11 @@ class RTDETRv2Decoder(nn.Module):
             nn.init.constant_(score_head.bias, bias)
             nn.init.constant_(bbox_head.layers[-1].weight, 0)
             nn.init.constant_(bbox_head.layers[-1].bias, 0)
-        nn.init.xavier_uniform_(self.enc_output[0].weight)
+        nn.init.xavier_uniform_(self.enc_output.proj.weight)
         nn.init.xavier_uniform_(self.query_pos_head.layers[0].weight)
         nn.init.xavier_uniform_(self.query_pos_head.layers[1].weight)
         for proj in self.input_proj:
-            nn.init.xavier_uniform_(proj[0].weight)
+            nn.init.xavier_uniform_(proj.conv.weight)
 
     def _get_encoder_input(
         self, feats: Sequence[Float[Tensor, "batch_size channels height width"]]
@@ -528,14 +317,9 @@ class RTDETRv2Decoder(nn.Module):
     def _get_decoder_input(
         self,
         memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
-        spatial_shapes: list[list[int]],
+        spatial_shapes: Sequence[Sequence[int]],
         denoising: ContrastiveDenoisingQueries | None = None,
-    ) -> tuple[
-        Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
-        Float[Tensor, "batch_size num_decoder_queries 4"],
-        Float[Tensor, "batch_size num_queries num_classes"],
-        Float[Tensor, "batch_size num_queries 4"],
-    ]:
+    ) -> RTDETRv2DecoderInput:
         """Score every memory token and select the top ``num_queries`` as initial queries.
 
         Args:
@@ -544,11 +328,11 @@ class RTDETRv2Decoder(nn.Module):
             denoising: Denoising queries to put in front of the selected ones.
 
         Returns:
-            The initial query content and the inverse sigmoid of the initial boxes, the
-            denoising queries first, both detached from the query selection; and the logits
-            and the boxes the query selection gave the selected tokens, for its loss.
+            The initial queries and the query selection outputs.
         """
-        if not self.training and spatial_shapes == self._anchor_spatial_shapes:
+        # Compared as lists: a tuple never equals the list of the cache.
+        cache_fits = [list(shape) for shape in spatial_shapes] == self._anchor_spatial_shapes
+        if not self.training and cache_fits:
             anchors, valid_mask = self.anchors, self.valid_mask
         else:
             anchors, valid_mask = self._generate_anchors(spatial_shapes)
@@ -562,7 +346,9 @@ class RTDETRv2Decoder(nn.Module):
         enc_outputs_logits = self.enc_score_head(output_memory)
         enc_outputs_coord_unact = self.enc_bbox_head(output_memory) + anchors
 
-        # Class-aware selection: the tokens with the highest score of any class.
+        # Class-aware selection: the tokens with the highest score of any class. As in the
+        # official code, the zeroed border tokens all share one score and are not excluded, so
+        # they are selected when fewer than num_queries other tokens score higher.
         _, topk_ind = torch.topk(enc_outputs_logits.max(-1).values, self.num_queries, dim=-1)
         topk_ind = topk_ind.unsqueeze(-1)
         enc_topk_bbox_unact = enc_outputs_coord_unact.gather(
@@ -587,7 +373,12 @@ class RTDETRv2Decoder(nn.Module):
             ref_points_unact = torch.concat([boxes_unact, ref_points_unact], dim=1)
             content = torch.concat([denoising.content, content], dim=1)
 
-        return content, ref_points_unact, enc_topk_logits, enc_topk_bboxes
+        return RTDETRv2DecoderInput(
+            content=content,
+            ref_points_unact=ref_points_unact,
+            enc_topk_logits=enc_topk_logits,
+            enc_topk_bboxes=enc_topk_bboxes,
+        )
 
     def forward(
         self,
@@ -596,17 +387,18 @@ class RTDETRv2Decoder(nn.Module):
         gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"] | None = None,
         num_valid_boxes: Int[Tensor, " batch_size"] | None = None,
     ) -> RTDETRv2HeadOutputs:
-        """Predict the boxes and class logits of the queries.
+        """Run :meth:`forward_training` in training and :meth:`forward_inference` otherwise.
 
         Args:
             feats: Encoder output of every level of ``feat_channels``, exactly one per level,
                 with at least ``num_queries`` tokens in all (the token count is not checked).
             gt_labels: Class index of every box of every image, padded past the valid count;
-                required in training with denoising.
+                required in training with denoising, not used at inference.
             gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
-                size, padded past the valid count; required in training with denoising.
+                size, padded past the valid count; required in training with denoising, not
+                used at inference.
             num_valid_boxes: Number of valid boxes of every image; required in training with
-                denoising.
+                denoising, not used at inference.
 
         Returns:
             The predictions of every decoder layer, the query selection and the denoising
@@ -616,10 +408,40 @@ class RTDETRv2Decoder(nn.Module):
             ValueError: If ``feats`` does not hold one map per level, or the ground truth is
                 missing in training with denoising.
         """
+        if self.training:
+            return self.forward_training(feats, gt_labels, gt_boxes, num_valid_boxes)
+        return self.forward_inference(feats)
+
+    def forward_training(
+        self,
+        feats: Sequence[Float[Tensor, "batch_size channels height width"]],
+        gt_labels: Int[Tensor, "batch_size max_num_boxes"] | None = None,
+        gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"] | None = None,
+        num_valid_boxes: Int[Tensor, " batch_size"] | None = None,
+    ) -> RTDETRv2HeadOutputs:
+        """Predict with every decoder layer, the query selection and the denoising queries.
+
+        Args:
+            feats: Encoder output of every level of ``feat_channels``, exactly one per level,
+                with at least ``num_queries`` tokens in all (the token count is not checked).
+            gt_labels: Class index of every box of every image, padded past the valid count;
+                required with denoising.
+            gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
+                size, padded past the valid count; required with denoising.
+            num_valid_boxes: Number of valid boxes of every image; required with denoising.
+
+        Returns:
+            The predictions of every decoder layer, the query selection and the denoising
+            queries, for the losses.
+
+        Raises:
+            ValueError: If ``feats`` does not hold one map per level, or the ground truth is
+                missing with denoising.
+        """
         memory, spatial_shapes = self._get_encoder_input(feats)
 
         denoising = None
-        if self.training and self.num_denoising > 0:
+        if self.num_denoising > 0:
             if gt_labels is None or gt_boxes is None or num_valid_boxes is None:
                 raise ValueError(
                     "Training with denoising needs gt_labels, gt_boxes and num_valid_boxes."
@@ -636,12 +458,10 @@ class RTDETRv2Decoder(nn.Module):
                 box_noise_scale=self.box_noise_scale,
             )
 
-        content, ref_points_unact, enc_topk_logits, enc_topk_bboxes = self._get_decoder_input(
-            memory, spatial_shapes, denoising
-        )
-        out_bboxes, out_logits = self.decoder(
-            content,
-            ref_points_unact,
+        decoder_input = self._get_decoder_input(memory, spatial_shapes, denoising)
+        out_bboxes, out_logits = self.decoder.forward_training(
+            decoder_input.content,
+            decoder_input.ref_points_unact,
             memory,
             spatial_shapes,
             self.dec_bbox_head,
@@ -649,9 +469,6 @@ class RTDETRv2Decoder(nn.Module):
             self.query_pos_head,
             attn_mask=denoising.attn_mask if denoising is not None else None,
         )
-
-        if not self.training:
-            return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
 
         denoising_outputs = None
         if denoising is not None:
@@ -667,10 +484,38 @@ class RTDETRv2Decoder(nn.Module):
         return RTDETRv2HeadOutputs(
             all_cls_scores=out_logits,
             all_bbox_preds=out_bboxes,
-            encoder_cls_scores=enc_topk_logits,
-            encoder_bbox_preds=enc_topk_bboxes,
+            encoder_cls_scores=decoder_input.enc_topk_logits,
+            encoder_bbox_preds=decoder_input.enc_topk_bboxes,
             denoising=denoising_outputs,
         )
+
+    def forward_inference(
+        self, feats: Sequence[Float[Tensor, "batch_size channels height width"]]
+    ) -> RTDETRv2HeadOutputs:
+        """Predict with the ``eval_idx`` decoder layer.
+
+        Args:
+            feats: Encoder output of every level of ``feat_channels``, exactly one per level,
+                with at least ``num_queries`` tokens in all (the token count is not checked).
+
+        Returns:
+            The predictions of the ``eval_idx`` layer.
+
+        Raises:
+            ValueError: If ``feats`` does not hold one map per level.
+        """
+        memory, spatial_shapes = self._get_encoder_input(feats)
+        decoder_input = self._get_decoder_input(memory, spatial_shapes)
+        out_bboxes, out_logits = self.decoder.forward_inference(
+            decoder_input.content,
+            decoder_input.ref_points_unact,
+            memory,
+            spatial_shapes,
+            self.dec_bbox_head,
+            self.dec_score_head,
+            self.query_pos_head,
+        )
+        return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
 
     def loss(
         self,

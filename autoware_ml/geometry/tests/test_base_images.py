@@ -121,3 +121,18 @@ def test_model_validate_recheck_catches_inconsistent_model_copy() -> None:
     )
     with pytest.raises(ValidationError, match="timestamps=4"):
         BaseImages.model_validate(broken)
+
+
+def test_is_camera_augmented_off_the_identity() -> None:
+    """Test that a camera counts as augmented when its matrix leaves the identity.
+
+    Input: three cameras, the first with the identity, the second with its x scale halved, and
+    the third with a 1e-9 x shift, within the ``allclose`` tolerance.
+    Expected: only the second is augmented; a deviation within the tolerance is not an
+    augmentation, so a changed tolerance shows up here.
+    """
+    fields = _valid_fields()
+    fields["image_augmentation_matrices"][1, 0, 0] = 0.5
+    fields["image_augmentation_matrices"][2, 0, 3] = 1e-9
+    images = BaseImages(**fields)
+    assert images.is_camera_augmented().tolist() == [False, True, False]

@@ -459,6 +459,29 @@ class TestRTDETRv2Decoder(unittest.TestCase):
 
                     self.assertEqual(torch.allclose(a, b), same)
 
+    def test_cached_anchors_are_used_for_level_sizes_of_any_sequence_type(self) -> None:
+        """Test that the cache is used whether the level sizes come as lists or tuples.
+
+        Input: a decoder cached for 64 x 96 whose cached anchors are replaced by a marker, and
+        its query selection run at inference on the same memory with the level sizes as a
+        list of lists and as a tuple of tuples.
+        Expected: both use the marker, so they select the same boxes.
+        Check: the query selection boxes of both calls.
+        """
+        decoder = self._decoder().eval()
+        with torch.no_grad():
+            decoder.anchors.fill_(0.0)
+            memory, spatial_shapes = decoder._get_encoder_input(self._feats())
+
+            as_lists = decoder._get_decoder_input(memory, spatial_shapes)
+            as_tuples = decoder._get_decoder_input(
+                memory, tuple(tuple(shape) for shape in spatial_shapes)
+            )
+
+        torch.testing.assert_close(
+            as_tuples.enc_topk_bboxes, as_lists.enc_topk_bboxes, rtol=0, atol=0
+        )
+
     def test_rejects_an_eval_spatial_size_not_a_multiple_of_every_stride(self) -> None:
         """Test that an eval_spatial_size some stride does not divide is refused.
 
@@ -542,25 +565,31 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertTrue(torch.isinf(anchors[0, 0]).all())
         self.assertTrue(torch.isfinite(anchors[0, 1]).all())
 
-    def test_box_loss_of_a_layer_also_trains_the_previous_box_head(self) -> None:
-        """Test that the box loss of a layer also trains the previous box head.
+    def test_losses_of_a_layer_train_only_its_own_and_the_previous_box_head(self) -> None:
+        """Test that the losses of a layer train only its own and the previous box head.
 
-        Input: a decoder in training without denoising, and a loss on the boxes of its
-        second layer only.
-        Expected: the loss reaches the box heads of the first and second layers (look
-        forward twice) but not of the third.
-        Check: the gradients of the three box heads.
+        Input: a decoder in training without denoising, and a loss on the boxes and logits of
+        its last layer only.
+        Expected: the loss reaches the box heads of the last two layers (look forward twice)
+        but not of the first, and the input projection through the memory. The initial
+        queries and boxes are detached, so it does not reach the query selection.
+        Check: the modules with a nonzero gradient.
         """
         decoder = self._decoder(num_denoising=0).train()
 
         out = decoder(self._feats())
-        out.all_bbox_preds[1].sum().backward()
+        (out.all_bbox_preds[-1].sum() + out.all_cls_scores[-1].sum()).backward()
 
         reached = [
-            any(p.grad is not None and p.grad.abs().sum() > 0 for p in head.parameters())
-            for head in decoder.dec_bbox_head
+            any(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
+            for module in (
+                *decoder.dec_bbox_head,
+                decoder.input_proj,
+                decoder.enc_output,
+                decoder.enc_bbox_head,
+            )
         ]
-        self.assertEqual(reached, [True, True, False])
+        self.assertEqual(reached, [False, True, True, True, False, False])
 
     def test_gradients_reach_every_parameter_even_without_boxes(self) -> None:
         """Test that gradients reach every parameter, even without boxes.

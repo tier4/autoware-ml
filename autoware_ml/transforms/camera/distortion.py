@@ -71,6 +71,7 @@ class UndistortImage(BaseTransform):
         camera_intrinsics = camera_image_data.camera_intrinsics
         augmented_camera_intrinsics = camera_image_data.augmented_camera_intrinsics.clone()
         image_augmentation_matrices = camera_image_data.image_augmentation_matrices.clone()
+        is_augmented = camera_image_data.is_camera_augmented()
         identity = torch.eye(
             4, dtype=image_augmentation_matrices.dtype, device=image_augmentation_matrices.device
         )
@@ -86,7 +87,7 @@ class UndistortImage(BaseTransform):
                 undistorted_coefficients.append(torch.zeros(0, dtype=coefficients.dtype))
                 continue
 
-            if not torch.allclose(image_augmentation_matrices[index], identity):
+            if is_augmented[index]:
                 raise ValueError(
                     f"UndistortImage must run before any image-space transform, but camera "
                     f"{camera_image_data.camera_names[index]!r} already carries an image "

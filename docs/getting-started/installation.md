@@ -20,7 +20,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
 
 - **NVIDIA GPU** with CUDA support (Compute Capability 8.0+)
 
-- **NVIDIA Driver** version 570 or higher
+- **NVIDIA Driver** version 580 or higher
 
     === "With Docker"
         - **Docker Engine** version 20.10 or higher
@@ -172,7 +172,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         Verify GPU access in Docker:
 
         ```bash
-        docker run --rm --gpus all nvidia/cuda:12.8.1-base-ubuntu22.04 nvidia-smi
+        docker run --rm --gpus all nvidia/cuda:13.0.3-base-ubuntu22.04 nvidia-smi
         ```
 
         You should see your GPU information printed.
@@ -196,9 +196,9 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         sudo dpkg -i cuda-keyring_1.1-1_all.deb
         sudo apt-get update
 
-        # NVIDIA's guide uses `cuda-toolkit`; Autoware-ML pins the 12.8 series
+        # NVIDIA's guide uses `cuda-toolkit`; Autoware-ML pins the 13.0 series
         # to match the repository's current CUDA stack.
-        sudo apt-get install -y cuda-toolkit-12-8
+        sudo apt-get install -y cuda-toolkit-13-0
 
         cat <<'EOF' | sudo tee /etc/profile.d/cuda-toolkit.sh >/dev/null
         export CUDA_HOME=/usr/local/cuda
@@ -258,6 +258,14 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
 
 ## Project Setup
 
+Create the settings of the checkout from the template, then set the dataset root in it, see
+[Settings](#settings):
+
+```bash
+cd ~/autoware-ml
+cp .env.example .env
+```
+
 === "With Docker"
 
     Pull the latest Docker image from our registry:
@@ -293,8 +301,8 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
     Before running `pixi`, make sure the machine-level GPU prerequisites are
     already installed:
 
-    - NVIDIA driver compatible with CUDA 12.8
-    - CUDA toolkit with `nvcc` available on `PATH`
+    - NVIDIA driver 580 or newer, compatible with CUDA 13.0
+    - CUDA toolkit 13.0 with `nvcc` available on `PATH`
 
     The local `dev` environment can still build CUDA-backed native
     dependencies and Autoware-ML ops, so the CUDA toolkit is a required local
@@ -360,8 +368,9 @@ We assume all datasets are stored in the same directory. You can organize paths 
 ## Settings
 
 The settings of a checkout live in `.env` at the repository root. Docker and `pixi` runs read
-the same file, and it is the only place autoware-ml reads them from. Set the dataset root
-there:
+the same file, and it is the only place autoware-ml reads them from. Git ignores it, so every
+checkout and worktree holds its own copy, created from `.env.example` in
+[Project Setup](#project-setup). Set the dataset root there:
 
 ```bash
 # Required, read only.
