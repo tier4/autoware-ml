@@ -205,7 +205,7 @@ class MotionSourceSample(NamedTuple):
     """
     Named tuple to represent the source of one scenario, its file paths resolved against the
     root of the dataset serving it: the analog of LiDARPointCloudSample for the motion
-    task. The loading transforms turn it into a MotionGTSample.
+    task. The map loading transform reads the map of the scenario from it.
     """
 
     # Dataset family of the scenario, picks the readers
