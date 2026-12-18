@@ -26,6 +26,7 @@ from jaxtyping import Float, Int32, Integer, Shaped
 from torch.autograd import Function
 from torch.onnx.symbolic_helper import _get_tensor_sizes
 
+from autoware_ml.ops.deformable_aggregation.weighted_sum import group_weighted_sum
 from autoware_ml.utils.device_constant import device_constant
 
 # Row of the zero feature that backs the empty cells, a constant so the lookup exports to ONNX
@@ -252,17 +253,13 @@ def _aggregate(
     min_occupancy: float,
 ) -> Float[torch.Tensor, "batch_size num_queries channels"]:
     """Weighted sum of the samples of every level, divided by the weight on occupied voxels."""
-    batch_size, num_anchor, num_samples, num_groups = weights.shape
+    batch_size, num_anchor = weights.shape[:2]
     channels = levels[0].feat.shape[1]
     samples = [level.sample(key_points) for level in levels]
-    sampled = torch.cat([sample.features for sample in samples], dim=2).reshape(
-        batch_size, num_anchor, num_samples, num_groups, channels // num_groups
-    )
+    summed = group_weighted_sum([sample.features for sample in samples], weights)
     occupancy = torch.cat([sample.occupancy for sample in samples], dim=2)
     occupied_weight = (weights * occupancy[..., None]).sum(dim=2).clamp_min(min_occupancy)
-    return ((sampled * weights[..., None]).sum(dim=2) / occupied_weight[..., None]).reshape(
-        batch_size, num_anchor, channels
-    )
+    return (summed / occupied_weight[..., None]).reshape(batch_size, num_anchor, channels)
 
 
 class _SparseDeformableAggregation(Function):
