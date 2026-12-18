@@ -43,11 +43,17 @@ from autoware_ml.models.detection3d.heads.sparse4d.layers import rotate_2d
 
 
 def _det3x3(matrix: Float[torch.Tensor, "*batch 3 3"]) -> Float[torch.Tensor, "*batch"]:
-    """Batched 3x3 determinant from elementary ops, which ONNX and TensorRT support."""
-    a, b, c = matrix[..., 0, 0], matrix[..., 0, 1], matrix[..., 0, 2]
-    d, e, f = matrix[..., 1, 0], matrix[..., 1, 1], matrix[..., 1, 2]
-    g, h, i = matrix[..., 2, 0], matrix[..., 2, 1], matrix[..., 2, 2]
-    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    """Batched 3x3 determinant from elementary ops, which ONNX and TensorRT support.
+
+    It expands along the first row, every entry times the minor of the two rows below it.
+    """
+    first_row, second_row, third_row = matrix.unbind(-2)
+    minor_00 = second_row[..., 1] * third_row[..., 2] - second_row[..., 2] * third_row[..., 1]
+    minor_01 = second_row[..., 0] * third_row[..., 2] - second_row[..., 2] * third_row[..., 0]
+    minor_02 = second_row[..., 0] * third_row[..., 1] - second_row[..., 1] * third_row[..., 0]
+    return (
+        first_row[..., 0] * minor_00 - first_row[..., 1] * minor_01 + first_row[..., 2] * minor_02
+    )
 
 
 class InstanceBank(nn.Module):
