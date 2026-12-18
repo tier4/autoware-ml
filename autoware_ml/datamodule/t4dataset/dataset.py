@@ -124,6 +124,11 @@ class T4Dataset(BaseDataset):
                     "Boxes are annotated in the frame of the merged cloud, so 3D detection "
                     "cannot run on single lidar sources."
                 )
+            if TaskType.DETECTION2D in task_builders:
+                raise ValueError(
+                    "2D boxes are on the camera images, which a single lidar source does not "
+                    "serve, so 2D detection cannot run on lidar sources."
+                )
         if camera_sources is not None and camera_names is not None:
             raise ValueError("Set camera_names or camera_sources, not both.")
         if camera_sources is not None and lidar_sources is not None:
@@ -223,12 +228,15 @@ class T4Dataset(BaseDataset):
         frame_meta = self.get_frame_meta_sample(record_index, source_view)
         # A corpus whose masks are not used and a frame between key frames may have none, so the
         # task is not asked for them. Every point gets the ignore index after the transforms, see
-        # apply_transforms.
+        # apply_transforms. The 2D boxes follow the served cameras, read below with the images.
         data_samples = {
             task_type: dataset_task.get_data_sample(record_index)
             for task_type, dataset_task in self.dataset_tasks.items()
-            if (self.seg3d_supervised and frame_meta.key_frame)
-            or task_type is not TaskType.SEGMENTATION3D
+            if (
+                (self.seg3d_supervised and frame_meta.key_frame)
+                or task_type is not TaskType.SEGMENTATION3D
+            )
+            and task_type is not TaskType.DETECTION2D
         }
 
         lidar_pointcloud_samples = self.get_lidar_pointcloud_data_samples(record_index, source_view)
@@ -263,11 +271,22 @@ class T4Dataset(BaseDataset):
                 torch.zeros(len(detection3d_gt_bboxes_3d), dtype=torch.bool)
             )
         # The camera calibrations refer to the merged cloud, so a single lidar source serves
-        # no image
+        # no image. The images and their 2D boxes share one camera order.
+        served_frames = (
+            self.served_frames(record_index, source_index) if source_view is None else []
+        )
+        detection2d_gt_sample = (
+            self.dataset_tasks[TaskType.DETECTION2D].get_camera_boxes(
+                record_index,
+                [frame[ImageFrameDatasetSchema.image_frame_id.name] for frame in served_frames],
+            )
+            if TaskType.DETECTION2D in self.dataset_tasks
+            else None
+        )
         return ModelGTSample(
             lidar_point_cloud_samples=lidar_pointcloud_samples,
             image_samples=(
-                self.get_image_data_samples(record_index, source_index)
+                self.get_image_data_samples(record_index, served_frames)
                 if source_view is None
                 else None
             ),
@@ -279,6 +298,7 @@ class T4Dataset(BaseDataset):
             detection3d_traffic_cone_barrier_bbox_status=(
                 detection3d_traffic_cone_barrier_bbox_status
             ),
+            detection2d_gt_sample=detection2d_gt_sample,
         )
 
     def get_lidar_source_view(self, idx: int, channel_name: str) -> LidarSourceView:
@@ -433,18 +453,16 @@ class T4Dataset(BaseDataset):
         """
         return scene_dir_fragment(lidar_frame.lidar_pointcloud_relative_path)
 
-    def get_image_data_samples(self, idx: int, source_index: int) -> Sequence[ImageSample] | None:
+    def _sample_frames_by_camera(self, idx: int) -> dict[str, Mapping]:
         """
-        Retrieve the image of every served camera at the sample time of the record.
+        Image frame of every camera at the sample time of a record.
 
         Args:
-          idx: Index of the specific record to be processed.
-          source_index: Camera source to serve when the cameras are served one by one, unused
-            otherwise.
+          idx: Index of the record.
 
         Returns:
-          Sequence[ImageSample] | None: One sample per served camera, None when the record
-            holds no camera frame at the sample time.
+          dict[str, Mapping]: Stored frame of every camera channel, in the order the record
+            lists them.
         """
         image_frames = self.dataset_records_dataframe.item(
             idx, DatasetTableSchema.IMAGE_FRAMES.name
@@ -453,22 +471,55 @@ class T4Dataset(BaseDataset):
         # follow them. On a corpus where every lidar frame is a record, a camera can have no
         # frame at the lidar timestamp and is then missing from the first list.
         sample_frames = image_frames[0] if len(image_frames) > 0 else []
-        frames_by_camera = {
+        return {
             frame[ImageFrameDatasetSchema.image_sensor_channel_name.name]: frame
             for frame in sample_frames
         }
+
+    def served_frames(self, idx: int, source_index: int) -> list[Mapping]:
+        """
+        Stored image frame of every camera a sample serves, in the order of its images and of
+        its 2D boxes.
+
+        Args:
+          idx: Index of the record.
+          source_index: Camera source to serve when the cameras are served one by one, unused
+            otherwise.
+
+        Returns:
+          list[Mapping]: The frame of the camera source, of each declared camera, or of every
+            camera of the sample time of the record in its order.
+        """
+        frames_by_camera = self._sample_frames_by_camera(idx)
         if self.camera_sources is not None:
             camera_names = (self.camera_sources[source_index],)
         elif self.camera_names is not None:
             camera_names = self.camera_names
         else:
             camera_names = tuple(frames_by_camera)
-        if len(camera_names) == 0:
+        # Binding left out the records missing a declared camera
+        return [frames_by_camera[camera_name] for camera_name in camera_names]
+
+    def get_image_data_samples(
+        self, idx: int, served_frames: Sequence[Mapping]
+    ) -> Sequence[ImageSample] | None:
+        """
+        Retrieve the image of every served camera at the sample time of the record.
+
+        Args:
+          idx: Index of the specific record to be processed.
+          served_frames: Stored frames of the served cameras, as served_frames reads them.
+
+        Returns:
+          Sequence[ImageSample] | None: One sample per served camera, None when the record
+            holds no camera frame at the sample time.
+        """
+        if len(served_frames) == 0:
             return None
 
         image_samples = []
-        for camera_name in camera_names:
-            image_frame = ImageFrameDataModel.load_from_dictionary(frames_by_camera[camera_name])
+        for frame in served_frames:
+            image_frame = ImageFrameDataModel.load_from_dictionary(frame)
             if image_frame.lidar2cam_fp32 is None or image_frame.lidar2img_fp32 is None:
                 raise ValueError(
                     f"The image frame {image_frame.image_frame_id} of record {idx} carries no "

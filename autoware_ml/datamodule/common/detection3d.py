@@ -173,15 +173,7 @@ class Detection3DTask(BaseDatasetTask):
           ValueError: If a column is missing. Every record table carries both, so a table
             without the flag was not built by this version of the database.
         """
-        missing = [
-            column for column in self.COLUMNS if column not in dataset_records_dataframe.columns
-        ]
-        if missing:
-            raise ValueError(
-                f"{self} needs the columns {list(self.COLUMNS)} of the record table, missing "
-                f"{missing}. Rebuild the database cache with this version."
-            )
-        return dataset_records_dataframe.select(list(self.COLUMNS))
+        return self._select_required_columns(dataset_records_dataframe, self.COLUMNS)
 
     def __str__(self) -> str:
         """
