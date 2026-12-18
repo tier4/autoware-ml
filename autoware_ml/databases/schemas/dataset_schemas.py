@@ -20,7 +20,9 @@ from dataclasses import dataclass
 from typing import Any
 from collections.abc import Sequence, Mapping
 
+import numpy as np
 import polars as pl
+from jaxtyping import Float64
 from pydantic import BaseModel, ConfigDict
 
 from autoware_ml.databases.schemas.base_schemas import DatasetTableColumn, DataModelInterface
@@ -129,6 +131,48 @@ class DatasetTableSchema:
                 if not k.startswith("__") and isinstance(v, DatasetTableColumn)
             }
         )
+
+    @classmethod
+    def key_frame_flags(cls, records: pl.DataFrame) -> pl.Series:
+        """
+        Whether the lidar frame of every record is a key frame of its scene.
+
+        Args:
+          records: Records with their lidar frames.
+
+        Returns:
+          pl.Series: The key frame flag of the first lidar frame of every record.
+        """
+
+        return records.select(
+            pl.col(cls.LIDAR_FRAMES.name)
+            .list.first()
+            .struct.field(LidarFrameDatasetSchema.lidar_keyframe.name)
+        ).to_series()
+
+    @classmethod
+    def record_poses(cls, records: pl.DataFrame) -> Float64[np.ndarray, "num_records 4 4"]:
+        """
+        Transform of every record from the frame of its point cloud to the global frame.
+
+        Args:
+          records: Records with their lidar frames.
+
+        Returns:
+          The ego pose composed with the lidar mounting of the first lidar frame of every
+            record, in float64.
+        """
+
+        first_frame = pl.col(cls.LIDAR_FRAMES.name).list.first().struct
+        poses = records.select(
+            first_frame.field(LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix.name),
+            first_frame.field(LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix.name),
+        )
+        # The points and the boxes of a record live in the frame of its lidar sensor, so the
+        # sensor mounting comes first, then the ego pose of the frame
+        ego_pose_to_global = poses.to_series(0).to_numpy().astype(np.float64)
+        sensor_to_ego = poses.to_series(1).to_numpy().astype(np.float64)
+        return ego_pose_to_global @ sensor_to_ego
 
 
 class DatasetRecord(BaseModel, DataModelInterface):

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import functools
 import inspect
 import unittest
 
@@ -26,6 +27,8 @@ from hydra.core.global_hydra import GlobalHydra
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig
 
+from autoware_ml.databases.taxonomy import LabelTaxonomy
+from autoware_ml.datamodule.common.motion import MotionTask
 from autoware_ml.utils.config.resolvers import register_config_resolvers
 from autoware_ml.utils.config.settings import CONFIGS_ROOT, Settings
 from autoware_ml.utils.config.tests.config_roots import SEARCHPATH_OVERRIDE
@@ -90,6 +93,51 @@ class TestStreamingDataModuleConfig(unittest.TestCase):
         self.assertIs(hydra.utils.get_class(datamodule._target_), StreamingDataModule)
         self.assertEqual(datamodule.seed, cfg.seed)
         self.assertEqual(arguments, parameters)
+
+
+class TestMotionTaskConfig(unittest.TestCase):
+    """The T4Dataset motion task config, composed with a detection taxonomy."""
+
+    def test_composes_and_instantiates_the_motion_task(self) -> None:
+        """
+        Input: the default motion task config at ``task`` and a detection taxonomy at
+        ``taxonomy.detection3d``, the node a T4Dataset experiment composes them to.
+        Expected: the node instantiates a partial MotionTask whose keywords are exactly the
+        keyword-only parameters of the task, the taxonomy instantiated.
+        Check: the partial function, its keyword names and the taxonomy type.
+        """
+        register_config_resolvers(Settings())
+        ConfigStore.instance().store(
+            name="motion_task",
+            node={
+                "defaults": [
+                    {
+                        "/database/t4dataset/taxonomy/detection3d@taxonomy.detection3d": "default_coarse"
+                    },
+                    {"/datamodule/t4dataset/datasets/motion@task": "default_motion"},
+                    "_self_",
+                ]
+            },
+            package="_global_",
+        )
+        GlobalHydra.instance().clear()
+        with initialize_config_dir(version_base=None, config_dir=str(CONFIGS_ROOT)):
+            cfg = compose(
+                config_name="motion_task",
+                overrides=[
+                    SEARCHPATH_OVERRIDE,
+                    "taxonomy.detection3d.class_names=[car,truck,bus,motorcycle,bicycle,pedestrian,animal,barrier,traffic_cone,debris]",
+                ],
+            )
+
+        task = hydra.utils.instantiate(cfg.task)
+
+        parameters = inspect.signature(MotionTask.__init__).parameters.values()
+        keyword_only = {p.name for p in parameters if p.kind is inspect.Parameter.KEYWORD_ONLY}
+        self.assertIsInstance(task, functools.partial)
+        self.assertIs(task.func, MotionTask)
+        self.assertEqual(set(task.keywords), keyword_only)
+        self.assertIsInstance(task.keywords["taxonomy"], LabelTaxonomy)
 
 
 if __name__ == "__main__":
