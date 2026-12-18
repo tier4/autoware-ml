@@ -277,6 +277,7 @@ These draw for every frame on its own, with the flag on as well:
 | `RandomDropout`                 | points dropped                                                |
 | `PointsRandomShuffle`           | order of the points                                           |
 | `LoadMultiSweepPointsFromFile`  | sweeps picked with a random `selection`                       |
+| `MaskSensorModalities`          | whether the sensor is masked, when `probability` is set       |
 | their `probability`             | whether the transform is applied                              |
 
 Every other transform draws nothing. `CalibrationMisalignment` therefore gives every frame of a
@@ -332,6 +333,65 @@ class MyTransform(BaseTransform):
 
 Every draw has to come from `random_state`, in an order and a number that do not depend on the
 sample, so every frame of a scene draws the same values.
+
+#### Masking sensors
+
+`MaskSensorModalities` (`autoware_ml/transforms/camera_lidar/modality.py`) masks the points of
+chosen lidars, the images of chosen cameras, or both, and leaves the ground truth as it is,
+apart from the segmentation labels of removed points. In a test pipeline it evaluates a
+camera-LiDAR model with a sensor missing, without retraining. In a training pipeline, with a
+`probability`, it drops sensors in random samples (modality dropout). The draw is per frame: the
+transform is not `stream_consistent`, so with `stream_consistent_augmentation: true` a sensor
+drops out in random frames of a scene.
+
+| Argument                | Effect                                                                      |
+| ----------------------- | --------------------------------------------------------------------------- |
+| `masked_lidar_names`    | the points of the named lidars are masked                                   |
+| `mask_all_lidars`       | every point is masked; replaces `masked_lidar_names`, which must stay empty |
+| `lidar_masking: zero`   | every feature of a masked point becomes zero, the number of points is kept  |
+| `lidar_masking: remove` | the masked points and their segmentation labels are removed                 |
+| `masked_camera_names`   | the images of the named cameras become zero, their calibration stays        |
+| `mask_all_cameras`      | the images of every camera become zero; replaces `masked_camera_names`      |
+
+A lidar is named by the channel of the sample's point cloud, `LIDAR_TOP` on nuScenes or
+`LIDAR_CONCAT` for the merged cloud of a T4 dataset, which masks every point, or by the channel
+of one source of a merged cloud, such as `LIDAR_LEFT`, which masks the points that source
+measured. A source name needs `load_lidar_sources: true` on `LoadPointsFromFile` and
+`LoadMultiSweepPointsFromFile`: they then read the index file of each frame, which names the
+points of each source, and every point carries its source through the later transforms.
+
+The LiDAR `depth_maps` of the cameras hold every lidar. Masking every lidar zeroes them, so the
+transform can go at the end of the pipeline, after `LiDARDepthSparseTransform`. Masking some
+lidars needs the transform before `LiDARDepthSparseTransform`, with `lidar_masking: remove`, so
+the depth maps are built from the points that are left; after it, the transform raises.
+
+With its defaults the transform changes nothing, so it can stay in the pipeline and read its
+arguments from config variables that a run overrides:
+
+```yaml
+mask_lidars: []
+mask_all_cameras: false
+
+datasets:
+  test:
+    transforms:
+      pipeline:
+        # ... every other transform of the test pipeline
+        - _target_: autoware_ml.transforms.camera_lidar.modality.MaskSensorModalities
+          masked_lidar_names: ${mask_lidars}
+          mask_all_cameras: ${mask_all_cameras}
+```
+
+```bash
+# LiDAR only
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> mask_all_cameras=true
+# Cameras only, on a T4 dataset
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> "mask_lidars=[LIDAR_CONCAT]"
+```
+
+Zeroed points all sit at the sensor origin, so a voxel encoder still receives points. An empty
+point cloud is what a dead sensor delivers, but a sparse encoder may reject it, so check both
+before quoting a score without LiDAR.
 
 ### Runtime Data Preprocessing
 

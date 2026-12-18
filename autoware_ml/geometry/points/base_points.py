@@ -25,7 +25,7 @@ from abc import ABC, abstractmethod
 import copy
 from collections.abc import Sequence
 
-from jaxtyping import Float32, Int32, Bool
+from jaxtyping import Bool, Float32, Int32, Int64
 import numpy.typing as npt
 import numpy as np
 import torch
@@ -48,6 +48,8 @@ class BasePoints(ABC):
         point_feature_names: Sequence[PointFeatureName],
         timestamp: float,
         timestamp_difference_dim: int = -1,
+        source_indices: Int64[Tensor, " num_points"] | None = None,
+        source_names: Sequence[str] = (),
     ) -> None:
         """
         Initialize the BasePoints instance.
@@ -59,10 +61,15 @@ class BasePoints(ABC):
             timestamp_difference_dim: Dimension index of the timestamp difference feature, ``-1``
                 when the points carry none. When given, it must point at the feature named
                 ``PointFeatureName.TIMESTAMP_DIFFERENCE``.
+            source_indices: Index into ``source_names`` of the lidar that measured each point,
+                None when the points carry no source. The index follows its point through
+                every removal, shuffle and concatenation, and it is no feature of the point.
+            source_names: Channel names of the lidar sources the indices refer to.
 
         Raises:
             ValueError: If ``timestamp_difference_dim`` is out of range or does not point at the
-                timestamp difference feature.
+                timestamp difference feature, or the source indices do not fit the points or the
+                source names.
         """
         if timestamp_difference_dim != -1:
             if not 0 <= timestamp_difference_dim < len(point_feature_names):
@@ -81,6 +88,9 @@ class BasePoints(ABC):
                 )
 
         self._points = points
+        self._source_indices: Int64[Tensor, " num_points"] | None = None
+        self._source_names: tuple[str, ...] = ()
+        self.set_sources(source_indices, source_names)
         self._point_feature_names = point_feature_names
         self._timestamp = timestamp
         # Dimension index for the timestamp difference feature, if it exists. -1 indicates
@@ -91,6 +101,81 @@ class BasePoints(ABC):
     def timestamp(self) -> float:
         """Timestamp of the point cloud data in seconds."""
         return self._timestamp
+
+    @property
+    def source_indices(self) -> Int64[Tensor, " num_points"] | None:
+        """Index into ``source_names`` of the lidar of each point, None without sources."""
+        return self._source_indices
+
+    @property
+    def source_names(self) -> tuple[str, ...]:
+        """Channel names of the lidar sources ``source_indices`` refers to."""
+        return self._source_names
+
+    def set_sources(
+        self, source_indices: Int64[Tensor, " num_points"] | None, source_names: Sequence[str]
+    ) -> None:
+        """Set the lidar source of every point.
+
+        Args:
+            source_indices: Index into ``source_names`` of the lidar of each point, None to
+                drop the sources.
+            source_names: Distinct channel names of the lidar sources, empty without sources.
+
+        Raises:
+            ValueError: If the indices are not one int64 per point, an index is out of the
+                names, the names repeat, or names are given without indices.
+        """
+        source_names = tuple(source_names)
+        if source_indices is None:
+            if source_names:
+                raise ValueError(f"Source names {list(source_names)} need source indices.")
+            self._source_indices = None
+            self._source_names = ()
+            return
+        if len(set(source_names)) != len(source_names):
+            raise ValueError(f"Source names must be distinct, got {list(source_names)}.")
+        if source_indices.dtype != torch.int64 or source_indices.shape != (len(self._points),):
+            raise ValueError(
+                f"Expected one int64 source index per point, {len(self._points)} in all, got "
+                f"{source_indices.dtype} of shape {tuple(source_indices.shape)}."
+            )
+        if len(source_indices) and (
+            int(source_indices.min()) < 0 or int(source_indices.max()) >= len(source_names)
+        ):
+            raise ValueError(
+                f"Source indices must lie in [0, {len(source_names)}), got "
+                f"[{int(source_indices.min())}, {int(source_indices.max())}]."
+            )
+        self._source_indices = source_indices
+        self._source_names = source_names
+
+    def source_mask(self, source_names: Sequence[str]) -> Bool[Tensor, " num_points"]:
+        """Select the points measured by the given lidar sources.
+
+        Args:
+            source_names: Channel names of the sources to select.
+
+        Returns:
+            Bool[Tensor, " num_points"]: True for every point of one of the sources.
+
+        Raises:
+            ValueError: If the points carry no sources or a name is not among them.
+        """
+        if self._source_indices is None:
+            raise ValueError("The points carry no lidar source to select from.")
+        unknown = [name for name in source_names if name not in self._source_names]
+        if unknown:
+            raise ValueError(
+                f"The points have no lidar source(s) {unknown}, they have "
+                f"{list(self._source_names)}."
+            )
+        selected = torch.tensor(
+            [name in source_names for name in self._source_names],
+            dtype=torch.bool,
+            device=self._source_indices.device,
+        )
+        return selected[self._source_indices]
 
     def __len__(self) -> int:
         """
@@ -233,6 +318,8 @@ class BasePoints(ABC):
             valid_mask (Bool[Tensor, " num_points"]): A binary mask indicating which points to keep.
         """
         self._points = self._points[valid_mask]
+        if self._source_indices is not None:
+            self._source_indices = self._source_indices[valid_mask]
 
     def shuffle(self) -> Int32[Tensor, " num_points"]:
         """Shuffle the points.
@@ -242,6 +329,8 @@ class BasePoints(ABC):
         """
         idx = torch.randperm(self.__len__(), device=self.points.device)
         self._points = self._points[idx]
+        if self._source_indices is not None:
+            self._source_indices = self._source_indices[idx]
         return idx
 
     def rotate(self, rotation_matrix: Float32[Tensor, "3 3"]) -> None:
@@ -378,13 +467,56 @@ class BasePoints(ABC):
                 )
 
         concatenated_points = torch.cat([point.points for point in points], dim=0)
+        source_indices, source_names = cls._concat_sources(points)
         # Always use the timestamp_seconds of the first BasePoints instance for the concatenated result
         return cls(
             concatenated_points,
             first_point_feature_names,
             timestamp=points[0].timestamp,
             timestamp_difference_dim=first_timestamp_difference_dim,
+            source_indices=source_indices,
+            source_names=source_names,
         )
+
+    @staticmethod
+    def _concat_sources(
+        points: Sequence[BasePoints],
+    ) -> tuple[Int64[Tensor, " num_points"] | None, tuple[str, ...]]:
+        """Concatenate the lidar sources of point clouds that are concatenated.
+
+        The names of the result are those of every input in the order they first appear, and
+        the indices of each input are mapped onto them.
+
+        Args:
+            points: Point clouds in the order of the concatenation.
+
+        Returns:
+            The source index of every concatenated point and the source names, or None and no
+            names when no input carries sources.
+
+        Raises:
+            ValueError: If some inputs carry sources and others do not.
+        """
+        with_sources = [point.source_indices is not None for point in points]
+        if not any(with_sources):
+            return None, ()
+        if not all(with_sources):
+            raise ValueError(
+                "Point clouds with and without lidar sources cannot be concatenated, the points "
+                "without one would lose track of their lidar."
+            )
+        names: list[str] = []
+        for point in points:
+            names.extend(name for name in point.source_names if name not in names)
+        indices = []
+        for point in points:
+            to_concatenated = torch.tensor(
+                [names.index(name) for name in point.source_names],
+                dtype=torch.int64,
+                device=point.source_indices.device,  # type: ignore[union-attr]
+            )
+            indices.append(to_concatenated[point.source_indices])
+        return torch.cat(indices, dim=0), tuple(names)
 
     def to_numpy(self) -> npt.NDArray[np.float32]:
         """Convert the points to a numpy array.
@@ -402,6 +534,8 @@ class BasePoints(ABC):
             device (torch.device): The device to move the bounding boxes to.
         """
         self._points = self._points.to(device)
+        if self._source_indices is not None:
+            self._source_indices = self._source_indices.to(device)
 
     def detach(self) -> BasePoints:
         """

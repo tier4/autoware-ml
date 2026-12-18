@@ -44,7 +44,11 @@ from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTSample
 from autoware_ml.dataclasses.geometry.images import ImageSample
-from autoware_ml.dataclasses.geometry.point_clouds import LiDARPointCloudSample, LidarSourceView
+from autoware_ml.dataclasses.geometry.point_clouds import (
+    LiDARPointCloudSample,
+    LidarSourceIndex,
+    LidarSourceView,
+)
 from autoware_ml.datamodule.base_dataset import (
     BaseDataset,
 )
@@ -231,7 +235,11 @@ class T4Dataset(BaseDataset):
             or task_type is not TaskType.SEGMENTATION3D
         }
 
-        lidar_pointcloud_samples = self.get_lidar_pointcloud_data_samples(record_index, source_view)
+        lidar_pointcloud_samples = self.get_lidar_pointcloud_data_samples(
+            record_index,
+            source_view,
+            None if self.lidar_sources is None else self.lidar_sources[source_index],
+        )
         detection3d_gt_bboxes_3d = (
             data_samples[TaskType.DETECTION3D].detection3d_gt_bboxes_3d
             if TaskType.DETECTION3D in data_samples
@@ -506,7 +514,10 @@ class T4Dataset(BaseDataset):
         return str(self.database_root_path / frame_path)
 
     def get_lidar_pointcloud_data_samples(
-        self, idx: int, source_view: LidarSourceView | None
+        self,
+        idx: int,
+        source_view: LidarSourceView | None,
+        source_channel_name: str | None = None,
     ) -> Sequence[LiDARPointCloudSample]:
         """
         Retrieve the lidar point cloud data row for the given index.
@@ -516,7 +527,25 @@ class T4Dataset(BaseDataset):
           source_view: Lidar source to serve out of the current frame, None for the merged
             cloud. A source is served from the current frame alone, since the stored sweeps
             merge every source.
+          source_channel_name: Channel name of the served source, None for the merged cloud.
+
+        Returns:
+          Sequence[LiDARPointCloudSample]: The current frame, then its stored sweeps, each with
+            its channel name and, for a merged cloud, the index of the points of each source.
         """
+        lidar_sources = self.dataset_records_dataframe.item(
+            idx, DatasetTableSchema.LIDAR_SOURCES.name
+        )
+        source_channel_names = (
+            {}
+            if lidar_sources is None
+            else {
+                source[LidarSourceDatasetSchema.sensor_token.name]: source[
+                    LidarSourceDatasetSchema.channel_name.name
+                ]
+                for source in lidar_sources
+            }
+        )
         lidar_pointcloud_metadata_samples = self.dataset_records_dataframe.item(
             idx, DatasetTableSchema.LIDAR_FRAMES.name
         )
@@ -546,6 +575,17 @@ class T4Dataset(BaseDataset):
                 lidar_sensor_to_ego_pose_matrix = (
                     lidar_sensor_to_ego_pose_matrix @ source_view.sensor_to_frame_matrix.numpy()
                 )
+            source_index_path = lidar_pointcloud_metadata[
+                LidarFrameDatasetSchema.lidar_pointcloud_source_relative_path.name
+            ]
+            source_index = (
+                LidarSourceIndex(
+                    index_path=self._update_frame_path(source_index_path),
+                    channel_names=source_channel_names,
+                )
+                if source_view is None and source_index_path is not None and source_channel_names
+                else None
+            )
 
             lidar_pointcloud_samples.append(
                 LiDARPointCloudSample(
@@ -575,6 +615,14 @@ class T4Dataset(BaseDataset):
                         ]
                     ),
                     source_view=source_view,
+                    channel_name=(
+                        lidar_pointcloud_metadata[
+                            LidarFrameDatasetSchema.lidar_sensor_channel_name.name
+                        ]
+                        if source_channel_name is None
+                        else source_channel_name
+                    ),
+                    source_index=source_index,
                 )
             )
         return lidar_pointcloud_samples
