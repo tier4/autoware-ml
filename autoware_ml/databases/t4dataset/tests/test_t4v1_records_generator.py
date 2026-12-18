@@ -23,12 +23,14 @@ with any t4-devkit installed.
 from __future__ import annotations
 
 import json
+import tempfile
+import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
-import pytest
 from pyquaternion import Quaternion
 
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
@@ -130,245 +132,320 @@ def _write_manifest(scene_root: Path, schema_version: str = "1.0.0") -> None:
     (scene_root / "manifest.json").write_text(json.dumps({"schema_version": schema_version}))
 
 
-@pytest.mark.parametrize("reads_v1", [True, False])
-def test_the_installed_devkit_decides_the_generator(
-    monkeypatch: pytest.MonkeyPatch, reads_v1: bool
-) -> None:
-    built = []
+class TestT4RecordsGeneratorSelection(unittest.TestCase):
+    def test_the_installed_devkit_decides_the_generator(self) -> None:
+        """
+        Input: the worker parameters of one scene, with a devkit that reads T4dataset 1.0 and
+          with one that does not, and both generator classes replaced by recorders.
+        Expected: the worker builds the 1.0 generator with a devkit that reads 1.0 and the 0.x
+          generator otherwise, and returns the records of the generator it built.
+        Check: the records returned and the generator built, in both cases.
+        """
 
-    def recorder(name: str) -> type:
-        class _Generator:
-            def __init__(self, **kwargs: object) -> None:
-                built.append(name)
+        def recorder(name: str, built: list[str]) -> type:
+            class _Generator:
+                def __init__(self, **kwargs: object) -> None:
+                    built.append(name)
 
-            def generate_dataset_records(self) -> list:
-                return []
+                def generate_dataset_records(self) -> list:
+                    return []
 
-            def mask_category_names(self) -> frozenset[str]:
-                return frozenset()
+                def mask_category_names(self) -> frozenset[str]:
+                    return frozenset()
 
-        return _Generator
+            return _Generator
 
-    monkeypatch.setattr(t4dataset, "devkit_reads_t4dataset_v1", lambda: reads_v1)
-    monkeypatch.setattr(t4dataset, "T4RecordsGenerator", recorder("0.x"))
-    monkeypatch.setattr(t4dataset, "T4V1RecordsGenerator", recorder("1.0"))
-    params = t4dataset.T4RecordsGeneratorWorkerParams(
-        database_root_path="/data",
-        scenario_data=ScenarioData(
-            dataset_params=DatasetParams(dataset_name="db", sample_steps=1),
-            scenario_id="scene",
-            scenario_version="1",
-        ),
-        lidar_channel=LidarChannel.LIDAR_CONCAT,
-        lidar_pointcloud_num_features=5,
-        box_annotation_dir="annotation",
-        box3d_pipelines=[],
-    )
+        for reads_v1 in (True, False):
+            with self.subTest(reads_v1=reads_v1):
+                built: list[str] = []
+                params = t4dataset.T4RecordsGeneratorWorkerParams(
+                    database_root_path="/data",
+                    scenario_data=ScenarioData(
+                        dataset_params=DatasetParams(dataset_name="db", sample_steps=1),
+                        scenario_id="scene",
+                        scenario_version="1",
+                    ),
+                    lidar_channel=LidarChannel.LIDAR_CONCAT,
+                    lidar_pointcloud_num_features=5,
+                    box_annotation_dir="annotation",
+                    box3d_pipelines=[],
+                )
 
-    assert t4dataset._apply_t4_records_generator(params).records == []
-    assert built == ["1.0" if reads_v1 else "0.x"]
+                with (
+                    mock.patch.object(t4dataset, "devkit_reads_t4dataset_v1", lambda: reads_v1),
+                    mock.patch.object(t4dataset, "T4RecordsGenerator", recorder("0.x", built)),
+                    mock.patch.object(t4dataset, "T4V1RecordsGenerator", recorder("1.0", built)),
+                ):
+                    records = t4dataset._apply_t4_records_generator(params).records
 
-
-def test_only_the_samples_with_a_lidar_key_frame_are_annotated(tmp_path: Path) -> None:
-    # Frames 0 and 2 are key frames, frame 1 is a sweep and frame 3 has no lidar frame at all
-    devkit = _Devkit(
-        sample_data=[_SampleData(f"sd{i}", is_key_frame=i != 1) for i in range(3)],
-        sample=[_Sample(f"s{i}", {"LIDAR_CONCAT": f"sd{i}"}) for i in range(3)]
-        + [_Sample("s3", {"CAM_FRONT": "cam"})],
-    )
-    generator = _generator(tmp_path / "scene", devkit)
-
-    annotated = generator._annotated_samples()
-
-    assert [sample.token for sample in annotated] == ["s0", "s2"]
-    # The previous annotated sample skips the sweep between the two key frames
-    assert generator._previous_annotated_sample(annotated[1]).token == "s0"
-    assert generator._previous_annotated_sample(annotated[0]) is None
+                self.assertEqual(records, [])
+                self.assertEqual(built, ["1.0" if reads_v1 else "0.x"])
 
 
-def test_the_labelled_frames_come_from_the_lidarseg_table(tmp_path: Path) -> None:
-    # A 1.0 scene names the label file of the channel on every labelled frame, a 0.x scene the
-    # mask file of the frame
-    devkit = _Devkit(
-        sample_data=[_SampleData(f"sd{i}", frame_index=i) for i in range(3)],
-        lidarseg=[_LidarSeg("sd1"), _LidarSeg("sd2", "lidarseg/annotation/a.bin")],
-    )
+class TestT4V1RecordsGenerator(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.scene_root = Path(tmp.name) / "scene"
 
-    assert _generator(tmp_path / "scene", devkit)._index_lidarseg() == {
-        "sd1": _LABEL_FILE,
-        "sd2": "lidarseg/annotation/a.bin",
-    }
-
-
-def test_several_lidarseg_records_of_a_frame_are_rejected(tmp_path: Path) -> None:
-    devkit = _Devkit(sample_data=[_SampleData("sd1")], lidarseg=[_LidarSeg("sd1")] * 2)
-
-    with pytest.raises(ValueError, match="several lidarseg records"):
-        _generator(tmp_path / "scene", devkit)._index_lidarseg()
-
-
-def test_a_scene_without_point_labels_has_no_labelled_frame(tmp_path: Path) -> None:
-    generator = _generator(tmp_path / "scene", _Devkit(sample_data=[_SampleData("sd0")]))
-
-    assert generator._index_lidarseg() == {}
-
-
-def test_another_major_schema_version_is_rejected(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    _write_manifest(scene_root, schema_version="2.0.0")
-
-    with pytest.raises(ValueError, match="unsupported T4dataset schema version '2.0.0'"):
-        _generator(scene_root, _Devkit(sample_data=[])).manifest
-
-
-def test_a_1_0_scene_without_boxes_has_no_instance_table(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    _write_manifest(scene_root)
-    (scene_root / "annotation").mkdir()
-    (scene_root / "annotation" / "category.json").write_text(
-        json.dumps([{"token": "c0", "name": "car"}])
-    )
-    generator = _generator(scene_root, _Devkit(sample_data=[]))
-    generator.box_annotation_dir = "annotation"
-
-    assert generator._index_box_categories() == ({}, {"c0": "car"})
-
-
-def test_a_0_x_scene_must_have_its_instance_table(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    (scene_root / "annotation").mkdir(parents=True)
-    (scene_root / "annotation" / "category.json").write_text("[]")
-    generator = _generator(scene_root, _Devkit(sample_data=[]))
-    generator.box_annotation_dir = "annotation"
-
-    with pytest.raises(FileNotFoundError):
-        generator._index_box_categories()
-
-
-def test_the_info_file_of_a_0_x_frame_is_read_from_its_table(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    (scene_root / "annotation").mkdir(parents=True)
-    (scene_root / "annotation" / "sample_data.json").write_text(
-        json.dumps(
-            [
-                {"token": "sd0", "info_filename": "data/LIDAR_CONCAT/0.json"},
-                {"token": "sd1", "info_filename": ""},
-                {"token": "sd2"},
-            ]
+    def test_only_the_samples_with_a_lidar_key_frame_are_annotated(self) -> None:
+        """
+        Input: four samples: the lidar frames of samples 0 and 2 are key frames, the one of
+          sample 1 is a sweep and sample 3 has a camera frame only.
+        Expected: the annotated samples are samples 0 and 2; the annotated sample before sample 2
+          is sample 0, and sample 0 has none before it.
+        """
+        # Frames 0 and 2 are key frames, frame 1 is a sweep and frame 3 has no lidar frame at all
+        devkit = _Devkit(
+            sample_data=[_SampleData(f"sd{i}", is_key_frame=i != 1) for i in range(3)],
+            sample=[_Sample(f"s{i}", {"LIDAR_CONCAT": f"sd{i}"}) for i in range(3)]
+            + [_Sample("s3", {"CAM_FRONT": "cam"})],
         )
-    )
-    generator = _generator(scene_root, _Devkit(sample_data=[]))
+        generator = _generator(self.scene_root, devkit)
 
-    filenames = [generator._lidar_source_filename(_SampleData(f"sd{i}")) for i in range(3)]
+        annotated = generator._annotated_samples()
 
-    assert filenames == ["data/LIDAR_CONCAT/0.json", None, None]
+        self.assertEqual([sample.token for sample in annotated], ["s0", "s2"])
+        # The previous annotated sample skips the sweep between the two key frames
+        self.assertEqual(generator._previous_annotated_sample(annotated[1]).token, "s0")
+        self.assertIsNone(generator._previous_annotated_sample(annotated[0]))
 
+    def test_the_labelled_frames_come_from_the_lidarseg_table(self) -> None:
+        """
+        Input: three lidar frames and a lidarseg table with a record of frame 1 that names the
+          label file of the channel and a record of frame 2 that names a 0.x mask file.
+        Expected: the index of the labelled frames maps frames 1 and 2 to the file their record
+          names, and has no entry of frame 0.
+        """
+        # A 1.0 scene names the label file of the channel on every labelled frame, a 0.x scene the
+        # mask file of the frame
+        devkit = _Devkit(
+            sample_data=[_SampleData(f"sd{i}", frame_index=i) for i in range(3)],
+            lidarseg=[_LidarSeg("sd1"), _LidarSeg("sd2", "lidarseg/annotation/a.bin")],
+        )
 
-def test_a_1_0_frame_names_no_info_file(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    _write_manifest(scene_root)
-    generator = _generator(scene_root, _Devkit(sample_data=[]))
+        self.assertEqual(
+            _generator(self.scene_root, devkit)._index_lidarseg(),
+            {"sd1": _LABEL_FILE, "sd2": "lidarseg/annotation/a.bin"},
+        )
 
-    assert generator._lidar_source_filename(_SampleData("sd0", frame_index=0)) is None
+    def test_several_lidarseg_records_of_a_frame_are_rejected(self) -> None:
+        """
+        Input: a lidarseg table with two records of the same lidar frame.
+        Expected: a ValueError that says the frame has several lidarseg records.
+        """
+        devkit = _Devkit(sample_data=[_SampleData("sd1")], lidarseg=[_LidarSeg("sd1")] * 2)
 
+        with self.assertRaisesRegex(ValueError, "several lidarseg records"):
+            _generator(self.scene_root, devkit)._index_lidarseg()
 
-def test_the_sensor_record_is_its_own_calibration(tmp_path: Path) -> None:
-    camera = SimpleNamespace(
-        intrinsic=np.eye(3).tolist(), distortion=[0.1, 0.2], width=2880, height=1860
-    )
-    sensors = [
-        _Sensor("lidar", "LIDAR_CONCAT", SimpleNamespace(value="lidar")),
-        _Sensor("camera", "CAM_FRONT", SimpleNamespace(value="camera"), camera=camera),
-    ]
-    devkit = _Devkit(sample_data=[], sensor=sensors)
-    generator = _generator(tmp_path / "scene", devkit)
+    def test_a_scene_without_point_labels_has_no_labelled_frame(self) -> None:
+        """
+        Input: a scene of one lidar frame with an empty lidarseg table.
+        Expected: the index of the labelled frames is empty.
+        """
+        generator = _generator(self.scene_root, _Devkit(sample_data=[_SampleData("sd0")]))
 
-    calibration = generator._calibration_record(_SampleData("cam", sensor_token="camera"))
+        self.assertEqual(generator._index_lidarseg(), {})
 
-    assert calibration is sensors[1] and generator._sensor_record(calibration) is sensors[1]
-    assert generator._camera_parameters(_SampleData("cam"), calibration) == (
-        camera.intrinsic,
-        camera.distortion,
-        2880,
-        1860,
-    )
-    (lidar_source,) = generator._extract_lidar_sources()
-    assert lidar_source.channel_name == "LIDAR_CONCAT"
-    assert lidar_source.sensor_token == "lidar"
-    assert np.array_equal(lidar_source.translation, [1.0, 2.0, 3.0])
+    def test_another_major_schema_version_is_rejected(self) -> None:
+        """
+        Input: a scene whose manifest states the schema version 2.0.0.
+        Expected: reading the manifest raises a ValueError that names the unsupported version.
+        """
+        _write_manifest(self.scene_root, schema_version="2.0.0")
 
+        with self.assertRaisesRegex(ValueError, "unsupported T4dataset schema version '2.0.0'"):
+            _generator(self.scene_root, _Devkit(sample_data=[])).manifest
 
-def test_the_lidar_source_of_a_0_x_scene_keeps_its_0_x_sensor_token(tmp_path: Path) -> None:
-    # The source index files of a 0.x scene are keyed by the 0.x sensor token, while the 1.0
-    # sensor record the devkit hands out carries the 0.x calibrated sensor token
-    scene_root = tmp_path / "scene"
-    (scene_root / "annotation").mkdir(parents=True)
-    (scene_root / "annotation" / "calibrated_sensor.json").write_text(
-        json.dumps([{"token": "calibrated-lidar", "sensor_token": "sensor-lidar"}])
-    )
-    sensors = [_Sensor("calibrated-lidar", "LIDAR_FRONT", SimpleNamespace(value="lidar"))]
-    generator = _generator(scene_root, _Devkit(sample_data=[], sensor=sensors))
+    def test_a_1_0_scene_without_boxes_has_no_instance_table(self) -> None:
+        """
+        Input: a scene with a 1.0.0 manifest, a category table of one category and no instance
+          table.
+        Expected: the box category index has no instance and names the category of its token.
+        """
+        _write_manifest(self.scene_root)
+        (self.scene_root / "annotation").mkdir()
+        (self.scene_root / "annotation" / "category.json").write_text(
+            json.dumps([{"token": "c0", "name": "car"}])
+        )
+        generator = _generator(self.scene_root, _Devkit(sample_data=[]))
+        generator.box_annotation_dir = "annotation"
 
-    (lidar_source,) = generator._extract_lidar_sources()
+        self.assertEqual(generator._index_box_categories(), ({}, {"c0": "car"}))
 
-    assert lidar_source.sensor_token == "sensor-lidar"
+    def test_a_0_x_scene_must_have_its_instance_table(self) -> None:
+        """
+        Input: a scene without a manifest, with an empty category table and no instance table.
+        Expected: indexing the box categories raises a FileNotFoundError.
+        """
+        (self.scene_root / "annotation").mkdir(parents=True)
+        (self.scene_root / "annotation" / "category.json").write_text("[]")
+        generator = _generator(self.scene_root, _Devkit(sample_data=[]))
+        generator.box_annotation_dir = "annotation"
 
+        with self.assertRaises(FileNotFoundError):
+            generator._index_box_categories()
 
-def test_a_pack_beside_a_channel_file_is_not_looked_up(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    (scene_root / "data").mkdir(parents=True)
-    write_test_pack(
-        scene_root / "data" / "LIDAR_CONCAT.pack",
-        {"00000.pcd.bin": random_lidar_frame(np.random.default_rng(0), 7)},
-    )
-    generator = _generator(scene_root, _Devkit(sample_data=[]))
-    generator._t4pack_indices = {}
+    def test_the_info_file_of_a_0_x_frame_is_read_from_its_table(self) -> None:
+        """
+        Input: a scene without a manifest whose sample data table gives frame 0 an info file
+          name, frame 1 an empty one and frame 2 none.
+        Expected: the lidar source file of frame 0 is its info file, and frames 1 and 2 have none.
+        """
+        (self.scene_root / "annotation").mkdir(parents=True)
+        (self.scene_root / "annotation" / "sample_data.json").write_text(
+            json.dumps(
+                [
+                    {"token": "sd0", "info_filename": "data/LIDAR_CONCAT/0.json"},
+                    {"token": "sd1", "info_filename": ""},
+                    {"token": "sd2"},
+                ]
+            )
+        )
+        generator = _generator(self.scene_root, _Devkit(sample_data=[]))
 
-    assert generator._find_t4pack_frame(str(scene_root / _CHANNEL_FILE)) is None
-    # A 0.x frame of the same scene is still found in the pack
-    packed = generator._find_t4pack_frame(str(scene_root / "data/LIDAR_CONCAT/00000.pcd.bin"))
-    assert packed is not None and packed.num_points == 7
+        filenames = [generator._lidar_source_filename(_SampleData(f"sd{i}")) for i in range(3)]
 
+        self.assertEqual(filenames, ["data/LIDAR_CONCAT/0.json", None, None])
 
-def test_the_box_names_are_read_through_the_instance_table(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    (scene_root / "annotation").mkdir(parents=True)
-    (scene_root / "annotation" / "category.json").write_text(
-        json.dumps([{"token": "c0", "name": "car"}, {"token": "c1", "name": "bus"}])
-    )
-    (scene_root / "annotation" / "instance.json").write_text(
-        json.dumps([{"token": "i0", "category_token": "c1"}])
-    )
-    generator = _generator(scene_root, _Devkit(sample_data=[]))
-    generator.box_annotation_dir = "annotation"
-    generator.box_category_tokens, generator.box_category_names = generator._index_box_categories()
+    def test_a_1_0_frame_names_no_info_file(self) -> None:
+        """
+        Input: a scene with a 1.0.0 manifest and a lidar frame with a frame index.
+        Expected: the frame has no lidar source file.
+        """
+        _write_manifest(self.scene_root)
+        generator = _generator(self.scene_root, _Devkit(sample_data=[]))
 
-    assert generator._box_category_name("i0") == "bus"
-    with pytest.raises(ValueError, match="does not list the instance i1"):
-        generator._box_category_name("i1")
+        self.assertIsNone(generator._lidar_source_filename(_SampleData("sd0", frame_index=0)))
 
+    def test_the_sensor_record_is_its_own_calibration(self) -> None:
+        """
+        Input: a sensor table of one lidar and one camera with its camera parameters, and a
+          camera frame that names the camera by its sensor token.
+        Expected: the calibration record of the frame and the sensor record of that calibration
+          are the sensor record of the camera, the camera parameters are the ones of that record,
+          and the only lidar source is the lidar.
+        Check: the identity of the records, the intrinsic, distortion, width and height, and the
+          channel name, sensor token and translation of the lidar source.
+        """
+        camera = SimpleNamespace(
+            intrinsic=np.eye(3).tolist(), distortion=[0.1, 0.2], width=2880, height=1860
+        )
+        sensors = [
+            _Sensor("lidar", "LIDAR_CONCAT", SimpleNamespace(value="lidar")),
+            _Sensor("camera", "CAM_FRONT", SimpleNamespace(value="camera"), camera=camera),
+        ]
+        devkit = _Devkit(sample_data=[], sensor=sensors)
+        generator = _generator(self.scene_root, devkit)
 
-def test_the_points_of_a_frame_are_read_from_its_channel_file(tmp_path: Path) -> None:
-    scene_root = tmp_path / "scene"
-    rng = np.random.default_rng(0)
-    frames = [random_channel_frame(rng, 4), random_channel_frame(rng, 6)]
-    write_channel_file(scene_root / _CHANNEL_FILE, frames)
-    generator = _generator(scene_root, _Devkit(sample_data=[]))
-    lidar_frame = LidarFrameDataModel(
-        lidar_frame_id="sd1",
-        lidar_keyframe=True,
-        lidar_sensor_id="lidar",
-        lidar_sensor_channel_name="LIDAR_CONCAT",
-        lidar_timestamp_seconds=0.0,
-        lidar_pointcloud_relative_path=f"scene/{_CHANNEL_FILE}",
-        lidar_pointcloud_source_relative_path=None,
-        lidar_pointcloud_num_features=5,
-        lidar_sensor_to_ego_pose_matrix=np.eye(4),
-        lidar_frame_ego_pose_to_global_matrix=np.eye(4),
-        lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
-        lidar_pointcloud_semantic_mask_relative_path=None,
-        lidar_pointcloud_frame_index=1,
-    )
+        calibration = generator._calibration_record(_SampleData("cam", sensor_token="camera"))
 
-    assert generator._read_points(lidar_frame).tobytes() == frames[1].tobytes()
-    assert generator._frame_index(_SampleData("sd1", frame_index=1)) == 1
+        self.assertIs(calibration, sensors[1])
+        self.assertIs(generator._sensor_record(calibration), sensors[1])
+        self.assertEqual(
+            generator._camera_parameters(_SampleData("cam"), calibration),
+            (camera.intrinsic, camera.distortion, 2880, 1860),
+        )
+        (lidar_source,) = generator._extract_lidar_sources()
+        self.assertEqual(lidar_source.channel_name, "LIDAR_CONCAT")
+        self.assertEqual(lidar_source.sensor_token, "lidar")
+        np.testing.assert_array_equal(lidar_source.translation, [1.0, 2.0, 3.0])
+
+    def test_the_lidar_source_of_a_0_x_scene_keeps_its_0_x_sensor_token(self) -> None:
+        """
+        Input: a scene without a manifest whose calibrated sensor table maps the token
+          calibrated-lidar to the sensor token sensor-lidar, and a devkit sensor record of the
+          token calibrated-lidar.
+        Expected: the lidar source of the scene carries the sensor token sensor-lidar.
+        """
+        # The source index files of a 0.x scene are keyed by the 0.x sensor token, while the 1.0
+        # sensor record the devkit hands out carries the 0.x calibrated sensor token
+        (self.scene_root / "annotation").mkdir(parents=True)
+        (self.scene_root / "annotation" / "calibrated_sensor.json").write_text(
+            json.dumps([{"token": "calibrated-lidar", "sensor_token": "sensor-lidar"}])
+        )
+        sensors = [_Sensor("calibrated-lidar", "LIDAR_FRONT", SimpleNamespace(value="lidar"))]
+        generator = _generator(self.scene_root, _Devkit(sample_data=[], sensor=sensors))
+
+        (lidar_source,) = generator._extract_lidar_sources()
+
+        self.assertEqual(lidar_source.sensor_token, "sensor-lidar")
+
+    def test_a_pack_beside_a_channel_file_is_not_looked_up(self) -> None:
+        """
+        Input: a scene with a t4pack of the lidar channel that holds one frame of 7 points,
+          looked up with the path of the channel file and with the path of that 0.x frame.
+        Expected: the channel file has no pack location, the 0.x frame is found in the pack.
+        Check: the location of each lookup and the point count of the one found.
+        """
+        (self.scene_root / "data").mkdir(parents=True)
+        write_test_pack(
+            self.scene_root / "data" / "LIDAR_CONCAT.pack",
+            {"00000.pcd.bin": random_lidar_frame(np.random.default_rng(0), 7)},
+        )
+        generator = _generator(self.scene_root, _Devkit(sample_data=[]))
+        generator._t4pack_indices = {}
+
+        self.assertIsNone(generator._find_t4pack_frame(str(self.scene_root / _CHANNEL_FILE)))
+        # A 0.x frame of the same scene is still found in the pack
+        packed = generator._find_t4pack_frame(
+            str(self.scene_root / "data/LIDAR_CONCAT/00000.pcd.bin")
+        )
+        self.assertIsNotNone(packed)
+        self.assertEqual(packed.num_points, 7)
+
+    def test_the_box_names_are_read_through_the_instance_table(self) -> None:
+        """
+        Input: a category table of car and bus and an instance table whose only instance i0 is a
+          bus.
+        Expected: the box category of i0 is bus, and the instance i1 raises a ValueError that
+          says the table does not list it.
+        """
+        (self.scene_root / "annotation").mkdir(parents=True)
+        (self.scene_root / "annotation" / "category.json").write_text(
+            json.dumps([{"token": "c0", "name": "car"}, {"token": "c1", "name": "bus"}])
+        )
+        (self.scene_root / "annotation" / "instance.json").write_text(
+            json.dumps([{"token": "i0", "category_token": "c1"}])
+        )
+        generator = _generator(self.scene_root, _Devkit(sample_data=[]))
+        generator.box_annotation_dir = "annotation"
+        generator.box_category_tokens, generator.box_category_names = (
+            generator._index_box_categories()
+        )
+
+        self.assertEqual(generator._box_category_name("i0"), "bus")
+        with self.assertRaisesRegex(ValueError, "does not list the instance i1"):
+            generator._box_category_name("i1")
+
+    def test_the_points_of_a_frame_are_read_from_its_channel_file(self) -> None:
+        """
+        Input: a channel file of two frames of 4 and 6 points, and a lidar frame record that
+          names the file with the frame index 1.
+        Expected: the points read of the record are the second frame of the file, and the frame
+          index of a sample data record is the one it carries.
+        Check: the bytes of the points read, and the frame index of a record with the index 1.
+        """
+        rng = np.random.default_rng(0)
+        frames = [random_channel_frame(rng, 4), random_channel_frame(rng, 6)]
+        write_channel_file(self.scene_root / _CHANNEL_FILE, frames)
+        generator = _generator(self.scene_root, _Devkit(sample_data=[]))
+        lidar_frame = LidarFrameDataModel(
+            lidar_frame_id="sd1",
+            lidar_keyframe=True,
+            lidar_sensor_id="lidar",
+            lidar_sensor_channel_name="LIDAR_CONCAT",
+            lidar_timestamp_seconds=0.0,
+            lidar_pointcloud_relative_path=f"scene/{_CHANNEL_FILE}",
+            lidar_pointcloud_source_relative_path=None,
+            lidar_pointcloud_num_features=5,
+            lidar_sensor_to_ego_pose_matrix=np.eye(4),
+            lidar_frame_ego_pose_to_global_matrix=np.eye(4),
+            lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
+            lidar_pointcloud_semantic_mask_relative_path=None,
+            lidar_pointcloud_frame_index=1,
+        )
+
+        self.assertEqual(generator._read_points(lidar_frame).tobytes(), frames[1].tobytes())
+        self.assertEqual(generator._frame_index(_SampleData("sd1", frame_index=1)), 1)

@@ -73,6 +73,11 @@ def test_image_frame_round_trips_distortion_through_dictionary() -> None:
 
 @pytest.mark.parametrize("frame_index", [None, 0, 270])
 def test_image_frame_round_trips_the_frame_index(frame_index: int | None) -> None:
+    """
+    Input: an image frame of a camera channel video with no frame index, with the index 0 and
+    with the index 270.
+    Expected: the frame restored from its dictionary carries the frame index it was built with.
+    """
     frame = ImageFrameDataModel(
         image_frame_id="frame",
         image_keyframe=True,

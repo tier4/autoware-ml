@@ -105,6 +105,13 @@ class TestT4Segmentation3DTask(unittest.TestCase):
         write_point_label_file(self.root / LABEL_FILE_RELATIVE_PATH, [4, [2, 0, 1, 3]])
 
     def test_reads_the_labels_of_the_frame_from_the_label_file_of_a_channel(self) -> None:
+        """
+        Input: a label file whose second frame carries the raw labels 2, 0, 1, 3, and a record
+        that names the file with the frame index 1 and maps car, police_car, tree and unpainted
+        to the indices 0 to 3.
+        Expected: the semantic mask of the sample is the labels of the second frame resolved
+        through the taxonomy: 1, 0, 0, -1.
+        """
         self._write_label_file()
         task = self._build_task(
             mask_path=LABEL_FILE_RELATIVE_PATH,
@@ -121,6 +128,10 @@ class TestT4Segmentation3DTask(unittest.TestCase):
         self.assertEqual(sample.segmentation3d_gt_sample.gt_semantic_mask.tolist(), [1, 0, 0, -1])
 
     def test_a_label_file_mask_without_a_frame_index_is_rejected(self) -> None:
+        """
+        Input: a record whose semantic mask path names a label file and that has no frame index.
+        Expected: getting the sample raises a ValueError that says the mask has no frame index.
+        """
         self._write_label_file()
         task = self._build_task(mask_path=LABEL_FILE_RELATIVE_PATH, car=0)
 

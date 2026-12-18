@@ -79,6 +79,11 @@ def test_relative_paths_round_trip_through_the_record_table() -> None:
 
 @pytest.mark.parametrize("frame_index", [None, 0, 270])
 def test_the_frame_index_round_trips_through_the_record_table(frame_index: int | None) -> None:
+    """
+    Input: a lidar frame of a channel file with no frame index, with the index 0 and with the
+    index 270, whose frame index is stored in a table column of the schema dtype.
+    Expected: the frame restored from the stored row carries the frame index it was built with.
+    """
     column = LidarFrameDatasetSchema.lidar_pointcloud_frame_index
     frame = build_lidar_frame(f"{_SCENE}/data/LIDAR_CONCAT/LIDAR_CONCAT.parquet").model_copy(
         update={column.name: frame_index}

@@ -317,6 +317,12 @@ def _dataset_over(root: Path, records: pl.DataFrame, map_provider: object | None
 def test_the_frame_index_of_a_channel_file_reaches_the_samples(
     tmp_path: Path, frame_index: int | None
 ) -> None:
+    """
+    Input: a record table of one lidar frame and one camera frame, both without a frame index
+    and both with the frame index 3.
+    Expected: the lidar sample and the image sample the dataset builds of the record carry the
+    frame index of their frame.
+    """
     # A T4dataset 1.0 record names the file of the channel and the index of the frame in it; the
     # loading transforms read the frame the sample carries.
     scene = "db_test_v1/scene-0/1"

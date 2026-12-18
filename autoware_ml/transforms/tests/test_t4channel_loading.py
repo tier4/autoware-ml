@@ -15,10 +15,13 @@
 
 """Unit tests for loading the frames of T4dataset 1.0 channel files."""
 
+import importlib.util
+import tempfile
+import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
-import pytest
 import torch
 
 from autoware_ml.databases.t4channel.tests.channel_file_fixtures import (
@@ -101,8 +104,7 @@ def _load(
     return sample.point_cloud_data.points
 
 
-@pytest.fixture
-def records(tmp_path: Path) -> dict[str, list[LiDARPointCloudSample]]:
+def _records(tmp_path: Path) -> dict[str, list[LiDARPointCloudSample]]:
     """Records of the same three frames as loose 0.x files and as one 1.0 channel file."""
     rng = np.random.default_rng(0)
     frames = [random_channel_frame(rng, 50 + 10 * i) for i in range(_NUM_FRAMES)]
@@ -119,82 +121,130 @@ def records(tmp_path: Path) -> dict[str, list[LiDARPointCloudSample]]:
     }
 
 
-@pytest.mark.parametrize("pcd_file_format", [PCDFileFormat.PARQUET, PCDFileFormat.AUTO])
-@pytest.mark.parametrize("sweeps_num", [0, 2])
-def test_a_channel_file_loads_the_same_points_as_the_bin_files(
-    records: dict[str, list[LiDARPointCloudSample]],
-    pcd_file_format: PCDFileFormat,
-    sweeps_num: int,
-) -> None:
-    expected = _load(records["loose"], PCDFileFormat.BIN, sweeps_num)
+class TestChannelFilePointLoading(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.records = _records(Path(tmp.name))
 
-    actual = _load(records["channel_file"], pcd_file_format, sweeps_num)
+    def test_a_channel_file_loads_the_same_points_as_the_bin_files(self) -> None:
+        """
+        Input: the records of the same three frames as loose .pcd.bin files and as one channel
+          file, loaded without sweeps and with two sweeps, the channel file in the formats
+          PARQUET and AUTO.
+        Expected: in each of the four cases the channel file loads the points the loose files
+          load in the format BIN.
+        """
+        for pcd_file_format in (PCDFileFormat.PARQUET, PCDFileFormat.AUTO):
+            for sweeps_num in (0, 2):
+                with self.subTest(pcd_file_format=pcd_file_format, sweeps_num=sweeps_num):
+                    expected = _load(self.records["loose"], PCDFileFormat.BIN, sweeps_num)
 
-    assert torch.equal(actual, expected)
+                    actual = _load(self.records["channel_file"], pcd_file_format, sweeps_num)
+
+                    self.assertTrue(torch.equal(actual, expected))
+
+    def test_parquet_rejects_a_record_without_a_frame_index(self) -> None:
+        """
+        Input: the records of the loose .pcd.bin files, which carry no frame index, loaded in
+          the format PARQUET.
+        Expected: a ValueError that says the record has no frame index.
+        """
+        with self.assertRaisesRegex(ValueError, "has no frame index"):
+            _load(self.records["loose"], PCDFileFormat.PARQUET)
+
+    def test_bin_rejects_a_record_with_a_frame_index(self) -> None:
+        """
+        Input: the records of the channel file, which carry a frame index, loaded in the format
+          BIN.
+        Expected: a ValueError that says the record has no .pcd.bin file.
+        """
+        # The path of such a record names a Parquet file, whose bytes are not a point matrix
+        with self.assertRaisesRegex(ValueError, "has no .pcd.bin file"):
+            _load(self.records["channel_file"], PCDFileFormat.BIN)
+
+    def test_auto_reads_the_channel_file_of_a_record_that_also_has_a_pack_location(self) -> None:
+        """
+        Input: the records of the channel file, each also given a t4pack location, loaded in the
+          format AUTO.
+        Expected: the points of the channel file, which are the points the loose files load in
+          the format BIN.
+        """
+        pack_location = T4PackFrame(offset=8, size=1, num_points=1, dtypes=("f4s",) * 5)
+        both = [
+            record._replace(t4pack_frame=pack_location) for record in self.records["channel_file"]
+        ]
+
+        self.assertTrue(
+            torch.equal(
+                _load(both, PCDFileFormat.AUTO), _load(self.records["loose"], PCDFileFormat.BIN)
+            )
+        )
 
 
-def test_parquet_rejects_a_record_without_a_frame_index(
-    records: dict[str, list[LiDARPointCloudSample]],
-) -> None:
-    with pytest.raises(ValueError, match="has no frame index"):
-        _load(records["loose"], PCDFileFormat.PARQUET)
+class TestVideoFrameLoading(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp_path = Path(tmp.name)
 
+    def test_the_image_loader_reads_the_indexed_frame_of_a_video(self) -> None:
+        """
+        Input: two image samples of one camera video with the frame indices 5 and 0, and a video
+          reader replaced by one that returns a 2 x 4 image whose red value is the frame index.
+        Expected: the loader reads frame 5 then frame 0 of the video, and returns the two images
+          channel first, in unit range, in sample order.
+        Check: the reads made, the shape of the images and the colour of their first pixel.
+        """
+        # Runs without PyAV: the video reader is replaced, the transform is what is checked
+        frames = {index: np.full((2, 4, 3), (index, 10, 20), dtype=np.uint8) for index in (0, 5)}
+        read = []
 
-def test_bin_rejects_a_record_with_a_frame_index(
-    records: dict[str, list[LiDARPointCloudSample]],
-) -> None:
-    # The path of such a record names a Parquet file, whose bytes are not a point matrix
-    with pytest.raises(ValueError, match="has no .pcd.bin file"):
-        _load(records["channel_file"], PCDFileFormat.BIN)
+        def read_video_frame(path: str, frame_index: int) -> np.ndarray:
+            read.append((path, frame_index))
+            return frames[frame_index]
 
+        self.enterContext(mock.patch.object(camera_loading, "read_video_frame", read_video_frame))
+        image_samples = [_image_sample("/data/CAM_FRONT/CAM_FRONT.mp4", index) for index in (5, 0)]
 
-def test_auto_reads_the_channel_file_of_a_record_that_also_has_a_pack_location(
-    records: dict[str, list[LiDARPointCloudSample]],
-) -> None:
-    pack_location = T4PackFrame(offset=8, size=1, num_points=1, dtypes=("f4s",) * 5)
-    both = [record._replace(t4pack_frame=pack_location) for record in records["channel_file"]]
+        images = LoadImagesFromFile()(_model_gt_sample(image_samples=image_samples))
 
-    assert torch.equal(_load(both, PCDFileFormat.AUTO), _load(records["loose"], PCDFileFormat.BIN))
+        self.assertEqual(
+            read, [("/data/CAM_FRONT/CAM_FRONT.mp4", 5), ("/data/CAM_FRONT/CAM_FRONT.mp4", 0)]
+        )
+        pixels = images.camera_image_data.images
+        # Channel first, in unit range, in sample order
+        self.assertEqual(pixels.shape, (2, 3, 2, 4))
+        self.assertTrue(
+            torch.allclose(pixels[:, :, 0, 0] * 255.0, torch.tensor([[5.0, 10, 20], [0, 10, 20]]))
+        )
 
+    @unittest.skipUnless(importlib.util.find_spec("av"), "PyAV is not installed.")
+    def test_a_video_frame_loads_as_the_image_of_its_index(self) -> None:
+        """
+        Input: an AV1 video of three frames, one red, one green and one blue, and two image
+          samples of its frames 2 and 0, loaded without normalization. Skipped without PyAV or
+          without its AV1 encoder.
+        Expected: two float32 channel first RGB images of 48 x 64, one per sample in sample
+          order, each of the colour of its frame.
+        Check: the shape and dtype of the images, and the mean colour of each within 12 of the
+          colour written.
+        """
+        av = importlib.import_module("av")
+        if "libsvtav1" not in av.codecs_available:
+            self.skipTest("This PyAV build has no AV1 encoder.")
+        video_path = self.tmp_path / "data" / "CAM_FRONT" / "CAM_FRONT.mp4"
+        colors_rgb = [(200, 30, 30), (30, 200, 30), (30, 30, 200)]
+        write_channel_video(video_path, colors_rgb)
+        image_samples = [_image_sample(str(video_path), frame_index) for frame_index in (2, 0)]
 
-def test_the_image_loader_reads_the_indexed_frame_of_a_video(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Runs without PyAV: the video reader is replaced, the transform is what is checked
-    frames = {index: np.full((2, 4, 3), (index, 10, 20), dtype=np.uint8) for index in (0, 5)}
-    read = []
+        images = LoadImagesFromFile(normalize_to_unit=False)(
+            _model_gt_sample(image_samples=image_samples)
+        ).camera_image_data.images
 
-    def read_video_frame(path: str, frame_index: int) -> np.ndarray:
-        read.append((path, frame_index))
-        return frames[frame_index]
-
-    monkeypatch.setattr(camera_loading, "read_video_frame", read_video_frame)
-    image_samples = [_image_sample("/data/CAM_FRONT/CAM_FRONT.mp4", index) for index in (5, 0)]
-
-    images = LoadImagesFromFile()(_model_gt_sample(image_samples=image_samples))
-
-    assert read == [("/data/CAM_FRONT/CAM_FRONT.mp4", 5), ("/data/CAM_FRONT/CAM_FRONT.mp4", 0)]
-    pixels = images.camera_image_data.images
-    # Channel first, in unit range, in sample order
-    assert pixels.shape == (2, 3, 2, 4)
-    assert torch.allclose(pixels[:, :, 0, 0] * 255.0, torch.tensor([[5.0, 10, 20], [0, 10, 20]]))
-
-
-def test_a_video_frame_loads_as_the_image_of_its_index(tmp_path: Path) -> None:
-    av = pytest.importorskip("av")
-    if "libsvtav1" not in av.codecs_available:
-        pytest.skip("This PyAV build has no AV1 encoder.")
-    video_path = tmp_path / "data" / "CAM_FRONT" / "CAM_FRONT.mp4"
-    colors_rgb = [(200, 30, 30), (30, 200, 30), (30, 30, 200)]
-    write_channel_video(video_path, colors_rgb)
-    image_samples = [_image_sample(str(video_path), frame_index) for frame_index in (2, 0)]
-
-    images = LoadImagesFromFile(normalize_to_unit=False)(
-        _model_gt_sample(image_samples=image_samples)
-    ).camera_image_data.images
-
-    # Channel first RGB, one image per sample in sample order
-    assert images.shape == (2, 3, 48, 64) and images.dtype == torch.float32
-    for image, frame_index in zip(images, (2, 0), strict=True):
-        mean_color = image.mean(dim=(1, 2))
-        assert (mean_color - torch.tensor(colors_rgb[frame_index])).abs().max() < 12
+        # Channel first RGB, one image per sample in sample order
+        self.assertEqual(images.shape, (2, 3, 48, 64))
+        self.assertEqual(images.dtype, torch.float32)
+        for image, frame_index in zip(images, (2, 0), strict=True):
+            mean_color = image.mean(dim=(1, 2))
+            self.assertLess((mean_color - torch.tensor(colors_rgb[frame_index])).abs().max(), 12)
