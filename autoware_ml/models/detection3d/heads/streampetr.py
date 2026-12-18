@@ -89,7 +89,7 @@ class StreamPETRDenoisingQueries(NamedTuple):
     valid_masks: Bool[torch.Tensor, "batch_size num_denoising_queries"]
 
     @property
-    def num_queries(self) -> int:
+    def num_denoising_queries(self) -> int:
         """Number of denoising queries leading the query set of every sample."""
         return self.known_labels.shape[1]
 
@@ -543,7 +543,7 @@ class StreamPETRHead(nn.Module):
         decoder_outputs: Float[
             torch.Tensor, "num_layers batch_size num_slots+num_propagated hidden_dim"
         ],
-        pad_size: int = 0,
+        num_denoising_queries: int = 0,
     ) -> MemoryBank:
         """Lead a bank with the strongest current-frame proposals and move it by ``ego_pose``.
 
@@ -558,19 +558,22 @@ class StreamPETRHead(nn.Module):
             all_cls_scores: Class logits of every decoder layer.
             all_bbox_preds: Boxes of every decoder layer.
             decoder_outputs: Post-normed queries of every decoder layer.
-            pad_size: Number of denoising slots leading every sample; they never enter the
-                bank.
+            num_denoising_queries: Number of denoising queries leading every sample; they
+                never enter the bank.
 
         Returns:
             The bank of the frame led by the new proposals: ``topk_proposals`` entries more
             than ``bank``, so the ``num_entries`` of the two is not the same axis.
         """
         with torch.autocast(device_type=all_cls_scores.device.type, enabled=False):
-            rec_reference_points = all_bbox_preds[-1, :, pad_size:, :3].float()
-            rec_velo = all_bbox_preds[-1, :, pad_size:, -2:].float()
-            rec_memory = decoder_outputs[-1, :, pad_size:].float()
+            rec_reference_points = all_bbox_preds[-1, :, num_denoising_queries:, :3].float()
+            rec_velo = all_bbox_preds[-1, :, num_denoising_queries:, -2:].float()
+            rec_memory = decoder_outputs[-1, :, num_denoising_queries:].float()
             rec_score = (
-                all_cls_scores[-1, :, pad_size:].float().sigmoid().amax(dim=-1, keepdim=True)
+                all_cls_scores[-1, :, num_denoising_queries:]
+                .float()
+                .sigmoid()
+                .amax(dim=-1, keepdim=True)
             )
             batch_size = rec_score.shape[0]
 
@@ -608,7 +611,7 @@ class StreamPETRHead(nn.Module):
         decoder_outputs: Float[
             torch.Tensor, "num_layers batch_size num_slots+num_propagated hidden_dim"
         ],
-        pad_size: int = 0,
+        num_denoising_queries: int = 0,
     ) -> None:
         """Keep the bank of the frame, led by its strongest proposals, for the next frame.
 
@@ -623,11 +626,11 @@ class StreamPETRHead(nn.Module):
             all_cls_scores: Class logits of every decoder layer.
             all_bbox_preds: Boxes of every decoder layer.
             decoder_outputs: Post-normed queries of every decoder layer.
-            pad_size: Number of denoising slots leading every sample; they never enter the
-                bank.
+            num_denoising_queries: Number of denoising queries leading every sample; they
+                never enter the bank.
         """
         pushed = self.push_memory(
-            bank, ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs, pad_size
+            bank, ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs, num_denoising_queries
         )
         kept = MemoryBank(*(tensor[:, : self.memory_len] for tensor in pushed))
         self.memory_bank = kept._replace(timestamp=kept.timestamp - timestamp.view(-1, 1, 1))
@@ -883,7 +886,11 @@ class StreamPETRHead(nn.Module):
         known_bbox_center = known_bbox_center.clamp(min=0.0, max=1.0)
         known_bbox_center = known_bbox_center.masked_fill(~query_valid_masks.unsqueeze(-1), 0.0)
 
-        pad_size = layout.num_queries
+        denoising = StreamPETRDenoisingQueries(
+            known_labels=known_labels,
+            known_boxes=known_boxes,
+            valid_masks=query_valid_masks,
+        )
         padded_reference_points = torch.cat(
             [
                 known_bbox_center.to(reference_points.dtype),
@@ -902,20 +909,17 @@ class StreamPETRHead(nn.Module):
 
         # Hybrid self-attention rows cover the propagated queries and its keys
         # additionally cover the non-propagated temporal memory.
-        query_size = pad_size + self.num_queries + self.num_propagated
-        key_size = pad_size + self.num_queries + self.memory_len
+        query_size = denoising.num_denoising_queries + self.num_queries + self.num_propagated
+        key_size = denoising.num_denoising_queries + self.num_queries + self.memory_len
         temporal_attn_mask = torch.zeros(
             query_size, key_size, dtype=torch.bool, device=reference_points.device
         )
         temporal_attn_mask[: attn_mask.size(0), : attn_mask.size(1)] = attn_mask
-        temporal_attn_mask[pad_size:, :pad_size] = True
+        temporal_attn_mask[denoising.num_denoising_queries :, : denoising.num_denoising_queries] = (
+            True
+        )
         attn_mask = temporal_attn_mask
 
-        denoising = StreamPETRDenoisingQueries(
-            known_labels=known_labels,
-            known_boxes=known_boxes,
-            valid_masks=query_valid_masks,
-        )
         return padded_reference_points, attn_mask, denoising
 
     def _decode_box_params(
@@ -1242,22 +1246,30 @@ class StreamPETRHead(nn.Module):
             memory, pos_embed, reference_points, query_attn_mask, bank
         )
 
-        pad_size = denoising_queries.num_queries if denoising_queries is not None else 0
+        num_denoising_queries = (
+            denoising_queries.num_denoising_queries if denoising_queries is not None else 0
+        )
         self.post_update_memory(
-            bank, timestamp, ego_pose, all_cls_scores, all_bbox_preds, decoder_outputs, pad_size
+            bank,
+            timestamp,
+            ego_pose,
+            all_cls_scores,
+            all_bbox_preds,
+            decoder_outputs,
+            num_denoising_queries,
         )
 
         denoising = None
         if denoising_queries is not None:
             denoising = StreamPETRDenoisingOutputs(
-                cls_scores=all_cls_scores[:, :, :pad_size, :],
-                bbox_preds=all_bbox_preds[:, :, :pad_size, :],
+                cls_scores=all_cls_scores[:, :, :num_denoising_queries, :],
+                bbox_preds=all_bbox_preds[:, :, :num_denoising_queries, :],
                 known_labels=denoising_queries.known_labels,
                 known_boxes=denoising_queries.known_boxes,
                 valid_masks=denoising_queries.valid_masks,
             )
-            all_cls_scores = all_cls_scores[:, :, pad_size:, :]
-            all_bbox_preds = all_bbox_preds[:, :, pad_size:, :]
+            all_cls_scores = all_cls_scores[:, :, num_denoising_queries:, :]
+            all_bbox_preds = all_bbox_preds[:, :, num_denoising_queries:, :]
 
         return StreamPETRHeadOutputs(
             all_cls_scores=all_cls_scores, all_bbox_preds=all_bbox_preds, denoising=denoising

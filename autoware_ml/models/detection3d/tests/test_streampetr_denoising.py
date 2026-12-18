@@ -122,7 +122,7 @@ class TestStreamPETRDenoisingQueries(unittest.TestCase):
 
         valid_masks = self.valid_masks.repeat(1, SCALAR)
         expected = self._normalized_centers() * valid_masks.unsqueeze(-1)
-        self.assertEqual(denoising.num_queries, 6)
+        self.assertEqual(denoising.num_denoising_queries, 6)
         self.assertEqual(reference_points.shape, (2, 6 + NUM_QUERIES, 3))
         torch.testing.assert_close(reference_points[:, :6], expected)
         self.assertTrue(torch.equal(denoising.valid_masks, valid_masks))
@@ -227,7 +227,7 @@ class TestStreamPETRDenoisingQueries(unittest.TestCase):
             2, self.gt_boxes, self.gt_labels, self.gt_valid_bboxes
         )
         torch.manual_seed(3)
-        flat = self._flat_queries(1.0, torch.rand(2, denoising.num_queries, 3))
+        flat = self._flat_queries(1.0, torch.rand(2, denoising.num_denoising_queries, 3))
 
         torch.testing.assert_close(reference_points[flat.samples, flat.slots], flat.centers)
         self.assertTrue(torch.equal(denoising.known_labels[flat.samples, flat.slots], flat.labels))
@@ -236,10 +236,10 @@ class TestStreamPETRDenoisingQueries(unittest.TestCase):
 
         generator = torch.Generator().manual_seed(4)
         cls_scores = torch.randn(
-            num_layers, 2, denoising.num_queries, len(CLASS_NAMES), generator=generator
+            num_layers, 2, denoising.num_denoising_queries, len(CLASS_NAMES), generator=generator
         ).requires_grad_()
         bbox_preds = torch.randn(
-            num_layers, 2, denoising.num_queries, 10, generator=generator
+            num_layers, 2, denoising.num_denoising_queries, 10, generator=generator
         ).requires_grad_()
         outputs = StreamPETRHeadOutputs(
             all_cls_scores=torch.randn(
