@@ -175,12 +175,7 @@ def transform_reference_points(
     reference_points: Float[torch.Tensor, "batch_size num_slots 3"],
     ego_pose: Float[torch.Tensor, "batch_size 4 4"],
 ) -> Float[torch.Tensor, "batch_size num_slots 3"]:
-    """Transform 3D reference points between ego frames.
-
-    The bank keeps its reference points in the map frame, so like :func:`compose_poses` this is a
-    sum of elementwise products rather than a matmul, which would follow the global float32 matmul
-    precision.
-    """
+    """Transform 3D reference points between ego frames, one pose per sample."""
     return transform_points(reference_points, ego_pose.unsqueeze(1))
 
 
