@@ -48,6 +48,7 @@ class Argoverse2AgentTracks(AgentTracksSource):
         self,
         database_root_path: str,
         dataset_records_dataframe: pl.DataFrame,
+        taxonomy: LabelTaxonomy,
         window: TrackWindow,
     ) -> None:
         """
@@ -56,18 +57,18 @@ class Argoverse2AgentTracks(AgentTracksSource):
         Args:
           database_root_path: Root directory of the database.
           dataset_records_dataframe: Records of the corpus.
+          taxonomy: Taxonomy the object types of the scenarios are resolved with.
           window: Steps of the tracks around the current one.
         """
-        super().__init__(database_root_path, dataset_records_dataframe, window)
+        super().__init__(database_root_path, dataset_records_dataframe, taxonomy, window)
         self._motion: pl.Series = dataset_records_dataframe[DatasetTableSchema.MOTION.name]
 
-    def read(self, idx: int, taxonomy: LabelTaxonomy) -> AgentTracksSample:
+    def read(self, idx: int) -> AgentTracksSample:
         """
         Read the tracks of the scenario of one record over the window.
 
         Args:
           idx: Index of the record.
-          taxonomy: Taxonomy the object types of the scenario are resolved with.
 
         Returns:
           AgentTracksSample: The tracks over the window.
@@ -77,7 +78,9 @@ class Argoverse2AgentTracks(AgentTracksSource):
         """
         motion = MotionDataModel.load_from_dictionary(self._motion[idx])
         tracks_path = Path(self.database_root_path) / motion.tracks_relative_path
-        source = AV2MotionReader(tracks_path).read_agent_tracks(taxonomy, motion.current_step_index)
+        source = AV2MotionReader(tracks_path).read_agent_tracks(
+            self.taxonomy, motion.current_step_index
+        )
         stride = round(self.window.step_seconds / source.step_seconds)
         if stride < 1 or abs(stride * source.step_seconds - self.window.step_seconds) > (
             STRIDE_TOLERANCE * self.window.step_seconds

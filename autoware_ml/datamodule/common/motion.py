@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import ClassVar, NamedTuple
 
@@ -49,13 +48,13 @@ class TrackWindow(NamedTuple):
         return self.past_steps
 
 
-class AgentTracksSource(ABC):
+class AgentTracksSource:
     """
     Agent tracks of the records of one dataset, read the way the dataset stores them.
 
     A dataset that serves the motion task provides a source, and the motion task builds it on
     the records it reads. The source resolves the agent types with the taxonomy of the task and
-    returns the tracks over the window of the task.
+    returns the tracks over the window of the task. A source overrides read.
     """
 
     # Columns of the records the source reads
@@ -65,6 +64,7 @@ class AgentTracksSource(ABC):
         self,
         database_root_path: str,
         dataset_records_dataframe: pl.DataFrame,
+        taxonomy: LabelTaxonomy,
         window: TrackWindow,
     ) -> None:
         """
@@ -73,6 +73,7 @@ class AgentTracksSource(ABC):
         Args:
           database_root_path: Root directory of the database.
           dataset_records_dataframe: Records of the corpus.
+          taxonomy: Taxonomy the agent types are resolved with.
           window: Steps of the tracks around the current one.
 
         Raises:
@@ -86,6 +87,7 @@ class AgentTracksSource(ABC):
                 f"{type(self).__name__} needs the columns {list(self.COLUMNS)}, missing {missing}."
             )
         self.database_root_path = database_root_path
+        self.taxonomy = taxonomy
         self.window = window
 
     def hash_repr(self) -> str:
@@ -97,19 +99,18 @@ class AgentTracksSource(ABC):
         """
         return f"{type(self).__name__}()"
 
-    @abstractmethod
-    def read(self, idx: int, taxonomy: LabelTaxonomy) -> AgentTracksSample:
+    def read(self, idx: int) -> AgentTracksSample:
         """
         Read the agent tracks of one record over the window.
 
         Args:
           idx: Index of the record.
-          taxonomy: Taxonomy the agent types are resolved with.
 
         Returns:
           AgentTracksSample: The tracks, ``window.num_steps`` steps whose current one lies at
             ``window.current_step_index``, ``window.step_seconds`` apart.
         """
+        raise NotImplementedError(f"{type(self).__name__} does not read agent tracks.")
 
 
 class MotionTask(BaseDatasetTask):
@@ -142,8 +143,8 @@ class MotionTask(BaseDatasetTask):
           past_steps: Number of observed steps before the current one.
           future_steps: Number of steps after the current one.
           step_seconds: Period between two steps in seconds.
-          source: Builds the source of the tracks from the database root, the records and the
-            window, given by the dataset.
+          source: Builds the source of the tracks from the database root, the records, the
+            taxonomy and the window, given by the dataset.
 
         Raises:
           ValueError: If a step count or the period is out of range.
@@ -159,6 +160,7 @@ class MotionTask(BaseDatasetTask):
         self.source: AgentTracksSource = source(
             database_root_path=database_root_path,
             dataset_records_dataframe=dataset_records_dataframe,
+            taxonomy=taxonomy,
             window=self.window,
         )
         super().__init__(database_root_path, dataset_records_dataframe)
@@ -201,7 +203,7 @@ class MotionTask(BaseDatasetTask):
         Raises:
           ValueError: If the source returns tracks over another window.
         """
-        agents = self.source.read(idx, self.taxonomy)
+        agents = self.source.read(idx)
         served = (agents.num_steps, agents.current_step_index, agents.step_seconds)
         expected = (
             self.window.num_steps,

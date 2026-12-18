@@ -37,14 +37,21 @@ class _StaticTracks(AgentTracksSource):
 
     COLUMNS = (DatasetTableSchema.SCENARIO_ID.name,)
 
-    def __init__(self, *args, served: TrackWindow | None = None, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        database_root_path: str,
+        dataset_records_dataframe: pl.DataFrame,
+        taxonomy: LabelTaxonomy,
+        window: TrackWindow,
+        served: TrackWindow | None = None,
+    ) -> None:
+        super().__init__(database_root_path, dataset_records_dataframe, taxonomy, window)
         self.served = served or self.window
 
     def hash_repr(self) -> str:
         return f"{type(self).__name__}(served={self.served})"
 
-    def read(self, idx: int, taxonomy: LabelTaxonomy) -> AgentTracksSample:
+    def read(self, idx: int) -> AgentTracksSample:
         num_steps = self.served.num_steps
         positions = torch.zeros((1, num_steps, 3))
         positions[..., 0] = float(idx)
@@ -53,12 +60,12 @@ class _StaticTracks(AgentTracksSource):
             headings=torch.zeros((1, num_steps)),
             velocities=torch.zeros((1, num_steps, 2)),
             valid=torch.ones((1, num_steps), dtype=torch.bool),
-            agent_types=torch.tensor([taxonomy.class_index("car")]),
+            agent_types=torch.tensor([self.taxonomy.class_index("car")]),
             agent_roles=torch.tensor([AgentRole.SCORED]),
             track_ids=["car"],
             current_step_index=self.served.current_step_index,
             step_seconds=self.served.step_seconds,
-            ignore_index=taxonomy.ignore_index,
+            ignore_index=self.taxonomy.ignore_index,
         )
 
 
