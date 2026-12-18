@@ -27,6 +27,7 @@ from jaxtyping import Bool, Float, Int64
 from autoware_ml.models.common.anchors import Anchors
 from autoware_ml.models.detection3d.task_modules.streaming import (
     StreamContinuity,
+    topk_gather,
     transform_reference_points,
 )
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
@@ -367,26 +368,20 @@ class InstanceBank(nn.Module):
         # 16-bit logits near the top tie, fp32 keeps the ranking
         confidence = cls_logits.float().max(dim=-1).values
         order = confidence.argsort(dim=1, descending=True)
-        top_index = order[:, :num_fresh]
-        remainder_index = order[:, num_fresh:]
-
-        def gather(
-            source: Float[torch.Tensor, "batch_size num_queries channels"],
-            index: Int64[torch.Tensor, "batch_size num_selected"],
-        ) -> Float[torch.Tensor, "batch_size num_selected channels"]:
-            return source.gather(1, index[..., None].expand(-1, -1, source.shape[-1]))
+        top_index = order[:, :num_fresh, None]
+        remainder_index = order[:, num_fresh:, None]
 
         keep = gate[:, None, None] > 0.5
         temporal_feature = torch.where(
-            keep, temp_feature, gather(instance_feature, remainder_index)
+            keep, temp_feature, topk_gather(instance_feature, remainder_index)
         )
-        temporal_anchor = torch.where(keep, temp_anchor, gather(anchor, remainder_index))
+        temporal_anchor = torch.where(keep, temp_anchor, topk_gather(anchor, remainder_index))
 
         return InstanceQueries(
             instance_feature=torch.cat(
-                [temporal_feature, gather(instance_feature, top_index)], dim=1
+                [temporal_feature, topk_gather(instance_feature, top_index)], dim=1
             ),
-            anchor=torch.cat([temporal_anchor, gather(anchor, top_index)], dim=1),
+            anchor=torch.cat([temporal_anchor, topk_gather(anchor, top_index)], dim=1),
         )
 
     def select_temporal_state(
