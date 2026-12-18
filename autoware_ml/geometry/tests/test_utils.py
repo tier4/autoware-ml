@@ -70,31 +70,40 @@ class TestGeometryUtils(unittest.TestCase):
 
     def test_uniform_scale_rejects_a_shear_or_an_anisotropic_scale(self) -> None:
         """
-        Input: a shear of the y axis into the x axis, and a scale of 2.0 along x only.
-        Expected: a ValueError for both.
+        Input: a shear of the y axis into the x axis, a symmetric shear whose rows all have the
+            same length, and a scale of 2.0 along x only.
+        Expected: a ValueError for all three.
         """
         shear = torch.eye(4, dtype=torch.float64)
         shear[0, 1] = 0.5
+        # Equal row lengths, so only the off-diagonal terms of the Gram matrix reveal the shear.
+        equal_rows_shear = torch.eye(4, dtype=torch.float64)
+        equal_rows_shear[0, 1] = 0.5
+        equal_rows_shear[1, 0] = 0.5
+        equal_rows_shear[2, 2] = 1.25**0.5
         anisotropic = torch.diag(torch.tensor([2.0, 1.0, 1.0, 1.0], dtype=torch.float64))
 
-        for matrix in (shear, anisotropic):
+        for matrix in (shear, equal_rows_shear, anisotropic):
             with self.subTest(matrix=matrix.tolist()):
                 with self.assertRaises(ValueError):
                     uniform_scale(matrix)
 
     def test_uniform_scale_rejects_a_non_homogeneous_or_degenerate_matrix(self) -> None:
         """
-        Input: a bottom row that is not (0, 0, 0, 1), a zero linear part and a NaN entry.
+        Input: a bottom row with 2.0 in its last entry, a bottom row with a non-zero first
+            entry, a zero linear part and a NaN entry.
         Expected: a ValueError for each of them.
         """
         bottom = torch.eye(4, dtype=torch.float64)
         bottom[3, 3] = 2.0
+        projective = torch.eye(4, dtype=torch.float64)
+        projective[3, 0] = 0.1
         zero = torch.zeros(4, 4, dtype=torch.float64)
         zero[3, 3] = 1.0
         not_a_number = torch.eye(4, dtype=torch.float64)
         not_a_number[0, 0] = float("nan")
 
-        for matrix in (bottom, zero, not_a_number):
+        for matrix in (bottom, projective, zero, not_a_number):
             with self.subTest(matrix=matrix.tolist()):
                 with self.assertRaises(ValueError):
                     uniform_scale(matrix)
