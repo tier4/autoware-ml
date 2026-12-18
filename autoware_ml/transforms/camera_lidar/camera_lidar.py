@@ -161,6 +161,43 @@ class TranslationRange(BaseModel):
         )
 
 
+def apply_camera_frame_noises(
+    camera_image_data: BaseImages,
+    noises: Float32[torch.Tensor, "num_cameras 4 4"],
+    calibration_statuses: Int64[torch.Tensor, " num_cameras"] | None,
+) -> BaseImages:
+    """Compose a per-camera noise into the extrinsics and refresh the projections.
+
+    The noise acts in the camera frame, ``T_noisy = T_noise @ T_lidar2cam``, so an
+    x-translation shifts projected points along the camera's x-axis. ``lidar2images`` is
+    rebuilt from ``augmented_camera_intrinsics`` so it stays consistent with any image-space
+    augmentation that already ran. When the container already holds ``noises``, the stored
+    noise becomes ``noise @ old_noise``, so ``inv(noises) @ lidar2cams`` still gives the
+    true extrinsics.
+
+    Args:
+        camera_image_data: Container whose extrinsics are perturbed.
+        noises: Per-camera 4x4 noise transforms.
+        calibration_statuses: Per-camera status written alongside the noise, None to keep
+            the container's statuses.
+
+    Returns:
+        A validated copy of ``camera_image_data`` with the perturbation applied.
+    """
+    noisy_lidar2cams = noises @ camera_image_data.lidar2cams
+    total_noises = noises if camera_image_data.noises is None else noises @ camera_image_data.noises
+    update = {
+        "lidar2cams": noisy_lidar2cams,
+        "lidar2images": compose_lidar2images(
+            camera_image_data.augmented_camera_intrinsics, noisy_lidar2cams
+        ),
+        "noises": total_noises,
+    }
+    if calibration_statuses is not None:
+        update["calibration_statuses"] = calibration_statuses
+    return BaseImages.model_validate(camera_image_data.model_copy(update=update))
+
+
 class CalibrationMisalignment(BaseTransform):
     """Calibration misalignment augmentation for camera-LiDAR calibration.
 
@@ -264,42 +301,8 @@ class CalibrationMisalignment(BaseTransform):
             (num_cameras,), CalibrationStatus.MISCALIBRATED.value, dtype=torch.int64
         )
         return model_gt_sample._replace(
-            camera_image_data=self._apply_noises(camera_image_data, noises, calibration_statuses)
-        )
-
-    @staticmethod
-    def _apply_noises(
-        camera_image_data: BaseImages,
-        noises: Float32[torch.Tensor, "num_cameras 4 4"],
-        calibration_statuses: Int64[torch.Tensor, " num_cameras"],
-    ) -> BaseImages:
-        """Compose the noise into the extrinsics and refresh the projections.
-
-        The noise acts in the camera frame, ``T_noisy = T_noise @ T_lidar2cam``, so an
-        x-translation shifts projected points along the camera's x-axis. ``lidar2images`` is
-        rebuilt from ``augmented_camera_intrinsics`` so it stays consistent with any
-        image-space augmentation that already ran.
-
-        Args:
-            camera_image_data: Container whose extrinsics are perturbed.
-            noises: Per-camera 4x4 noise transforms.
-            calibration_statuses: Per-camera status written alongside the noise.
-
-        Returns:
-            A validated copy of ``camera_image_data`` with the perturbation applied.
-        """
-        noisy_lidar2cams = noises @ camera_image_data.lidar2cams
-
-        return BaseImages.model_validate(
-            camera_image_data.model_copy(
-                update={
-                    "lidar2cams": noisy_lidar2cams,
-                    "lidar2images": compose_lidar2images(
-                        camera_image_data.augmented_camera_intrinsics, noisy_lidar2cams
-                    ),
-                    "noises": noises,
-                    "calibration_statuses": calibration_statuses,
-                }
+            camera_image_data=apply_camera_frame_noises(
+                camera_image_data, noises, calibration_statuses
             )
         )
 
