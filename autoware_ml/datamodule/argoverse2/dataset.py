@@ -132,15 +132,7 @@ class Argoverse2Dataset(BaseDataset):
                 "record table was not built by an Argoverse 2 motion database."
             )
         self.dataset_records_dataframe = records
-        self.dataset_tasks = MappingProxyType(
-            {
-                task_type: build_task(
-                    database_root_path=str(self.database_root_path),
-                    dataset_records_dataframe=records,
-                )
-                for task_type, build_task in self.task_builders.items()
-            }
-        )
+        self._build_dataset_tasks(self.task_builders, records)
 
     def get_data_sample(self, index: int) -> ModelGTSample:
         """

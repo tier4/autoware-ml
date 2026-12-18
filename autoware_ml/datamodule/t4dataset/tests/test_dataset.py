@@ -28,7 +28,7 @@ from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
-from autoware_ml.datamodule.t4dataset import dataset as dataset_module
+from autoware_ml.datamodule import base_dataset as base_dataset_module
 from autoware_ml.datamodule.t4dataset.dataset import T4Dataset
 from autoware_ml.metrics.geometry.lanelet import LaneletMapProvider, T4LaneletMapResolver
 
@@ -396,7 +396,7 @@ def test_binding_summarises_the_tasks_on_rank_zero_only(
         schema={DatasetTableSchema.IMAGE_FRAMES.name: DatasetTableSchema.IMAGE_FRAMES.dtype},
     )
 
-    with patch.object(dataset_module.rank_zero_only, "rank", rank):
+    with patch.object(base_dataset_module.rank_zero_only, "rank", rank):
         T4Dataset(
             lidar_intensity_scale=255.0,
             database_root_path=_ROOT,
