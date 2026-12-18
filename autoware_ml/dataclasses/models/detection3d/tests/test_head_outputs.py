@@ -317,16 +317,15 @@ class TestCenterHeadOutputs(unittest.TestCase):
 
 
 def build_streampetr_denoising(
-    num_layers: int = 2, batch_size: int = 1, num_slots: int = 4, num_known: int = 4
+    num_layers: int = 2, batch_size: int = 1, num_slots: int = 4
 ) -> StreamPETRDenoisingOutputs:
-    """Build denoising outputs whose noised queries fill the given slots of sample 0."""
+    """Build denoising outputs whose slots are all drawn from a ground truth box."""
     return StreamPETRDenoisingOutputs(
         cls_scores=torch.zeros(num_layers, batch_size, num_slots, 3),
         bbox_preds=torch.zeros(num_layers, batch_size, num_slots, 10),
-        known_labels=torch.zeros(num_known, dtype=torch.int64),
-        known_boxes=torch.zeros(num_known, 9),
-        batch_indices=torch.zeros(num_known, dtype=torch.int64),
-        slot_indices=torch.arange(num_known, dtype=torch.int64),
+        known_labels=torch.zeros(batch_size, num_slots, dtype=torch.int64),
+        known_boxes=torch.zeros(batch_size, num_slots, 9),
+        valid_masks=torch.ones(batch_size, num_slots, dtype=torch.bool),
     )
 
 
@@ -393,6 +392,31 @@ class TestStreamPETRHeadOutputs(unittest.TestCase):
                 all_bbox_preds=torch.zeros(3, 1, 5, 10),
                 denoising=build_streampetr_denoising(num_layers=2),
             )
+
+    def test_denoising_targets_must_cover_the_slots_of_the_predictions(self) -> None:
+        """Test that the labels, the boxes and the valid mask must describe every denoising slot.
+
+        Input: predictions of one sample and four denoising slots, with the labels, the boxes
+        or the valid mask of three slots only.
+        Expected: the loss indexes the predictions with them, so each one is rejected.
+        Check: a ValidationError that names the field.
+        """
+        fields = {
+            "known_labels": torch.zeros(1, 3, dtype=torch.int64),
+            "known_boxes": torch.zeros(1, 3, 9),
+            "valid_masks": torch.ones(1, 3, dtype=torch.bool),
+        }
+        for name, value in fields.items():
+            arguments = {
+                "cls_scores": torch.zeros(2, 1, 4, 3),
+                "bbox_preds": torch.zeros(2, 1, 4, 10),
+                "known_labels": torch.zeros(1, 4, dtype=torch.int64),
+                "known_boxes": torch.zeros(1, 4, 9),
+                "valid_masks": torch.ones(1, 4, dtype=torch.bool),
+            }
+            arguments[name] = value
+            with self.subTest(field=name), self.assertRaisesRegex(ValidationError, name):
+                StreamPETRDenoisingOutputs.model_validate(arguments)
 
 
 class TestDetection3DHeadOutputs(unittest.TestCase):
