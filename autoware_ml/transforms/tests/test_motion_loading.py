@@ -20,8 +20,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import torch
+
 from autoware_ml.dataclasses.batch.motion import MotionSourceSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
+from autoware_ml.dataclasses.geometry.transformation import LiDARTransformationSample
 from autoware_ml.databases.argoverse2.tests.av2_fixtures import (
     FOCAL_TRACK_ID,
     av2_motion_taxonomy,
@@ -123,6 +126,25 @@ class TestMotionLoading(unittest.TestCase):
         self.assertEqual(gt_sample.agents.track_ids[0], FOCAL_TRACK_ID)
         self.assertEqual(gt_sample.agents.current_step_index, 49)
         self.assertIsNotNone(loaded.motion_source_sample)
+
+    def test_the_loaders_refuse_to_run_after_a_lidar_augmentation(self) -> None:
+        """
+        Input: a sample a lidar augmentation already moved, given to the track loader, and a
+            sample with its tracks loaded and then moved, given to the map loader.
+        Expected: both refuse, the augmentation would not move what they load after it.
+        Check: ValueError naming the lidar augmentations.
+        """
+        augmentation = LiDARTransformationSample(
+            transformation_matrix=torch.eye(4), transformation_order=[]
+        )
+        source = _source(self.scenario_path)
+        moved = _sample(source)._replace(lidar_transformation_sample=augmentation)
+        with self.assertRaisesRegex(ValueError, "before the lidar augmentations"):
+            LoadAgentTracks(av2_motion_taxonomy())(moved)
+
+        loaded = LoadAgentTracks(av2_motion_taxonomy())(_sample(source))
+        with self.assertRaisesRegex(ValueError, "before the lidar augmentations"):
+            LoadVectorMap()(loaded._replace(lidar_transformation_sample=augmentation))
 
     def test_load_vector_map_requires_the_tracks_first(self) -> None:
         """
