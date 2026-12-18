@@ -336,6 +336,7 @@ class T4AgentTracks(AgentTracksSource):
         self,
         database_root_path: str,
         dataset_records_dataframe: pl.DataFrame,
+        taxonomy: LabelTaxonomy,
         window: TrackWindow,
         *,
         time_tolerance_seconds: float,
@@ -348,6 +349,7 @@ class T4AgentTracks(AgentTracksSource):
         Args:
           database_root_path: Root directory of the database.
           dataset_records_dataframe: Records of the corpus.
+          taxonomy: Taxonomy the fine label names of the boxes are resolved with.
           window: Steps of the tracks, without past steps.
           time_tolerance_seconds: Largest gap between a step time and the record serving it.
           max_speed: Largest plausible agent speed in m/s. A future position farther from the
@@ -368,7 +370,7 @@ class T4AgentTracks(AgentTracksSource):
             )
         if max_speed <= 0:
             raise ValueError(f"max_speed must be positive, got {max_speed}.")
-        super().__init__(database_root_path, dataset_records_dataframe, window)
+        super().__init__(database_root_path, dataset_records_dataframe, taxonomy, window)
         records = dataset_records_dataframe.select(list(self.COLUMNS))
         self.time_tolerance_seconds: float = time_tolerance_seconds
         self.max_speed: float = max_speed
@@ -394,13 +396,12 @@ class T4AgentTracks(AgentTracksSource):
             f"max_speed={self.max_speed}, sparse_key_frames={self.sparse_key_frames})"
         )
 
-    def read(self, idx: int, taxonomy: LabelTaxonomy) -> AgentTracksSample:
+    def read(self, idx: int) -> AgentTracksSample:
         """
         Build the agent tracks of one record.
 
         Args:
           idx: Index of the record.
-          taxonomy: Taxonomy the fine label names of the boxes are resolved with.
 
         Returns:
           AgentTracksSample: The tracks, the current step first.
@@ -437,14 +438,14 @@ class T4AgentTracks(AgentTracksSource):
             velocities=velocities,
             valid=valid,
             agent_types=torch.tensor(
-                [taxonomy.class_index(name) for name in current.label_names],
+                [self.taxonomy.class_index(name) for name in current.label_names],
                 dtype=torch.int64,
             ),
             agent_roles=torch.full((num_agents,), AgentRole.SCORED, dtype=torch.int64),
             track_ids=current.track_ids,
             current_step_index=0,
             step_seconds=self.window.step_seconds,
-            ignore_index=taxonomy.ignore_index,
+            ignore_index=self.taxonomy.ignore_index,
             sizes=current.sizes.clone(),
         )
 
