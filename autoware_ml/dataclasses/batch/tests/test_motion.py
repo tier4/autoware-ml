@@ -120,14 +120,16 @@ class TestMotionGTSampleTransform(unittest.TestCase):
         Input: one agent at (1, 0, 0) heading along x at 2 m/s, its second step unobserved,
         transformed by a quarter turn, a 1.1 scale and a (5, 0, 1) shift.
         Expected: the observed step moves to (5, 1.1, 1) heading along y at 2.2 m/s along y, the
-        size grows by 1.1, the unobserved step keeps its zeros.
+        size grows by 1.1, the unobserved step comes out as zeros although it holds a heading
+        and a velocity.
         Check: positions, headings, velocities, sizes.
         """
         tracks = _tracks(
             num_agents=1,
             num_steps=2,
             positions=torch.tensor([[[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]]]),
-            velocities=torch.tensor([[[2.0, 0.0], [0.0, 0.0]]]),
+            headings=torch.tensor([[0.0, 0.3]]),
+            velocities=torch.tensor([[[2.0, 0.0], [1.0, 0.5]]]),
             valid=torch.tensor([[True, False]]),
             current_step_index=0,
             sizes=torch.tensor([[4.0, 2.0, 1.5]]),
@@ -141,11 +143,14 @@ class TestMotionGTSampleTransform(unittest.TestCase):
         torch.testing.assert_close(moved.sizes, torch.tensor([[4.4, 2.2, 1.65]]))
         self.assertTrue(bool((moved.positions[0, 1] == 0).all()))
         self.assertEqual(float(moved.headings[0, 1]), 0.0)
+        self.assertTrue(bool((moved.velocities[0, 1] == 0).all()))
 
     def test_flip_mirrors_headings_and_velocities(self) -> None:
         """
-        Input: an agent heading 30 degrees left at (1, 1) m/s, mirrored across the x axis.
-        Expected: the heading turns to 30 degrees right, the velocity to (1, -1).
+        Input: an agent heading 30 degrees left at (1, 1) m/s, mirrored across the x axis and
+            across the y axis.
+        Expected: across x the heading turns to 30 degrees right and the velocity to (1, -1),
+            across y the heading turns to 150 degrees and the velocity to (-1, 1).
         Check: headings and velocities.
         """
         tracks = _tracks(
@@ -156,10 +161,16 @@ class TestMotionGTSampleTransform(unittest.TestCase):
             current_step_index=0,
         )
 
-        moved = tracks.transform(torch.diag(torch.tensor([1.0, -1.0, 1.0, 1.0])))
+        cases = (
+            ((1.0, -1.0), -math.pi / 6, (1.0, -1.0)),
+            ((-1.0, 1.0), 5 * math.pi / 6, (-1.0, 1.0)),
+        )
+        for (scale_x, scale_y), heading, velocity in cases:
+            with self.subTest(mirror=(scale_x, scale_y)):
+                moved = tracks.transform(torch.diag(torch.tensor([scale_x, scale_y, 1.0, 1.0])))
 
-        torch.testing.assert_close(moved.headings, torch.tensor([[-math.pi / 6]]))
-        torch.testing.assert_close(moved.velocities, torch.tensor([[[1.0, -1.0]]]))
+                torch.testing.assert_close(moved.headings, torch.tensor([[heading]]))
+                torch.testing.assert_close(moved.velocities, torch.tensor([[velocity]]))
 
     def test_a_non_uniform_scale_is_rejected(self) -> None:
         """
