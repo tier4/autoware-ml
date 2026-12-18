@@ -205,7 +205,7 @@ Lightning callbacks for checkpointing, early stopping, etc.:
 callbacks:
   model_checkpoint:
     _target_: lightning.pytorch.callbacks.ModelCheckpoint
-    dirpath: ${hydra:run.dir}/checkpoints
+    dirpath: ${hydra:runtime.output_dir}/checkpoints
     filename: "epoch={epoch}-step={step}"
     save_top_k: 3
     monitor: val/loss
@@ -352,7 +352,7 @@ datamodule:
 Hydra resolvers:
 
 ```yaml
-output_dir: ${hydra:run.dir}          # Hydra's output directory
+output_dir: ${hydra:runtime.output_dir}  # Output directory of the Hydra job
 experiment: ${hydra:job.config_name}  # Config name
 ```
 

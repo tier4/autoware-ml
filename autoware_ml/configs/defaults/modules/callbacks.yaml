@@ -9,7 +9,7 @@ callbacks:
   model_checkpoint:
     _target_: lightning.pytorch.callbacks.ModelCheckpoint
     monitor: val/loss
-    dirpath: ${hydra:run.dir}/checkpoints
+    dirpath: ${hydra:runtime.output_dir}/checkpoints
     filename: best
     save_top_k: 1
     mode: min
@@ -20,7 +20,7 @@ callbacks:
 
   model_checkpoint_last:
     _target_: lightning.pytorch.callbacks.ModelCheckpoint
-    dirpath: ${hydra:run.dir}/checkpoints
+    dirpath: ${hydra:runtime.output_dir}/checkpoints
     filename: last
     save_top_k: 1
     enable_version_counter: false

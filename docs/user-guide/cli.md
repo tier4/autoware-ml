@@ -146,6 +146,17 @@ autoware-ml test \
     --weights mlruns/ptv3/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_30e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt
 ```
 
+**Several cases in one command** (Hydra multirun): with `-m`, a comma-separated override runs one job per value, one after the other in the same process. Every job gets its own MLflow run and its own Hydra directory, `<working_dir>/tasks/<experiment_group_name>/<experiment_name>/_hydra/multirun/<date>/<time>/<job number>`:
+
+```bash
+autoware-ml test -m \
+    --config-name <task>/<model>/<config> \
+    --weights <path> \
+    seed=0,1,2
+```
+
+`--multirun` and `hydra.mode=MULTIRUN` do the same. A multirun of `train` that resumes a checkpoint needs `--new-run`, since several jobs cannot continue one source run.
+
 ## visualize
 
 Preview consecutive samples of a dataset split, and the predictions of a model,

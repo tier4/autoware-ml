@@ -146,7 +146,7 @@ def run_training(cfg: DictConfig, run: RunContext | None, trainer_logger: Logger
     )
 
     # Start training
-    # Without a run ModelCheckpoint keeps its configured ${hydra:run.dir}/checkpoints.
+    # Without a run ModelCheckpoint keeps its configured ${hydra:runtime.output_dir}/checkpoints.
     checkpoint_dir = run.checkpoints_dir if run is not None else resolve_work_dir() / "checkpoints"
 
     return train(

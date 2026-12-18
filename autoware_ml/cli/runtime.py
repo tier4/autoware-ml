@@ -53,7 +53,23 @@ from autoware_ml.utils.cli.helpers import adjust_argv, resolve_config_reference,
 HYDRA_CONFIG_NAME_OPTION = "--config-name"
 HYDRA_CONFIG_PATH_OPTION = "--config-path"
 HYDRA_SEARCHPATH_PREFIX = "hydra.searchpath="
+HYDRA_MULTIRUN_FLAGS = frozenset({"-m", "--multirun"})
+HYDRA_MULTIRUN_MODE_OVERRIDE = "hydra.mode=MULTIRUN"
 TASK_CONFIG_PREFIX = "tasks"
+
+
+def is_multirun(hydra_args: Sequence[str]) -> bool:
+    """Tell whether Hydra arguments start a multirun.
+
+    Args:
+        hydra_args: Hydra arguments of the command, flags and overrides.
+
+    Returns:
+        Whether they hold ``-m``, ``--multirun`` or ``hydra.mode=MULTIRUN``.
+    """
+    return any(
+        arg in HYDRA_MULTIRUN_FLAGS or arg == HYDRA_MULTIRUN_MODE_OVERRIDE for arg in hydra_args
+    )
 
 
 def resolve_module_spec(module_name: str) -> ModuleSpec:
@@ -70,17 +86,23 @@ def resolve_hydra_argv(
     extra_args: Sequence[str] = (),
     hydra_overrides: Sequence[str] = (),
 ) -> list[str]:
-    """Rewrite CLI arguments into the Hydra invocation expected by scripts."""
+    """Rewrite CLI arguments into the Hydra invocation expected by scripts.
+
+    The multirun flags go before every override: Hydra's argument parser takes the overrides as
+    one positional list, which a flag between them would split.
+    """
     resolved_config_path, resolved_config_name, extra_config_overrides = resolve_config_reference(
         config_value, config_prefix
     )
     adjusted_args = adjust_argv(extra_args)
+    multirun_flags = [arg for arg in adjusted_args if arg in HYDRA_MULTIRUN_FLAGS]
     hydra_argv = [
         HYDRA_CONFIG_NAME_OPTION,
         resolved_config_name,
         HYDRA_CONFIG_PATH_OPTION,
         resolved_config_path,
-        *adjusted_args,
+        *multirun_flags,
+        *(arg for arg in adjusted_args if arg not in HYDRA_MULTIRUN_FLAGS),
     ]
     if not any(arg.startswith(HYDRA_SEARCHPATH_PREFIX) for arg in adjusted_args):
         hydra_argv.extend(extra_config_overrides)
@@ -204,13 +226,33 @@ def runtime_environment(
     The run is held while the command runs, so a command that raises closes it as failed, also
     when the stage fails before it starts recording the run.
 
+    A multirun gets no run here: its sweep composes to one config per job, and each job creates
+    its own run in its own Hydra sweep directory, as a run started from the entrypoint does.
+
     Yields:
         The environment variables binding the entrypoint to its run and Hydra directory.
+
+    Raises:
+        ValueError: If both checkpoint and checkpoints are given, or a multirun would reopen the
+            source run of the resume checkpoint.
     """
     if checkpoint is not None and checkpoints:
         raise ValueError("Use either checkpoint or checkpoints, not both.")
 
     adjusted_args = adjust_argv(extra_args)
+    if is_multirun([*adjusted_args, *hydra_overrides]):
+        if resume_checkpoint is not None and not new_run:
+            raise ValueError(
+                "A multirun cannot continue the source run of the resume checkpoint in every "
+                "job. Pass --new-run to resume each job into a fresh run."
+            )
+        yield {
+            AUTOWARE_ML_RUN_ID_ENV: None,
+            AUTOWARE_ML_RUN_REOPENED_ENV: None,
+            AUTOWARE_ML_HYDRA_RUN_DIR_ENV: None,
+        }
+        return
+
     resolved_config_path, resolved_config_name, extra_config_overrides = resolve_config_reference(
         config_value, config_prefix
     )
