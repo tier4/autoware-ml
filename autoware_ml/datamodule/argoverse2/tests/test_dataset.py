@@ -354,9 +354,10 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
         49 of 110.
         Expected: the window takes every fifth source step around the current one, so the
         focal track moves 5 m per step, and the last future step, past the end of the
-        scenario, is invalid with zeros.
-        Check: the window shape, the current step, the period, the focal x offsets and the
-        validity of the focal track.
+        scenario, is invalid with zeros. The track seen at the first scenario step only is
+        observed at no window step and is left out.
+        Check: the window shape, the track ids, the current step, the period, the focal x
+        offsets and the validity of the focal track.
         """
         dataset = _dataset(self.database, motion_task=_motion_task(2, 13, 0.5)).bind(
             self.database.load_polars_scenario_dataframe()
@@ -364,7 +365,8 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
 
         agents = dataset.get_data_sample(0).motion_gt_sample.agents
 
-        self.assertEqual(agents.positions.shape, (3, 16, 3))
+        self.assertEqual(agents.positions.shape, (2, 16, 3))
+        self.assertEqual(list(agents.track_ids), [FOCAL_TRACK_ID, "walker"])
         self.assertEqual(agents.current_step_index, 2)
         self.assertAlmostEqual(agents.step_seconds, 0.5)
         focal_x = agents.positions[0, :15, 0] - agents.positions[0, 2, 0]
@@ -412,6 +414,25 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
 
         with self.assertRaisesRegex(ValueError, "step_seconds=0.05 is not a whole number"):
             dataset.get_data_sample(0)
+
+    def test_the_window_step_at_the_scenario_end_is_invalid(self) -> None:
+        """
+        Input: a motion task of no past and 61 future steps of 0.1 s over the scenario "a0",
+        whose current step is 49 of 110, so the last window step is the first one past the
+        scenario.
+        Expected: every window step up to the last scenario step follows the focal track, and
+        the last one is invalid with zeros.
+        Check: the window shape and the validity and the last position of the focal track.
+        """
+        dataset = _dataset(self.database, motion_task=_motion_task(0, 61, 0.1)).bind(
+            self.database.load_polars_scenario_dataframe()
+        )
+
+        agents = dataset.get_data_sample(0).motion_gt_sample.agents
+
+        self.assertEqual(agents.num_steps, 62)
+        self.assertEqual(agents.valid[0].tolist(), [True] * 61 + [False])
+        self.assertEqual(agents.positions[0, 61].tolist(), [0.0, 0.0, 0.0])
 
     def test_the_window_steps_before_the_first_scenario_step_are_invalid(self) -> None:
         """

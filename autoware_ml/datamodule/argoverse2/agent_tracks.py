@@ -39,7 +39,8 @@ class Argoverse2AgentTracks(AgentTracksSource):
     The file records every agent at the source period around the current step of the record.
     The window takes every n-th of those steps, n the task period over the source period, so
     the task period has to be a whole number of source periods. A window step outside the
-    scenario is invalid. The tracks stay in the city frame, the focal agent first.
+    scenario is invalid, and an agent observed at no step of the window is left out. The tracks
+    stay in the city frame, the focal agent first.
     """
 
     COLUMNS = (DatasetTableSchema.MOTION.name,)
@@ -95,11 +96,20 @@ class Argoverse2AgentTracks(AgentTracksSource):
         inside = (steps >= 0) & (steps < source.num_steps)
         picked = steps.clamp(0, source.num_steps - 1)
         valid = source.valid[:, picked] & inside
+        observed = valid.any(dim=1)
+        valid = valid[observed]
+        sizes = source.sizes[observed] if source.sizes is not None else None
         return source._replace(
-            positions=torch.where(valid[..., None], source.positions[:, picked], 0.0),
-            headings=torch.where(valid, source.headings[:, picked], 0.0),
-            velocities=torch.where(valid[..., None], source.velocities[:, picked], 0.0),
+            positions=torch.where(valid[..., None], source.positions[observed][:, picked], 0.0),
+            headings=torch.where(valid, source.headings[observed][:, picked], 0.0),
+            velocities=torch.where(valid[..., None], source.velocities[observed][:, picked], 0.0),
             valid=valid,
+            agent_types=source.agent_types[observed],
+            agent_roles=source.agent_roles[observed],
+            track_ids=[
+                track_id for track_id, kept in zip(source.track_ids, observed.tolist()) if kept
+            ],
+            sizes=sizes,
             current_step_index=self.window.current_step_index,
             step_seconds=self.window.step_seconds,
         )
