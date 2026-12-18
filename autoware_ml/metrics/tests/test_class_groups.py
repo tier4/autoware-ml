@@ -38,6 +38,7 @@ from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCl
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.metrics.tests.eval_output_fixtures import (
+    RawPointsReader,
     segmentation_eval_output,
     segmentation_frame,
 )
@@ -158,8 +159,9 @@ def test_point_suite_requires_grouped_components_with_class_table() -> None:
 
 
 def test_point_suite_grouped_confidence_is_the_predicted_groups_mass() -> None:
+    # The raw points reader makes the suite cache the frame the state builders are read for.
     suite = Segmentation3DPointCloudMetricSuite(
-        components=[ErrorClusters(stages=["test"])],
+        components=[ErrorClusters(stages=["test"]), RawPointsReader(stages=["test"])],
         grouped_components=[ErrorClusters(stages=["test"])],
         num_classes=4,
         class_names=NAMES,

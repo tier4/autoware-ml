@@ -33,6 +33,7 @@ from autoware_ml.metrics.segmentation3d.point_cloud import (
     Segmentation3DPointCloudMetricSuite,
 )
 from autoware_ml.metrics.tests.eval_output_fixtures import (
+    RawPointsReader,
     detection_eval_output,
     detection_frame,
     prediction,
@@ -489,6 +490,7 @@ class TestUncheckedStatesStayValid(unittest.TestCase):
             components=[
                 ErrorClusters(stages=["test"]),
                 ErrorClusters(stages=["test"], filter=self.corridor),
+                RawPointsReader(stages=["test"]),
             ],
             grouped_components=[ErrorClusters(stages=["test"])],
             num_classes=4,
@@ -547,7 +549,7 @@ class TestUncheckedStatesStayValid(unittest.TestCase):
         the frame rejects a write.
         """
         suite = Segmentation3DPointCloudMetricSuite(
-            components=[ErrorClusters(stages=["test"])],
+            components=[ErrorClusters(stages=["test"]), RawPointsReader(stages=["test"])],
             num_classes=4,
             class_names=("car", "truck", "road", "sidewalk"),
             ranges=(),

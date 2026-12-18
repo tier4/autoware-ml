@@ -106,13 +106,17 @@ function torchmetrics uses to combine that state across GPUs.
 | ------------------------------------------ | ---------- | --------------------------------------- | --------------------------------------------------------- |
 | `Detection3DMetricSuite`                   | `det3d`    | `EvalOutput.detection3d` frames         | per-frame box tensors as list states (`None`)             |
 | `Segmentation3DConfusionMatrixMetricSuite` | `seg3d`    | `EvalOutput.segmentation3d` frames      | one confusion tensor over (filter, range) buckets (`sum`) |
-| `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-frame point tensors (`None`)                          |
+| `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-bucket statistics of its metrics, held on one process |
 | `TrackingMetricSuite`                      | `track`    | `EvalOutput.detection3d` with track ids | per-frame box and track id tensors (`None`)               |
 
 - **Confusion counts `sum`.** A confusion matrix is a bounded sufficient statistic, so adding the
   per-rank tensors is exact.
-- **Frames gather with no reduction.** Detection matching is score ordered inside each frame and
-  the point-level metrics read raw points, so those states stay per-frame list elements.
+- **Frames gather with no reduction.** Detection matching is score ordered inside each frame, so
+  those states stay per-frame list elements.
+- **Point metrics add frames up.** A point-level metric gets every frame of its buckets at
+  `update` and adds it to its statistics, which are all the suite keeps of the frame. The
+  statistics are not synced across ranks, so the suite runs on one process. The raw points of
+  the split are cached, as per-frame list states, only when a metric reads them at epoch end.
 - **Filter keep-masks are tensors.** Evaluation filters need the ego pose and the scene's lanelet
   map, which are not tensors, so their keep-masks are computed per frame at `update` and stored
   as boolean states. DDP gathers only tensors.
@@ -216,6 +220,13 @@ A suite implements `update`, `state_for` and `requirements` and declares its `pr
 implements `evaluate` and declares `stages` and an optional `filter`. The suite holds a list of
 metrics it was given and runs each one against the state its filter selects. Adding a metric
 means adding a `Metric` subclass and listing it in config, never editing the suite.
+
+A point-level metric of the point cloud suite subclasses `FrameStatisticsMetric` and implements
+`new_statistics`, `add_frame` and `report` instead of `evaluate`: the suite hands it each frame
+of a bucket once, in the order the frames were evaluated, and the metric adds the frame to its
+statistics in place. A point metric that implements `evaluate` alone still works and reads
+every frame of its bucket at epoch end; the suite then caches the raw points of the whole split
+for it, 24 bytes per point and 32 bytes with the grouped view.
 
 A filter implements `keep_points` and `keep_boxes`, one mask over the points and one over the
 detection boxes of a frame, and reads what it needs off the frame's `FrameMetaSample`. A filter
