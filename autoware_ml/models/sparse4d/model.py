@@ -110,10 +110,12 @@ class ForwardBranches(NamedTuple):
     """Outputs of the shared encoder pass and the two heads.
 
     Attributes:
+        stages: Fused stages the detection head sampled.
         det3d_outputs: Outputs of the Sparse4D head.
         seg3d_logits: Segmentation logits of every voxel.
     """
 
+    stages: list[SparseStage]
     det3d_outputs: Sparse4DHeadOutputs
     seg3d_logits: Float[torch.Tensor, "num_voxels num_classes"]
 
@@ -261,7 +263,17 @@ class Sparse4DModel(PTv3BaseModel):
         Returns:
             The Sparse4D head outputs and the segmentation logits.
         """
-        branches = self.forward_branches(multi_task_batch_inputs)
+        return self.model_outputs(self.forward_branches(multi_task_batch_inputs))
+
+    def model_outputs(self, branches: ForwardBranches) -> ModelOutputs:
+        """Wrap the outputs of both heads in the model outputs.
+
+        Args:
+            branches: Outputs of :meth:`forward_branches`.
+
+        Returns:
+            The Sparse4D head outputs and the segmentation logits.
+        """
         return ModelOutputs(
             detection3d_head_outputs=Detection3DHeadOutputs(
                 center_head_outputs=None,
@@ -282,7 +294,7 @@ class Sparse4DModel(PTv3BaseModel):
                 train or evaluate, the detection ground truth.
 
         Returns:
-            The detection outputs and the segmentation logits.
+            The fused stages, the detection outputs and the segmentation logits.
 
         Raises:
             ValueError: If the batch carries no frame metadata.
@@ -303,7 +315,9 @@ class Sparse4DModel(PTv3BaseModel):
                 scene_tokens=frame_meta.scene_tokens,
                 gt_detections=multi_task_batch_inputs.multi_task_gt_batch.detection3d_gt_batch,
             )
-        return ForwardBranches(det3d_outputs=det3d_outputs, seg3d_logits=seg3d_logits)
+        return ForwardBranches(
+            stages=det3d_stages, det3d_outputs=det3d_outputs, seg3d_logits=seg3d_logits
+        )
 
     def compute_metrics(
         self,
