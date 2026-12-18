@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -25,7 +26,11 @@ import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTSample
-from autoware_ml.dataclasses.geometry.point_clouds import LiDARPointCloudSample, LidarSourceView
+from autoware_ml.dataclasses.geometry.point_clouds import (
+    LiDARPointCloudSample,
+    LidarSourceIndex,
+    LidarSourceView,
+)
 from autoware_ml.types.geometry import PointFieldIndex
 from autoware_ml.transforms.point_cloud.loading import (
     LoadMultiSweepPointsFromFile,
@@ -512,6 +517,186 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
         # Point 2 of the merged frame sits 1 m ahead of the sensor, which faces the frame y axis
         self.assertAlmostEqual(float(served[0, PointFieldIndex.X]), 0.0, places=5)
         self.assertAlmostEqual(float(served[0, PointFieldIndex.Y]), -1.0, places=5)
+
+
+class TestLoadLidarSources(SweepLoadingTestCase):
+    """The lidar source the loaders record for every point."""
+
+    CHANNEL_NAMES = {"token-left": "LIDAR_LEFT", "token-right": "LIDAR_RIGHT"}
+
+    def merged_frame(self, entries: list[dict], index: int = 0, time_offset: float = 0.0):
+        """Write a merged frame of eight points, each holding its row in x, and its index file.
+
+        Args:
+            entries: Entries of the index file, a sensor token with its first point and length.
+            index: Position of the frame in the record, to name its files.
+            time_offset: Seconds the frame was captured before the sample.
+
+        Returns:
+            LiDARPointCloudSample of the LIDAR_CONCAT frame with its source index.
+        """
+        frame = self.write_frame(index, time_offset)
+        points = np.zeros((NUM_POINTS, 5), dtype=np.float32)
+        points[:, 0] = np.arange(NUM_POINTS, dtype=np.float32)
+        points.tofile(frame.point_cloud_path)
+        index_path = self.root / f"frame_{index}.json"
+        index_path.write_text(json.dumps({"sources": entries}))
+        return frame._replace(
+            channel_name="LIDAR_CONCAT",
+            source_index=LidarSourceIndex(
+                index_path=str(index_path), channel_names=self.CHANNEL_NAMES
+            ),
+        )
+
+    @staticmethod
+    def entries(left_length: int = 3, right_begin: int = 3) -> list[dict]:
+        """Index file entries: LIDAR_LEFT from point 0, LIDAR_RIGHT up to the last point.
+
+        Args:
+            left_length: Number of points of LIDAR_LEFT.
+            right_begin: First point of LIDAR_RIGHT.
+
+        Returns:
+            The two entries.
+        """
+        return [
+            {"sensor_token": "token-left", "idx_begin": 0, "length": left_length},
+            {
+                "sensor_token": "token-right",
+                "idx_begin": right_begin,
+                "length": NUM_POINTS - right_begin,
+            },
+        ]
+
+    def load(self, frames: list[LiDARPointCloudSample], **kwargs) -> ModelGTSample:
+        """Load the current frame of a record with the given loader arguments.
+
+        Args:
+            frames: Stored frames of the record, the current one first.
+            **kwargs: Arguments of the loader besides ``use_dim``.
+
+        Returns:
+            ModelGTSample with the loaded points.
+        """
+        sample = ModelGTSample(
+            lidar_point_cloud_samples=frames,
+            image_samples=None,
+            point_cloud_data=None,
+            camera_image_data=None,
+            detection3d_gt_bboxes_3d=None,
+            segmentation3d_gt_sample=None,
+        )
+        return LoadPointsFromFile(use_dim=(0, 1, 2, 3), **kwargs)(sample)
+
+    @staticmethod
+    def sources_by_row(sample: ModelGTSample) -> dict[int, str]:
+        """Name the source of every loaded point by the row its x coordinate holds.
+
+        Args:
+            sample: Sample with loaded points carrying sources.
+
+        Returns:
+            The source name by file row.
+        """
+        points = sample.point_cloud_data
+        return {
+            int(row): points.source_names[index]
+            for row, index in zip(points.points[:, 0].tolist(), points.source_indices.tolist())
+        }
+
+    def test_sources_are_not_loaded_by_default(self) -> None:
+        """Test that the loader records no source unless it is asked to.
+
+        Input: a merged frame with an index file, loaded with the default arguments.
+        Expected: the points carry no source and the index file is not needed.
+        Check: the source indices.
+        """
+        loaded = self.load([self.merged_frame(self.entries())])
+
+        self.assertIsNone(loaded.point_cloud_data.source_indices)
+
+    def test_a_merged_frame_takes_the_sources_of_its_index_file(self) -> None:
+        """Test that every point of a merged cloud gets the source its index file names.
+
+        Input: eight points, rows 0 to 2 from LIDAR_LEFT and 3 to 7 from LIDAR_RIGHT, with
+        the points of rows 0 and 1 inside the removal radius of 1.5 m.
+        Expected: rows 2 to 7 remain, row 2 from LIDAR_LEFT and the others from LIDAR_RIGHT.
+        Check: the source of every remaining point by its row.
+        """
+        loaded = self.load(
+            [self.merged_frame(self.entries())], load_lidar_sources=True, bev_remove_radius=1.5
+        )
+
+        self.assertEqual(
+            self.sources_by_row(loaded),
+            {
+                2: "LIDAR_LEFT",
+                3: "LIDAR_RIGHT",
+                4: "LIDAR_RIGHT",
+                5: "LIDAR_RIGHT",
+                6: "LIDAR_RIGHT",
+                7: "LIDAR_RIGHT",
+            },
+        )
+
+    def test_a_single_lidar_gives_every_point_its_channel(self) -> None:
+        """Test that a cloud without an index file is one source, its channel.
+
+        Input: a LIDAR_TOP frame without an index file, and a frame that names no channel.
+        Expected: every point from LIDAR_TOP, and a ValueError for the frame without channel.
+        Check: the source names and indices, and the exception.
+        """
+        frame = self.lidar_point_cloud_samples[0]
+
+        loaded = self.load([frame._replace(channel_name="LIDAR_TOP")], load_lidar_sources=True)
+
+        self.assertEqual(loaded.point_cloud_data.source_names, ("LIDAR_TOP",))
+        self.assertEqual(loaded.point_cloud_data.source_indices.tolist(), [0] * NUM_POINTS)
+        with self.assertRaisesRegex(ValueError, "names no lidar channel"):
+            self.load([frame], load_lidar_sources=True)
+
+    def test_an_index_file_that_does_not_cover_every_point_once_is_refused(self) -> None:
+        """Test that a broken index file fails instead of giving points a wrong source.
+
+        Input: index files that leave rows 3 and 4 to no source, that give row 2 to both
+        sources, and that name a sensor the record does not list.
+        Expected: a ValueError for each.
+        Check: the exceptions and their messages.
+        """
+        unknown = [{"sensor_token": "token-rear", "idx_begin": 0, "length": NUM_POINTS}]
+        cases = (
+            (self.entries(left_length=3, right_begin=5), "to no lidar source"),
+            (self.entries(left_length=3, right_begin=2), "overlap another source"),
+            (unknown, "token-rear"),
+        )
+        for index, (entries, message) in enumerate(cases):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.load([self.merged_frame(entries, index=index)], load_lidar_sources=True)
+
+    def test_sweeps_keep_the_sources_of_their_own_index_files(self) -> None:
+        """Test that the sweep points carry the sources of their own frame.
+
+        Input: a current frame split 3 / 5 between LIDAR_LEFT and LIDAR_RIGHT, and one past
+        sweep split 6 / 2, both loaded with sources.
+        Expected: 16 points, 3 + 6 from LIDAR_LEFT and 5 + 2 from LIDAR_RIGHT.
+        Check: the number of points of each source.
+        """
+        current = self.merged_frame(self.entries(3, 3))
+        sweep = self.merged_frame(self.entries(6, 6), index=1, time_offset=0.05)
+        loaded = self.load([current, sweep], load_lidar_sources=True)
+
+        output = LoadMultiSweepPointsFromFile(
+            past=self.window(1),
+            use_dim=(0, 1, 2, 3),
+            bev_remove_radius=0.0,
+            load_lidar_sources=True,
+        )(loaded)
+
+        points = output.point_cloud_data
+        self.assertEqual(len(points), 16)
+        self.assertEqual(int(points.source_mask(["LIDAR_LEFT"]).sum()), 9)
+        self.assertEqual(int(points.source_mask(["LIDAR_RIGHT"]).sum()), 7)
 
 
 if __name__ == "__main__":
