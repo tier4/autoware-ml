@@ -463,8 +463,7 @@ class Point3DRoPE(nn.Module):
         self.base = float(base)
 
         half = self.chunk // 2
-        inv_freq = 1.0 / (self.base ** (torch.arange(0, self.chunk, 2).float() / self.chunk))
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.register_buffer("inv_freq", self.inverse_frequencies(), persistent=False)
 
         # Constant rotate-half permutation and signs over the full head dim.
         # The unrotated tail maps to itself; its zero sine cancels the term.
@@ -493,14 +492,21 @@ class Point3DRoPE(nn.Module):
         self.register_buffer("cos_table", None, persistent=False)
         self.register_buffer("sin_table", None, persistent=False)
 
+    def inverse_frequencies(self) -> Float[torch.Tensor, " frequencies"]:
+        """Return the float32 frequency ladder of one axis."""
+        return 1.0 / (self.base ** (torch.arange(0, self.chunk, 2).float() / self.chunk))
+
     def bound_to_grid(self, extent: int) -> None:
         """Look the cosines and sines up per coordinate instead of computing them.
 
         Args:
             extent: Exclusive upper bound of every grid coordinate passed afterwards.
         """
-        position = torch.arange(extent, dtype=self.inv_freq.dtype, device=self.inv_freq.device)
-        frequency = torch.cat([self.inv_freq, self.inv_freq.new_zeros(1)])
+        # Float32 from the base, whatever dtype the module was cast to: half precision holds
+        # neither the positions nor the frequencies.
+        inv_freq = self.inverse_frequencies().to(self.inv_freq.device)
+        position = torch.arange(extent, dtype=torch.float32, device=inv_freq.device)
+        frequency = torch.cat([inv_freq, inv_freq.new_zeros(1)])
         angle = position.unsqueeze(1) * frequency.unsqueeze(0)
         self.cos_table = angle.cos().flatten()
         self.sin_table = angle.sin().flatten()

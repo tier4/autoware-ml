@@ -191,6 +191,21 @@ class TestRoPELookup(unittest.TestCase):
                 self.assertTrue(torch.equal(cos, expected_cos))
                 self.assertTrue(torch.equal(sin, expected_sin))
 
+    def test_tables_stay_float32_on_a_half_precision_module(self) -> None:
+        """
+        Input: RoPE cast to float16 and to bfloat16 before it is bound to a grid of 4096.
+        Expected: the tables are bitwise those of a float32 module.
+        """
+        reference = Point3DRoPE(head_dim=32, base=100.0)
+        reference.bound_to_grid(4096)
+        for dtype in (torch.float16, torch.bfloat16):
+            with self.subTest(dtype=dtype):
+                rope = Point3DRoPE(head_dim=32, base=100.0).to(dtype)
+                rope.bound_to_grid(4096)
+
+                self.assertTrue(torch.equal(rope.cos_table, reference.cos_table))
+                self.assertTrue(torch.equal(rope.sin_table, reference.sin_table))
+
     def test_encoder_bounds_each_stage_to_its_pooled_grid(self) -> None:
         """
         Input: an encoder with RoPE in stages 1 and 2, bound to ``SPARSE_SHAPE``.
