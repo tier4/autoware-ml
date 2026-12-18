@@ -37,6 +37,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     StreamPETRHeadOutputs,
 )
 from autoware_ml.models.detection3d.heads.streampetr import StreamPETRHead
+from autoware_ml.models.detection3d.tests.streampetr_fixtures import pad_ground_truth
 from autoware_ml.models.detection3d.task_modules.assigners import HungarianAssigner3D
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NMSFreeBBoxCoder3D
 from autoware_ml.models.detection3d.task_modules.match_costs import (
@@ -124,8 +125,7 @@ def _matching_losses(
     )
     losses = head.loss(
         outputs,
-        [frame[2] for frame in frames],
-        [frame[3] for frame in frames],
+        *pad_ground_truth([frame[2] for frame in frames], [frame[3] for frame in frames]),
         padding_mask=torch.zeros(len(frames), dtype=torch.bool),
     )
     return torch.stack([losses["loss_cls"].detach(), losses["loss_bbox"].detach()])
@@ -178,7 +178,9 @@ def _dn_mixed_gt_worker(rank: int, world_size: int) -> None:
     )
 
     losses = head.loss(
-        outputs, [gt_boxes], [gt_labels], padding_mask=torch.zeros(1, dtype=torch.bool)
+        outputs,
+        *pad_ground_truth([gt_boxes], [gt_labels]),
+        padding_mask=torch.zeros(1, dtype=torch.bool),
     )
 
     # The worker runs in its own process, so it checks with a case of its own.
@@ -250,8 +252,7 @@ def _layer_loss(
     )
     return head.loss(
         head_outputs,
-        [boxes for _, _, boxes, _ in frames],
-        [labels for *_, labels in frames],
+        *pad_ground_truth([boxes for _, _, boxes, _ in frames], [labels for *_, labels in frames]),
         padding_mask=torch.zeros(len(frames), dtype=torch.bool),
         gt_annotated_class_masks=annotated_class_masks,
     )["loss"]
