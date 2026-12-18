@@ -1510,12 +1510,10 @@ class TestStreamPETRPadding(unittest.TestCase):
                         torch.testing.assert_close(padded_losses[key], value, msg=key)
                     denoising = padded_outputs.detection3d().streampetr_head().denoising
                     self.assertIsNotNone(denoising)
-                    self.assertNotIn(2, denoising.batch_indices.tolist())
+                    self.assertFalse(denoising.valid_masks[2].any())
                     self.assertEqual(
-                        denoising.batch_indices.numel(),
-                        real_outputs.detection3d()
-                        .streampetr_head()
-                        .denoising.batch_indices.numel(),
+                        denoising.valid_masks.sum(),
+                        real_outputs.detection3d().streampetr_head().denoising.valid_masks.sum(),
                     )
                     self.assertIsNotNone(padded_images.grad)
                     self.assertEqual(torch.count_nonzero(padded_images.grad[2]), 0)
