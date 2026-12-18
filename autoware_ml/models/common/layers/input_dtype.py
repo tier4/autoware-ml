@@ -85,9 +85,10 @@ class LayerNorm(nn.LayerNorm):
 class MultiheadAttention(nn.Module):
     """Batch-first multi-head attention computing in the dtype of its inputs.
 
-    It holds the parameters of a batch-first ``nn.MultiheadAttention`` under the same names. The
-    attention core is ``scaled_dot_product_attention``, a fused kernel in training and the
-    MatMul-Softmax-MatMul pattern TensorRT fuses in the export.
+    ``nn.MultiheadAttention(batch_first=True)`` takes its inputs in the dtype of its parameters
+    only, so this layer holds the same parameters under the same names and casts them to the
+    dtype of the query. The attention core is ``scaled_dot_product_attention``, a fused kernel in
+    training and the MatMul-Softmax-MatMul pattern TensorRT fuses in the export.
     """
 
     def __init__(self, embed_dim: int, num_heads: int, dropout: float = 0.0) -> None:
