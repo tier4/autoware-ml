@@ -250,7 +250,7 @@ class MotionGTSample(NamedTuple):
           MotionGTSample: The ground truth in the new frame.
         """
 
-        return MotionGTSample(
+        return self._replace(
             agents=self.agents.transform(transformation_matrix),
             map_polylines=(
                 self.map_polylines.transform(transformation_matrix)
