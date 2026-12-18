@@ -173,7 +173,7 @@ datasets:
           _convert_: all
 
           probability: 0.00001
-          out_dir: ${hydra:run.dir}/previews
+          out_dir: ${hydra:runtime.output_dir}/previews
           max_depth: 128.0
           alpha: 1.0
           depth_colormap: jet
