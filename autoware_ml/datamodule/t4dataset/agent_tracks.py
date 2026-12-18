@@ -128,7 +128,7 @@ class SceneTimeline:
           other: Index of the record whose frame the result maps from.
 
         Returns:
-          The transform, composed in float64 so the global poses keep their millimeters.
+          The transform, composed in float64 so it adds no error to the stored poses.
         """
         return np.linalg.inv(self.poses[idx]) @ self.poses[other]
 
@@ -229,7 +229,7 @@ class BoxStateTable:
         box_params = torch.from_numpy(
             np.array(fields[params].to_numpy(), dtype=np.float32).reshape(-1, len(Box3DFieldIndex))
         )
-        # The records store a non-finite velocity for a box at rest whose velocity is not annotated
+        # A box whose velocity is not annotated stores a non-finite one, served as zero
         velocity = box_params[:, Box3DFieldIndex.VELOCITY_X :]
         velocity[~torch.isfinite(velocity)] = 0.0
         self._offsets: Int64[np.ndarray, " num_offsets"] = offsets
