@@ -226,9 +226,9 @@ class ModelGTBatch(NamedTuple):
         """
         Key frames that pad no lane, the samples the logged batch size counts.
 
-        The point loss of the segmentation heads leaves out every sample it does not flag, see
-        ``segmentation3d_point_loss``. The dataset also writes the ignore index on the points of
-        the frames between key frames, see ``skips_unsupervised_frames``.
+        The PTv3 segmentation loss and the Sparse4D detection loss leave the other samples
+        out with it. Other losses rely on the ignore labels the dataset writes on the frames
+        between key frames, see ``skips_unsupervised_frames``.
 
         Returns:
           Bool[Tensor, " batch_size"]: One flag per collated sample.

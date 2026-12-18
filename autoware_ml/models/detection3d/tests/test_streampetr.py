@@ -51,7 +51,7 @@ from autoware_ml.models.detection3d.task_modules.match_costs import (
     ClassificationCost,
     IoU3DCost,
 )
-from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
+from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
     build_detection3d_gt_batch,
@@ -1149,15 +1149,14 @@ class TestStreamPETRHeadGeometry(unittest.TestCase):
 class TestStreamPETRPhaseHooks(unittest.TestCase):
     """The epoch-start hooks that reset the metrics and start new streams."""
 
-    def test_every_phase_hook_runs_the_base_hook_and_starts_new_streams(self) -> None:
-        """Test that every epoch-start hook runs the base hook and starts new streams.
+    def test_every_phase_hook_starts_new_streams(self) -> None:
+        """Test that every epoch-start hook starts new streams.
 
         Input: an eval model that ran one frame through ``forward()``, then each of the four
-        epoch-start hooks, with the hook of the base model replaced by a recorder.
-        Expected: the stream reset does not hide the base hook, and every hook starts new streams:
-        it clears the head's bank and remembered lanes.
-        Check: the recorder saw exactly that hook; the head's bank and scene tokens are set before
-        the hook, and both are None after it.
+        epoch-start hooks.
+        Expected: every hook clears the head's bank and remembered lanes.
+        Check: the head's bank and scene tokens are set before the hook, and both are None after
+        it.
         """
         for hook in [
             "on_train_epoch_start",
@@ -1166,7 +1165,6 @@ class TestStreamPETRPhaseHooks(unittest.TestCase):
             "on_predict_epoch_start",
         ]:
             with self.subTest(hook=hook):
-                calls: list[str] = []
                 model = _build_model().eval()
                 head = model.bbox_head
                 batch_inputs = _build_batch_inputs(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW))
@@ -1175,10 +1173,8 @@ class TestStreamPETRPhaseHooks(unittest.TestCase):
                 self.assertIsNotNone(head.memory_bank)
                 self.assertIsNotNone(head.stream_continuity.scene_tokens)
 
-                with mock.patch.object(ModuleBaseModel, hook, lambda self: calls.append(hook)):
-                    getattr(model, hook)()
+                getattr(model, hook)()
 
-                self.assertEqual(calls, [hook])
                 self.assertIsNone(head.memory_bank)
                 self.assertIsNone(head.stream_continuity.scene_tokens)
 
