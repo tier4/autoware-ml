@@ -18,88 +18,35 @@ import unittest
 
 import torch
 
-from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
-from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTSample
-from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
-from autoware_ml.geometry.points.lidar_points import LiDARPoints
 from autoware_ml.transforms.camera_lidar.depth import LiDARDepthSparseTransform
-from autoware_ml.transforms.camera_lidar.modality import MaskSensorModalities, PointMasking
-from autoware_ml.types.geometry import PointFeatureName
+from autoware_ml.transforms.camera_lidar.modality import LidarMasking, MaskSensorModalities
+from autoware_ml.transforms.camera_lidar.tests.camera_lidar_fixtures import (
+    CAMERA_NAMES,
+    HEIGHT,
+    POINT_LABELS,
+    WIDTH,
+    build_camera_lidar_sample,
+)
 
-CAMERA_NAMES = ("CAM_FRONT", "CAM_LEFT", "CAM_BACK")
-HEIGHT = 8
-WIDTH = 12
-FOCAL_LENGTH = 10.0
+# Lidar source of each of the three points of a merged cloud
+SOURCES = ("LIDAR_LEFT", "LIDAR_RIGHT", "LIDAR_RIGHT")
 
 
-def build_sample(
-    with_points: bool = True, with_cameras: bool = True, with_labels: bool = False
-) -> ModelGTSample:
-    """Build a sample with three points in front of three cameras.
-
-    The cameras share one pinhole model and sit at the LiDAR origin looking along +z, so
-    every point, at a depth of 5 m, projects into every image. The images hold distinct
-    non-zero values per camera.
+def build_merged_sample(with_cameras: bool = True, with_labels: bool = True):
+    """Build a sample whose three points come from two sources of a LIDAR_CONCAT cloud.
 
     Args:
-        with_points: Whether the sample carries the point cloud.
         with_cameras: Whether the sample carries the camera images.
-        with_labels: Whether the sample carries one segmentation label per point.
+        with_labels: Whether the sample carries the segmentation labels.
 
     Returns:
-        ModelGTSample holding the requested parts and no ground-truth boxes.
+        ModelGTSample with the point sources ``SOURCES``.
     """
-    point_cloud_data = None
-    if with_points:
-        point_cloud_data = LiDARPoints(
-            points=torch.tensor(
-                [[0.0, 0.0, 5.0, 0.25], [1.0, 0.0, 5.0, 0.5], [0.0, 1.0, 5.0, 0.75]],
-                dtype=torch.float32,
-            ),
-            point_feature_names=[
-                PointFeatureName.X,
-                PointFeatureName.Y,
-                PointFeatureName.Z,
-                PointFeatureName.INTENSITY,
-            ],
-            timestamp=0.0,
-        )
-    camera_image_data = None
-    if with_cameras:
-        num_cameras = len(CAMERA_NAMES)
-        camera_intrinsics = torch.tensor(
-            [[FOCAL_LENGTH, 0.0, WIDTH / 2], [0.0, FOCAL_LENGTH, HEIGHT / 2], [0.0, 0.0, 1.0]],
-            dtype=torch.float32,
-        ).repeat(num_cameras, 1, 1)
-        lidar2cams = torch.eye(4, dtype=torch.float32).repeat(num_cameras, 1, 1)
-        # Camera index + 1 in every pixel: 1.0, 2.0 and 3.0.
-        images = torch.arange(1, num_cameras + 1, dtype=torch.float32).view(-1, 1, 1, 1)
-        camera_image_data = BaseImages(
-            images=images.expand(num_cameras, 3, HEIGHT, WIDTH).clone(),
-            timestamps=torch.zeros(num_cameras, dtype=torch.float64),
-            camera_intrinsics=camera_intrinsics,
-            camera_names=list(CAMERA_NAMES),
-            lidar2images=compose_lidar2images(camera_intrinsics, lidar2cams),
-            lidar2cams=lidar2cams,
-            distortion_models=["plumb_bob"] * num_cameras,
-            distortion_coefficients=[torch.zeros(5) for _ in range(num_cameras)],
-            augmented_camera_intrinsics=camera_intrinsics.clone(),
-            image_augmentation_matrices=BaseImages.identity_image_augmentation_matrices(
-                camera_intrinsics
-            ),
-        )
-    segmentation3d_gt_sample = None
-    if with_labels:
-        segmentation3d_gt_sample = Segmentation3DGTSample(
-            gt_semantic_mask=torch.tensor([3, 1, 2], dtype=torch.int64), ignore_index=255
-        )
-    return ModelGTSample(
-        lidar_point_cloud_samples=None,
-        image_samples=None,
-        point_cloud_data=point_cloud_data,
-        camera_image_data=camera_image_data,
-        detection3d_gt_bboxes_3d=None,
-        segmentation3d_gt_sample=segmentation3d_gt_sample,
+    return build_camera_lidar_sample(
+        with_cameras=with_cameras,
+        with_labels=with_labels,
+        channel_name="LIDAR_CONCAT",
+        point_source_names=SOURCES,
     )
 
 
@@ -114,12 +61,12 @@ class TestMaskSensorModalities(unittest.TestCase):
         passes, since no part is required while nothing is masked.
         Check: the tensors against copies taken before the call, and no exception.
         """
-        sample = build_sample(with_labels=True)
+        sample = build_camera_lidar_sample(with_labels=True)
         points_before = sample.point_cloud_data.points.clone()
         images_before = sample.camera_image_data.images.clone()
 
         output = MaskSensorModalities()(sample)
-        MaskSensorModalities()(build_sample(with_points=False, with_cameras=False))
+        MaskSensorModalities()(build_camera_lidar_sample(with_points=False, with_cameras=False))
 
         self.assertTrue(torch.equal(output.point_cloud_data.points, points_before))
         self.assertTrue(torch.equal(output.camera_image_data.images, images_before))
@@ -128,15 +75,16 @@ class TestMaskSensorModalities(unittest.TestCase):
     def test_zero_keeps_the_points_and_zeroes_every_feature(self) -> None:
         """Test that zeroed points keep their number and their labels, with all-zero features.
 
-        Input: a sample with three points of four features, their labels and three cameras.
+        Input: a sample with three points of four features, their labels and three cameras,
+        with every lidar masked by ``zero``.
         Expected: a (3, 4) point tensor of zeros, the three labels unchanged and the images
         untouched.
         Check: the point tensor, the labels and the images.
         """
-        sample = build_sample(with_labels=True)
+        sample = build_camera_lidar_sample(with_labels=True)
         images_before = sample.camera_image_data.images.clone()
 
-        output = MaskSensorModalities(point_masking="zero")(sample)
+        output = MaskSensorModalities(mask_all_lidars=True, lidar_masking="zero")(sample)
 
         self.assertTrue(torch.equal(output.point_cloud_data.points, torch.zeros((3, 4))))
         self.assertEqual(output.segmentation3d_gt_sample.gt_semantic_mask.tolist(), [3, 1, 2])
@@ -145,63 +93,164 @@ class TestMaskSensorModalities(unittest.TestCase):
     def test_remove_leaves_an_empty_point_cloud(self) -> None:
         """Test that removed points leave an empty cloud with its feature layout and no labels.
 
-        Input: a sample with three points of four features and their labels.
+        Input: a sample with three points of four features and their labels, with every lidar
+        masked by ``remove``.
         Expected: a (0, 4) point tensor with the four feature names, and an empty label mask.
         Check: the shape, the feature names and the label mask.
         """
-        sample = build_sample(with_cameras=False, with_labels=True)
+        sample = build_camera_lidar_sample(with_cameras=False, with_labels=True)
 
-        output = MaskSensorModalities(point_masking=PointMasking.REMOVE)(sample)
+        output = MaskSensorModalities(mask_all_lidars=True, lidar_masking=LidarMasking.REMOVE)(
+            sample
+        )
 
         self.assertEqual(tuple(output.point_cloud_data.points.shape), (0, 4))
         self.assertEqual(len(output.point_cloud_data.point_feature_names), 4)
         self.assertEqual(tuple(output.segmentation3d_gt_sample.gt_semantic_mask.shape), (0,))
 
+    def test_the_channel_name_masks_the_whole_cloud(self) -> None:
+        """Test that the channel of the point cloud masks every point, with or without sources.
+
+        Input: a LIDAR_TOP sample without point sources (nuScenes) masked by ``LIDAR_TOP``,
+        and a merged sample whose points carry two sources masked by ``LIDAR_CONCAT``.
+        Expected: every point is zeroed in both.
+        Check: the number of non-zero point features.
+        """
+        cases = (
+            (build_camera_lidar_sample(with_cameras=False), "LIDAR_TOP"),
+            (build_merged_sample(with_cameras=False), "LIDAR_CONCAT"),
+        )
+        for sample, name in cases:
+            with self.subTest(name=name):
+                output = MaskSensorModalities(masked_lidar_names=[name])(sample)
+
+                self.assertEqual(int((output.point_cloud_data.points != 0.0).sum()), 0)
+
+    def test_a_source_name_masks_only_the_points_of_that_source(self) -> None:
+        """Test that naming one source of a merged cloud masks its points and keeps the others.
+
+        Input: three points, the first from LIDAR_LEFT and the other two from LIDAR_RIGHT,
+        with their labels 3, 1 and 2, and LIDAR_LEFT masked by ``zero`` and by ``remove``.
+        Expected: with ``zero`` the first point is all zero and the other two are unchanged,
+        with every label kept; with ``remove`` the other two points remain with their labels
+        1 and 2 and their source LIDAR_RIGHT.
+        Check: the point tensor against a copy taken before the call, the labels and the
+        sources of the remaining points.
+        """
+        sample = build_merged_sample(with_cameras=False)
+        points_before = sample.point_cloud_data.points.clone()
+        zeroed = MaskSensorModalities(masked_lidar_names=["LIDAR_LEFT"])(sample)
+        expected = points_before.clone()
+        expected[0] = 0.0
+        self.assertTrue(torch.equal(zeroed.point_cloud_data.points, expected))
+        self.assertEqual(
+            zeroed.segmentation3d_gt_sample.gt_semantic_mask.tolist(), list(POINT_LABELS)
+        )
+
+        sample = build_merged_sample(with_cameras=False)
+        removed = MaskSensorModalities(masked_lidar_names=["LIDAR_LEFT"], lidar_masking="remove")(
+            sample
+        )
+        points = removed.point_cloud_data
+        self.assertTrue(torch.equal(points.points, points_before[1:]))
+        self.assertEqual(removed.segmentation3d_gt_sample.gt_semantic_mask.tolist(), [1, 2])
+        self.assertEqual(
+            [points.source_names[index] for index in points.source_indices.tolist()],
+            ["LIDAR_RIGHT", "LIDAR_RIGHT"],
+        )
+
     def test_masking_an_empty_point_cloud_keeps_it_empty(self) -> None:
         """Test that zeroing or removing the points of an empty cloud leaves it empty.
 
         Input: a sample whose point cloud of four features holds no point, as after a range
-        filter on a sparse frame, with ``zero`` and with ``remove``.
+        filter on a sparse frame, with every lidar masked by ``zero`` and by ``remove``, and a
+        merged cloud with no point left masked by a source name.
         Expected: the cloud stays a (0, 4) tensor with its four feature names.
-        Check: the shape and the feature names for each masking.
+        Check: the shape and the feature names for each case.
         """
-        for point_masking in (PointMasking.ZERO, PointMasking.REMOVE):
-            with self.subTest(point_masking=point_masking):
-                sample = build_sample(with_cameras=False)
-                sample.point_cloud_data.remove_points(torch.zeros(3, dtype=torch.bool))
+        for lidar_masking in LidarMasking:
+            for arguments in ({"mask_all_lidars": True}, {"masked_lidar_names": ["LIDAR_LEFT"]}):
+                with self.subTest(lidar_masking=lidar_masking, arguments=arguments):
+                    sample = build_merged_sample(with_cameras=False, with_labels=False)
+                    sample.point_cloud_data.remove_points(torch.zeros(3, dtype=torch.bool))
 
-                output = MaskSensorModalities(point_masking=point_masking)(sample)
+                    output = MaskSensorModalities(lidar_masking=lidar_masking, **arguments)(sample)
 
-                self.assertEqual(tuple(output.point_cloud_data.points.shape), (0, 4))
-                self.assertEqual(len(output.point_cloud_data.point_feature_names), 4)
+                    self.assertEqual(tuple(output.point_cloud_data.points.shape), (0, 4))
+                    self.assertEqual(len(output.point_cloud_data.point_feature_names), 4)
 
-    def test_masked_points_zero_the_depth_maps(self) -> None:
-        """Test that the LiDAR depth maps of the cameras are zeroed with the points.
+    def test_masking_every_lidar_zeroes_the_depth_maps(self) -> None:
+        """Test that the LiDAR depth maps of the cameras are zeroed when every lidar is masked.
 
-        Input: a sample whose depth maps were built by ``LiDARDepthSparseTransform`` from
-        three points at a depth of 5 m, so each of the three maps holds three pixels of 5.0.
-        Expected: with the points zeroed or removed the depth maps are all zero, with the
-        points kept they stay as built. The images are not touched in any case.
-        Check: the number of non-zero depth pixels before, and the depth maps and images
-        after each masking.
+        Input: a merged sample whose depth maps were built by ``LiDARDepthSparseTransform``
+        from three points at a depth of 5 m, so each of the three maps holds three pixels of
+        5.0, with every lidar masked by ``mask_all_lidars``, by the channel name and by naming
+        both sources, each by ``zero`` and by ``remove``.
+        Expected: the depth maps keep their shape and are all zero, and the images are not
+        touched.
+        Check: the number of non-zero depth pixels before and after, and the images.
         """
-        for point_masking in PointMasking:
-            with self.subTest(point_masking=point_masking):
-                sample = LiDARDepthSparseTransform()(build_sample())
-                depth_before = sample.camera_image_data.depth_maps.clone()
-                images_before = sample.camera_image_data.images.clone()
-                self.assertEqual(int((depth_before == 5.0).sum()), 9)
-                self.assertEqual(int((depth_before != 0.0).sum()), 9)
+        every_lidar = (
+            {"mask_all_lidars": True},
+            {"masked_lidar_names": ["LIDAR_CONCAT"]},
+            {"masked_lidar_names": ["LIDAR_RIGHT", "LIDAR_LEFT"]},
+        )
+        for lidar_masking in LidarMasking:
+            for arguments in every_lidar:
+                with self.subTest(lidar_masking=lidar_masking, arguments=arguments):
+                    sample = LiDARDepthSparseTransform()(build_merged_sample())
+                    depth_before = sample.camera_image_data.depth_maps.clone()
+                    images_before = sample.camera_image_data.images.clone()
+                    self.assertEqual(int((depth_before == 5.0).sum()), 9)
+                    self.assertEqual(int((depth_before != 0.0).sum()), 9)
 
-                output = MaskSensorModalities(point_masking=point_masking)(sample)
+                    output = MaskSensorModalities(lidar_masking=lidar_masking, **arguments)(sample)
 
-                depth_after = output.camera_image_data.depth_maps
-                if point_masking is PointMasking.KEEP:
-                    self.assertTrue(torch.equal(depth_after, depth_before))
-                else:
+                    depth_after = output.camera_image_data.depth_maps
                     self.assertEqual(depth_after.shape, depth_before.shape)
                     self.assertEqual(int((depth_after != 0.0).sum()), 0)
-                self.assertTrue(torch.equal(output.camera_image_data.images, images_before))
+                    self.assertTrue(torch.equal(output.camera_image_data.images, images_before))
+
+    def test_masking_some_lidars_after_the_depth_maps_raises(self) -> None:
+        """Test that one source cannot be masked once the depth maps hold every lidar.
+
+        Input: a merged sample with depth maps built from both sources, and LIDAR_LEFT masked.
+        Expected: a ValueError that says to run the transform before the depth maps.
+        Check: the exception and its message.
+        """
+        sample = LiDARDepthSparseTransform()(build_merged_sample())
+
+        with self.assertRaisesRegex(ValueError, "before the one that builds the depth maps"):
+            MaskSensorModalities(masked_lidar_names=["LIDAR_LEFT"])(sample)
+
+    def test_masking_one_source_before_the_depth_maps_leaves_the_others_in_them(self) -> None:
+        """Test that the depth maps built after removing one source hold the other's points.
+
+        Input: a merged sample, LIDAR_LEFT removed, then ``LiDARDepthSparseTransform``.
+        Expected: each of the three depth maps holds the two LIDAR_RIGHT points at 5 m.
+        Check: the number of depth pixels of 5.0.
+        """
+        sample = MaskSensorModalities(masked_lidar_names=["LIDAR_LEFT"], lidar_masking="remove")(
+            build_merged_sample()
+        )
+
+        output = LiDARDepthSparseTransform()(sample)
+
+        self.assertEqual(int((output.camera_image_data.depth_maps == 5.0).sum()), 6)
+
+    def test_unknown_lidar_name_raises(self) -> None:
+        """Test that a lidar name the sample does not hold fails instead of masking nothing.
+
+        Input: a merged sample masked by LIDAR_REAR, which is none of its sources, and a
+        LIDAR_TOP sample without point sources masked by LIDAR_LEFT.
+        Expected: a ValueError naming the unknown lidar and the sources of the sample, and a
+        ValueError pointing at ``load_lidar_sources``.
+        Check: the exceptions and their messages.
+        """
+        with self.assertRaisesRegex(ValueError, r"no lidar\(s\) \['LIDAR_REAR'\].*LIDAR_LEFT"):
+            MaskSensorModalities(masked_lidar_names=["LIDAR_REAR"])(build_merged_sample())
+        with self.assertRaisesRegex(ValueError, "load_lidar_sources"):
+            MaskSensorModalities(masked_lidar_names=["LIDAR_LEFT"])(build_camera_lidar_sample())
 
     def test_named_cameras_turn_black_and_keep_their_calibration(self) -> None:
         """Test that only the named cameras are zeroed, in place in the camera order.
@@ -214,7 +263,7 @@ class TestMaskSensorModalities(unittest.TestCase):
         Check: each image, the names, ``lidar2cams``, ``lidar2images`` and the intrinsics,
         the points, and the images of the input sample.
         """
-        sample = build_sample()
+        sample = build_camera_lidar_sample()
         before = sample.camera_image_data
         images_before = before.images.clone()
         lidar2cams_before = before.lidar2cams.clone()
@@ -245,7 +294,7 @@ class TestMaskSensorModalities(unittest.TestCase):
         Check: the shape and the number of non-zero pixels, and the depth maps and points
         against copies taken before the call.
         """
-        sample = LiDARDepthSparseTransform()(build_sample())
+        sample = LiDARDepthSparseTransform()(build_camera_lidar_sample())
         depth_before = sample.camera_image_data.depth_maps.clone()
         points_before = sample.point_cloud_data.points.clone()
 
@@ -259,13 +308,13 @@ class TestMaskSensorModalities(unittest.TestCase):
     def test_both_sensors_can_be_masked_at_once(self) -> None:
         """Test that the points and the cameras are masked by one transform.
 
-        Input: a sample with depth maps, ``point_masking: zero`` and ``mask_all_cameras``.
+        Input: a sample with depth maps, ``mask_all_lidars`` and ``mask_all_cameras``.
         Expected: the points, the images and the depth maps are all zero.
         Check: the number of non-zero elements of the three tensors.
         """
-        sample = LiDARDepthSparseTransform()(build_sample())
+        sample = LiDARDepthSparseTransform()(build_camera_lidar_sample())
 
-        output = MaskSensorModalities(point_masking="zero", mask_all_cameras=True)(sample)
+        output = MaskSensorModalities(mask_all_lidars=True, mask_all_cameras=True)(sample)
 
         self.assertEqual(int((output.point_cloud_data.points != 0.0).sum()), 0)
         self.assertEqual(int((output.camera_image_data.images != 0.0).sum()), 0)
@@ -279,59 +328,66 @@ class TestMaskSensorModalities(unittest.TestCase):
         Check: the exception and its message.
         """
         with self.assertRaisesRegex(ValueError, r"no camera\(s\) \['CAM_RIGHT'\]"):
-            MaskSensorModalities(masked_camera_names=["CAM_FRONT", "CAM_RIGHT"])(build_sample())
+            MaskSensorModalities(masked_camera_names=["CAM_FRONT", "CAM_RIGHT"])(
+                build_camera_lidar_sample()
+            )
 
     def test_invalid_arguments_raise(self) -> None:
         """Test that contradicting or unknown arguments fail when the transform is built.
 
-        Input: ``mask_all_cameras`` together with camera names, a single camera name given
-        as a string instead of a list, as a Hydra override without brackets gives it, and the
-        point masking ``blank``, which is not a value of ``PointMasking``.
+        Input: ``mask_all_lidars`` together with lidar names, ``mask_all_cameras`` together
+        with camera names, a single lidar or camera name given as a string instead of a list,
+        as a Hydra override without brackets gives it, and the lidar masking ``keep``, which
+        is not a value of ``LidarMasking``.
         Expected: a ValueError for each.
         Check: the exceptions.
         """
+        with self.assertRaisesRegex(ValueError, "leave masked_lidar_names empty"):
+            MaskSensorModalities(masked_lidar_names=["LIDAR_TOP"], mask_all_lidars=True)
         with self.assertRaisesRegex(ValueError, "leave masked_camera_names empty"):
             MaskSensorModalities(masked_camera_names=["CAM_FRONT"], mask_all_cameras=True)
-        with self.assertRaisesRegex(ValueError, "takes a list of names"):
+        with self.assertRaisesRegex(ValueError, "masked_lidar_names takes a list of names"):
+            MaskSensorModalities(masked_lidar_names="LIDAR_TOP")
+        with self.assertRaisesRegex(ValueError, "masked_camera_names takes a list of names"):
             MaskSensorModalities(masked_camera_names="CAM_LEFT")
         with self.assertRaises(ValueError):
-            MaskSensorModalities(point_masking="blank")
+            MaskSensorModalities(mask_all_lidars=True, lidar_masking="keep")
 
     def test_masked_part_is_required(self) -> None:
         """Test that masking a sensor the sample does not carry fails.
 
-        Input: point masking on a sample without points, and camera masking on a sample
+        Input: lidar masking on a sample without points, and camera masking on a sample
         without images.
         Expected: a KeyError naming the missing key for each. A transform that masks only
         the cameras accepts a sample without points, and the other way round.
         Check: the exceptions, and no exception for the two accepted cases.
         """
-        without_points = build_sample(with_points=False)
-        without_cameras = build_sample(with_cameras=False)
+        without_points = build_camera_lidar_sample(with_points=False)
+        without_cameras = build_camera_lidar_sample(with_cameras=False)
 
-        for point_masking in (PointMasking.ZERO, PointMasking.REMOVE):
-            with self.subTest(point_masking=point_masking):
+        for arguments in ({"mask_all_lidars": True}, {"masked_lidar_names": ["LIDAR_TOP"]}):
+            with self.subTest(arguments=arguments):
                 with self.assertRaisesRegex(KeyError, "point_cloud_data"):
-                    MaskSensorModalities(point_masking=point_masking)(without_points)
+                    MaskSensorModalities(**arguments)(without_points)
         with self.assertRaisesRegex(KeyError, "camera_image_data"):
             MaskSensorModalities(mask_all_cameras=True)(without_cameras)
         with self.assertRaisesRegex(KeyError, "camera_image_data"):
             MaskSensorModalities(masked_camera_names=["CAM_FRONT"])(without_cameras)
         MaskSensorModalities(mask_all_cameras=True)(without_points)
-        MaskSensorModalities(point_masking="zero")(without_cameras)
+        MaskSensorModalities(mask_all_lidars=True)(without_cameras)
 
     def test_probability_zero_skips_the_masking(self) -> None:
         """Test that a transform that is never applied leaves the sample unmasked.
 
-        Input: ``point_masking: zero`` and ``mask_all_cameras`` with a probability of 0.0.
+        Input: ``mask_all_lidars`` and ``mask_all_cameras`` with a probability of 0.0.
         Expected: the points and the images are unchanged.
         Check: the tensors against copies taken before the call.
         """
-        sample = build_sample()
+        sample = build_camera_lidar_sample()
         points_before = sample.point_cloud_data.points.clone()
         images_before = sample.camera_image_data.images.clone()
 
-        output = MaskSensorModalities(point_masking="zero", mask_all_cameras=True, probability=0.0)(
+        output = MaskSensorModalities(mask_all_lidars=True, mask_all_cameras=True, probability=0.0)(
             sample
         )
 
