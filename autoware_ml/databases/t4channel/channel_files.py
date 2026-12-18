@@ -97,11 +97,9 @@ class PointLabelColumn(StrEnum):
 
     Attributes:
       SEMANTIC: Category index of the point.
-      INSTANCE: Instance index of the point, -1 for a point of no object.
     """
 
     SEMANTIC = "label"
-    INSTANCE = "instance"
 
 
 # The 0.x converter writes -1 on every point when the lidar driver records no ring. The
@@ -159,11 +157,6 @@ def open_channel_file(path: str) -> pq.ParquetFile:
     """
 
     return _open_parquet(path, _file_version(path), os.getpid())
-
-
-def channel_frame_count(path: str) -> int:
-    """Number of frames (row groups) of a lidar channel file."""
-    return open_channel_file(path).metadata.num_row_groups
 
 
 def channel_frame_columns(path: str) -> tuple[str, ...]:
@@ -339,16 +332,11 @@ def read_video_frame(path: str, frame_index: int) -> UInt8[np.ndarray, "height w
 
 
 __all__ = [
-    "RING_NOT_RECORDED",
     "LidarColumn",
     "PointLabelColumn",
-    "channel_frame_columns",
-    "channel_frame_count",
     "channel_frame_point_count",
     "is_channel_file",
-    "open_channel_file",
     "read_channel_frame",
-    "read_channel_frame_columns",
     "read_point_labels",
     "read_video_frame",
 ]

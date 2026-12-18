@@ -394,6 +394,16 @@ class TestT4V1RecordsGeneration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported T4dataset schema version ''"):
             self._generator()
 
+    def test_a_box_table_record_without_its_key_is_named(self) -> None:
+        """
+        Input: the scene with an instance record that has no category token.
+        Expected: the generator is not built, and the error names the scenario and the key.
+        """
+        (self.annotation_dir / "instance.json").write_text(json.dumps([{"token": "car0"}]))
+
+        with self.assertRaisesRegex(ValueError, "scenario scene has no 'category_token'"):
+            self._generator()
+
 
 class TestDevkitReadsT4datasetV1(unittest.TestCase):
     def test_the_devkit_is_told_by_its_1_0_schema_package(self) -> None:

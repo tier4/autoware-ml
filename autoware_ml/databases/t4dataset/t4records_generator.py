@@ -14,7 +14,7 @@
 
 """Generator of the dataset records of a T4 scenario."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 import json
 import logging
 import os
@@ -176,6 +176,10 @@ class T4RecordsGenerator:
         Returns:
           tuple[Mapping[str, str], Mapping[str, str]]: Category token of every instance token
             and category name of every category token.
+
+        Raises:
+          ValueError: If the scene has no such directory, or a record of a table lacks its
+            token, its category token or its name.
         """
 
         tables_dir = self.scene_root_path / self.box_annotation_dir
@@ -186,10 +190,16 @@ class T4RecordsGenerator:
             )
         categories = self._load_box_table(tables_dir / "category.json")
         instances = self._load_box_table(tables_dir / "instance.json")
-        return (
-            {instance["token"]: instance["category_token"] for instance in instances},
-            {category["token"]: category["name"] for category in categories},
-        )
+        try:
+            return (
+                {instance["token"]: instance["category_token"] for instance in instances},
+                {category["token"]: category["name"] for category in categories},
+            )
+        except KeyError as error:
+            raise ValueError(
+                f"A record of the instance or category table of {tables_dir} in scenario "
+                f"{self.scenario_data.scenario_id} has no {error.args[0]!r}."
+            ) from error
 
     def _load_box_table(self, table_path: Path) -> Sequence[Mapping[str, Any]]:
         """
@@ -942,24 +952,19 @@ class T4RecordsGenerator:
                 f"a {self.lidar_channel.value} frame."
             )
 
-    def _extract_lidar_sources(self) -> Sequence[LidarSourceDataModel]:
+    def _lidar_source_candidates(self) -> Iterator[tuple[Sensor, CalibratedSensor, str]]:
         """
-        Extract lidar sources metadata from a T4 Sample.
+        Sensors a lidar source can be built from, in the order of their table.
 
-        Returns:
-          LidarSourcesMetaData: Lidar sources metadata of the T4 sample.
+        Yields:
+          tuple[Sensor, CalibratedSensor, str]: The record carrying the channel and the
+            modality of a sensor, the record carrying its sensor to ego pose, and the sensor
+            token of its lidar source.
         """
 
-        # First, read lidar source sensor tokens from the sample data
         calibrated_sensor_records: Sequence[CalibratedSensor] = getattr(
             self.t4_devkit_dataset, SchemaName.CALIBRATED_SENSOR, []
         )
-
-        if not len(calibrated_sensor_records):
-            return []
-
-        lidar_source_channel_names = []
-        lidar_source_data_models = []
         for calibrated_sensor_record in calibrated_sensor_records:
             try:
                 sensor_record: Sensor = self.t4_devkit_dataset.get(
@@ -967,7 +972,20 @@ class T4RecordsGenerator:
                 )
             except ValueError:
                 continue
+            yield sensor_record, calibrated_sensor_record, sensor_record.token
 
+    def _extract_lidar_sources(self) -> Sequence[LidarSourceDataModel]:
+        """
+        Extract lidar sources metadata from the sensors of the scene.
+
+        Returns:
+          Sequence[LidarSourceDataModel]: One lidar source per lidar channel, the first
+            calibration of a channel.
+        """
+
+        lidar_source_channel_names = []
+        lidar_source_data_models = []
+        for sensor_record, calibration_record, sensor_token in self._lidar_source_candidates():
             modality = getattr(sensor_record, self.__MODALITY_STRING, None)
             modality_value = getattr(modality, self.__VALUE_STRING, None)
             if modality_value != Modality.LIDAR:
@@ -978,9 +996,9 @@ class T4RecordsGenerator:
                 lidar_source_data_models.append(
                     LidarSourceDataModel(
                         channel_name=sensor_record.channel,
-                        sensor_token=sensor_record.token,
-                        translation=calibrated_sensor_record.translation,
-                        rotation=calibrated_sensor_record.rotation.rotation_matrix,
+                        sensor_token=sensor_token,
+                        translation=calibration_record.translation,
+                        rotation=calibration_record.rotation.rotation_matrix,
                     )
                 )
 

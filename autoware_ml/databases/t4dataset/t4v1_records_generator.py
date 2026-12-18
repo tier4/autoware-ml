@@ -28,7 +28,7 @@ installed. What differs from the 0.x records:
   one Parquet file as well, which the lidarseg record of every labelled frame names.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from functools import cached_property
 import importlib.util
 import json
@@ -39,11 +39,9 @@ import numpy as np
 from jaxtyping import Float32
 
 from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
-from autoware_ml.databases.schemas.lidar_sources import LidarSourceDataModel
 from autoware_ml.databases.t4channel.channel_files import is_channel_file, read_channel_frame
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
 from autoware_ml.databases.t4pack.t4pack_frame import T4PackFrame
-from autoware_ml.types.sensor import Modality
 
 MANIFEST_FILENAME = "manifest.json"
 SUPPORTED_SCHEMA_MAJOR_VERSION = "1"
@@ -322,34 +320,20 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
             for record in json.loads(calibrated_sensor_path.read_text())
         }
 
-    def _extract_lidar_sources(self) -> Sequence[LidarSourceDataModel]:
+    def _lidar_source_candidates(self) -> Iterator[tuple[Any, Any, str]]:
         """
-        Extract lidar sources metadata from the sensor table.
+        Sensors a lidar source can be built from, in the order of the sensor table.
 
-        Returns:
-          Sequence[LidarSourceDataModel]: One lidar source per lidar channel, in the order of
-            the sensor table. A sensor record is its own calibration, so a channel has one.
-            The source of a 0.x scene keeps its 0.x sensor token, which the per-point source
-            index files of the scene are keyed by; the 1.0 sensor record carries the 0.x
-            calibrated sensor token instead.
+        Yields:
+          tuple[Any, Any, str]: A sensor record twice, since it is its own calibration, and
+            the sensor token of its lidar source. The source of a 0.x scene keeps its 0.x
+            sensor token, which the per-point source index files of the scene are keyed by;
+            the 1.0 sensor record carries the 0.x calibrated sensor token instead.
         """
 
-        lidar_source_channel_names = []
-        lidar_source_data_models = []
         for sensor_record in self.t4_devkit_dataset.sensor:
-            if sensor_record.modality.value != Modality.LIDAR:
-                continue
-            if sensor_record.channel in lidar_source_channel_names:
-                continue
-            lidar_source_channel_names.append(sensor_record.channel)
-            lidar_source_data_models.append(
-                LidarSourceDataModel(
-                    channel_name=sensor_record.channel,
-                    sensor_token=self._v0_sensor_tokens.get(
-                        sensor_record.token, sensor_record.token
-                    ),
-                    translation=sensor_record.translation,
-                    rotation=sensor_record.rotation.rotation_matrix,
-                )
+            yield (
+                sensor_record,
+                sensor_record,
+                self._v0_sensor_tokens.get(sensor_record.token, sensor_record.token),
             )
-        return lidar_source_data_models
