@@ -44,6 +44,7 @@ nav = [
     { "PointTransformerV3" = "models/ptv3.md" },
     { "LitePT" = "models/litept.md" },
     { "Sparse4D" = "models/sparse4d.md" },
+    { "SparseDrive" = "models/sparsedrive.md" },
   ]},
   { "Contributing" = [
     { "Contribution Overview" = "contributing/contribution-overview.md" },

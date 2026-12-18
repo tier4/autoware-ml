@@ -11,6 +11,8 @@ Sparse4D (experimental) is a temporal lidar model built on sparse instances. `Sp
 
 The model streams the frames of every scenario in order, so it trains and runs on scenes at a steady frame rate, such as 10 Hz scenes, see `StreamingDataModule`.
 
+[SparseDrive](sparsedrive.md) builds its heads on this model.
+
 ## Summary
 
 | Property     | Value                                                               |
