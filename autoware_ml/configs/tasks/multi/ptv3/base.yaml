@@ -71,10 +71,15 @@ deploy:
           post_center_range: ${model.bbox_head.bbox_coder.post_center_range}
           class_names: ${taxonomy.detection3d.class_names}
         modify_graph:
-          _target_: autoware_ml.utils.onnx_modifiers.TransHeadTensorRTModifier
-          k: ${num_proposals}
-          topk_node_name_substring: /bbox_head/TopK
-          attention_node_name_substring: /bbox_head/decoder
+          trans_head:
+            _target_: autoware_ml.utils.onnx_modifiers.TransHeadTensorRTModifier
+            k: ${num_proposals}
+            topk_node_name_substring: /bbox_head/TopK
+            attention_node_name_substring: /bbox_head/decoder
+          onnxkata:
+            _target_: autoware_ml.utils.onnx_modifiers.rewrite_with_onnxkata
+            _partial_: true
+            select: [split-topk-per-row]
   tensorrt:
     enabled: false
 
