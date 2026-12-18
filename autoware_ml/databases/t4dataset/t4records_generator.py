@@ -190,15 +190,35 @@ class T4RecordsGenerator:
             )
         categories = self._load_box_table(tables_dir / "category.json")
         instances = self._load_box_table(tables_dir / "instance.json")
+        return (
+            self._index_box_table(tables_dir / "instance.json", instances, "category_token"),
+            self._index_box_table(tables_dir / "category.json", categories, "name"),
+        )
+
+    def _index_box_table(
+        self, table_path: Path, records: Sequence[Mapping[str, Any]], value_key: str
+    ) -> Mapping[str, str]:
+        """
+        Index one of the tables the box names come from by the token of its records.
+
+        Args:
+          table_path: Path of the table, for the error message.
+          records: Records of the table.
+          value_key: Key of the value every record is indexed to.
+
+        Returns:
+          Mapping[str, str]: Value of every record by its token.
+
+        Raises:
+          ValueError: If a record lacks its token or the value.
+        """
+
         try:
-            return (
-                {instance["token"]: instance["category_token"] for instance in instances},
-                {category["token"]: category["name"] for category in categories},
-            )
+            return {record["token"]: record[value_key] for record in records}
         except KeyError as error:
             raise ValueError(
-                f"A record of the instance or category table of {tables_dir} in scenario "
-                f"{self.scenario_data.scenario_id} has no {error.args[0]!r}."
+                f"A record of {table_path} in scenario {self.scenario_data.scenario_id} has no "
+                f"{error.args[0]!r}."
             ) from error
 
     def _load_box_table(self, table_path: Path) -> Sequence[Mapping[str, Any]]:
@@ -258,6 +278,10 @@ class T4RecordsGenerator:
 
         if self.scenario_data.dataset_params.non_key_frames:
             tokens = self._lidar_frame_tokens()
+            # A scene without samples has no records. A scene with samples and no annotated
+            # one would drop its lidar frames without a word.
+            if not tokens and self.t4_devkit_dataset.sample:
+                raise ValueError(self._no_records_message())
             key_frames = [
                 token
                 for token in tokens

@@ -20,7 +20,7 @@ migrated scene, so the tests run with any t4-devkit installed.
 
 from __future__ import annotations
 
-import importlib
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -373,16 +373,36 @@ class TestT4V1RecordsGeneration(unittest.TestCase):
 
     def test_a_scene_without_a_lidar_key_frame_names_the_cause(self) -> None:
         """
-        Input: the scene with no lidar frame marked as a key frame.
+        Input: the scene with no lidar frame marked as a key frame, read sample by sample and
+          with non_key_frames.
         Expected: record generation fails and says that no lidar frame is a key frame, not
-          that the scene has no samples.
+          that the scene has no samples, and does not return no record.
         """
-        generator = self._generator(key_frames=set())
+        for non_key_frames in (False, True):
+            generator = self._generator(non_key_frames=non_key_frames, key_frames=set())
+            with (
+                self.subTest(non_key_frames=non_key_frames),
+                self.assertRaisesRegex(
+                    ValueError, "none of the LIDAR_TOP frames of its scene is a key frame"
+                ),
+            ):
+                generator.generate_dataset_records()
 
-        with self.assertRaisesRegex(
-            ValueError, "none of the LIDAR_TOP frames of its scene is a key frame"
-        ):
+    def test_a_scene_without_samples_is_not_blamed_on_its_key_frames(self) -> None:
+        """
+        Input: the scene with an empty sample table, read sample by sample and with
+          non_key_frames.
+        Expected: sample by sample the generation fails for a scene without samples; with
+          non_key_frames it has no records, as for a 0.x scene.
+        """
+        generator = self._generator()
+        generator.t4_devkit_dataset.sample = []
+        with self.assertRaisesRegex(ValueError, "its scene has no samples"):
             generator.generate_dataset_records()
+
+        generator = self._generator(non_key_frames=True)
+        generator.t4_devkit_dataset.sample = []
+        self.assertEqual(generator.generate_dataset_records(), [])
 
     def test_a_manifest_without_a_schema_version_is_rejected(self) -> None:
         """
@@ -401,23 +421,26 @@ class TestT4V1RecordsGeneration(unittest.TestCase):
         """
         (self.annotation_dir / "instance.json").write_text(json.dumps([{"token": "car0"}]))
 
-        with self.assertRaisesRegex(ValueError, "scenario scene has no 'category_token'"):
+        with self.assertRaisesRegex(
+            ValueError, "instance.json in scenario scene has no 'category_token'"
+        ):
             self._generator()
 
 
 class TestDevkitReadsT4datasetV1(unittest.TestCase):
     def test_the_devkit_is_told_by_its_1_0_schema_package(self) -> None:
         """
-        Input: the t4-devkit installed in this environment.
-        Expected: it is taken as a 1.0 devkit exactly when its 1.0 schema package imports.
+        Input: a t4-devkit with and one without the package ``t4_devkit.schema.v1``.
+        Expected: only the devkit that ships the package is taken as a 1.0 devkit.
+        Check: the answer for both, and the package that is looked up.
         """
-        try:
-            importlib.import_module("t4_devkit.schema.v1")
-            ships_v1_schema = True
-        except ModuleNotFoundError:
-            ships_v1_schema = False
-
-        self.assertEqual(devkit_reads_t4dataset_v1(), ships_v1_schema)
+        for spec, reads_v1 in ((object(), True), (None, False)):
+            with (
+                self.subTest(reads_v1=reads_v1),
+                mock.patch.object(importlib.util, "find_spec", return_value=spec) as find_spec,
+            ):
+                self.assertEqual(devkit_reads_t4dataset_v1(), reads_v1)
+                find_spec.assert_called_once_with("t4_devkit.schema.v1")
 
 
 if __name__ == "__main__":

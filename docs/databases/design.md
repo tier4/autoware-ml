@@ -280,7 +280,8 @@ records. It differs from `T4RecordsGenerator` in what the 1.0 tables changed:
   the same from both generators.
 - `sample` lists every frame of the recording. The annotated samples are the ones whose LiDAR
   frame is a key frame, which are the samples of the 0.x scene. A scene where no sample has a
-  frame of the lidar channel of the database fails record generation.
+  frame of the lidar channel of the database fails record generation, and so does a scene
+  none of whose lidar frames is a key frame, with `non_key_frames` as well.
 - A 1.0 frame names no per-point source index file (`lidar_pointcloud_source_relative_path` is
   null): the source of a point is a column of the LiDAR file, which no transform reads yet. A
   dataset that serves single lidar sources (`lidar_sources`) therefore rejects a 1.0 scene.

@@ -332,9 +332,6 @@ def read_video_frame(path: str, frame_index: int) -> UInt8[np.ndarray, "height w
 
 
 __all__ = [
-    "LidarColumn",
-    "PointLabelColumn",
-    "channel_frame_point_count",
     "is_channel_file",
     "read_channel_frame",
     "read_point_labels",

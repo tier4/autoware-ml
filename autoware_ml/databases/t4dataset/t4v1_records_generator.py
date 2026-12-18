@@ -171,6 +171,8 @@ class T4V1RecordsGenerator(T4RecordsGenerator):
           str: The cause, worded to follow "contributes no records: ".
         """
 
+        if not self.t4_devkit_dataset.sample:
+            return super()._no_samples_cause()
         return f"none of the {self.lidar_channel.value} frames of its scene is a key frame"
 
     def _point_count(self, count: int | None) -> int:
