@@ -102,13 +102,14 @@ sequenceDiagram
 Each piece of state is registered with `add_state(name, default, dist_reduce_fx)`, the reduce
 function torchmetrics uses to combine that state across GPUs.
 
-| Suite                                      | `prefix`   | Reads                                   | State (`dist_reduce_fx`)                                  |
-| ------------------------------------------ | ---------- | --------------------------------------- | --------------------------------------------------------- |
-| `Detection3DMetricSuite`                   | `det3d`    | `EvalOutput.detection3d` frames         | per-frame box tensors as list states (`None`)             |
-| `Segmentation3DConfusionMatrixMetricSuite` | `seg3d`    | `EvalOutput.segmentation3d` frames      | one confusion tensor over (filter, range) buckets (`sum`) |
-| `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-frame point tensors (`None`)                          |
-| `TrackingMetricSuite`                      | `track`    | `EvalOutput.detection3d` with track ids | per-frame box and track id tensors (`None`)               |
-| `MotionMetricSuite`                        | `motion`   | `EvalOutput.motion` frames              | per-frame trajectory tensors (`None`)                     |
+| Suite                                      | `prefix`     | Reads                                   | State (`dist_reduce_fx`)                                  |
+| ------------------------------------------ | ------------ | --------------------------------------- | --------------------------------------------------------- |
+| `Detection3DMetricSuite`                   | `det3d`      | `EvalOutput.detection3d` frames         | per-frame box tensors as list states (`None`)             |
+| `Segmentation3DConfusionMatrixMetricSuite` | `seg3d`      | `EvalOutput.segmentation3d` frames      | one confusion tensor over (filter, range) buckets (`sum`) |
+| `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt`   | `EvalOutput.segmentation3d` with scores | per-frame point tensors (`None`)                          |
+| `TrackingMetricSuite`                      | `track`      | `EvalOutput.detection3d` with track ids | per-frame box and track id tensors (`None`)               |
+| `MotionMetricSuite`                        | `motion`     | `EvalOutput.motion` frames              | per-frame trajectory tensors (`None`)                     |
+| `OnlineMapMetricSuite`                     | `online_map` | `EvalOutput.online_map` frames          | per-frame polyline tensors (`None`)                       |
 
 - **Confusion counts `sum`.** A confusion matrix is a bounded sufficient statistic, so adding the
   per-rank tensors is exact.
@@ -238,6 +239,7 @@ optional capability adds a concrete requirement, checked loud at the first batch
 | segmentation metrics                             | `segmentation3d` frames, point metrics their `scores` | none                       |
 | tracking metrics, `min_observed_points`          | `gt_instance_ids`, `gt_num_points`, `frame_meta`      | none                       |
 | motion metrics                                   | `motion` frames, `gt_instance_ids`, `gt_num_points`   | none                       |
+| online map metrics                               | `online_map` frames                                   | none                       |
 | ground-truth point filter, occlusion split       | `gt_num_points` on the detection frames               | none                       |
 | corridor filter (straight strip)                 | none                                                  | none                       |
 | region filters and collision filter              | `frame_meta` (ego pose, lanelet map path) per frame   | one lanelet2 map per scene |
@@ -1381,6 +1383,12 @@ confident error is what hides an obstacle.
 `MotionMetricSuite` scores the trajectories a motion model predicts for its detections. It keeps the predictions from `score_threshold` on and the ground truth boxes the stream has observed with `min_observed_points` as in the tracking suite, both within the `max_distance` of their class in `class_table`, and matches the predictions to the boxes of their class by BEV center distance in score order up to `match_distance`.
 
 `AgentMotionSummary` reports `minADE`, the smallest mean displacement of the modes over the known future steps of a matched agent, and for the agents known at the last step of the horizon `minFDE`, the smallest endpoint displacement, `MR`, the share of them whose best endpoint lies farther than `miss_distance`, and `EPA`, the hits minus half the false positives over the boxes known at the last step. It reports every value per class and as the mean over the classes. `AgentForecastSummary` scores the matched agents known at the last step as the Argoverse 2 motion forecasting benchmark does: `minADE<K>`, `minFDE<K>` and `MR<K>` of the mode whose endpoint is closest, `minADE1`, `minFDE1` and `MR1` of the most likely mode, `cvADE`, `cvFDE` and `cvMR` of the detection moved at its own velocity over the `step_seconds` of its frame, `advantage`, the ratio of `cvADE` to `minADE<K>`, and the number of `agents`, over all agents and per class.
+
+## Online map metrics
+
+`OnlineMapMetricSuite` scores the map polylines a model predicts. It resamples every polyline to `num_dense_points` points at equal steps along its length and measures the chamfer distance, the mean of both directional mean nearest point distances, as MapTR does. The predictions of a class are matched per frame in score order to the closest free ground truth polyline of the class within a threshold. MapTR instead counts a prediction whose closest ground truth polyline is already taken as a false positive, so its AP can come out slightly lower.
+
+`MapVectorAP` reports the average precision `AP_<class>_<threshold>` (for example `AP_divider_0p5m`) for every class and every chamfer threshold of `thresholds` (0.5, 1.0 and 1.5 m by default), `AP_<class>`, its mean over the thresholds, and `mAP`, the mean over the classes. A class without ground truth polylines is left out.
 
 ## Attaching metrics
 
