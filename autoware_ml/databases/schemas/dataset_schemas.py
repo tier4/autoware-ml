@@ -168,10 +168,11 @@ class DatasetTableSchema:
             first_frame.field(LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix.name),
             first_frame.field(LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix.name),
         )
-        return LidarFrameDatasetSchema.points_to_global_matrix(
-            poses.to_series(0).to_numpy().astype(np.float64),
-            poses.to_series(1).to_numpy().astype(np.float64),
-        )
+        # The points and the boxes of a record live in the frame of its lidar sensor, so the
+        # sensor mounting comes first, then the ego pose of the frame
+        ego_pose_to_global = poses.to_series(0).to_numpy().astype(np.float64)
+        sensor_to_ego = poses.to_series(1).to_numpy().astype(np.float64)
+        return ego_pose_to_global @ sensor_to_ego
 
 
 class DatasetRecord(BaseModel, DataModelInterface):
