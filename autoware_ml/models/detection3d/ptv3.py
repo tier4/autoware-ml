@@ -40,6 +40,7 @@ from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.models.common.layers.input_dtype import Conv2d, Linear
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
@@ -101,7 +102,7 @@ class PTv3Det3DFeatureFusion(nn.Module):
 
 
 class PTv3BEVProjection(nn.Module):
-    """Project PTv3 point features onto a dense BEV canvas."""
+    """Project PTv3 point features onto a dense BEV canvas, in the dtype of the features."""
 
     def __init__(
         self,
@@ -126,12 +127,12 @@ class PTv3BEVProjection(nn.Module):
         self.out_channels = out_channels
         self.assume_valid_grid_coord = assume_valid_grid_coord
         self.point_proj = nn.Sequential(
-            nn.Linear(in_channels, out_channels, bias=False),
+            Linear(in_channels, out_channels, bias=False),
             nn.BatchNorm1d(out_channels),
             nn.ReLU(inplace=True),
         )
         self.bev_refine = nn.Sequential(
-            nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            Conv2d(out_channels, out_channels, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(out_channels),
             nn.ReLU(inplace=True),
         )
@@ -189,7 +190,7 @@ class PTv3BEVProjection(nn.Module):
 
 
 class PTv3BEVResidualBlock(nn.Module):
-    """Refine dense BEV features with a residual 2D convolution block."""
+    """Refine dense BEV features with a residual 2D convolution block, in their dtype."""
 
     def __init__(self, in_channels: int, out_channels: int, dilation: int = 1) -> None:
         """Initialize the residual BEV block.
@@ -201,7 +202,7 @@ class PTv3BEVResidualBlock(nn.Module):
         """
         super().__init__()
         padding = dilation
-        self.conv1 = nn.Conv2d(
+        self.conv1 = Conv2d(
             in_channels,
             out_channels,
             kernel_size=3,
@@ -210,7 +211,7 @@ class PTv3BEVResidualBlock(nn.Module):
             bias=False,
         )
         self.norm1 = nn.BatchNorm2d(out_channels, eps=1e-3, momentum=0.01)
-        self.conv2 = nn.Conv2d(
+        self.conv2 = Conv2d(
             out_channels,
             out_channels,
             kernel_size=3,
@@ -223,7 +224,7 @@ class PTv3BEVResidualBlock(nn.Module):
             self.shortcut = nn.Identity()
         else:
             self.shortcut = nn.Sequential(
-                nn.Conv2d(in_channels, out_channels, kernel_size=1, bias=False),
+                Conv2d(in_channels, out_channels, kernel_size=1, bias=False),
                 nn.BatchNorm2d(out_channels, eps=1e-3, momentum=0.01),
             )
         self.activation = nn.ReLU(inplace=True)
@@ -237,7 +238,7 @@ class PTv3BEVResidualBlock(nn.Module):
 
 
 class PTv3BEVEncoder(nn.Module):
-    """Refine scattered PTv3 BEV features before dense detection heads."""
+    """Refine scattered PTv3 BEV features before dense detection heads, in their dtype."""
 
     def __init__(
         self,
@@ -256,7 +257,7 @@ class PTv3BEVEncoder(nn.Module):
         """
         super().__init__()
         self.stem = nn.Sequential(
-            nn.Conv2d(in_channels, hidden_channels, kernel_size=3, padding=1, bias=False),
+            Conv2d(in_channels, hidden_channels, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(hidden_channels, eps=1e-3, momentum=0.01),
             nn.ReLU(inplace=True),
         )
