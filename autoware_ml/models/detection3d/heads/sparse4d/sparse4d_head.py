@@ -881,7 +881,7 @@ class Sparse4DHead(nn.Module):
         # The counts of every layer in one reduction, the host reads them back once
         avg_factors = reduce_mean_count(
             outputs.classification.new_tensor(
-                [float(t.num_pos) for t in targets], dtype=torch.float32
+                [float(layer_targets.num_pos) for layer_targets in targets], dtype=torch.float32
             )
         ).tolist()
         for layer_index, layer_targets in enumerate(targets):
