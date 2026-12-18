@@ -40,6 +40,8 @@ from autoware_ml.types.geometry import Box3DFieldIndex
 from autoware_ml.types.motion import AgentRole
 
 FRAMES = 21
+# Unix time of the first frame, so the step times carry the rounding of real timestamps
+EPOCH_SECONDS = 1.7e9
 # The scene lies this far along the map x axis, where a float32 pose would lose millimeters
 MAP_X = 65000.0
 # The walker is a trained class, the parked car a label the taxonomy drops
@@ -117,7 +119,7 @@ def record(
     """Record of a 10 Hz frame of the scene, its lidar mounted at the given pose of the ego."""
     return {
         DatasetTableSchema.SCENARIO_ID.name: "scene",
-        DatasetTableSchema.TIMESTAMP_SECONDS.name: 100.0 + 0.1 * frame,
+        DatasetTableSchema.TIMESTAMP_SECONDS.name: EPOCH_SECONDS + 0.1 * frame,
         DatasetTableSchema.BOXES_3D.name: boxes,
         DatasetTableSchema.LIDAR_FRAMES.name: [
             {
@@ -503,3 +505,12 @@ class TestT4AgentTracks(unittest.TestCase):
         """
         with self.assertRaisesRegex(ValueError, "half a step"):
             task(records(), step_seconds=0.1, time_tolerance_seconds=0.05)
+
+    def test_a_tolerance_of_half_a_key_frame_interval_is_rejected(self) -> None:
+        """
+        Input: 0.5 s steps over key frames 0.1 s apart, with a tolerance of 0.06 s, below half
+            a step but above half the key frame interval.
+        Expected: ValueError, a step missing its key frame would take the one 0.1 s off.
+        """
+        with self.assertRaisesRegex(ValueError, "half the 0.100 s between two key frames"):
+            task(records(), time_tolerance_seconds=0.06)

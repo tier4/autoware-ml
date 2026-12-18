@@ -66,14 +66,10 @@ class SceneTimeline:
           sparse_key_frames: Accept scenarios whose key frames come less often than the steps.
 
         Raises:
-          ValueError: If a setting is out of range, no scenario holds two key frames, or the key
-            frames of a scenario come less often than the steps and ``sparse_key_frames`` is off.
+          ValueError: If the tolerance reaches half a step or half the time between two key
+            frames, no scenario holds two key frames, or the key frames of a scenario come less
+            often than the steps and ``sparse_key_frames`` is off.
         """
-        if agent_steps < 1 or step_seconds <= 0:
-            raise ValueError(
-                f"Futures need positive horizons and steps, got agent_steps={agent_steps}, "
-                f"step_seconds={step_seconds}."
-            )
         if not 0 < time_tolerance_seconds < step_seconds / 2:
             raise ValueError(
                 f"time_tolerance_seconds={time_tolerance_seconds} must be positive and below "
@@ -82,6 +78,12 @@ class SceneTimeline:
         intervals = self._key_frame_intervals(records)
         if len(records) and not intervals:
             raise ValueError("No scenario of the records holds two key frames to build futures.")
+        if intervals and time_tolerance_seconds >= min(intervals.values()) / 2:
+            raise ValueError(
+                f"time_tolerance_seconds={time_tolerance_seconds} must be below half the "
+                f"{min(intervals.values()):.3f} s between two key frames, so a step without its "
+                "own key frame never takes the one next to it."
+            )
         sparse = {
             scenario: interval
             for scenario, interval in intervals.items()
