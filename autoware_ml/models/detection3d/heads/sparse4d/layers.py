@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 
 import torch.nn as nn
 
@@ -25,7 +27,7 @@ from autoware_ml.models.common.layers.input_dtype import LayerNorm, Linear
 
 def linear_relu_ln(
     embed_dims: int, in_loops: int, out_loops: int, input_dims: int
-) -> list[nn.Module]:
+) -> Sequence[nn.Module]:
     """Stack ``Linear + ReLU`` blocks terminated by LayerNorm per outer loop."""
     layers: list[nn.Module] = []
     current_dims = input_dims
