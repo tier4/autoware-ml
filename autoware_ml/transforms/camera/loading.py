@@ -19,6 +19,7 @@ from __future__ import annotations
 import torch
 from torchvision.io import ImageReadMode, decode_image
 
+from autoware_ml.databases.t4channel.channel_files import read_video_frame
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.transforms.base import BaseTransform
@@ -56,11 +57,13 @@ class LoadImagesFromFile(BaseTransform):
         self.color_type = color_type
         self.normalize_to_unit = normalize_to_unit
 
-    def load_image(self, image_path: str) -> torch.Tensor:
+    def load_image(self, image_path: str, frame_index: int | None = None) -> torch.Tensor:
         """Read one image from disk as a float32 (num_channels, height, width) tensor.
 
         Args:
-            image_path: Path of the image file.
+            image_path: Path of the image file, or of the video of the camera channel of a
+              T4dataset 1.0 scene.
+            frame_index: Index of the frame in the video, None for an image file.
 
         Returns:
             torch.Tensor: The image in channel first layout, in unit range when
@@ -68,7 +71,15 @@ class LoadImagesFromFile(BaseTransform):
         """
         # The channel orders are named after torchvision's read modes.
         read_mode = ImageReadMode[self.color_type.name]
-        decoded_image = decode_image(image_path, mode=read_mode).to(torch.float32)
+        if frame_index is None:
+            decoded_image = decode_image(image_path, mode=read_mode).to(torch.float32)
+        else:
+            # The video reader serves RGB, the only channel order there is
+            decoded_image = (
+                torch.from_numpy(read_video_frame(image_path, frame_index))
+                .permute(2, 0, 1)
+                .to(torch.float32)
+            )
         if self.normalize_to_unit:
             decoded_image = decoded_image / 255.0
         return decoded_image
@@ -92,7 +103,9 @@ class LoadImagesFromFile(BaseTransform):
 
         camera_intrinsics = torch.stack([sample.camera_intrinsic for sample in image_samples])
         camera_image_data = BaseImages(
-            images=torch.stack([self.load_image(sample.image_path) for sample in image_samples]),
+            images=torch.stack(
+                [self.load_image(sample.image_path, sample.frame_index) for sample in image_samples]
+            ),
             depth_maps=None,  # No depth is loaded from an image file
             timestamps=torch.tensor(
                 [sample.timestamp for sample in image_samples], dtype=torch.float64

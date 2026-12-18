@@ -118,15 +118,15 @@ class TestRecordsGenerator(unittest.TestCase):
         self.database_root_path = Path(self._tmp_dir.name)
         scene_dir = self.database_root_path / _DATASET_NAME / _SCENARIO_ID / _SCENARIO_VERSION
         (scene_dir / "annotation").mkdir(parents=True)
+        # The generator reads the box category tables of the scene at construction
+        for table in ("category.json", "instance.json"):
+            (scene_dir / "annotation" / table).write_text("[]")
         self.devkit = _SceneDevkit()
         devkit_patch = patch.object(
             t4records_generator, "T4Devkit", lambda data_root, verbose: self.devkit
         )
-        table_patch = patch.object(t4records_generator, "load_table", lambda path, schema: [])
         devkit_patch.start()
-        table_patch.start()
         self.addCleanup(devkit_patch.stop)
-        self.addCleanup(table_patch.stop)
 
     def _build_generator(self, status: bool | None) -> T4RecordsGenerator:
         """Build a generator over a scenario declaring ``status``."""

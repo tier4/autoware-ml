@@ -145,9 +145,7 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         self.enterContext(
             mock.patch.object(t4records_generator, "T4Devkit", lambda data_root, verbose: devkit)
         )
-        self.enterContext(
-            mock.patch.object(t4records_generator, "load_table", lambda path, schema: [])
-        )
+        self.enterContext(mock.patch.object(T4RecordsGenerator, "_load_box_table", return_value=[]))
         self.generator = T4RecordsGenerator(
             database_root_path=str(tmp_path),
             scenario_data=ScenarioData(
