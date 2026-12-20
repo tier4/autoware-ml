@@ -18,6 +18,7 @@
 from fractions import Fraction
 from pathlib import Path
 
+import av
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -114,8 +115,6 @@ def write_channel_video(
       width: Frame width in pixels.
       height: Frame height in pixels.
     """
-
-    import av  # noqa: PLC0415
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with av.open(str(path), mode="w", options={"video_track_timescale": "10"}) as container:

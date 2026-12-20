@@ -15,11 +15,11 @@
 
 """Tests for the readers of the T4dataset 1.0 channel files."""
 
-import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 
+import av
 import numpy as np
 
 from autoware_ml.databases.t4channel import channel_files
@@ -171,16 +171,14 @@ class TestCameraChannelVideo(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "CAM_FRONT.mp4"
 
-    @unittest.skipUnless(importlib.util.find_spec("av"), "PyAV is not installed.")
     def test_a_video_frame_reads_as_the_rgb_image_of_its_index(self) -> None:
         """
         Input: an AV1 video of three frames, one red, one green and one blue, read in the order
-          2, 0, 1 and at the frame index 3. Skipped without PyAV or without its AV1 encoder.
+          2, 0, 1 and at the frame index 3. Skipped when PyAV has no AV1 encoder.
         Expected: every frame reads as a 48 x 64 uint8 RGB image of the colour of its index, and
           the frame index 3 raises an IndexError.
         Check: the shape, dtype and mean colour of every image, within 12 of the colour written.
         """
-        av = importlib.import_module("av")
         if "libsvtav1" not in av.codecs_available:
             self.skipTest("This PyAV build has no AV1 encoder.")
         colors_rgb = [(200, 30, 30), (30, 200, 30), (30, 30, 200)]

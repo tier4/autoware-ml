@@ -33,15 +33,11 @@ import threading
 from enum import StrEnum
 from functools import lru_cache
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
 
+import av
 import numpy as np
 import pyarrow.parquet as pq
 from jaxtyping import Float32, UInt8
-
-if TYPE_CHECKING:
-    # PyAV is not part of the project environment, so it is imported for the annotations only
-    import av.container
 
 
 class LidarColumn(StrEnum):
@@ -283,9 +279,6 @@ def _open_video(
     A container keeps decoding state, so threads do not share one. Random access decodes one
     frame after each seek, where the frame threading of FFmpeg only adds latency.
     """
-
-    # PyAV is needed for the camera videos of T4dataset 1.0 only, so it is imported on first use
-    import av  # noqa: PLC0415
 
     container = av.open(path)
     container.streams.video[0].codec_context.thread_count = 1

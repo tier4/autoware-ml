@@ -12,6 +12,7 @@ license = { file = "LICENSE" }
 authors = [{ name = "Amadeusz Szymko", email = "amadeusz.szymko.2@tier4.jp"}]
 keywords = ["autoware", "machine-learning", "autonomous-vehicle", "self-driving", "sensors"]
 dependencies = [
+    "av==18.1.1",
     "cuda-python==13.0.3",
     # No official cp311 wheel exists for flash-attn 2.8.3+cu13+torch2.14 at Dao-AILab/flash-attention.
     # TODO: switch to https://github.com/Dao-AILab/flash-attention/releases once a matching official wheel is available.

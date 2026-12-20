@@ -268,8 +268,8 @@ images are close to them:
 - `LoadImagesFromFile` decodes the indexed frame of the video. Every frame is a keyframe, so a
   frame decodes on its own. The video is lossy, so the pixels differ slightly from the 0.x image.
 
-Reading a 1.0 scene needs a t4-devkit that ships the 1.0 schema (`t4_devkit.schema.v1`) and, for
-the camera videos, PyAV (`av`). With such a devkit installed the database generates the records
+Reading a 1.0 scene needs a t4-devkit that ships the 1.0 schema (`t4_devkit.schema.v1`). The
+camera videos are decoded with PyAV (`av`). With such a devkit installed the database generates the records
 with `T4V1RecordsGenerator`, for 0.x scenes as well: that devkit loads every scene as 1.0
 records. It differs from `T4RecordsGenerator` in what the 1.0 tables changed:
 
@@ -290,8 +290,8 @@ records. It differs from `T4RecordsGenerator` in what the 1.0 tables changed:
   1.0 camera record, so an `equidistant` (fisheye) camera is not supported yet.
 
 The camera visualization reads image files only and cannot show the frames of a 1.0 video yet.
-PyAV and a t4-devkit with the 1.0 schema are not part of the project environment yet and have
-to be installed on top of it.
+A t4-devkit with the 1.0 schema is not part of the project environment yet and has to be
+installed on top of it.
 
 See `autoware_ml/databases/t4channel/channel_files.py` and
 `autoware_ml/databases/t4dataset/t4v1_records_generator.py`.

@@ -15,12 +15,12 @@
 
 """Unit tests for loading the frames of T4dataset 1.0 channel files."""
 
-import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import av
 import numpy as np
 import torch
 
@@ -196,7 +196,7 @@ class TestVideoFrameLoading(unittest.TestCase):
           channel first, in unit range, in sample order.
         Check: the reads made, the shape of the images and the colour of their first pixel.
         """
-        # Runs without PyAV: the video reader is replaced, the transform is what is checked
+        # The video reader is replaced: the transform is what is checked
         frames = {index: np.full((2, 4, 3), (index, 10, 20), dtype=np.uint8) for index in (0, 5)}
         read = []
 
@@ -219,18 +219,16 @@ class TestVideoFrameLoading(unittest.TestCase):
             torch.allclose(pixels[:, :, 0, 0] * 255.0, torch.tensor([[5.0, 10, 20], [0, 10, 20]]))
         )
 
-    @unittest.skipUnless(importlib.util.find_spec("av"), "PyAV is not installed.")
     def test_a_video_frame_loads_as_the_image_of_its_index(self) -> None:
         """
         Input: an AV1 video of three frames, one red, one green and one blue, and two image
-          samples of its frames 2 and 0, loaded without normalization. Skipped without PyAV or
-          without its AV1 encoder.
+          samples of its frames 2 and 0, loaded without normalization. Skipped when PyAV has no
+          AV1 encoder.
         Expected: two float32 channel first RGB images of 48 x 64, one per sample in sample
           order, each of the colour of its frame.
         Check: the shape and dtype of the images, and the mean colour of each within 12 of the
           colour written.
         """
-        av = importlib.import_module("av")
         if "libsvtav1" not in av.codecs_available:
             self.skipTest("This PyAV build has no AV1 encoder.")
         video_path = self.tmp_path / "data" / "CAM_FRONT" / "CAM_FRONT.mp4"
