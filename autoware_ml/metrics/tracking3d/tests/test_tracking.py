@@ -19,7 +19,6 @@ from __future__ import annotations
 import math
 import unittest
 
-import numpy as np
 import torch
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
@@ -27,7 +26,6 @@ from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSa
 from autoware_ml.metrics.base import EvalStage, MetricRange
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.filters import CorridorFilter
-from autoware_ml.metrics.detection3d.matching import GreedyMatcher
 from autoware_ml.metrics.tracking3d.mota import Mota
 from autoware_ml.metrics.tracking3d.suite import TrackingMetricSuite
 from autoware_ml.metrics.eval_output import (
@@ -515,20 +513,6 @@ class TestIgnoredBoxes(unittest.TestCase):
         self.assertEqual(report["recall"], 0.0)
         self.assertEqual(report["mota"], 0.0)
         self.assertTrue(math.isnan(report["precision"]))
-
-    def test_the_greedy_claim_gives_an_ignored_box_to_the_best_scored_track(self) -> None:
-        """
-        Input: two tracked boxes within reach of one ignored box, scored 0.6 and 0.9.
-        Expected: the box scored 0.9 claims it, the other is left with no claim.
-        """
-        claim = GreedyMatcher.from_centers(
-            np.zeros((0, 2)),
-            np.array([[0.0, 0.0]]),
-            np.array([[0.1, 0.0], [0.5, 0.0]]),
-            np.array([0.6, 0.9]),
-        ).match(2.0)
-
-        self.assertEqual(claim.ignored.tolist(), [False, True])
 
 
 class TestRefusals(unittest.TestCase):

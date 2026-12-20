@@ -308,7 +308,9 @@ class FRNet(ModuleBaseModel):
                 coord=point_batch.points[:, :3],
                 pred_labels=point_logits.argmax(dim=1),
                 target_labels=_point_labels(batch),
-                scores=torch.softmax(point_logits, dim=1),
+                # The metrics run outside autocast, where the softmax would keep half precision,
+                # whose rows miss a sum of one by more than the point cloud suite accepts.
+                scores=torch.softmax(point_logits, dim=1, dtype=torch.float32),
                 frame_ids=concat_frame_ids(offset, point_index),
                 num_frames=int(offset.shape[0]),
                 batch_inputs=batch,
@@ -324,18 +326,20 @@ class FRNet(ModuleBaseModel):
         ``inverse_map``, so no voxel-to-point scatter is needed here.
 
         Args:
-            multi_task_batch_inputs: Model inputs of the batch, unused because FRNet's logits
-                are already at point level.
+            multi_task_batch_inputs: Model inputs of the batch, whose points the mask covers.
             outputs: Segmentation head outputs returned by :meth:`forward`.
 
         Returns:
-            The predicted class and the class probabilities of every point.
+            The predicted class and the class probabilities of every point, and the mask of
+            those points, which selects all of them.
         """
-        del multi_task_batch_inputs
+        points = _point_cloud_batch(multi_task_batch_inputs).points
         pred_probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
-                pred_labels=pred_probs.argmax(dim=1), pred_probs=pred_probs
+                pred_labels=pred_probs.argmax(dim=1),
+                pred_probs=pred_probs,
+                point_mask=torch.ones(points.shape[0], dtype=torch.bool, device=points.device),
             )
         )
 
