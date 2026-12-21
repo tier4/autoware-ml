@@ -25,6 +25,7 @@ import torch.nn as nn
 from jaxtyping import Bool, Float, Int64, Integer
 from pydantic import BaseModel, ConfigDict, Field
 
+from autoware_ml.ops.deformable_aggregation.bev_deformable_aggregation import BEVLevel
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
@@ -33,7 +34,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
 )
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
-from autoware_ml.models.sparse4d.lidar_stages import SparseStage
+from autoware_ml.models.sparse4d.lidar_stages import PTv3StageBEVPyramid, SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
     denormalize_boxes3d,
@@ -43,6 +44,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.anchor_encoder import SparseB
 from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssigner, Sparse4DTargets
 from autoware_ml.models.detection3d.heads.sparse4d.banks.bank_state import BankState
 from autoware_ml.models.detection3d.heads.sparse4d.banks.instance_bank import InstanceBank
+from autoware_ml.models.detection3d.heads.sparse4d.bev_aggregation import BEVDeformableAggregation
 from autoware_ml.models.detection3d.heads.sparse4d.criterion import (
     Sparse4DCriterion,
     Sparse4DLosses,
@@ -52,6 +54,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.decoders.decoder import (
     Sparse4DDecoderConfig,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
+    LidarSampling,
     SparseDeformableAggregation,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
@@ -76,7 +79,10 @@ from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state impor
     Sparse4DFrameOutputs,
     TemporalStateInputs,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import SparseLevelGrid
+from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import (
+    SparseLevelGrid,
+    SparseVoxelAggregation,
+)
 
 
 class Sparse4DTrackingConfig(BaseModel):
@@ -152,6 +158,8 @@ class Sparse4DHead(nn.Module):
         decoder: Sparse4DDecoderConfig = Sparse4DDecoderConfig(),
         num_output: int = 300,
         denoising: DenoisingQueryGenerator | None = None,
+        lidar_sampling: LidarSampling | str = LidarSampling.SPARSE,
+        bev: PTv3StageBEVPyramid | None = None,
     ) -> None:
         """Initialize the Sparse4D head.
 
@@ -170,11 +178,21 @@ class Sparse4DHead(nn.Module):
             num_output: Largest number of decoded boxes per sample.
             denoising: Builds the denoising queries appended in training steps, None trains
                 without them.
+            lidar_sampling: Lidar features the decoder blocks sample, a ``LidarSampling`` or its
+                string value.
+            bev: Builds the BEV levels of a frame from the stages, exactly for BEV sampling.
 
         Raises:
-            ValueError: If the instance bank holds features of another width.
+            ValueError: If the instance bank holds features of another width, the lidar sampling
+                is unknown or the BEV settings do not go together.
         """
         super().__init__()
+        lidar_sampling = LidarSampling(lidar_sampling)
+        if (bev is None) != (lidar_sampling == LidarSampling.SPARSE):
+            raise ValueError(
+                "lidar_sampling 'sparse' takes no BEV maps, 'sparse_bev' and 'bev' take them, "
+                f"got lidar_sampling '{lidar_sampling}' with bev={bev is not None}."
+            )
         if instance_bank.embed_dims != embed_dims:
             raise ValueError(
                 f"The instance bank holds {instance_bank.embed_dims} channels, the head "
@@ -183,6 +201,8 @@ class Sparse4DHead(nn.Module):
         self.num_classes = num_classes
         self.embed_dims = embed_dims
         self.num_decoder = decoder.num_decoder
+        self.bev = bev
+        self.sample_sparse = lidar_sampling != LidarSampling.BEV
         self.num_output = num_output
         self.denoising = denoising
         self.instance_bank = instance_bank
@@ -203,16 +223,33 @@ class Sparse4DHead(nn.Module):
                     embed_dims,
                     decoder,
                     deformable=SparseDeformableAggregation(
-                        embed_dims=embed_dims,
-                        num_groups=decoder.num_groups,
-                        num_levels=len(feature_strides),
                         kps_generator=SparseBox3DKeyPointsGenerator(
                             embed_dims=embed_dims,
                             fix_scale=decoder.fix_scale,
                             num_learnable_pts=decoder.num_learnable_pts,
                         ),
+                        # The BEV sampling initializes first, as it did inside the block
+                        bev_aggregation=None
+                        if bev is None
+                        else BEVDeformableAggregation(
+                            embed_dims=embed_dims,
+                            channels=bev.channels,
+                            num_groups=decoder.num_groups,
+                            num_levels=bev.num_levels,
+                            num_points=len(decoder.fix_scale) + decoder.num_learnable_pts,
+                            attn_drop=decoder.attn_drop,
+                        ),
+                        sparse_aggregation=SparseVoxelAggregation(
+                            embed_dims=embed_dims,
+                            channels=embed_dims,
+                            num_groups=decoder.num_groups,
+                            num_levels=len(feature_strides),
+                            num_points=len(decoder.fix_scale) + decoder.num_learnable_pts,
+                            attn_drop=decoder.attn_drop,
+                        )
+                        if self.sample_sparse
+                        else None,
                         proj_drop=decoder.dropout,
-                        attn_drop=decoder.attn_drop,
                     ),
                     refine=SparseBox3DRefinementModule(
                         embed_dims=embed_dims, num_classes=num_classes
@@ -230,17 +267,30 @@ class Sparse4DHead(nn.Module):
         self.track_ids.reset()
 
     def levels(self, stages: Sequence[SparseStage]) -> list[SparseLevel]:
-        """Look up the voxels of every sampled stage once per frame."""
+        """Look up the voxels of every sampled stage once per frame, none for a BEV only head.
+
+        A BEV only head still checks the voxels, its BEV maps would read a voxel outside the grid
+        in the wrong cell.
+        """
+        if not self.sample_sparse:
+            for grid, stage in zip(self.level_grids, stages, strict=True):
+                grid.check_voxels(stage.grid_coord)
+            return []
         return [
             grid(stage.feat, stage.grid_coord, stage.offset)
             for grid, stage in zip(self.level_grids, stages, strict=True)
         ]
+
+    def bev_levels(self, stages: Sequence[SparseStage]) -> list[BEVLevel]:
+        """Build the BEV maps of the stages once per frame, none for a head without them."""
+        return [] if self.bev is None else self.bev(stages)
 
     def _decode(
         self,
         levels: Sequence[SparseLevel],
         state: BankState,
         denoising: Sparse4DDenoisingQueries | None,
+        bev_levels: Sequence[BEVLevel],
     ) -> _DecoderOutputs:
         """Run the decoder blocks over the sampled sparse encoder stages.
 
@@ -252,6 +302,7 @@ class Sparse4DHead(nn.Module):
             state: Fresh instances of the frame and the cached ones warped into it.
             denoising: Optional denoising queries appended at the tail with
                 zero features and the isolation mask on the instance attention.
+            bev_levels: BEV maps of a head with a BEV branch.
 
         Returns:
             The per layer outputs over the regular and the denoising queries
@@ -292,6 +343,7 @@ class Sparse4DHead(nn.Module):
                 temp_feature,
                 temp_anchor_embed,
                 levels,
+                bev_levels,
                 state.time_interval,
                 attn_mask=attn_mask,
                 key_padding_mask=key_padding_mask,
@@ -388,7 +440,9 @@ class Sparse4DHead(nn.Module):
                     device=state.anchor.device,
                 )
 
-        decoded = self._decode(self.levels(stages), state, denoising_queries)
+        decoded = self._decode(
+            self.levels(stages), state, denoising_queries, self.bev_levels(stages)
+        )
         self.instance_bank.cache(
             decoded.instance_feature, decoded.anchor, decoded.cls_logits, lidar2global
         )
@@ -452,6 +506,7 @@ class Sparse4DHead(nn.Module):
                 temp_valid=state.temp_valid,
             ),
             None,
+            self.bev_levels(stages),
         )
         selection = bank.select_temporal_state(
             decoded.instance_feature,

@@ -25,14 +25,17 @@ import torch.nn as nn
 from autoware_ml.models.detection3d.heads.sparse4d.anchor_encoder import SparseBox3DEncoder
 from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
     SparseDeformableAggregation,
-    _keypoint_dropout,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.instance_attention import (
     DecoupledInstanceAttention,
 )
+from autoware_ml.models.detection3d.heads.sparse4d.keypoint_aggregation import _keypoint_dropout
 from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
 from autoware_ml.models.detection3d.heads.sparse4d.refinement import SparseBox3DRefinementModule
-from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import SparseLevelGrid
+from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import (
+    SparseLevelGrid,
+    SparseVoxelAggregation,
+)
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 
 
@@ -143,15 +146,15 @@ class TestSparse4DBlocks(unittest.TestCase):
         Expected: the aggregated feature equals the occupied voxel feature at full strength.
         """
         aggregation = SparseDeformableAggregation(
-            embed_dims=4,
-            num_groups=1,
-            num_levels=2,
             kps_generator=SparseBox3DKeyPointsGenerator(
                 embed_dims=4, fix_scale=((0.0, 0.0, 0.0), (0.45, 0.0, 0.0)), num_learnable_pts=0
             ),
+            sparse_aggregation=SparseVoxelAggregation(
+                embed_dims=4, channels=4, num_groups=1, num_levels=2, num_points=2
+            ),
         ).eval()
-        nn.init.eye_(aggregation.output_proj.weight)
-        nn.init.zeros_(aggregation.output_proj.bias)
+        nn.init.eye_(aggregation.sparse_aggregation.output_proj.weight)
+        nn.init.zeros_(aggregation.sparse_aggregation.output_proj.bias)
         grid = SparseLevelGrid([0.0, 0.0, 0.0, 8.0, 8.0, 8.0], grid_size=1.0, feature_stride=1)
         feat = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
         occupied = grid(feat, torch.tensor([[4, 4, 4]]), torch.tensor([1]))
@@ -281,7 +284,10 @@ class TestSparse4DBlocks(unittest.TestCase):
             embed_dims=8, fix_scale=[[0.0, 0.0, 0.0]], num_learnable_pts=2
         )
         aggregation = SparseDeformableAggregation(
-            embed_dims=8, num_groups=2, num_levels=1, kps_generator=generator
+            kps_generator=generator,
+            sparse_aggregation=SparseVoxelAggregation(
+                embed_dims=8, channels=8, num_groups=2, num_levels=1, num_points=3
+            ),
         )
         attention = DecoupledInstanceAttention(embed_dims=8, num_heads=2, dropout=0.0)
         refine = SparseBox3DRefinementModule(embed_dims=8, num_classes=3)

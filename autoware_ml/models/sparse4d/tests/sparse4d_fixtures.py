@@ -32,6 +32,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssig
 from autoware_ml.models.detection3d.heads.sparse4d.banks.instance_bank import InstanceBank
 from autoware_ml.models.detection3d.heads.sparse4d.criterion import Sparse4DCriterion
 from autoware_ml.models.detection3d.heads.sparse4d.decoders.decoder import Sparse4DDecoderConfig
+from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import LidarSampling
 from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
     DenoisingQueryGenerator,
 )
@@ -39,7 +40,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
     Sparse4DHead,
     Sparse4DTrackingConfig,
 )
-from autoware_ml.models.sparse4d.lidar_stages import SparseStage
+from autoware_ml.models.sparse4d.lidar_stages import PTv3StageBEVPyramid, SparseStage
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import POINT_CLOUD_RANGE
 
 
@@ -75,6 +76,8 @@ def build_sparse4d_head(
     dropout: float = 0.1,
     attn_drop: float = 0.15,
     denoising: DenoisingQueryGenerator | None = None,
+    lidar_sampling: LidarSampling | str = LidarSampling.SPARSE,
+    bev: PTv3StageBEVPyramid | None = None,
 ) -> Sparse4DHead:
     """Return a small temporal Sparse4D head matching the 8 m test geometry, its anchors filled."""
     return fill_anchors(
@@ -104,6 +107,8 @@ def build_sparse4d_head(
             ),
             num_output=8,
             denoising=denoising,
+            lidar_sampling=lidar_sampling,
+            bev=bev,
         )
     )
 
