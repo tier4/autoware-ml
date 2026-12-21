@@ -22,12 +22,12 @@ just the engine that feeds them.
 
 This page covers what every task shares. The metrics of each task have a page of their own:
 
-| Task         | Page                            | Suites                                                                            |
-| ------------ | ------------------------------- | --------------------------------------------------------------------------------- |
-| Detection    | [Detection](detection.md)       | `Detection3DMetricSuite`                                                          |
-| Segmentation | [Segmentation](segmentation.md) | `Segmentation3DConfusionMatrixMetricSuite`, `Segmentation3DPointCloudMetricSuite` |
-| Tracking     | [Tracking](tracking.md)         | `TrackingMetricSuite`                                                             |
-| Prediction   | [Prediction](prediction.md)     | none yet                                                                          |
+| Task         | Page                               | Suites                                                                            |
+| ------------ | ---------------------------------- | --------------------------------------------------------------------------------- |
+| Detection    | [Detection](detection_3d.md)       | `Detection3DMetricSuite`                                                          |
+| Segmentation | [Segmentation](segmentation_3d.md) | `Segmentation3DConfusionMatrixMetricSuite`, `Segmentation3DPointCloudMetricSuite` |
+| Tracking     | [Tracking](tracking_3d.md)         | `TrackingMetricSuite`                                                             |
+| Prediction   | [Prediction](prediction.md)        | none yet                                                                          |
 
 ## What runs in each split
 

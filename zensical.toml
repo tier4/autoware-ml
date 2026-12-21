@@ -25,9 +25,9 @@ nav = [
   ]},
   { "Metrics" = [
     { "Design" = "metrics/design.md" },
-    { "Detection" = "metrics/detection.md" },
-    { "Segmentation" = "metrics/segmentation.md" },
-    { "Tracking" = "metrics/tracking.md" },
+    { "Detection" = "metrics/detection_3d.md" },
+    { "Segmentation" = "metrics/segmentation_3d.md" },
+    { "Tracking" = "metrics/tracking_3d.md" },
     { "Prediction" = "metrics/prediction.md" },
   ]},
   { "Databases" = [

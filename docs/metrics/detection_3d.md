@@ -56,7 +56,7 @@ flowchart TD
   [Boxes below the point filter](#boxes-below-the-point-filter).
 
 The tracking metrics pair the boxes otherwise, see
-[How the tracking metrics match](tracking.md#how-the-tracking-metrics-match).
+[How the tracking metrics match](tracking_3d.md#how-the-tracking-metrics-match).
 
 ## Mean AP
 
@@ -552,4 +552,4 @@ A suite with `min_num_points` ignores the ground truth boxes in range with fewer
 
 ## Boxes a stream has not observed
 
-A temporal model only knows the objects it has seen in its stream, so a detection suite with `min_observed_points` and the [tracking metrics](tracking.md) count an object only from the first frame of its stream in which its box holds that many lidar points, and ignore it before, the same way as the boxes below the point filter. A batch position of the streaming datamodule serves the frames of one scene after the other in time order, and the sampler can split a scene between two positions, where the model starts a new stream with a fresh memory. A stream is therefore the run of frames one position serves of one scene: the suite follows every batch position and starts over when its scene changes. It reads the instance id and the point count of every ground truth box and the scene of every frame. The setting matches the `min_observed_points` of a Sparse4D head, which supervises its queries from the same frame on.
+A temporal model only knows the objects it has seen in its stream, so a detection suite with `min_observed_points` and the [tracking metrics](tracking_3d.md) count an object only from the first frame of its stream in which its box holds that many lidar points, and ignore it before, the same way as the boxes below the point filter. A batch position of the streaming datamodule serves the frames of one scene after the other in time order, and the sampler can split a scene between two positions, where the model starts a new stream with a fresh memory. A stream is therefore the run of frames one position serves of one scene: the suite follows every batch position and starts over when its scene changes. It reads the instance id and the point count of every ground truth box and the scene of every frame. The setting matches the `min_observed_points` of a Sparse4D head, which supervises its queries from the same frame on.
