@@ -262,7 +262,7 @@ class TestSeg3dDeployedPredictions(unittest.TestCase):
         torch.testing.assert_close(deployed.pred_probs, pred_probs[voxel_rows], rtol=0, atol=0)
 
     def test_half_precision_probabilities_are_given_in_float32(self) -> None:
-        """Test that the probabilities of a half precision engine become float32 predictions.
+        """Test that half precision probabilities become float32 predictions.
 
         Input: the fixture batch with fp16 probabilities of 0.25, 0.25 and 0.5 for every voxel.
         Expected: the same probabilities in float32 for the 7 predicted points.
@@ -321,39 +321,47 @@ class TestDet3dDeployedPredictions(unittest.TestCase):
     def test_deployed_predictions_equal_the_predictions_of_the_head_outputs(self) -> None:
         """Test that the named head outputs give the predictions the typed head outputs give.
 
-        Input: random head outputs of a velocity head that keeps every proposal, typed as
-            forward() returns them and as copies under the det3d head graph's names.
+        Input: random head outputs of a head that keeps every proposal, with and without the
+            velocity branch, typed as forward() returns them and as copies under the det3d
+            head graph's names.
         Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
-            gives: the same boxes with their velocity, scores and labels.
-        Check: that ``vel`` is among the names, the number of samples, that the sample holds
-            boxes, and every tensor of the sample, exactly.
+            gives: the same boxes, scores and labels.
+        Check: that ``vel`` is among the names exactly for the velocity head, that the sample
+            holds boxes, and every tensor of the sample, exactly.
         """
-        torch.manual_seed(0)
-        model = build_trans_model(score_threshold_configs=None).eval()
         batch = build_inputs()
-        head_outputs = build_transfusion_outputs(
-            random_transfusion_branches(len(CLASS_NAMES), model.bbox_head.num_proposals)
-        )
-        names = model.bbox_head.export_output_names
-        self.assertIn("vel", names)
-        reference = model.decode_outputs(
-            batch,
-            ModelOutputs(
-                detection3d_head_outputs=Detection3DHeadOutputs(
-                    center_head_outputs=None, transfusion_head_outputs=head_outputs
+        for use_velocity in (True, False):
+            with self.subTest(use_velocity=use_velocity):
+                torch.manual_seed(0)
+                model = build_trans_model(
+                    score_threshold_configs=None, use_velocity=use_velocity
+                ).eval()
+                branches = random_transfusion_branches(
+                    len(CLASS_NAMES), model.bbox_head.num_proposals
                 )
-            ),
-        )
-        deployed = model.decode_deployed_outputs(
-            batch,
-            {
-                name: tensor.clone()
-                for name, tensor in zip(names, head_outputs.export_tensors(names))
-            },
-        )
-        (sample,) = deployed.detection3d_predictions
-        (expected,) = reference.detection3d_predictions
-        assert_same_detection3d_predictions(sample, expected)
+                if not use_velocity:
+                    del branches["vel"]
+                head_outputs = build_transfusion_outputs(branches)
+                names = model.bbox_head.export_output_names
+                self.assertEqual("vel" in names, use_velocity)
+                reference = model.decode_outputs(
+                    batch,
+                    ModelOutputs(
+                        detection3d_head_outputs=Detection3DHeadOutputs(
+                            center_head_outputs=None, transfusion_head_outputs=head_outputs
+                        )
+                    ),
+                )
+                deployed = model.decode_deployed_outputs(
+                    batch,
+                    {
+                        name: tensor.clone()
+                        for name, tensor in zip(names, head_outputs.export_tensors(names))
+                    },
+                )
+                (sample,) = deployed.detection3d_predictions
+                (expected,) = reference.detection3d_predictions
+                assert_same_detection3d_predictions(sample, expected)
 
 
 @REQUIRES_SPARSE_CUDA
@@ -455,7 +463,7 @@ class TestDeploymentReproducesForward(unittest.TestCase):
         Expected: ``decode_deployed_outputs()`` of the deployment's outputs gives the boxes
             ``decode_outputs()`` gives of forward()'s: the same labels, and boxes and scores
             within 1e-4.
-        Check: that the sample holds boxes, the labels exactly, the boxes and the scores.
+        Check: that the sample holds boxes, and its boxes, scores and labels within 1e-4.
         """
         # The untrained head scores below the fixture's threshold, which would leave no box.
         model = build_trans_model(patch_sizes=self.patch_sizes, score_threshold_configs=None)
@@ -475,10 +483,7 @@ class TestDeploymentReproducesForward(unittest.TestCase):
         (sample,) = model.decode_deployed_outputs(
             self.batch, check.deployment_outputs
         ).detection3d_predictions
-        self.assertGreater(len(sample.scores_3d), 0)
-        self.assertTrue(torch.equal(sample.labels_3d, expected.labels_3d))
-        torch.testing.assert_close(sample.bboxes_3d, expected.bboxes_3d, rtol=1e-4, atol=1e-4)
-        torch.testing.assert_close(sample.scores_3d, expected.scores_3d, rtol=1e-4, atol=1e-4)
+        assert_same_detection3d_predictions(sample, expected, rtol=1e-4, atol=1e-4)
 
     def test_det3d_deployment_reproduces_forward(self) -> None:
         """Test that the detection deployment reproduces forward().

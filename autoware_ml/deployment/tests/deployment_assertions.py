@@ -151,18 +151,23 @@ def assert_specs_export_onnx_with_the_declared_io(
 
 
 def assert_same_detection3d_predictions(
-    sample: Detection3DSamplePredictions, expected: Detection3DSamplePredictions
+    sample: Detection3DSamplePredictions,
+    expected: Detection3DSamplePredictions,
+    rtol: float = 0.0,
+    atol: float = 0.0,
 ) -> None:
-    """Assert that the predictions of a sample hold boxes and equal other ones exactly.
+    """Assert that the predictions of a sample hold boxes and equal other ones.
 
     Args:
         sample: The predictions to check.
         expected: The predictions they have to equal: boxes, scores and labels.
+        rtol: Relative tolerance of the comparison, exact by default.
+        atol: Absolute tolerance of the comparison, exact by default.
     """
     unittest.TestCase().assertGreater(len(sample.scores_3d), 0)
     for name in ("bboxes_3d", "scores_3d", "labels_3d"):
         torch.testing.assert_close(
-            getattr(sample, name), getattr(expected, name), rtol=0, atol=0, msg=name
+            getattr(sample, name), getattr(expected, name), rtol=rtol, atol=atol, msg=name
         )
 
 
