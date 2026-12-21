@@ -73,7 +73,7 @@ class TestGating(unittest.TestCase):
         self.assertEqual(matcher.clear_mot_match({}), {})
 
 
-class TestClearMotMatch(unittest.TestCase):
+class TestClearMotPairing(unittest.TestCase):
     """The one to one pairs of CLEAR MOT."""
 
     def test_the_previous_track_keeps_its_object_over_a_nearer_track(self) -> None:
@@ -224,10 +224,6 @@ class TestClaimsIgnored(unittest.TestCase):
         self.assertEqual(matcher.claims_ignored(np.array([], dtype=np.int64)).tolist(), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestClearMotStreamMatcher(unittest.TestCase):
     """The CLEAR MOT match over the frames of a stream."""
 
@@ -304,9 +300,62 @@ class TestClearMotStreamMatcher(unittest.TestCase):
         self.assertEqual(matches[0].pairs, {})
         self.assertEqual(matches[2].unpaired.tolist(), [0])
 
+    def test_the_pairs_of_every_class_carry_over(self) -> None:
+        """
+        Input: an object of class 0 on track 7 and one of class 1 on track 9, then track 8 at
+          0.1 m and track 7 at 1.5 m from the first object, with the second still on track 9.
+        Expected: the first object stays with track 7, though its class is not the last matched.
+        """
+        stream_matcher = ClearMotStreamMatcher(2.0)
+        stream_matcher.match(
+            tracking_frame(
+                [0.0, 50.0], [1, 2], [0.0, 50.0], [7, 9], gt_labels=[0, 1], pred_labels=[0, 1]
+            )
+        )
+        second = stream_matcher.match(
+            tracking_frame(
+                [0.0, 50.0],
+                [1, 2],
+                [0.1, 1.5, 50.0],
+                [8, 7, 9],
+                gt_labels=[0, 1],
+                pred_labels=[0, 0, 1],
+            )
+        )
+
+        self.assertEqual(second[0].pairs, {0: 1})
+
     def test_a_frame_without_boxes_gives_no_match(self) -> None:
         """
         Input: a frame without a box.
         Expected: no class is matched.
         """
         self.assertEqual(ClearMotStreamMatcher(2.0).match(tracking_frame([], [], [], [])), {})
+
+    def test_a_stream_is_matched_in_turn_from_the_score_threshold_on(self) -> None:
+        """
+        Input: a stream of one object on track 7, then with track 8 at 0.1 m, track 7 at 1.5 m and
+          a track scored 0.4 on nothing, matched from a 0.5 score on.
+        Expected: one match per frame, the object stays with track 7 in the second, and track 8
+          alone is unpaired there.
+        """
+        stream = [
+            tracking_frame([0.0], [1], [0.0], [7]),
+            tracking_frame([0.0], [1], [0.1, 1.5, 40.0], [8, 7, 9], pred_scores=[0.9, 0.9, 0.4]),
+        ]
+        matches = list(ClearMotStreamMatcher.match_stream(stream, 2.0, 0.5))
+
+        self.assertEqual(len(matches), 2)
+        self.assertEqual(matches[1][0].pairs, {0: 1})
+        self.assertEqual(matches[1][0].unpaired.tolist(), [0])
+
+    def test_a_stream_without_frames_gives_no_match(self) -> None:
+        """
+        Input: a stream without a frame.
+        Expected: no match.
+        """
+        self.assertEqual(list(ClearMotStreamMatcher.match_stream([], 2.0, 0.5)), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

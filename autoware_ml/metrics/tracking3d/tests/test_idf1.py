@@ -245,6 +245,56 @@ class TestIdentityCounts(unittest.TestCase):
         self.assertEqual(report["idp"], 1.0)
         self.assertEqual(report_without["idp"], 2 / 3)
 
+    def test_a_left_out_box_that_is_an_identity_match_spares_no_other_box(self) -> None:
+        """
+        Input: an object on track 6 over two frames, in the second with track 5 at 1.5 m on an
+          ignored box, then on track 5 over three frames.
+        Expected: the object pairs with track 5, whose left out box of the second frame is a
+          match, so both boxes of track 6 stay false positives: ID precision 4/6, ID recall 4/5.
+        """
+        frames = [
+            tracking_frame([0.0], [1], [0.0], [6]),
+            tracking_frame([0.0], [1], [0.0, 1.5], [6, 5], ignored_x=[2.0]),
+        ]
+        frames += [tracking_frame([0.0], [1], [0.0], [5]) for _ in range(3)]
+        report = _report([frames])
+
+        self.assertEqual(report["idp"], 2 / 3)
+        self.assertEqual(report["idr"], 0.8)
+
+    def test_the_left_out_boxes_follow_the_pair_carried_over(self) -> None:
+        """
+        Input: an object on track 5 over two frames, in the second with track 5 at 1.5 m, track 6
+          at 0.1 m and an ignored box at 0.2 m.
+        Expected: track 5 keeps the object in the second frame, so the nearer track 6 is left out
+          on the ignored box and ID precision is 1.
+        """
+        frames = [
+            tracking_frame([0.0], [1], [0.0], [5]),
+            tracking_frame([0.0], [1], [1.5, 0.1], [5, 6], ignored_x=[0.2]),
+        ]
+        report = _report([frames])
+
+        self.assertEqual(report["idp"], 1.0)
+
+    def test_no_pair_carries_over_from_another_stream(self) -> None:
+        """
+        Input: a stream with an object on track 5, then a stream that starts with track 5 at
+          1.5 m, track 6 at 0.1 m and an ignored box at 0.2 m, and goes on with track 5.
+        Expected: the second stream starts without a pair, so the nearer track 6 takes the object
+          and is a false positive of the identity pairing with track 5: ID precision 3/4.
+        """
+        streams = [
+            [tracking_frame([0.0], [1], [0.0], [5])],
+            [
+                tracking_frame([0.0], [1], [1.5, 0.1], [5, 6], ignored_x=[0.2]),
+                tracking_frame([0.0], [1], [0.0], [5]),
+            ],
+        ]
+        report = _report(streams)
+
+        self.assertEqual(report["idp"], 0.75)
+
     def test_a_box_below_the_score_threshold_leaves(self) -> None:
         """
         Input: an object on track 5 and a track scored 0.4 without an object.

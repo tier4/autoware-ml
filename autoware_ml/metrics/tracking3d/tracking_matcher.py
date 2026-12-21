@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -141,7 +142,7 @@ class ClearMotMatch:
             ground truth box.
         unpaired: Indices of the tracked boxes without a pair.
         left_out: Indices of the unpaired tracked boxes that claim an ignored box of the class,
-            which count as neither a match nor a false positive.
+            which are no false positive.
     """
 
     matcher: TrackingMatcher
@@ -166,6 +167,25 @@ class ClearMotStreamMatcher:
         """
         self._match_distance = match_distance
         self._previous_tracks: dict[int, int] = {}
+
+    @classmethod
+    def match_stream(
+        cls, stream: list[TrackingFrame], match_distance: float, score_threshold: float
+    ) -> Iterator[dict[int, ClearMotMatch]]:
+        """Match the frames of one stream in turn, on a matcher of its own.
+
+        Args:
+            stream: Frames of the stream in time order.
+            match_distance: Largest BEV center distance of a match in meters.
+            score_threshold: Score from which a tracked box counts.
+
+        Yields:
+            The match of every class with a ground truth or a tracked box in the frame, by class
+            and in class order, for every frame of the stream.
+        """
+        stream_matcher = cls(match_distance)
+        for frame in stream:
+            yield stream_matcher.match(frame.filter(score_threshold))
 
     def match(self, frame: TrackingFrame) -> dict[int, ClearMotMatch]:
         """Match the next frame of the stream and keep its pairs for the frame after it.

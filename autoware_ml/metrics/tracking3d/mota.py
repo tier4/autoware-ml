@@ -97,9 +97,9 @@ class Mota(Metric[TrackingState]):
         for stream in state.streams:
             last_match: dict[int, int] = {}
             tracked: dict[int, bool] = {}
-            stream_matcher = ClearMotStreamMatcher(state.match_distance)
-            for frame in stream:
-                matches = stream_matcher.match(frame.filter(score_threshold))
+            for matches in ClearMotStreamMatcher.match_stream(
+                stream, state.match_distance, score_threshold
+            ):
                 for label, match in matches.items():
                     self._count_events(match, last_match, tracked, counts[label])
         return counts
