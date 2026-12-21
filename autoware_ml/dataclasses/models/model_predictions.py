@@ -26,6 +26,7 @@ from autoware_ml.dataclasses.models.calibration_status.predictions import (
     CalibrationStatusPredictions,
 )
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
+from autoware_ml.dataclasses.models.motion.predictions import MotionSamplePredictions
 from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
 
 
@@ -39,6 +40,7 @@ class ModelPredictions(BaseModel):
       detection3d_predictions: Decoded predictions from a 3D detection task.
       segmentation3d_predictions: Decoded predictions from a 3D segmentation task.
       calibration_status_predictions: Decoded predictions from a calibration status task.
+      motion_predictions: Decoded trajectories of the predicted agents of every sample.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
@@ -47,3 +49,4 @@ class ModelPredictions(BaseModel):
     detection3d_predictions: Sequence[Detection3DSamplePredictions] | None = None
     segmentation3d_predictions: Segmentation3DPredictions | None = None
     calibration_status_predictions: CalibrationStatusPredictions | None = None
+    motion_predictions: Sequence[MotionSamplePredictions] | None = None
