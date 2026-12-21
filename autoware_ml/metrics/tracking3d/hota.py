@@ -27,7 +27,7 @@ from autoware_ml.metrics.report import MetricReport
 from autoware_ml.metrics.tracking3d.structures import HotaCounts, TrackingState
 from autoware_ml.metrics.tracking3d.tracking_matcher import ClearMotMatch, ClearMotStreamMatcher
 
-# Localization thresholds of HOTA, 0.05 to 0.95 in steps of 0.05 (Luiten et al., IJCV 2021)
+# Localization thresholds of HOTA, 0.05 to 0.95 in steps of 0.05 as its paper sets them
 _LOCALIZATION_THRESHOLDS = np.arange(1, 20) / 20.0
 # Slack of a similarity on a threshold, which the subtraction from one rounds
 _THRESHOLD_SLACK = float(np.finfo(np.float64).eps)
