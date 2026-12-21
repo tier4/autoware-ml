@@ -17,17 +17,26 @@
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
 import torch
 from torchvision.io import write_png
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
+from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTSample
 from autoware_ml.dataclasses.geometry.images import ImageSample
+from autoware_ml.dataclasses.geometry.point_clouds import LiDARPointCloudSample, LidarSourceView
 from autoware_ml.transforms.camera.loading import LoadImagesFromFile
 from autoware_ml.transforms.camera_lidar.time_offset import SensorTimeOffset
+from autoware_ml.transforms.point_cloud.loading import (
+    LoadMultiSweepPointsFromFile,
+    LoadPointsFromFile,
+    SweepWindow,
+)
 
 _SAMPLE_TIME_S = 100.0
 
@@ -335,6 +344,241 @@ class TestSensorTimeOffset(unittest.TestCase):
         self.assertEqual(
             list(SensorTimeOffset(camera_delay_ms=100.0)._required_keys), ["image_samples"]
         )
+
+
+# A static point of the world, in the LiDAR frame at the sample time
+_WORLD_POINT = np.array([10.0, 0.0, 0.0, 1.0])
+
+
+def sweep_to_sample_frame(step: int) -> np.ndarray:
+    """
+    Pose of the LiDAR ``step`` sweeps before the sample time (negative after it) in the LiDAR
+    frame at the sample time: the ego drives 1 m per sweep along x, drifts along y and turns,
+    so the transforms do not commute.
+    """
+    yaw = 0.05 * step
+    pose = np.eye(4)
+    pose[:2, :2] = [[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]]
+    pose[:3, 3] = [-1.0 * step, 0.3 * step, 0.0]
+    return pose
+
+
+def lidar_sample(step: int, root: str = "/data") -> LiDARPointCloudSample:
+    """
+    Record of the LiDAR sweep ``step`` sweeps before the sample time, at 10 Hz, as the dataset
+    serves it: its transform maps the LiDAR frame at the sample time to the sweep.
+    """
+    return LiDARPointCloudSample(
+        point_cloud_path=f"{root}/LIDAR_{step}.bin",
+        timestamp=_SAMPLE_TIME_S - 0.1 * step,
+        num_features=4,
+        intensity_scale=1.0,
+        sensor_to_ego_pose_matrix=torch.eye(4),
+        lidar_to_ego_pose_to_global_matrix=torch.eye(4),
+        lidar_sensor_to_lidar_sweep_matrix=torch.tensor(
+            np.linalg.inv(sweep_to_sample_frame(step)), dtype=torch.float32
+        ),
+    )
+
+
+# The stored window: the frame at the sample time, 3 past sweeps and 1 future sweep
+_STEPS = (0, 1, 2, 3, -1)
+
+
+def lidar_gt_sample(root: str = "/data") -> ModelGTSample:
+    """Sample holding the stored LiDAR window, before the points are loaded."""
+    return ModelGTSample(
+        lidar_point_cloud_samples=[lidar_sample(step, root) for step in _STEPS],
+        image_samples=None,
+        point_cloud_data=None,
+        camera_image_data=None,
+        detection3d_gt_bboxes_3d=None,
+        segmentation3d_gt_sample=None,
+    )
+
+
+def write_sweeps(root: str) -> None:
+    """
+    Write every sweep of the window: the static world point in the sweep's own frame, and a
+    point 0.5 m ahead of its sensor.
+    """
+    for step in _STEPS:
+        world_point = np.linalg.inv(sweep_to_sample_frame(step)) @ _WORLD_POINT
+        points = np.array([[*world_point[:3], 1.0], [0.5, 0.0, 0.0, 1.0]], dtype=np.float32)
+        points.tofile(f"{root}/LIDAR_{step}.bin")
+
+
+class TestSensorTimeOffsetLidar(unittest.TestCase):
+    def test_that_an_unknown_lidar_delay_takes_the_earlier_sweep_as_current(self) -> None:
+        """
+        Test that the window is re-anchored on the earlier sweep in its own frame.
+
+        Input: a 200 ms LiDAR delay with stack_knows_delay false on a window of the frame at
+          the sample time, 3 past sweeps and 1 future sweep at 10 Hz.
+        Expected: the sweep 2 back first, then the older sweep, then the newer ones nearest
+          first; every timestamp moved by 0.2 s, so the anchor is stamped at the sample time;
+          every transform maps the anchor to its sweep, M_j @ inv(M_2), the anchor's the exact
+          identity.
+        Check: the paths, timestamps and transforms of the window.
+        """
+        samples = lidar_gt_sample().lidar_point_cloud_samples
+        anchor_to_frame = np.linalg.inv(samples[2].lidar_sensor_to_lidar_sweep_matrix.double())
+
+        window = SensorTimeOffset(lidar_delay_ms=200.0)(lidar_gt_sample()).lidar_point_cloud_samples
+
+        self.assertEqual(
+            [Path(sample.point_cloud_path).name for sample in window],
+            ["LIDAR_2.bin", "LIDAR_3.bin", "LIDAR_1.bin", "LIDAR_0.bin", "LIDAR_-1.bin"],
+        )
+        np.testing.assert_allclose(
+            [sample.timestamp for sample in window],
+            [
+                _SAMPLE_TIME_S,
+                _SAMPLE_TIME_S - 0.1,
+                _SAMPLE_TIME_S + 0.1,
+                _SAMPLE_TIME_S + 0.2,
+                _SAMPLE_TIME_S + 0.3,
+            ],
+        )
+        self.assertTrue(torch.equal(window[0].lidar_sensor_to_lidar_sweep_matrix, torch.eye(4)))
+        by_path = {Path(sample.point_cloud_path).name: sample for sample in samples}
+        for sample in window[1:]:
+            stored = by_path[Path(sample.point_cloud_path).name]
+            np.testing.assert_allclose(
+                sample.lidar_sensor_to_lidar_sweep_matrix.numpy(),
+                stored.lidar_sensor_to_lidar_sweep_matrix.double().numpy() @ anchor_to_frame,
+                atol=1e-5,
+            )
+
+    def test_that_a_known_lidar_delay_keeps_timestamps_and_transforms(self) -> None:
+        """
+        Test that a compensated delay re-orders the window and keeps every record.
+
+        Input: a 200 ms LiDAR delay with stack_knows_delay true.
+        Expected: the same order as without compensation, each record as stored.
+        Check: the records of the window against the stored ones.
+        """
+        samples = lidar_gt_sample().lidar_point_cloud_samples
+
+        window = SensorTimeOffset(lidar_delay_ms=200.0, stack_knows_delay=True)(
+            lidar_gt_sample()
+        ).lidar_point_cloud_samples
+
+        self.assertEqual(
+            [Path(sample.point_cloud_path).name for sample in window],
+            ["LIDAR_2.bin", "LIDAR_3.bin", "LIDAR_1.bin", "LIDAR_0.bin", "LIDAR_-1.bin"],
+        )
+        for sample, step in zip(window, (2, 3, 1, 0, -1)):
+            stored = samples[_STEPS.index(step)]
+            self.assertEqual(sample.timestamp, stored.timestamp)
+            self.assertTrue(
+                torch.equal(
+                    sample.lidar_sensor_to_lidar_sweep_matrix,
+                    stored.lidar_sensor_to_lidar_sweep_matrix,
+                )
+            )
+
+    def test_that_the_loaded_points_follow_the_delay(self) -> None:
+        """
+        Test that the loaders put the earlier sweep where each kind of stack sees it.
+
+        Input: sweep files holding one static world point each in their own frame and a point
+          0.5 m ahead of their sensor; a 200 ms LiDAR delay, then LoadPointsFromFile dropping
+          points within 1 m and LoadMultiSweepPointsFromFile appending the sweep 100 ms older.
+        Expected: unknown delay: both static points where the sweep 2 back saw the world point,
+          M_2 W, and the time lag of the appended sweep 0.1 s; known delay: both at W. The near
+          points are dropped in their own sensor frame.
+        Check: the loaded coordinates and time lags.
+        """
+        loader = LoadPointsFromFile(bev_remove_radius=1.0)
+        sweeps = LoadMultiSweepPointsFromFile(
+            past=SweepWindow(num=1, time_lag_range=(0.05, 0.15), selection="nearest"),
+            bev_remove_radius=1.0,
+        )
+        seen_by_sweep_2 = (np.linalg.inv(sweep_to_sample_frame(2)) @ _WORLD_POINT)[:3]
+        with tempfile.TemporaryDirectory() as root:
+            write_sweeps(root)
+            for stack_knows_delay, expected in ((False, seen_by_sweep_2), (True, _WORLD_POINT[:3])):
+                delayed = SensorTimeOffset(
+                    lidar_delay_ms=200.0, stack_knows_delay=stack_knows_delay
+                )(lidar_gt_sample(root))
+                points = sweeps(loader(delayed)).point_cloud_data
+
+                with self.subTest(stack_knows_delay=stack_knows_delay):
+                    np.testing.assert_allclose(
+                        points.coords.numpy(), np.stack([expected, expected]), atol=1e-4
+                    )
+                    np.testing.assert_allclose(points.points[:, -1].numpy(), [0.0, 0.1], atol=1e-6)
+
+    def test_that_a_short_lidar_delay_keeps_the_frame_at_the_sample_time(self) -> None:
+        """
+        Test that a delay below half a sweep period leaves the window as it is.
+
+        Input: a 40 ms LiDAR delay at 10 Hz.
+        Expected: the same sample object back.
+        """
+        model_gt_sample = lidar_gt_sample()
+
+        self.assertIs(SensorTimeOffset(lidar_delay_ms=40.0)(model_gt_sample), model_gt_sample)
+
+    def test_that_impossible_lidar_delays_are_refused(self) -> None:
+        """
+        Test that a LiDAR delay the window or the sample cannot serve fails.
+
+        Input: a 360 ms delay on 3 past sweeps; a 100 ms delay on a window without past sweeps;
+          a delay on a sample whose points are loaded, on a sample with point labels and on a
+          sample serving a single lidar source.
+        Expected: a ValueError each.
+        """
+        with self.assertRaisesRegex(ValueError, "300.0 ms back.*lidar_history_frames"):
+            SensorTimeOffset(lidar_delay_ms=360.0)(lidar_gt_sample())
+        current_only = lidar_gt_sample()._replace(
+            lidar_point_cloud_samples=[lidar_sample(0), lidar_sample(-1)]
+        )
+        with self.assertRaisesRegex(ValueError, "no earlier frame"):
+            SensorTimeOffset(lidar_delay_ms=100.0)(current_only)
+        with tempfile.TemporaryDirectory() as root:
+            write_sweeps(root)
+            loaded = LoadPointsFromFile()(lidar_gt_sample(root))
+        with self.assertRaisesRegex(ValueError, "LoadPointsFromFile"):
+            SensorTimeOffset(lidar_delay_ms=100.0)(loaded)
+        labelled = lidar_gt_sample()._replace(
+            segmentation3d_gt_sample=Segmentation3DGTSample(
+                gt_semantic_mask=torch.zeros(2, dtype=torch.int64), ignore_index=-1
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "point labels"):
+            SensorTimeOffset(lidar_delay_ms=100.0)(labelled)
+        single_source = lidar_gt_sample()
+        single_source = single_source._replace(
+            lidar_point_cloud_samples=[
+                single_source.lidar_point_cloud_samples[0]._replace(
+                    source_view=LidarSourceView(
+                        point_index_begin=0,
+                        num_points=1,
+                        sensor_to_frame_matrix=torch.eye(4),
+                    )
+                ),
+                *single_source.lidar_point_cloud_samples[1:],
+            ]
+        )
+        with self.assertRaisesRegex(ValueError, "single lidar source"):
+            SensorTimeOffset(lidar_delay_ms=100.0)(single_source)
+
+    def test_that_a_lidar_delay_needs_the_lidar_records(self) -> None:
+        """
+        Test that a LiDAR delay declares the LiDAR records as required and refuses bad values.
+
+        Input: a 100 ms LiDAR delay; delays of -1 ms and NaN.
+        Expected: lidar_point_cloud_samples required; a ValueError for each bad value.
+        """
+        self.assertEqual(
+            list(SensorTimeOffset(lidar_delay_ms=100.0)._required_keys),
+            ["lidar_point_cloud_samples"],
+        )
+        for value in (-1.0, float("nan")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                SensorTimeOffset(lidar_delay_ms=value)
 
 
 if __name__ == "__main__":

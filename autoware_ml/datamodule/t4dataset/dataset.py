@@ -77,6 +77,7 @@ class T4Dataset(BaseDataset):
         camera_names: Sequence[str] | None = None,
         camera_sources: Sequence[str] | None = None,
         camera_history_frames: int = 0,
+        lidar_history_frames: int = 0,
         map_provider: LaneletMapProvider | None = None,
     ) -> None:
         """
@@ -115,6 +116,10 @@ class T4Dataset(BaseDataset):
             records must be built with at least as many (``DatasetParams.camera_history_frames``),
             and the records with fewer for a served camera, at the start of a scene, are left
             out, so every delay of a sweep is scored on the same frames. 0 serves none.
+          lidar_history_frames: Number of earlier lidar sweeps every served record must store,
+            for a test that serves the lidar late. The records with fewer, at the start of a
+            scene, are left out, so every delay of a sweep is scored on the same frames. 0 keeps
+            every record.
           map_provider: Resolves a scene token of this database to its lanelet map. The
             dataset resolves every frame's map path with it into the frame metadata the
             map-backed evaluation filters read. None when the database ships no maps.
@@ -142,6 +147,15 @@ class T4Dataset(BaseDataset):
             raise ValueError(
                 "A single lidar source serves no image, so it carries no camera history."
             )
+        if lidar_history_frames < 0:
+            raise ValueError(
+                f"lidar_history_frames must not be negative, got {lidar_history_frames}."
+            )
+        if lidar_history_frames and lidar_sources is not None:
+            raise ValueError(
+                "The stored sweeps merge every lidar source, so a single lidar source has no "
+                "earlier sweep of its own."
+            )
         served_cameras = camera_names if camera_sources is None else camera_sources
         if served_cameras is not None:
             if len(served_cameras) == 0 or len(set(served_cameras)) != len(served_cameras):
@@ -167,6 +181,7 @@ class T4Dataset(BaseDataset):
         self.camera_sources = None if camera_sources is None else tuple(camera_sources)
         self.served_cameras = None if served_cameras is None else tuple(served_cameras)
         self._camera_history_frames = camera_history_frames
+        self.lidar_history_frames = lidar_history_frames
         if dataset_records_dataframe is not None:
             self._serve_records(dataset_records_dataframe)
         logger.info(
@@ -181,7 +196,8 @@ class T4Dataset(BaseDataset):
 
         Args:
           dataset_records_dataframe: Records of the corpus. Records missing a served camera,
-            or with fewer earlier frames of one than ``camera_history_frames``, are left out.
+            with fewer earlier frames of one than ``camera_history_frames``, or with fewer
+            earlier lidar sweeps than ``lidar_history_frames``, are left out.
         """
         if self.served_cameras is not None:
             dataset_records_dataframe = select_records_with_cameras(
@@ -190,6 +206,10 @@ class T4Dataset(BaseDataset):
         if self._camera_history_frames:
             dataset_records_dataframe = select_records_with_camera_history(
                 dataset_records_dataframe, self.served_cameras, self._camera_history_frames
+            )
+        if self.lidar_history_frames:
+            dataset_records_dataframe = select_records_with_lidar_history(
+                dataset_records_dataframe, self.lidar_history_frames
             )
         self.dataset_records_dataframe = dataset_records_dataframe
         self.dataset_tasks = MappingProxyType(
@@ -737,5 +757,41 @@ def select_records_with_camera_history(
     logger.info(
         f"Kept {selected_records.height} of {dataset_records_dataframe.height} records holding "
         f"{num_frames} earlier frames of every camera."
+    )
+    return selected_records
+
+
+def select_records_with_lidar_history(
+    dataset_records_dataframe: pl.DataFrame, num_sweeps: int
+) -> pl.DataFrame:
+    """
+    Keep the records that store ``num_sweeps`` lidar sweeps taken before their current frame.
+
+    A record near the start of a scene stores fewer, since the lidar has no sweep before the
+    scene starts.
+
+    Args:
+      dataset_records_dataframe: Records of a corpus.
+      num_sweeps: Number of earlier sweeps every record must store.
+
+    Returns:
+      pl.DataFrame: The records storing the earlier sweeps.
+
+    Raises:
+      ValueError: If no record stores them.
+    """
+    num_earlier_sweeps = (
+        pl.col(DatasetTableSchema.LIDAR_FRAMES.name)
+        .list.eval(pl.element().struct.field(LidarFrameDatasetSchema.lidar_timestamp_seconds.name))
+        # The first frame of a record is its current frame
+        .list.eval((pl.element() < pl.element().first()).sum())
+        .list.first()
+    )
+    selected_records = dataset_records_dataframe.filter(num_earlier_sweeps >= num_sweeps)
+    if selected_records.height == 0:
+        raise ValueError(f"No record stores {num_sweeps} earlier lidar sweeps.")
+    logger.info(
+        f"Kept {selected_records.height} of {dataset_records_dataframe.height} records storing "
+        f"{num_sweeps} earlier lidar sweeps."
     )
     return selected_records

@@ -27,6 +27,7 @@ import polars as pl
 
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
+from autoware_ml.databases.schemas.lidar_frames import LidarFrameDatasetSchema
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
 from autoware_ml.datamodule.t4dataset import dataset as dataset_module
@@ -354,6 +355,83 @@ class TestCameraHistory(unittest.TestCase):
                     }
                 )
                 self.assertEqual(served, expected)
+
+
+def lidar_history_records(steps_per_record: list[list[int]]) -> pl.DataFrame:
+    """
+    Records holding lidar frames at the given steps, as the record table stores them.
+
+    Args:
+      steps_per_record: For every record, the steps of its lidar frames: 0 for the current
+        frame, which comes first, a positive step for a sweep taken that many tenths of a
+        second earlier and a negative one for a later sweep.
+
+    Returns:
+      pl.DataFrame: The records, with the lidar timestamps only.
+    """
+    timestamp_name = LidarFrameDatasetSchema.lidar_timestamp_seconds.name
+    return pl.DataFrame(
+        {
+            DatasetTableSchema.LIDAR_FRAMES.name: [
+                [{timestamp_name: 100.0 - 0.1 * step} for step in steps]
+                for steps in steps_per_record
+            ]
+        },
+        schema={
+            DatasetTableSchema.LIDAR_FRAMES.name: pl.List(pl.Struct({timestamp_name: pl.Float64}))
+        },
+    )
+
+
+class TestLidarHistory(unittest.TestCase):
+    def test_that_records_short_of_earlier_sweeps_are_left_out(self) -> None:
+        """
+        Test that the records storing fewer earlier sweeps than asked are dropped.
+
+        Input: records storing 3 earlier and 1 later sweep, 2 earlier and 3 later sweeps (in
+          shuffled order), and only later sweeps; 2 earlier sweeps asked.
+        Expected: the first two records kept, counting only the sweeps taken before the
+          current frame.
+        Check: the kept records.
+        """
+        records = lidar_history_records([[0, 1, 2, 3, -1], [0, -1, 2, -2, 1, -3], [0, -1, -2]])
+
+        selected = dataset_module.select_records_with_lidar_history(records, 2)
+
+        self.assertEqual(selected.height, 2)
+        self.assertTrue(selected.equals(records.head(2)))
+
+    def test_that_the_dataset_filters_and_refuses_impossible_settings(self) -> None:
+        """
+        Test that the dataset keeps the records with the asked sweeps and refuses bad settings.
+
+        Input: the dataset with 3 earlier sweeps over records storing 3 and 2; with 4 earlier
+          sweeps; with -1; with 1 and a lidar source served.
+        Expected: one record kept; a ValueError naming 4 sweeps; a ValueError each for the
+          other two.
+        """
+        records = lidar_history_records([[0, 1, 2, 3], [0, 1, 2]])
+
+        def build(**settings: object) -> T4Dataset:
+            return T4Dataset(
+                lidar_intensity_scale=255.0,
+                database_root_path=_ROOT,
+                dataset_records_dataframe=records,
+                transforms=None,
+                dataset_tasks=MappingProxyType({}),
+                **settings,
+            )
+
+        self.assertEqual(len(build(lidar_history_frames=3)), 1)
+        self.assertEqual(len(build()), 2)
+        with self.assertRaisesRegex(ValueError, "4 earlier lidar sweeps"):
+            build(lidar_history_frames=4)
+        for settings in (
+            {"lidar_history_frames": -1},
+            {"lidar_history_frames": 1, "lidar_sources": ["LIDAR_TOP"]},
+        ):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                build(**settings)
 
 
 def test_lidar_sources_multiply_the_samples_of_every_record() -> None:
