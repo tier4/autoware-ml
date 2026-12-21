@@ -125,8 +125,7 @@ class Sparse4DDecoderBlock(nn.Module):
         anchor_embed: Float[torch.Tensor, "batch_size num_queries embed_dims"],
         temp_feature: Float[torch.Tensor, "batch_size num_temp_instances embed_dims"],
         temp_anchor_embed: Float[torch.Tensor, "batch_size num_temp_instances embed_dims"],
-        levels: Sequence[SparseLevel],
-        bev_levels: Sequence[BEVLevel],
+        sources: Sequence[Sequence[SparseLevel] | Sequence[BEVLevel]],
         time_interval: Float[torch.Tensor, " batch_size"],
         attn_mask: Bool[torch.Tensor, "num_queries num_queries"] | None = None,
         key_padding_mask: Bool[torch.Tensor, "batch_size num_queries"] | None = None,
@@ -139,8 +138,7 @@ class Sparse4DDecoderBlock(nn.Module):
             anchor_embed: Anchor embeddings ``(B, N, C)``.
             temp_feature: Features of the temporal memory ``(B, K, C)``.
             temp_anchor_embed: Anchor embeddings of the temporal memory ``(B, K, C)``.
-            levels: Sampled stages with their voxel lookup.
-            bev_levels: BEV maps of a head with a BEV branch.
+            sources: Levels of every feature source the block samples.
             time_interval: Frame gaps ``(B,)`` in seconds.
             attn_mask: Mask of the query attention, True blocks.
             key_padding_mask: Queries no query attends to ``(B, N)``.
@@ -161,7 +159,7 @@ class Sparse4DDecoderBlock(nn.Module):
                 )
             )
         instance_feature = self.deformable_norm(
-            self.deformable(instance_feature, anchor, anchor_embed, levels, bev_levels)
+            self.deformable(instance_feature, anchor, anchor_embed, sources)
         )
         instance_feature = self.ffn_norm(instance_feature + self.ffn(instance_feature))
         return instance_feature, self.refine(instance_feature, anchor, anchor_embed, time_interval)

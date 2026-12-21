@@ -22,10 +22,12 @@ import unittest
 
 import torch
 
-from autoware_ml.models.detection3d.heads.sparse4d.bev_aggregation import BEVDeformableAggregation
-from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
-    LidarSampling,
-    SparseDeformableAggregation,
+from autoware_ml.models.detection3d.heads.sparse4d.bev_aggregation import BEVKeypointAggregation
+from autoware_ml.models.detection3d.heads.sparse4d.keypoint_aggregation import (
+    KeypointFeatureAggregation,
+)
+from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import (
+    VoxelKeypointAggregation,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
 from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import Sparse4DHead
@@ -69,26 +71,29 @@ def _pyramid(
     )
 
 
-def _head(
-    lidar_sampling: LidarSampling, multiscale: bool = False, **overrides: object
-) -> Sparse4DHead:
-    """A test head of the sampling mode.
+# Whether a head samples the voxels and the BEV maps, by its sources
+SOURCES = {"voxels": (True, False), "voxels_bev": (True, True), "bev": (False, True)}
+
+
+def _head(sources: str, multiscale: bool = False, **overrides: object) -> Sparse4DHead:
+    """A test head sampling the named sources.
 
     A BEV only head reads a halved BEV level too. A multiscale head samples two stages and
     projects both with a halved BEV level on top.
     """
+    sample_voxels, with_bev = SOURCES[sources]
     strides = (1, 2) if multiscale else (1,)
     return build_sparse4d_head(
         make_anchor(),
-        lidar_sampling=lidar_sampling,
+        sample_voxels=sample_voxels,
         feature_strides=strides,
-        bev=None
-        if lidar_sampling == LidarSampling.SPARSE
-        else _pyramid(
+        bev_pyramid=_pyramid(
             stage_strides=strides,
             projected_strides=strides,
-            num_downsampled=int(multiscale or lidar_sampling == LidarSampling.BEV),
-        ),
+            num_downsampled=int(multiscale or not sample_voxels),
+        )
+        if with_bev
+        else None,
         **overrides,
     )
 
@@ -150,7 +155,9 @@ class TestBEVSampling(unittest.TestCase):
             convolution.weight[range(BEV_CHANNELS), range(BEV_CHANNELS), 1, 1] = 1.0
             fine = torch.zeros((1, BEV_CHANNELS, 8, 8))
             fine[..., 4, 2] = 1.0
-            coarse = BEVLevel(convolution(fine), pyramid.grid_origins[1], pyramid.cell_sizes[1])
+            coarse = BEVLevel(
+                convolution(fine), pyramid.grids[1].origin, pyramid.grids[1].cell_size
+            )
 
         # Fine cell (x 2, y 4) of 1 m centers at (2.5, 4.5)
         value = coarse.sample(torch.tensor([[[[2.5, 4.5, 0.0]]]]))
@@ -184,14 +191,15 @@ class TestBEVSampling(unittest.TestCase):
 
     def test_every_parameter_of_every_sampling_mode_trains(self) -> None:
         """
-        Input: a head of every lidar sampling mode, with one or two stages, trained on one box.
+        Input: a head of every sampled sources, with one or two stages, trained on one box.
         Expected: every trainable parameter gets a gradient, and every block holds the voxel
-          weights unless the head is BEV only and the BEV branch unless it is sparse.
+          sampling of a head that samples the voxels, then the BEV sampling of a head with BEV
+          maps.
         """
-        for lidar_sampling, multiscale in itertools.product(LidarSampling, (False, True)):
-            with self.subTest(lidar_sampling=lidar_sampling, multiscale=multiscale):
-                head = _head(lidar_sampling, multiscale)
-                head.cls_threshold_to_reg = 1.0
+        for sources, multiscale in itertools.product(SOURCES, (False, True)):
+            with self.subTest(sources=sources, multiscale=multiscale):
+                head = _head(sources, multiscale)
+                head.criterion.cls_threshold_to_reg = 1.0
                 stages = [random_stage(grid.grid_dims, 48) for grid in head.level_grids]
                 gt = gt_batch(
                     [torch.tensor([[4.0, 4.0, 0.0, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]])],
@@ -207,12 +215,13 @@ class TestBEVSampling(unittest.TestCase):
                     if parameter.requires_grad and parameter.grad is None
                 ]
                 self.assertEqual(missing, [])
-                for block in (block.deformable for block in head.blocks):
-                    self.assertIs(
-                        block.sparse_aggregation is None, lidar_sampling == LidarSampling.BEV
-                    )
-                    self.assertIs(
-                        block.bev_aggregation is None, lidar_sampling == LidarSampling.SPARSE
+                sample_voxels, with_bev = SOURCES[sources]
+                expected = [VoxelKeypointAggregation] * sample_voxels + [
+                    BEVKeypointAggregation
+                ] * with_bev
+                for block in head.blocks:
+                    self.assertEqual(
+                        [type(part) for part in block.deformable.aggregations], expected
                     )
 
     def test_a_bev_head_exports_the_training_forward(self) -> None:
@@ -229,11 +238,9 @@ class TestBEVSampling(unittest.TestCase):
             [[math.cos(0.2), -math.sin(0.2)], [math.sin(0.2), math.cos(0.2)]]
         )
         pose2[0, :3, 3] = torch.tensor([1.0, 0.5, 0.0])
-        for lidar_sampling, multiscale in itertools.product(
-            (LidarSampling.SPARSE_BEV, LidarSampling.BEV), (False, True)
-        ):
-            with self.subTest(lidar_sampling=lidar_sampling, multiscale=multiscale):
-                head = _head(lidar_sampling, multiscale, num_temp_instances=4).eval()
+        for sources, multiscale in itertools.product(("voxels_bev", "bev"), (False, True)):
+            with self.subTest(sources=sources, multiscale=multiscale):
+                head = _head(sources, multiscale, num_temp_instances=4).eval()
                 stages = [random_stage(grid.grid_dims, 48) for grid in head.level_grids]
 
                 with torch.no_grad():
@@ -279,44 +286,41 @@ class TestBEVSampling(unittest.TestCase):
         Expected: ValueError, as the sparse lookup raises it. Without the check the voxel would
           land in the first cell of the next row of the BEV map.
         """
-        head = _head(LidarSampling.BEV)
+        head = _head("bev")
         stage = random_stage(head.level_grids[0].grid_dims, 6)
         grid_coord = stage.grid_coord.clone()
         grid_coord[0, 0] = head.level_grids[0].grid_dims[0]
 
         with self.assertRaisesRegex(ValueError, "lie outside the grid"):
-            head.levels([stage._replace(grid_coord=grid_coord)])
+            head.keypoint_sources([stage._replace(grid_coord=grid_coord)])
 
     def test_head_rejects_bev_settings_that_do_not_go_together(self) -> None:
         """
-        Input: a head that samples BEV maps without them, a sparse head given BEV maps and a head
-          with an unknown lidar sampling.
+        Input: a head that samples neither the voxels nor BEV maps, and a head whose BEV pyramid
+          projects stages of other strides than the head samples.
         Expected: ValueError for each, naming the mismatch.
         """
-        cases = [
-            ("bev", False, "'sparse' takes no BEV maps"),
-            ("sparse", True, "'sparse' takes no BEV maps"),
-            ("dense", True, "not a valid LidarSampling"),
-        ]
-        for lidar_sampling, with_bev, match in cases:
-            with self.subTest(lidar_sampling=lidar_sampling, with_bev=with_bev):
-                with self.assertRaisesRegex(ValueError, match):
-                    build_sparse4d_head(
-                        make_anchor(),
-                        lidar_sampling=lidar_sampling,
-                        bev=_pyramid() if with_bev else None,
-                    )
+        cases = {
+            "sparse voxels, BEV maps or both": {"sample_voxels": False},
+            "BEV pyramid projects stages of": {
+                "bev_pyramid": _pyramid(stage_strides=(1, 2), projected_strides=(1,))
+            },
+        }
+        for match, overrides in cases.items():
+            with self.subTest(match), self.assertRaisesRegex(ValueError, match):
+                build_sparse4d_head(make_anchor(), **overrides)
 
-    def test_a_block_samples_voxels_bev_maps_or_both(self) -> None:
+    def test_a_block_samples_at_least_one_source(self) -> None:
         """
-        Input: a deformable block that samples neither the voxels nor BEV maps.
+        Input: a keypoint feature aggregation without any feature source.
         Expected: ValueError, the block would have no features to output.
         """
-        with self.assertRaisesRegex(ValueError, "sparse voxels, BEV maps or both"):
-            SparseDeformableAggregation(
+        with self.assertRaisesRegex(ValueError, "at least one feature source"):
+            KeypointFeatureAggregation(
                 kps_generator=SparseBox3DKeyPointsGenerator(
                     embed_dims=32, fix_scale=((0.0, 0.0, 0.0),), num_learnable_pts=0
-                )
+                ),
+                aggregations=[],
             )
 
     def test_bev_branch_rejects_settings_and_inputs_it_was_not_built_for(self) -> None:
@@ -326,10 +330,10 @@ class TestBEVSampling(unittest.TestCase):
         Expected: ValueError for both.
         """
         with self.assertRaisesRegex(ValueError, "not divisible by num_groups 3"):
-            BEVDeformableAggregation(
+            BEVKeypointAggregation(
                 embed_dims=32, channels=BEV_CHANNELS, num_groups=3, num_levels=1, num_points=1
             )
-        branch = BEVDeformableAggregation(
+        branch = BEVKeypointAggregation(
             embed_dims=32, channels=BEV_CHANNELS, num_groups=4, num_levels=2, num_points=1
         )
         with self.assertRaisesRegex(ValueError, "2 levels"):

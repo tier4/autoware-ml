@@ -23,18 +23,18 @@ import torch
 import torch.nn as nn
 
 from autoware_ml.models.detection3d.heads.sparse4d.anchor_encoder import SparseBox3DEncoder
-from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
-    SparseDeformableAggregation,
-)
 from autoware_ml.models.detection3d.heads.sparse4d.instance_attention import (
     DecoupledInstanceAttention,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.keypoint_aggregation import _keypoint_dropout
+from autoware_ml.models.detection3d.heads.sparse4d.keypoint_aggregation import (
+    KeypointFeatureAggregation,
+    _keypoint_dropout,
+)
 from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
 from autoware_ml.models.detection3d.heads.sparse4d.refinement import SparseBox3DRefinementModule
 from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import (
     SparseLevelGrid,
-    SparseVoxelAggregation,
+    VoxelKeypointAggregation,
 )
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 
@@ -145,16 +145,18 @@ class TestSparse4DBlocks(unittest.TestCase):
           empty cells of another, with uniform weights.
         Expected: the aggregated feature equals the occupied voxel feature at full strength.
         """
-        aggregation = SparseDeformableAggregation(
+        aggregation = KeypointFeatureAggregation(
             kps_generator=SparseBox3DKeyPointsGenerator(
                 embed_dims=4, fix_scale=((0.0, 0.0, 0.0), (0.45, 0.0, 0.0)), num_learnable_pts=0
             ),
-            sparse_aggregation=SparseVoxelAggregation(
-                embed_dims=4, channels=4, num_groups=1, num_levels=2, num_points=2
-            ),
+            aggregations=[
+                VoxelKeypointAggregation(
+                    embed_dims=4, channels=4, num_groups=1, num_levels=2, num_points=2
+                )
+            ],
         ).eval()
-        nn.init.eye_(aggregation.sparse_aggregation.output_proj.weight)
-        nn.init.zeros_(aggregation.sparse_aggregation.output_proj.bias)
+        nn.init.eye_(aggregation.aggregations[0].output_proj.weight)
+        nn.init.zeros_(aggregation.aggregations[0].output_proj.bias)
         grid = SparseLevelGrid([0.0, 0.0, 0.0, 8.0, 8.0, 8.0], grid_size=1.0, feature_stride=1)
         feat = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
         occupied = grid(feat, torch.tensor([[4, 4, 4]]), torch.tensor([1]))
@@ -167,7 +169,7 @@ class TestSparse4DBlocks(unittest.TestCase):
         zeros = torch.zeros((1, 1, 4))
 
         with torch.no_grad():
-            both = aggregation(zeros, anchor, zeros, [occupied, empty])
+            both = aggregation(zeros, anchor, zeros, [[occupied, empty]])
 
         # Half the keypoints sample the empty stage, the feature still reads at full strength
         self.assertTrue(torch.allclose(both[0, 0], feat[0], atol=1e-5))
@@ -283,11 +285,13 @@ class TestSparse4DBlocks(unittest.TestCase):
         generator = SparseBox3DKeyPointsGenerator(
             embed_dims=8, fix_scale=[[0.0, 0.0, 0.0]], num_learnable_pts=2
         )
-        aggregation = SparseDeformableAggregation(
+        aggregation = KeypointFeatureAggregation(
             kps_generator=generator,
-            sparse_aggregation=SparseVoxelAggregation(
-                embed_dims=8, channels=8, num_groups=2, num_levels=1, num_points=3
-            ),
+            aggregations=[
+                VoxelKeypointAggregation(
+                    embed_dims=8, channels=8, num_groups=2, num_levels=1, num_points=3
+                )
+            ],
         )
         attention = DecoupledInstanceAttention(embed_dims=8, num_heads=2, dropout=0.0)
         refine = SparseBox3DRefinementModule(embed_dims=8, num_classes=3)
@@ -303,7 +307,7 @@ class TestSparse4DBlocks(unittest.TestCase):
         with torch.autocast("cpu", dtype=torch.bfloat16):
             anchor_embed = encoder(anchor)
             key_points = generator(anchor, feature)
-            aggregated = aggregation(feature, anchor, anchor_embed, [level])
+            aggregated = aggregation(feature, anchor, anchor_embed, [[level]])
             attended = attention(aggregated, anchor_embed, feature, anchor_embed)
             refined = refine(attended, anchor, anchor_embed, torch.tensor([0.1]))
         loss = refined.anchor.sum() + refined.cls_logits.sum() + refined.quality.sum()

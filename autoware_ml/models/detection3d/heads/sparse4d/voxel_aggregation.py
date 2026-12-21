@@ -126,7 +126,7 @@ class SparseLevelGrid(nn.Module):
         return SparseLevel(padded, index_grid, self.grid_dims, self.grid_origin, self.voxel_size)
 
 
-class SparseVoxelAggregation(KeypointAggregation):
+class VoxelKeypointAggregation(KeypointAggregation[SparseLevel]):
     """Sample the sparse voxels of the encoder stages at the keypoints.
 
     Keypoints interpolate trilinearly over every sampled stage. Keypoints in empty space read

@@ -54,7 +54,6 @@ from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
     whole_level_patch_sizes,
 )
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
-from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import LidarSampling
 from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
     DenoisingQueryGenerator,
 )
@@ -365,7 +364,7 @@ class TestSparse4DModel(unittest.TestCase):
             bev_encoder=PTv3BEVEncoder(16, 16, 16, dilations=[1]),
         )
         with self.assertRaisesRegex(ValueError, r"BEV pyramid projects stages of \[2\]"):
-            _build_model(lidar_sampling="sparse_bev", bev=bev)
+            _build_model(bev_pyramid=bev)
 
     @requires_cuda_spconv
     def test_temporal_model_trains_on_a_stream_and_reaches_every_parameter(self) -> None:
@@ -583,16 +582,16 @@ class TestSparse4DModel(unittest.TestCase):
     def test_a_bev_head_graph_exports_to_onnx(self) -> None:
         """
         Input: the det head graph of three encoder stages whose head samples the BEV maps of the
-          two fused stages with a halved level on top, with the voxels of both stages (sparse_bev)
-          or without them (bev).
+          two fused stages with a halved level on top, with the voxels of both stages or without
+          them.
         Expected: the deploy export traces on CPU with dynamic voxel counts, every decoder layer
           samples the voxels with one aggregation node unless the head reads the BEV maps alone,
           and every BEV level with four row gathers, its bilinear taps.
         Check: the ONNX checker and the aggregation and BEV row gather node counts.
         """
-        for lidar_sampling in (LidarSampling.SPARSE_BEV, LidarSampling.BEV):
+        for sample_voxels in (True, False):
             with (
-                self.subTest(lidar_sampling=lidar_sampling),
+                self.subTest(sample_voxels=sample_voxels),
                 tempfile.TemporaryDirectory() as tmp,
             ):
                 bev = PTv3StageBEVPyramid(
@@ -609,8 +608,8 @@ class TestSparse4DModel(unittest.TestCase):
                     make_anchor(),
                     num_temp_instances=4,
                     feature_strides=(1, 2),
-                    lidar_sampling=lidar_sampling,
-                    bev=bev,
+                    bev_pyramid=bev,
+                    sample_voxels=sample_voxels,
                 ).eval()
                 module = Sparse4DHeadExportModule(
                     PTv3Det3DFeaturePyramid(stage_channels=(8, 16, 32), out_channels=32),
@@ -647,13 +646,15 @@ class TestSparse4DModel(unittest.TestCase):
                 num_layers = len(head.blocks)
                 self.assertEqual(
                     op_types.count("SparseDeformableAggregation"),
-                    num_layers if lidar_sampling == LidarSampling.SPARSE_BEV else 0,
+                    num_layers if sample_voxels else 0,
                 )
+                # The BEV sampling follows the voxel sampling of a head that reads both
+                bev_aggregation = f"/aggregations.{int(sample_voxels)}/"
                 row_gathers = [
                     node
                     for node in exported.graph.node
                     if node.op_type == "Gather"
-                    and "/bev_aggregation/" in node.name
+                    and bev_aggregation in node.name
                     and "Reshape" in node.input[0]
                 ]
                 self.assertEqual(len(row_gathers), 4 * num_layers * bev.num_levels)

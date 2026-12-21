@@ -13,12 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Base of the Sparse4D feature sampling at the keypoints."""
+"""Sparse4D feature sampling at the keypoints of the anchors."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from typing import Generic, TypeVar
 
 import torch
 import torch.nn as nn
@@ -26,6 +27,10 @@ from jaxtyping import Float
 
 from autoware_ml.ops.deformable_aggregation.bev_deformable_aggregation import BEVLevel
 from autoware_ml.ops.deformable_aggregation.sparse_deformable_aggregation import SparseLevel
+from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
+
+# Levels of one feature source, a subclass of KeypointAggregation samples exactly one type
+LevelT = TypeVar("LevelT", SparseLevel, BEVLevel)
 
 
 def _group_softmax(
@@ -48,7 +53,7 @@ def _keypoint_dropout(
     return weights * mask / (1.0 - drop)
 
 
-class KeypointAggregation(nn.Module, ABC):
+class KeypointAggregation(nn.Module, ABC, Generic[LevelT]):
     """Sample one feature source at the keypoints with learned weights and project the sum.
 
     The weights normalize over the levels and the keypoints of every feature group, and whole
@@ -93,7 +98,7 @@ class KeypointAggregation(nn.Module, ABC):
         self,
         query: Float[torch.Tensor, "batch_size num_queries embed_dims"],
         key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
-        levels: Sequence[SparseLevel] | Sequence[BEVLevel],
+        levels: Sequence[LevelT],
     ) -> Float[torch.Tensor, "batch_size num_queries embed_dims"]:
         """Aggregate the samples of the keypoints into instance features.
 
@@ -124,6 +129,64 @@ class KeypointAggregation(nn.Module, ABC):
         self,
         key_points: Float[torch.Tensor, "batch_size num_queries num_points 3"],
         weights: Float[torch.Tensor, "batch_size num_queries num_samples num_groups"],
-        levels: Sequence[SparseLevel] | Sequence[BEVLevel],
+        levels: Sequence[LevelT],
     ) -> Float[torch.Tensor, "batch_size num_queries channels"]:
         """Weighted sum of the samples of every keypoint over the levels."""
+
+
+class KeypointFeatureAggregation(nn.Module):
+    """Sample lidar features at the keypoints of the anchors and add them to the instances.
+
+    Every aggregation samples one feature source at the same keypoints, the block adds their
+    projected samples.
+    """
+
+    def __init__(
+        self,
+        *,
+        kps_generator: SparseBox3DKeyPointsGenerator,
+        aggregations: Sequence[KeypointAggregation],
+        proj_drop: float = 0.0,
+    ) -> None:
+        """Initialize the keypoint feature aggregation.
+
+        Args:
+            kps_generator: Shared keypoint generator.
+            aggregations: Sampling of every feature source at the keypoints.
+            proj_drop: Dropout on the aggregated features.
+
+        Raises:
+            ValueError: If the block samples no feature source.
+        """
+        super().__init__()
+        if not aggregations:
+            raise ValueError("The block samples at least one feature source.")
+        self.kps_generator = kps_generator
+        self.aggregations = nn.ModuleList(aggregations)
+        self.proj_drop = nn.Dropout(proj_drop)
+
+    def forward(
+        self,
+        instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"],
+        anchor: Float[torch.Tensor, "batch_size num_queries anchor_dim"],
+        anchor_embed: Float[torch.Tensor, "batch_size num_queries embed_dims"],
+        sources: Sequence[Sequence[SparseLevel] | Sequence[BEVLevel]],
+    ) -> Float[torch.Tensor, "batch_size num_queries embed_dims"]:
+        """Aggregate lidar features into the instance features.
+
+        Args:
+            instance_feature: Instance features ``(B, N, C)``.
+            anchor: Anchor states ``(B, N, 10)``.
+            anchor_embed: Anchor embeddings ``(B, N, C)``.
+            sources: Levels of every feature source, in the order of the aggregations.
+
+        Returns:
+            Updated instance features ``(B, N, C)``.
+        """
+        key_points = self.kps_generator(anchor, instance_feature)
+        query = instance_feature + anchor_embed
+        samples = [
+            aggregation(query, key_points, levels)
+            for aggregation, levels in zip(self.aggregations, sources, strict=True)
+        ]
+        return instance_feature + self.proj_drop(sum(samples[1:], samples[0]))
