@@ -49,21 +49,48 @@ class Hota(Metric[TrackingState]):
     another box lies nearer. A tracked box ``Mota`` counts as neither a match nor a false
     positive leaves. A metric is NaN where the count it divides by is zero.
 
+    How HOTA differs from MOTA and MOTP of ``Mota``:
+
+    - Errors: MOTA subtracts the misses, the false positives and the ID switches from one, over
+      the ground truth boxes. Misses and false positives outnumber ID switches, so MOTA follows
+      detection and falls below zero with many false positives. HOTA is the geometric mean of a
+      detection and an association accuracy, both between 0 and 1, so each weighs as much.
+    - Association: MOTA counts an ID switch once, however long the object stays on the wrong
+      track, and counts every switch back and forth. HOTA scores every match by the share of
+      the boxes of its object and its track that match each other, so it falls with the time
+      off the main track and not with the number of switches.
+    - Localization: MOTA matches at the match distance alone, a box at 1.9 m counts as one at
+      0 m, and MOTP reports the mean distance of those matches apart, in meters and lower is
+      better. HOTA matches at every threshold, so a box off its object lowers HOTA itself.
+      ``loca`` is its counterpart of MOTP, a similarity where higher is better.
+    - Matching: CLEAR MOT keeps the pair of the previous frame and looks at no other frame.
+      HOTA pairs every frame by what the objects and the tracks share over the whole stream.
+
     Example:
         One object over eight frames, with the track id on it in every frame at no distance and
         ``-`` for a miss. A miss costs the detection accuracy, a second track costs the
-        association accuracy, and HOTA weighs both alike::
+        association accuracy, and HOTA weighs both alike. MOTA scores one ID switch the same
+        early or in the middle, and seven switches far below one::
 
             frame    1  2  3  4  5  6  7  8
-            track    5  5  5  5  5  5  5  5      deta 1.000   assa 1.000   hota 1.000
-            track    5  5  5  5  -  -  -  -      deta 0.500   assa 0.500   hota 0.500
-            track    5  5  5  5  6  6  6  6      deta 1.000   assa 0.500   hota 0.707
-            track    5  6  5  6  5  6  5  6      deta 1.000   assa 0.500   hota 0.707
-            track    5  6  6  6  6  6  6  6      deta 1.000   assa 0.781   hota 0.884
+            track    5  5  5  5  5  5  5  5      mota 1.000   deta 1.000   assa 1.000   hota 1.000
+            track    5  5  5  5  -  -  -  -      mota 0.500   deta 0.500   assa 0.500   hota 0.500
+            track    5  6  6  6  6  6  6  6      mota 0.875   deta 1.000   assa 0.781   hota 0.884
+            track    5  5  5  5  6  6  6  6      mota 0.875   deta 1.000   assa 0.500   hota 0.707
+            track    5  6  5  6  5  6  5  6      mota 0.125   deta 1.000   assa 0.500   hota 0.707
 
-        In the last row the match of track 5 shares 1 of the 8 boxes of its object and its track,
-        every match of track 6 shares 7 of 8, so the association accuracy is
+        In the third row the match of track 5 shares 1 of the 8 boxes of its object and its
+        track, every match of track 6 shares 7 of 8, so the association accuracy is
         (1 / 8 + 7 * 7 / 8) / 8 = 0.781 and HOTA is sqrt(1 * 0.781) = 0.884.
+
+        The same object on track 5 in every frame, with the track at a fixed distance from it
+        and a match distance of 2 m. MOTA does not move, MOTP reports the distance, and HOTA
+        falls with the thresholds the similarity no longer reaches::
+
+            distance 0.0 m      mota 1.000   motp 0.000   loca 1.000   hota 1.000
+            distance 0.5 m      mota 1.000   motp 0.500   loca 0.750   hota 0.789
+            distance 1.0 m      mota 1.000   motp 1.000   loca 0.500   hota 0.526
+            distance 1.9 m      mota 1.000   motp 1.900   loca 0.050   hota 0.053
     """
 
     def evaluate(self, state: TrackingState, stage: EvalStage) -> MetricReport:
