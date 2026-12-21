@@ -637,6 +637,32 @@ class RTDETRv2Decoder(nn.Module):
             reduce_mean_count(local_count) if self.training else local_count.clamp(min=1.0)
         ).item()
 
+        return {
+            **self._decoder_losses(outputs, labels, boxes, valid, num_boxes),
+            **self._encoder_losses(outputs, labels, boxes, valid, num_boxes),
+            **self._denoising_losses(outputs, labels, boxes, counts, num_boxes),
+        }
+
+    def _decoder_losses(
+        self,
+        outputs: RTDETRv2HeadOutputs,
+        labels: Int[Tensor, "batch_size max_num_boxes"],
+        boxes: Float32[Tensor, "batch_size max_num_boxes 4"],
+        valid: Bool[Tensor, "batch_size max_num_boxes"],
+        num_boxes: float,
+    ) -> dict[str, Float32[Tensor, ""]]:
+        """Match the queries of every output layer to the boxes and compute their losses.
+
+        Args:
+            outputs: Outputs of :meth:`forward`.
+            labels: Class index of every box, -1 past the valid count.
+            boxes: Normalized ``(cx, cy, w, h)`` of every box, 0 past the valid count.
+            valid: True on the valid boxes.
+            num_boxes: Normalizer of the summed losses.
+
+        Returns:
+            The losses of the last layer, and of the earlier ones with ``_aux_<i>``.
+        """
         losses: dict[str, Float32[Tensor, ""]] = {}
         num_output_layers = outputs.all_cls_scores.shape[0]
         for layer in range(num_output_layers):
@@ -655,41 +681,89 @@ class RTDETRv2Decoder(nn.Module):
                     suffix,
                 )
             )
-        if outputs.encoder_cls_scores is not None:
-            gt_inds = self._match(
-                outputs.encoder_cls_scores, outputs.encoder_bbox_preds, labels, boxes, valid
-            )
+        return losses
+
+    def _encoder_losses(
+        self,
+        outputs: RTDETRv2HeadOutputs,
+        labels: Int[Tensor, "batch_size max_num_boxes"],
+        boxes: Float32[Tensor, "batch_size max_num_boxes 4"],
+        valid: Bool[Tensor, "batch_size max_num_boxes"],
+        num_boxes: float,
+    ) -> dict[str, Float32[Tensor, ""]]:
+        """Match the queries of the query selection to the boxes and compute their losses.
+
+        Args:
+            outputs: Outputs of :meth:`forward`.
+            labels: Class index of every box, -1 past the valid count.
+            boxes: Normalized ``(cx, cy, w, h)`` of every box, 0 past the valid count.
+            valid: True on the valid boxes.
+            num_boxes: Normalizer of the summed losses.
+
+        Returns:
+            The losses with ``_enc_0``, or none for outputs of inference.
+        """
+        if outputs.encoder_cls_scores is None:
+            return {}
+        gt_inds = self._match(
+            outputs.encoder_cls_scores, outputs.encoder_bbox_preds, labels, boxes, valid
+        )
+        return self._losses(
+            outputs.encoder_cls_scores,
+            outputs.encoder_bbox_preds,
+            gt_inds,
+            labels,
+            boxes,
+            num_boxes,
+            "_enc_0",
+        )
+
+    def _denoising_losses(
+        self,
+        outputs: RTDETRv2HeadOutputs,
+        labels: Int[Tensor, "batch_size max_num_boxes"],
+        boxes: Float32[Tensor, "batch_size max_num_boxes 4"],
+        num_valid_boxes: Sequence[int],
+        num_boxes: float,
+    ) -> dict[str, Float32[Tensor, ""]]:
+        """Compute the losses of the denoising queries, each with the box it was built from.
+
+        Args:
+            outputs: Outputs of :meth:`forward`.
+            labels: Class index of every box, -1 past the valid count.
+            boxes: Normalized ``(cx, cy, w, h)`` of every box, 0 past the valid count.
+            num_valid_boxes: Number of valid boxes of every image.
+            num_boxes: Normalizer of the summed losses of the matched queries; the denoising
+                losses divide by it times the group count.
+
+        Returns:
+            The losses of every layer with ``_dn_<i>``, or none without denoising queries.
+
+        Raises:
+            ValueError: If the positives of an image are not ``num_groups`` per valid box.
+        """
+        denoising = outputs.denoising
+        if denoising is None:
+            return {}
+        gt_inds = self._denoising_assignment(
+            denoising.positive_indices,
+            denoising.num_groups,
+            denoising.cls_scores.shape[2],
+            num_valid_boxes,
+        )
+        losses: dict[str, Float32[Tensor, ""]] = {}
+        for layer in range(denoising.cls_scores.shape[0]):
             losses.update(
                 self._losses(
-                    outputs.encoder_cls_scores,
-                    outputs.encoder_bbox_preds,
+                    denoising.cls_scores[layer],
+                    denoising.bbox_preds[layer],
                     gt_inds,
                     labels,
                     boxes,
-                    num_boxes,
-                    "_enc_0",
+                    num_boxes * denoising.num_groups,
+                    f"_dn_{layer}",
                 )
             )
-        if outputs.denoising is not None:
-            denoising = outputs.denoising
-            gt_inds = self._denoising_assignment(
-                denoising.positive_indices,
-                denoising.num_groups,
-                denoising.cls_scores.shape[2],
-                counts,
-            )
-            for layer in range(denoising.cls_scores.shape[0]):
-                losses.update(
-                    self._losses(
-                        denoising.cls_scores[layer],
-                        denoising.bbox_preds[layer],
-                        gt_inds,
-                        labels,
-                        boxes,
-                        num_boxes * denoising.num_groups,
-                        f"_dn_{layer}",
-                    )
-                )
         return losses
 
     def _match(
