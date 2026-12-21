@@ -7,6 +7,25 @@ icon: lucide/box
 `Detection3DMetricSuite` scores the boxes of a 3D detector. The suite, the eval output and the
 evaluation axes it shares with the other tasks are on the [design page](design.md).
 
+<style>
+.metrics-fig {
+  --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+  --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+  --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+  --ego: #2B5FD9; --obj: #C2410C;
+  text-align: center; margin: 1rem 0; overflow-x: auto;
+}
+[data-md-color-scheme="slate"] .metrics-fig {
+  --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+  --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+  --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+}
+.metrics-fig svg { max-width: 100%; height: auto; }
+.metrics-fig .svg-label { font-family: var(--md-text-font-family, system-ui), sans-serif; font-size: 12px; fill: var(--ink2); }
+.metrics-fig .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+.metrics-fig .svg-label.strong { font-weight: 600; fill: var(--ink); }
+</style>
+
 The detection state matches predictions to ground truth greedily in score order, center distance
 by default with a corner-distance cost selectable per suite. Matching is memoized per class and
 threshold, so every component reads the same match curves.

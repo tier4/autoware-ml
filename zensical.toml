@@ -7,13 +7,6 @@ copyright = """
 Copyright &copy; 2026 TIER IV, Inc.
 """
 
-extra_css = [
-  # Colors and labels of the figures of the metrics pages
-  "stylesheets/metrics.css",
-  # Font of the Mermaid diagrams of every page
-  "stylesheets/mermaid.css",
-]
-
 nav = [
   { "Home" = "index.md" },
   { "Getting Started" = [

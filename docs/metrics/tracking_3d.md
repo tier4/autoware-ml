@@ -97,22 +97,54 @@ distance and `-` for a miss:
 | `55556666`         | 0.875  | 0.500  | 0.707  | the same switch in the middle, `mota` does not move |
 | `56565656`         | 0.125  | 0.500  | 0.707  | seven switches, `mota` alone counts each            |
 
+The diagrams of the metrics below draw one stream of four frames with a `match_distance` of
+2 m. Object A is a ground truth box. Track 5 lies 0.2 m from it, drifts to 1.5 m and ends, track 6
+starts 0.4 m from it in frame 2 and stays. A thick line is a match, a dotted line a pair within
+reach that is no match.
+
 ### Mota
 
 CLEAR MOT accuracy: one minus the errors over the ground truth boxes. Misses and false positives
 outnumber ID switches, so `mota` follows detection.
 
+```text
+mota      = 1 - (FN + FP + IDSW) / GT
+motp      = sum of the match distances / TP
+recall    = TP / GT
+precision = TP / (TP + FP)
+```
+
+`GT` are the ground truth boxes, `TP` the matches, `FN` the misses, `FP` the false positives and
+`IDSW` the ID switches.
+
+Every frame pairs its boxes, and an object keeps the track of the frame before while it stays
+within reach:
+
 ```mermaid
 %%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
-flowchart LR
-    fn["Misses"]
-    fp["False positives"]
-    ids["ID switches"]
-    mota["mota = 1 - errors /<br/>ground truth boxes"]
-    fn --> mota
-    fp --> mota
-    ids --> mota
+flowchart TB
+    subgraph f1["Frame 1"]
+        direction LR
+        a1["Object A"] === t10(["Track 5<br/>0.2 m"])
+    end
+    subgraph f2["Frame 2"]
+        direction LR
+        a2["Object A"] === t20(["Track 5<br/>1.5 m, pair kept"])
+        a2 -.- t21(["Track 6<br/>0.4 m, false positive"])
+    end
+    subgraph f3["Frame 3"]
+        direction LR
+        a3["Object A"] === t30(["Track 6<br/>0.2 m, ID switch"])
+    end
+    subgraph f4["Frame 4"]
+        direction LR
+        a4["Object A"] === t40(["Track 6<br/>0.2 m"])
+    end
+    f1 ~~~ f2 ~~~ f3 ~~~ f4
 ```
+
+In frame 2 object A keeps track 5, though track 6 lies nearer. With 4 matches, 1 false positive
+and 1 ID switch, `mota` is 1 - (0 + 1 + 1) / 4 = 0.5 and `motp` is 2.1 / 4 = 0.525 m.
 
 | Key                                      | Meaning                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------ |
@@ -134,18 +166,42 @@ flowchart LR
 Identity F1: every object gets at most one track for the whole stream, the one it shares the most
 frames with. `idf1` falls with the time an object spends on another track.
 
+```text
+idf1 = 2 IDTP / (2 IDTP + IDFP + IDFN)
+idp  = IDTP / (IDTP + IDFP)
+idr  = IDTP / (IDTP + IDFN)
+```
+
+`IDTP` are the boxes of a paired object and track within reach of each other, `IDFN` the other
+ground truth boxes and `IDFP` the other tracked boxes.
+
+The stream pairs object A with track 6, within reach in three frames where track 5 is in two:
+
 ```mermaid
 %%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
-flowchart LR
-    pair["Object and track<br/>paired over the stream"]
-    idtp["IDTP<br/>boxes of the pair<br/>within reach"]
-    idfn["IDFN<br/>other ground truth boxes"]
-    idfp["IDFP<br/>other tracked boxes"]
-    idf1["idf1 = 2 IDTP /<br/>(2 IDTP + IDFP + IDFN)"]
-    pair --> idtp --> idf1
-    pair --> idfn --> idf1
-    pair --> idfp --> idf1
+flowchart TB
+    subgraph f1["Frame 1"]
+        direction LR
+        a1["Object A<br/>IDFN"] -.- t10(["Track 5<br/>0.2 m, IDFP"])
+    end
+    subgraph f2["Frame 2"]
+        direction LR
+        a2["Object A"] === t20(["Track 6<br/>0.4 m, IDTP"])
+        a2 -.- t21(["Track 5<br/>1.5 m, IDFP"])
+    end
+    subgraph f3["Frame 3"]
+        direction LR
+        a3["Object A"] === t30(["Track 6<br/>0.2 m, IDTP"])
+    end
+    subgraph f4["Frame 4"]
+        direction LR
+        a4["Object A"] === t40(["Track 6<br/>0.2 m, IDTP"])
+    end
+    f1 ~~~ f2 ~~~ f3 ~~~ f4
 ```
+
+With 3 identity matches, 2 boxes of track 5 and 1 box of object A without one, `idf1` is
+2 x 3 / (2 x 3 + 2 + 1) = 0.667.
 
 | Key                    | Meaning                                      |
 | ---------------------- | -------------------------------------------- |
@@ -162,18 +218,49 @@ flowchart LR
 Higher order tracking accuracy: the geometric mean of a detection and an association accuracy, so
 a miss or a false positive and a box on a wrong track cost alike.
 
+```text
+similarity = 1 - distance / match_distance
+deta(a)    = TP / (TP + FN + FP)
+A(c)       = TPA(c) / (TPA(c) + FNA(c) + FPA(c))
+assa(a)    = sum of A(c) over the matches c / TP
+hota(a)    = sqrt(deta(a) x assa(a))
+hota       = mean of hota(a) over a = 0.05, 0.10, ..., 0.95
+```
+
+At a threshold `a` a pair matches from a similarity of `a` on. For a match `c`, `TPA(c)` are the
+matches of its object and its track with each other, `FNA(c)` the other boxes of the object and
+`FPA(c)` the other boxes of the track.
+
+Every frame pairs its boxes by similarity times alignment, what an object and a track share over
+the stream:
+
 ```mermaid
 %%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
-flowchart TD
-    sim["Similarity<br/>1 - distance /<br/>match_distance"]
-    match["Matches at a threshold<br/>0.05 to 0.95"]
-    deta["deta<br/>matches over all boxes"]
-    assa["assa<br/>shared boxes of<br/>object and track"]
-    hota["hota = sqrt(deta x assa)<br/>mean over the thresholds"]
-    sim --> match
-    match --> deta --> hota
-    match --> assa --> hota
+flowchart TB
+    subgraph f1["Frame 1"]
+        direction LR
+        a1["Object A"] === t10(["Track 5<br/>similarity 0.90"])
+    end
+    subgraph f2["Frame 2"]
+        direction LR
+        a2["Object A"] === t20(["Track 6<br/>similarity 0.80"])
+        a2 -.- t21(["Track 5<br/>similarity 0.25"])
+    end
+    subgraph f3["Frame 3"]
+        direction LR
+        a3["Object A"] === t30(["Track 6<br/>similarity 0.90"])
+    end
+    subgraph f4["Frame 4"]
+        direction LR
+        a4["Object A"] === t40(["Track 6<br/>similarity 0.90"])
+    end
+    f1 ~~~ f2 ~~~ f3 ~~~ f4
 ```
+
+In frame 2 object A gets track 6, the nearer box of the track it shares more with. At the
+threshold 0.5 every pair matches: `deta` is 4 / (4 + 0 + 1) = 0.8, `A` is 1 / 5 for the match of
+track 5 and 3 / 4 for each match of track 6, `assa` is 0.6125 and `hota` is 0.7. Over the 19
+thresholds `hota` is 0.632.
 
 | Key                    | Meaning                                                                           |
 | ---------------------- | --------------------------------------------------------------------------------- |
