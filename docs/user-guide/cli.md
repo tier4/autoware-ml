@@ -45,7 +45,16 @@ autoware-ml train --config-name <config_path> [--weights <path> ...] [--skip-mis
 
 All remaining arguments are passed to Hydra as overrides. See [Configuration](configuration.md) for details.
 
-A Hydra multirun (`-m`, see [test](#test)) trains one job per sweep value, each on one device, so it needs `trainer.devices=1`. With `--resume-checkpoint` it also needs `--new-run`: every job then starts from that same checkpoint in a fresh run, since several jobs cannot continue one source run.
+**Several trainings in one command** (Hydra multirun): with `-m`, a comma-separated override trains one job per value, one after the other in the same process, each in its own MLflow run and Hydra directory (see [test](#test) for where those directories are). Every job runs on one device, so a multirun needs `trainer.devices=1`:
+
+```bash
+autoware-ml train -m \
+    --config-name <task>/<model>/<config> \
+    trainer.devices=1 \
+    seed=0,1,2
+```
+
+With `--resume-checkpoint` a multirun also needs `--new-run`: every job then starts from that same checkpoint in a fresh run, since several jobs cannot continue one source run.
 
 Resuming with a modified configuration is supported: the current config is authoritative for training, callback settings such as early-stopping patience take their configured values, and MLflow keeps the originally logged params (they are immutable) - every changed key is reported in a startup warning and in the run's `param_drift` tag, and the config artifact records the exact resumed configuration.
 
