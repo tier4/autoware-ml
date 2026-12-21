@@ -1444,6 +1444,72 @@ unchanged setup show: measure it by running one setup twice, and read a delta be
 difference. One call holds every metric it selects to one floor, while the spread differs between
 metric families, so compare one family per call with its own floor, as the example does.
 
+### Sensitivity to a calibration error or a time offset
+
+`perturbation_sensitivity` measures how a fused model degrades when its sensors stop agreeing:
+one set of weights is evaluated on clean inputs and with one perturbation at growing
+magnitudes, such as the camera extrinsics rotated by 0.2, 0.5, 1 and 2 degrees, or the camera
+images served 100, 200 and 300 ms late. The drop at a magnitude is how much worse a metric
+scores than on clean inputs, positive when worse:
+
+```text
+drop(level) = score_clean - score(level)    where higher is better
+drop(level) = score(level) - score_clean    where lower is better
+```
+
+The tolerated level of a metric is the largest magnitude up to which every tested magnitude
+keeps the drop within `max_drop`, the tolerance envelope of the perturbation. It stops at the
+first magnitude over the limit, even when a larger one passes again.
+
+```python
+from autoware_ml.metrics.fusion.perturbation_sensitivity import perturbation_sensitivity
+
+rotation = perturbation_sensitivity(
+    clean=clean_scores,
+    perturbed={0.2: rot_0_2_scores, 0.5: rot_0_5_scores, 1.0: rot_1_scores, 2.0: rot_2_scores},
+    perturbation="camera extrinsics rotation",
+    unit="deg",
+    names=["test/det3d/mAP*"],
+    lower_is_better=[],
+    max_drop=map_noise_floor,
+)
+print(rotation.to_markdown())
+print(rotation.tolerated_level)
+```
+
+| Argument          | Meaning                                                                       |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `clean`           | logged metrics on unperturbed inputs                                          |
+| `perturbed`       | magnitude to the logged metrics at that magnitude, in any order               |
+| `perturbation`    | what was perturbed, recorded with the result                                  |
+| `unit`            | unit of the magnitudes, recorded with the result                              |
+| `names`           | patterns selecting the metrics to compare, required: `["*"]` for every metric |
+| `lower_is_better` | patterns of the metrics where lower is better, required: `[]` for none        |
+| `max_drop`        | the largest drop still within the tolerance, in the unit of the metrics       |
+
+Each compared metric reports its clean value, the score, drop and `within_tolerance` at every
+magnitude, its `tolerated_level` and `tolerance_is_lower_bound`, which is true when every
+tested magnitude passed and the model may tolerate more than the largest one tested. A metric
+whose smallest magnitude already fails has a `tolerated_level` of 0. The result's
+`tolerated_level` is the smallest over the compared metrics, a lower bound when every metric's
+is, and None when no metric was compared. `to_markdown` renders one row per metric with the drop
+at every magnitude, marks a drop past `max_drop` with "(over)" and a lower bound with "or more",
+and adds the perturbation and `max_drop`, the tolerated level over all metrics and the metrics
+left out with their reasons.
+
+Magnitudes are finite and positive, the clean run being magnitude 0, so an offset in the other
+direction, such as a camera that runs early instead of late, is a result of its own. Two
+magnitudes that print alike in six significant digits are refused, since the table and the
+reasons name each run by its magnitude.
+
+Perturb one kind at a time: a rotation and a shift of the extrinsics are two results, and the
+time offset a third. Set `max_drop` to a requirement, or at least to the noise floor, so that the
+spread of two evaluations of one unchanged setup does not end the envelope by itself. One call
+holds every metric it selects to one `max_drop`, so compare one metric family per call with its
+own limit, as for the delta. A model whose drop stays within the noise at every magnitude either
+tolerates the error or does not read the perturbed sensor: evaluate the same weights with the
+input of that sensor removed before reading the model as robust to it.
+
 ## Attaching metrics
 
 `model.metric_suites` is a list of metric suites, so a joint segmentation and detection model lists several.
