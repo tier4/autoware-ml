@@ -171,6 +171,31 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                 torch.testing.assert_close(inferred.all_cls_scores[0], trained.all_cls_scores[1])
                 torch.testing.assert_close(inferred.all_bbox_preds[0], trained.all_bbox_preds[1])
 
+    def test_layers_are_called_as_a_module_and_take_a_mask_in_training_only(self) -> None:
+        """Test that the decoder layers are called as a module, with a mask in training only.
+
+        Input: a forward hook on the refinement decoder, a run in training with denoising and
+            one at inference; then the refinement decoder at inference given a mask.
+        Expected: the hook fires on both runs, so the calls go through ``nn.Module.__call__``;
+            the mask is refused, since only the denoising queries of training need one.
+        Check: the hook count, and the ValueError.
+        """
+        decoder = self._decoder()
+        calls = []
+        decoder.decoder.register_forward_hook(lambda *_: calls.append(1))
+        feats = self._feats()
+        with torch.no_grad():
+            decoder.train()(feats, *self._ground_truth())
+            decoder.eval()(feats)
+
+        self.assertEqual(len(calls), 2)
+        queries = torch.zeros(2, NUM_QUERIES, HIDDEN_DIM)
+        boxes = torch.zeros(2, NUM_QUERIES, 4)
+        memory, spatial_shapes = decoder._get_encoder_input(feats)
+        mask = torch.zeros(NUM_QUERIES, NUM_QUERIES, dtype=torch.bool)
+        with self.assertRaisesRegex(ValueError, "attn_mask"):
+            decoder.decoder(queries, boxes, memory, spatial_shapes, attn_mask=mask)
+
     def test_seeded_outputs_match_the_official_code(self) -> None:
         """Test that a seeded decoder reproduces the outputs of the official code.
 

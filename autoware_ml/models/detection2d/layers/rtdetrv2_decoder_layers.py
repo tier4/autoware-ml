@@ -258,27 +258,23 @@ class RTDETRv2RefinementDecoder(nn.Module):
             ref_points_unact: Inverse sigmoid of the initial ``(cx, cy, w, h)`` boxes.
             memory: Encoder tokens of every level, flattened and concatenated.
             memory_spatial_shapes: ``(height, width)`` of each memory level.
-            attn_mask: Self-attention mask, True where attention is blocked.
+            attn_mask: Self-attention mask, True where attention is blocked; training only,
+                for the denoising queries.
 
         Returns:
             Boxes and logits of every layer in training, of the ``eval_idx`` layer only at
             inference.
+
+        Raises:
+            ValueError: If ``attn_mask`` is given at inference.
         """
         if self.training:
             return self.forward_training(
-                target,
-                ref_points_unact,
-                memory,
-                memory_spatial_shapes,
-                attn_mask,
+                target, ref_points_unact, memory, memory_spatial_shapes, attn_mask
             )
-        return self.forward_inference(
-            target,
-            ref_points_unact,
-            memory,
-            memory_spatial_shapes,
-            attn_mask,
-        )
+        if attn_mask is not None:
+            raise ValueError("attn_mask is for the denoising queries of training only.")
+        return self.forward_inference(target, ref_points_unact, memory, memory_spatial_shapes)
 
     def forward_training(
         self,
@@ -347,7 +343,6 @@ class RTDETRv2RefinementDecoder(nn.Module):
         ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"],
         memory: Float[Tensor, "batch_size num_tokens d_model"],
         memory_spatial_shapes: Sequence[Sequence[int]],
-        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
     ) -> tuple[
         Float[Tensor, "1 batch_size num_decoder_queries 4"],
         Float[Tensor, "1 batch_size num_decoder_queries num_classes"],
@@ -359,7 +354,6 @@ class RTDETRv2RefinementDecoder(nn.Module):
             ref_points_unact: Inverse sigmoid of the initial ``(cx, cy, w, h)`` boxes.
             memory: Encoder tokens of every level, flattened and concatenated.
             memory_spatial_shapes: ``(height, width)`` of each memory level.
-            attn_mask: Self-attention mask, True where attention is blocked.
 
         Returns:
             Boxes and logits of the ``eval_idx`` layer.
@@ -372,8 +366,7 @@ class RTDETRv2RefinementDecoder(nn.Module):
                 ref_points_detach.unsqueeze(2),
                 memory,
                 memory_spatial_shapes,
-                attn_mask,
-                self.query_pos_head(ref_points_detach),
+                query_pos_embed=self.query_pos_head(ref_points_detach),
             )
             inter_ref_bbox = F.sigmoid(
                 self.dec_bbox_head[i](output)

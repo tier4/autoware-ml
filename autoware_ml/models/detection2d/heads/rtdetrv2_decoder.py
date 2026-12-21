@@ -424,7 +424,7 @@ class RTDETRv2Decoder(nn.Module):
             )
 
         decoder_input = self._get_decoder_input(memory, spatial_shapes, denoising)
-        out_bboxes, out_logits = self.decoder.forward_training(
+        out_bboxes, out_logits = self.decoder(
             decoder_input.content,
             decoder_input.ref_points_unact,
             memory,
@@ -468,7 +468,7 @@ class RTDETRv2Decoder(nn.Module):
         """
         memory, spatial_shapes = self._get_encoder_input(feats)
         decoder_input = self._get_decoder_input(memory, spatial_shapes)
-        out_bboxes, out_logits = self.decoder.forward_inference(
+        out_bboxes, out_logits = self.decoder(
             decoder_input.content,
             decoder_input.ref_points_unact,
             memory,
