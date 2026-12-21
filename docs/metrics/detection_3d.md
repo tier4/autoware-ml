@@ -19,17 +19,18 @@ its own, no pair carries over to the next frame. The metrics differ in the boxes
 a claim, in the cost and in the thresholds they read:
 
 ```mermaid
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
 flowchart TD
     samples["Boxes of every frame"]
-    per_class["Boxes of one class<br/>cost of the suite, center or corner"]
-    weighted["Boxes of one class<br/>center distance"]
-    agnostic["Boxes of every class together<br/>center distance"]
-    curve["Match curve of a class and threshold<br/>memoized, shared by the metrics"]
-    sweep["Every threshold of thresholds<br/>AP metrics"]
+    per_class["One class<br/>center or corner cost"]
+    weighted["One class<br/>center distance"]
+    agnostic["Every class together<br/>center distance"]
+    curve["Match curve<br/>per class and threshold"]
+    sweep["Every threshold<br/>AP metrics"]
     point["tp_threshold alone<br/>error metrics"]
-    risk["Every threshold of thresholds<br/>CollisionWeightedMeanAP"]
-    floor["Predictions from min_score on, match_threshold alone<br/>ConfusionMatrix"]
-    operating["Predictions from every confidence on, match_threshold alone<br/>CriticalFPFN"]
+    risk["Every threshold<br/>CollisionWeightedMeanAP"]
+    floor["From min_score on<br/>match_threshold alone<br/>ConfusionMatrix"]
+    operating["From every confidence on<br/>match_threshold alone<br/>CriticalFPFN"]
 
     samples --> per_class --> curve
     curve --> sweep

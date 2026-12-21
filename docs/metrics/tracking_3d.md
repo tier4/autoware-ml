@@ -11,13 +11,13 @@ a track id in `instance_ids`, the ground truth boxes carry the object identity i
 `gt_instance_ids`.
 
 ```mermaid
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
 flowchart LR
     frames["Scored frames"]
     streams["Streams<br/>in time order"]
     boxes["Boxes kept<br/>per class"]
     match["Matching"]
-    metrics["Mota, Idf1, Hota"]
-    frames --> streams --> boxes --> match --> metrics
+    frames --> streams --> boxes --> match
 ```
 
 - **Streams** - The frames are grouped by stream and ordered by timestamp. A stream is the run of
@@ -40,8 +40,9 @@ ground truth and tracked box pair, and the pairs within `match_distance`. They d
 they pair and over which frames:
 
 ```mermaid
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
 flowchart TD
-    gate["Gate, per class and frame<br/>pairs within match_distance"]
+    gate["Gate, per class and frame<br/>within match_distance"]
     clear["CLEAR MOT match<br/>frame by frame"]
     ignored["Unpaired tracked boxes<br/>claim ignored boxes"]
     identity["One pairing per stream<br/>object to track"]
@@ -102,11 +103,12 @@ CLEAR MOT accuracy: one minus the errors over the ground truth boxes. Misses and
 outnumber ID switches, so `mota` follows detection.
 
 ```mermaid
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
 flowchart LR
     fn["Misses"]
     fp["False positives"]
     ids["ID switches"]
-    mota["mota = 1 - errors / ground truth boxes"]
+    mota["mota = 1 - errors /<br/>ground truth boxes"]
     fn --> mota
     fp --> mota
     ids --> mota
@@ -133,6 +135,7 @@ Identity F1: every object gets at most one track for the whole stream, the one i
 frames with. `idf1` falls with the time an object spends on another track.
 
 ```mermaid
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
 flowchart LR
     pair["Object and track<br/>paired over the stream"]
     idtp["IDTP<br/>boxes of the pair<br/>within reach"]
@@ -160,8 +163,9 @@ Higher order tracking accuracy: the geometric mean of a detection and an associa
 a miss or a false positive and a box on a wrong track cost alike.
 
 ```mermaid
-flowchart LR
-    sim["Similarity<br/>1 - distance / match_distance"]
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
+flowchart TD
+    sim["Similarity<br/>1 - distance /<br/>match_distance"]
     match["Matches at a threshold<br/>0.05 to 0.95"]
     deta["deta<br/>matches over all boxes"]
     assa["assa<br/>shared boxes of<br/>object and track"]
