@@ -665,6 +665,7 @@ class RTDETRv2Decoder(nn.Module):
         """
         losses: dict[str, Float32[Tensor, ""]] = {}
         num_output_layers = outputs.all_cls_scores.shape[0]
+        # TODO: vectorize the losses over the layers; the matching stays per layer.
         for layer in range(num_output_layers):
             suffix = "" if layer == num_output_layers - 1 else f"_aux_{layer}"
             gt_inds = self._match(
