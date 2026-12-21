@@ -62,6 +62,19 @@ class TestGating(unittest.TestCase):
 
         self.assertEqual(matcher.reachable.tolist(), [[True, False]])
 
+    def test_the_similarity_falls_from_one_to_zero_at_the_match_distance(self) -> None:
+        """
+        Input: one ground truth box, tracked boxes 0 m, 0.5 m, 2.0 m and 2.5 m from it, a 2.0 m
+          match distance.
+        Expected: similarities of 1, 0.75, 0 and 0, a box beyond the match distance is no less
+          similar than one at it.
+        """
+        matcher = TrackingMatcher(
+            tracking_frame([0.0], [1], [0.0, 0.5, 2.0, 2.5], [6, 7, 8, 9]), 0, 2.0
+        )
+
+        self.assertEqual(matcher.similarity.tolist(), [[1.0, 0.75, 0.0, 0.0]])
+
     def test_a_class_without_boxes_gives_empty_pairs(self) -> None:
         """
         Input: a frame without a box, matched for class 0.
@@ -348,6 +361,22 @@ class TestClearMotStreamMatcher(unittest.TestCase):
         self.assertEqual(len(matches), 2)
         self.assertEqual(matches[1][0].pairs, {0: 1})
         self.assertEqual(matches[1][0].unpaired.tolist(), [0])
+
+    def test_the_matches_of_a_stream_are_gathered_by_class(self) -> None:
+        """
+        Input: a stream of a car over two frames with a bus in the second frame alone.
+        Expected: two matches of the cars and one of the buses, the bus has none in the frame
+          without a box of its class.
+        """
+        stream = [
+            tracking_frame([0.0], [1], [0.0], [7]),
+            tracking_frame([0.0, 50.0], [1, 2], [0.0], [7], gt_labels=[0, 1]),
+        ]
+        class_matches = ClearMotStreamMatcher.match_classes(stream, 2.0, 0.5)
+
+        self.assertEqual(sorted(class_matches), [0, 1])
+        self.assertEqual([match.pairs for match in class_matches[0]], [{0: 0}, {0: 0}])
+        self.assertEqual([match.pairs for match in class_matches[1]], [{}])
 
     def test_a_stream_without_frames_gives_no_match(self) -> None:
         """

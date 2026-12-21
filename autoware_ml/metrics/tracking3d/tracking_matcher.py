@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -67,6 +68,11 @@ class TrackingMatcher:
             gt_xy[:, None] - self._pred_xy[None], axis=-1
         )
         self.reachable: Bool[np.ndarray, "num_gts num_preds"] = self.distance <= match_distance
+
+    @property
+    def similarity(self) -> Float[np.ndarray, "num_gts num_preds"]:
+        """Similarity of every pair: 1 at no distance, down to 0 from the match distance on."""
+        return np.clip(1.0 - self.distance / self._match_distance, 0.0, 1.0)
 
     def clear_mot_match(self, previous_tracks: dict[int, int]) -> dict[int, int]:
         """Pair the boxes one to one as CLEAR MOT does.
@@ -186,6 +192,27 @@ class ClearMotStreamMatcher:
         stream_matcher = cls(match_distance)
         for frame in stream:
             yield stream_matcher.match(frame.filter(score_threshold))
+
+    @classmethod
+    def match_classes(
+        cls, stream: list[TrackingFrame], match_distance: float, score_threshold: float
+    ) -> dict[int, list[ClearMotMatch]]:
+        """Match the frames of one stream in turn and gather the matches of every class.
+
+        Args:
+            stream: Frames of the stream in time order.
+            match_distance: Largest BEV center distance of a match in meters.
+            score_threshold: Score from which a tracked box counts.
+
+        Returns:
+            The matches of every class by class, in time order. A class has a match in the frames
+            that hold a ground truth or a tracked box of it.
+        """
+        class_matches: dict[int, list[ClearMotMatch]] = defaultdict(list)
+        for matches in cls.match_stream(stream, match_distance, score_threshold):
+            for label, match in matches.items():
+                class_matches[label].append(match)
+        return class_matches
 
     def match(self, frame: TrackingFrame) -> dict[int, ClearMotMatch]:
         """Match the next frame of the stream and keep its pairs for the frame after it.

@@ -67,14 +67,10 @@ class Idf1(Metric[TrackingState]):
         counts: dict[int, IdentityCounts] = defaultdict(IdentityCounts)
         for stream in state.streams:
             # A class takes part in the frames that hold a box of it, the others add no count
-            class_matches: dict[int, list[ClearMotMatch]] = defaultdict(list)
-            for matches in ClearMotStreamMatcher.match_stream(
+            for label, matches in ClearMotStreamMatcher.match_classes(
                 stream, state.match_distance, state.score_threshold
-            ):
-                for label, match in matches.items():
-                    class_matches[label].append(match)
-            for label, label_matches in class_matches.items():
-                counts[label] += self._identity_counts(label_matches)
+            ).items():
+                counts[label] += self._identity_counts(matches)
         report = MetricReport()
         for label, label_counts in counts.items():
             if label_counts.num_gt > 0:

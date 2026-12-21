@@ -1,0 +1,339 @@
+# Copyright 2026 TIER IV, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Matching, detection and association counts of the HOTA metric."""
+
+from __future__ import annotations
+
+import math
+import unittest
+
+from autoware_ml.metrics.base import EvalStage
+from autoware_ml.metrics.tracking3d.hota import Hota
+from autoware_ml.metrics.tracking3d.structures import TrackingFrame, TrackingState
+from autoware_ml.metrics.tracking3d.tests.tracking_frame_fixtures import tracking_frame
+
+_METRIC_NAMES = ("hota", "deta", "assa", "detre", "detpr", "assre", "asspr", "loca")
+
+
+def _report(
+    streams: list[list[TrackingFrame]], class_names: tuple[str, ...] = ("car",)
+) -> dict[str, float]:
+    """Report the HOTA metrics of the streams, matched up to 2 m from a 0.5 score on."""
+    report = Hota().evaluate(
+        TrackingState(
+            streams=streams,
+            class_names=class_names,
+            match_distance=2.0,
+            score_threshold=0.5,
+            sweep_score_thresholds=(),
+        ),
+        EvalStage.VAL,
+    )
+    return {str(key): report.metric_value(key) for key in report.metric_names()}
+
+
+def _one_object(track_ids: list[int | None]) -> list[TrackingFrame]:
+    """One object with the given track on it in every frame, ``None`` for a miss."""
+    return [
+        tracking_frame([0.0], [1], [], [])
+        if track_id is None
+        else tracking_frame([0.0], [1], [0.0], [track_id])
+        for track_id in track_ids
+    ]
+
+
+class TestDetectionAndAssociation(unittest.TestCase):
+    """What a miss and a second track cost."""
+
+    def test_one_track_on_one_object_scores_one(self) -> None:
+        """
+        Input: one object followed by track 5 at no distance over two frames.
+        Expected: every metric is 1.
+        """
+        report = _report([_one_object([5, 5])])
+
+        for name in _METRIC_NAMES:
+            self.assertEqual(report[name], 1.0)
+
+    def test_a_miss_costs_detection_and_association(self) -> None:
+        """
+        Input: one object over four frames, followed by track 5 in the first two.
+        Expected: 2 of 4 boxes are matched, and each match shares 2 of the 4 boxes of its object
+          and its track, so the detection and the association accuracy and HOTA are 1/2. No
+          tracked box is wrong, so both precisions are 1.
+        """
+        report = _report([_one_object([5, 5, None, None])])
+
+        self.assertAlmostEqual(report["deta"], 0.5)
+        self.assertAlmostEqual(report["detre"], 0.5)
+        self.assertAlmostEqual(report["detpr"], 1.0)
+        self.assertAlmostEqual(report["assa"], 0.5)
+        self.assertAlmostEqual(report["assre"], 0.5)
+        self.assertAlmostEqual(report["asspr"], 1.0)
+        self.assertAlmostEqual(report["hota"], 0.5)
+
+    def test_a_second_track_costs_association_alone(self) -> None:
+        """
+        Input: one object followed by track 5 over two frames, then by track 6 over two.
+        Expected: every box is matched, a detection accuracy of 1. Each match shares 2 of the 4
+          boxes of its object, an association accuracy of 1/2 and a HOTA of sqrt(1/2).
+        """
+        report = _report([_one_object([5, 5, 6, 6])])
+
+        self.assertAlmostEqual(report["deta"], 1.0)
+        self.assertAlmostEqual(report["assa"], 0.5)
+        self.assertAlmostEqual(report["assre"], 0.5)
+        self.assertAlmostEqual(report["asspr"], 1.0)
+        self.assertAlmostEqual(report["hota"], math.sqrt(0.5))
+
+    def test_association_falls_with_the_time_off_the_longest_track(self) -> None:
+        """
+        Input: one object over eight frames, on track 5 in the first and on track 6 after, then
+          on track 5 over four frames and on track 6 over four.
+        Expected: an association accuracy of 50/64 for the short wrong track, the one match
+          sharing 1 of 8 boxes and the seven sharing 7 of 8, and of 1/2 for the even split.
+        """
+        short = _report([_one_object([5, 6, 6, 6, 6, 6, 6, 6])])
+        even = _report([_one_object([5, 5, 5, 5, 6, 6, 6, 6])])
+
+        self.assertAlmostEqual(short["assa"], 50 / 64)
+        self.assertAlmostEqual(even["assa"], 0.5)
+
+    def test_one_track_on_two_objects_costs_association_precision(self) -> None:
+        """
+        Input: two objects 50 m apart over four frames, track 5 on the first over two frames and
+          on the second over two.
+        Expected: 4 of 8 ground truth boxes are matched. Each match shares 2 of the 4 boxes of
+          its track and 2 of the 4 boxes of its object, 2 of the 6 boxes of either: an
+          association precision and recall of 1/2 and an association accuracy of 1/3.
+        """
+        frames = [tracking_frame([0.0, 50.0], [1, 2], [0.0], [5]) for _ in range(2)]
+        frames += [tracking_frame([0.0, 50.0], [1, 2], [50.0], [5]) for _ in range(2)]
+        report = _report([frames])
+
+        self.assertAlmostEqual(report["detre"], 0.5)
+        self.assertAlmostEqual(report["asspr"], 0.5)
+        self.assertAlmostEqual(report["assre"], 0.5)
+        self.assertAlmostEqual(report["assa"], 1 / 3)
+
+
+class TestLocalization(unittest.TestCase):
+    """The localization thresholds and the pairing of a frame."""
+
+    def test_a_box_matches_at_the_thresholds_its_similarity_reaches(self) -> None:
+        """
+        Input: one object followed by track 5 at 1 m over two frames, a similarity of 1/2.
+        Expected: the boxes match at the 10 thresholds up to 0.5 of the 19, so HOTA and its
+          detection and association parts are 10/19, and the matches have a similarity of 1/2.
+        """
+        frames = [tracking_frame([0.0], [1], [1.0], [5]) for _ in range(2)]
+        report = _report([frames])
+
+        for name in ("hota", "deta", "assa", "detre", "detpr", "assre", "asspr"):
+            self.assertAlmostEqual(report[name], 10 / 19)
+        self.assertAlmostEqual(report["loca"], 0.5)
+
+    def test_a_box_out_of_reach_matches_at_no_threshold(self) -> None:
+        """
+        Input: one object and track 5 at 3 m from it, beyond the 2 m match distance.
+        Expected: a HOTA of 0, and no similarity of the matches for want of a match.
+        """
+        report = _report([[tracking_frame([0.0], [1], [3.0], [5])]])
+
+        self.assertEqual(report["hota"], 0.0)
+        self.assertEqual(report["assa"], 0.0)
+        self.assertTrue(math.isnan(report["loca"]))
+
+    def test_a_frame_pairs_a_track_with_its_object_of_the_stream(self) -> None:
+        """
+        Input: objects 1 and 2 at 0 m and 1 m with track 5 at 0.6 m and track 6 at 0.4 m, each
+          nearer to the other object, then three frames with track 5 on object 1 and track 6 on
+          object 2.
+        Expected: the first frame pairs track 5 with object 1 and track 6 with object 2 at a
+          similarity of 0.7. HOTA is 1 at the 14 thresholds up to 0.7 and 3/5 at the other 5,
+          where 6 of 10 boxes match and a match shares 3 of the 5 boxes of its pair: 17/19.
+        """
+        frames = [tracking_frame([0.0, 1.0], [1, 2], [0.6, 0.4], [5, 6])]
+        frames += [tracking_frame([0.0, 50.0], [1, 2], [0.0, 50.0], [5, 6]) for _ in range(3)]
+        report = _report([frames])
+
+        self.assertAlmostEqual(report["hota"], 17 / 19)
+
+
+class TestHotaCounts(unittest.TestCase):
+    """The boxes the HOTA counts hold."""
+
+    def test_every_stream_matches_its_own_objects_and_tracks(self) -> None:
+        """
+        Input: two streams of two frames with an object of id 1, on track 5 in the first stream
+          and on track 6 in the second.
+        Expected: a HOTA of 1, the object of one stream is not the object of the other.
+        """
+        report = _report([_one_object([5, 5]), _one_object([6, 6])])
+
+        self.assertEqual(report["hota"], 1.0)
+
+    def test_the_counts_of_every_stream_add_up(self) -> None:
+        """
+        Input: a stream with an object on track 5 and a stream with an object and a track 50 m
+          from it.
+        Expected: one match of four boxes, a detection accuracy of 1/3 and an association
+          accuracy of 1, a HOTA of sqrt(1/3).
+        """
+        streams = [
+            [tracking_frame([0.0], [1], [0.0], [5])],
+            [tracking_frame([0.0], [1], [50.0], [5])],
+        ]
+        report = _report(streams)
+
+        self.assertAlmostEqual(report["deta"], 1 / 3)
+        self.assertAlmostEqual(report["assa"], 1.0)
+        self.assertAlmostEqual(report["hota"], math.sqrt(1 / 3))
+
+    def test_a_stream_without_frames_adds_nothing(self) -> None:
+        """
+        Input: a stream without a frame next to a stream with an object on track 5.
+        Expected: a HOTA of 1, and NaN for the empty stream alone.
+        """
+        self.assertEqual(_report([[], _one_object([5])])["hota"], 1.0)
+        self.assertTrue(math.isnan(_report([[]])["hota"]))
+
+    def test_every_class_matches_and_reports_on_its_own(self) -> None:
+        """
+        Input: a car on track 5 over two frames, a bus under a track of class car in the first
+          frame and of class bus in the second.
+        Expected: the cars match 2 of 3 boxes, a HOTA of sqrt(2/3), the buses 1 of 2 with the
+          match sharing 1 of the 2 boxes of its object, a HOTA of 1/2. Overall 3 of 5 boxes match
+          with a mean association of 5/6, a HOTA of sqrt(1/2).
+        """
+        frames = [
+            tracking_frame(
+                [0.0, 50.0], [1, 2], [0.0, 50.0], [5, 6], gt_labels=[0, 1], pred_labels=[0, 0]
+            ),
+            tracking_frame(
+                [0.0, 50.0], [1, 2], [0.0, 50.0], [5, 6], gt_labels=[0, 1], pred_labels=[0, 1]
+            ),
+        ]
+        report = _report([frames], class_names=("car", "bus"))
+
+        self.assertAlmostEqual(report["hota_car"], math.sqrt(2 / 3))
+        self.assertAlmostEqual(report["hota_bus"], 0.5)
+        self.assertAlmostEqual(report["deta"], 0.6)
+        self.assertAlmostEqual(report["assa"], 5 / 6)
+        self.assertAlmostEqual(report["hota"], math.sqrt(0.5))
+
+    def test_a_class_without_ground_truth_reports_no_value_of_its_own(self) -> None:
+        """
+        Input: a car on track 5 and a track of class bus without a ground truth box.
+        Expected: no bus HOTA, and the bus track as a false positive in the overall precision.
+        """
+        frame = tracking_frame([0.0], [1], [0.0, 50.0], [5, 6], pred_labels=[0, 1])
+        report = _report([[frame]], class_names=("car", "bus"))
+
+        self.assertNotIn("hota_bus", report)
+        self.assertAlmostEqual(report["detpr"], 0.5)
+
+    def test_a_track_on_an_ignored_box_counts_neither_way(self) -> None:
+        """
+        Input: an object on track 5 and track 6 on an ignored box over two frames.
+        Expected: track 6 is no false positive, every metric is 1.
+        """
+        frames = [
+            tracking_frame([0.0], [1], [0.0, 30.5], [5, 6], ignored_x=[30.0]) for _ in range(2)
+        ]
+        report = _report([frames])
+
+        for name in _METRIC_NAMES:
+            self.assertEqual(report[name], 1.0)
+
+    def test_a_box_left_out_on_an_ignored_box_lowers_no_association(self) -> None:
+        """
+        Input: an object on track 5 over two frames, in the first with an ignored box 30 m away
+          and in the second on the ignored box, where the object is missed.
+        Expected: the box on the ignored box leaves, so the match shares the one box of its
+          track: precisions of 1, and a recall of 1/2 for the miss.
+        """
+        frames = [
+            tracking_frame([0.0], [1], [0.0], [5], ignored_x=[30.0]),
+            tracking_frame([0.0], [1], [30.0], [5], ignored_x=[30.0]),
+        ]
+        report = _report([frames])
+
+        self.assertEqual(report["detpr"], 1.0)
+        self.assertEqual(report["asspr"], 1.0)
+        self.assertEqual(report["detre"], 0.5)
+        self.assertEqual(report["assre"], 0.5)
+
+    def test_a_second_track_on_an_object_is_left_out_on_an_ignored_box(self) -> None:
+        """
+        Input: an object on track 5 over two frames, in the second with track 6 at 0.5 m from it
+          and an ignored box at 1 m.
+        Expected: track 6 gets no ground truth box in its frame and claims the ignored box, so
+          the detection precision is 1, and 2/3 without the ignored box.
+        """
+        first = tracking_frame([0.0], [1], [0.0], [5])
+        report = _report([[first, tracking_frame([0.0], [1], [0.0, 0.5], [5, 6], ignored_x=[1.0])]])
+        report_without = _report([[first, tracking_frame([0.0], [1], [0.0, 0.5], [5, 6])]])
+
+        self.assertAlmostEqual(report["detpr"], 1.0)
+        self.assertAlmostEqual(report_without["detpr"], 2 / 3)
+
+    def test_a_box_below_the_score_threshold_leaves(self) -> None:
+        """
+        Input: an object on track 5 and a track scored 0.4 without an object.
+        Expected: the weak track is no false positive.
+        """
+        frame = tracking_frame([0.0], [1], [0.0, 50.0], [5, 6], pred_scores=[0.9, 0.4])
+        report = _report([[frame]])
+
+        self.assertEqual(report["detpr"], 1.0)
+
+    def test_tracks_without_ground_truth_score_zero_and_no_recall(self) -> None:
+        """
+        Input: one frame with a track and no ground truth box.
+        Expected: a HOTA, a detection precision and an association accuracy of 0, an undefined
+          detection recall.
+        """
+        report = _report([[tracking_frame([], [], [0.0], [5])]])
+
+        self.assertEqual(report["hota"], 0.0)
+        self.assertEqual(report["detpr"], 0.0)
+        self.assertEqual(report["assa"], 0.0)
+        self.assertTrue(math.isnan(report["detre"]))
+
+    def test_ground_truth_without_a_track_scores_zero_and_no_precision(self) -> None:
+        """
+        Input: one frame with a ground truth box and no track.
+        Expected: a HOTA and a detection recall of 0, an undefined detection precision.
+        """
+        report = _report([[tracking_frame([0.0], [1], [], [])]])
+
+        self.assertEqual(report["hota"], 0.0)
+        self.assertEqual(report["detre"], 0.0)
+        self.assertTrue(math.isnan(report["detpr"]))
+
+    def test_frames_without_boxes_are_undefined(self) -> None:
+        """
+        Input: one frame without a ground truth or a tracked box.
+        Expected: every metric is NaN.
+        """
+        report = _report([[tracking_frame([], [], [], [])]])
+
+        for name in _METRIC_NAMES:
+            self.assertTrue(math.isnan(report[name]))
+
+
+if __name__ == "__main__":
+    unittest.main()

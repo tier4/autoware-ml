@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import Self
 
@@ -164,6 +165,90 @@ class IdentityCounts(_Counts):
     def idr(self) -> float:
         """Share of the ground truth boxes that are identity matches, NaN without ground truth."""
         return safe_division(self.idtp, self.num_gt)
+
+
+class HotaCounts(_Counts):
+    """HOTA counts at one localization threshold, which every stream and class add to.
+
+    Attributes:
+        tp: Ground truth boxes matched to a tracked box at the threshold.
+        fp: Tracked boxes without a match, without the boxes ``Mota`` counts as neither a match
+            nor a false positive.
+        fn: Ground truth boxes without a match.
+        association_sum: Sum over the matches of the association accuracy of their object and
+            track: the matches of both over the boxes of either.
+        association_recall_sum: Sum over the matches of the matches of their object and track
+            over the boxes of the object.
+        association_precision_sum: Sum over the matches of the matches of their object and track
+            over the boxes of the track.
+        similarity_sum: Sum of the similarities of the matches.
+    """
+
+    tp: int = 0
+    fp: int = 0
+    fn: int = 0
+    association_sum: float = 0.0
+    association_recall_sum: float = 0.0
+    association_precision_sum: float = 0.0
+    similarity_sum: float = 0.0
+
+    @property
+    def num_gt(self) -> int:
+        """Ground truth boxes."""
+        return self.tp + self.fn
+
+    @property
+    def hota(self) -> float:
+        """Geometric mean of ``det_a`` and ``ass_a``, NaN without any box."""
+        return math.sqrt(safe_division(self.association_sum, self.tp + self.fn + self.fp))
+
+    @property
+    def det_a(self) -> float:
+        """Detection accuracy, the matches over the boxes of both sides, NaN without any box."""
+        return safe_division(self.tp, self.tp + self.fn + self.fp)
+
+    @property
+    def det_re(self) -> float:
+        """Share of the ground truth boxes that are matched, NaN without ground truth."""
+        return safe_division(self.tp, self.num_gt)
+
+    @property
+    def det_pr(self) -> float:
+        """Share of the tracked boxes that are matched, NaN without a tracked box."""
+        return safe_division(self.tp, self.tp + self.fp)
+
+    @property
+    def ass_a(self) -> float:
+        """Mean association accuracy of the matches, 0 without a match, NaN without any box."""
+        return self._mean_over_matches(self.association_sum)
+
+    @property
+    def ass_re(self) -> float:
+        """Mean association recall of the matches, 0 without a match, NaN without any box."""
+        return self._mean_over_matches(self.association_recall_sum)
+
+    @property
+    def ass_pr(self) -> float:
+        """Mean association precision of the matches, 0 without a match, NaN without any box."""
+        return self._mean_over_matches(self.association_precision_sum)
+
+    @property
+    def loc_a(self) -> float:
+        """Mean similarity of the matches, NaN without a match."""
+        return safe_division(self.similarity_sum, self.tp)
+
+    def _mean_over_matches(self, association_sum: float) -> float:
+        """Mean of an association sum over the matches.
+
+        Boxes without a match associate nothing, which scores 0 as ``hota`` does there.
+
+        Args:
+            association_sum: One of the association sums.
+
+        Returns:
+            The mean, 0 without a match and NaN without any box.
+        """
+        return safe_division(association_sum, self.tp) if self.tp else self.det_a
 
 
 class TrackingState(BaseModel):

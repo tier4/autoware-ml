@@ -26,6 +26,7 @@ from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSa
 from autoware_ml.metrics.base import EvalStage, Metric, MetricRange
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.filters import CorridorFilter
+from autoware_ml.metrics.tracking3d.hota import Hota
 from autoware_ml.metrics.tracking3d.idf1 import Idf1
 from autoware_ml.metrics.tracking3d.mota import Mota
 from autoware_ml.metrics.tracking3d.suite import TrackingMetricSuite
@@ -363,6 +364,29 @@ class TestIdf1InTheSuite(unittest.TestCase):
         self.assertEqual(report["mota"], 0.75)
         self.assertEqual(report["idf1"], 0.5)
         self.assertEqual(report["idf1_car"], 0.5)
+
+
+class TestHotaInTheSuite(unittest.TestCase):
+    """HOTA next to the CLEAR MOT metrics of one suite."""
+
+    def test_the_suite_reports_hota_next_to_mota(self) -> None:
+        """
+        Input: one object on track 5 over two frames and on track 6 over two, in a suite of
+          ``Mota`` and ``Hota``.
+        Expected: a MOTA of 3/4 for the one ID switch and a HOTA of sqrt(1/2), every box matched
+          and every match sharing half the boxes of its object.
+        """
+        frames = [
+            _frame([0.0], [1], [0.0], [5]),
+            _frame([0.1], [1], [0.1], [5]),
+            _frame([0.2], [1], [0.2], [6]),
+            _frame([0.3], [1], [0.3], [6]),
+        ]
+        report = _report(frames, components=[Mota(), Hota()])
+
+        self.assertEqual(report["mota"], 0.75)
+        self.assertAlmostEqual(report["hota"], math.sqrt(0.5), delta=1e-6)
+        self.assertAlmostEqual(report["hota_car"], math.sqrt(0.5), delta=1e-6)
 
 
 class TestMotp(unittest.TestCase):
