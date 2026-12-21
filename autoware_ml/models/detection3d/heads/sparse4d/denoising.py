@@ -200,7 +200,7 @@ class DenoisingQueryGenerator:
         cls_weights = reg_weights.new_zeros((batch_size, total))
 
         group_offsets = torch.arange(num_groups, device=device) * group_width
-        encoded = encode_ground_truth(gt_boxes, gt_labels, device, reg_weights.dtype)
+        encoded = encode_ground_truth(gt_boxes, gt_labels, device)
         for sample_index, ground_truth in enumerate(encoded):
             num_gt = ground_truth.anchor.shape[0]
             if num_gt == 0:

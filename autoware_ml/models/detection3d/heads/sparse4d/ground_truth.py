@@ -75,23 +75,15 @@ def pad_ground_truth(
     """
     num_boxes = [sample_gt.labels.shape[0] for sample_gt in ground_truth]
     shape = (len(ground_truth), max(num_boxes, default=0))
-    anchor = torch.zeros((*shape, NORMALIZED_BOX3D_DIM), dtype=torch.float32, device=device)
+    anchor = torch.zeros(shape + (NORMALIZED_BOX3D_DIM,), dtype=torch.float32, device=device)
     labels = torch.full(shape, -1, dtype=torch.long, device=device)
     for sample_index, (sample_gt, count) in enumerate(zip(ground_truth, num_boxes, strict=True)):
         anchor[sample_index, :count] = sample_gt.anchor
         labels[sample_index, :count] = sample_gt.labels
     # The empty leading tensor keeps a batch without samples valid
-    host_ids = (
-        torch.cat(
-            [
-                torch.zeros(0, dtype=torch.long, device=device),
-                *(ids.to(device) for ids in instance_ids),
-            ]
-        )
-        .cpu()
-        .numpy()
-    )
-    offsets = np.cumsum([0, *num_boxes])
+    empty = torch.zeros(0, dtype=torch.long, device=device)
+    host_ids = torch.cat([empty] + [ids.to(device) for ids in instance_ids]).cpu().numpy()
+    offsets = np.cumsum([0] + num_boxes)
     return MatchingGroundTruth(
         anchor=anchor,
         labels=labels,
@@ -104,9 +96,8 @@ def encode_ground_truth(
     boxes: Sequence[Float[torch.Tensor, "_num_gt_boxes box_dim"]],
     labels: Sequence[Integer[torch.Tensor, " _num_gt_boxes"]],
     device: torch.device,
-    dtype: torch.dtype,
 ) -> list[EncodedGroundTruth]:
-    """Encode the ground truth of every sample into anchor space.
+    """Encode the ground truth of every sample into fp32 anchor space.
 
     Every channel is regressed, so every box needs a finite state. The records store a
     non-finite velocity for a box whose velocity is not annotated, which means it stands still,
@@ -116,8 +107,8 @@ def encode_ground_truth(
     Args:
         boxes: Ground truth boxes ``(M, >=9)`` of every sample in the repository layout.
         labels: Ground truth class indices ``(M,)`` of every sample.
-        device: Device of the encoded tensors.
-        dtype: Floating point type of the encoded tensors.
+        device: Device of the predictions, the encoded tensors land there. A batch without
+            samples has no box to take it from.
 
     Returns:
         The encoded ground truth of every sample.
@@ -125,13 +116,12 @@ def encode_ground_truth(
     Raises:
         ValueError: If a box has a non-finite center, yaw or velocity or a non-positive size.
     """
-    boxes = [sample_boxes.to(device=device, dtype=dtype) for sample_boxes in boxes]
+    boxes = [sample_boxes.to(device=device, dtype=torch.float32) for sample_boxes in boxes]
     anchors = [normalize_boxes3d(sample_boxes[:, :9]) for sample_boxes in boxes]
     # The empty leading tensor keeps a batch without samples valid. The anchors hold the log of
     # every size, so a zero or negative size fails the check as well.
-    encoded = torch.cat(
-        [torch.zeros((0, NORMALIZED_BOX3D_DIM), dtype=dtype, device=device), *anchors]
-    )
+    empty = torch.zeros((0, NORMALIZED_BOX3D_DIM), dtype=torch.float32, device=device)
+    encoded = torch.cat([empty] + anchors)
     if not bool(torch.isfinite(encoded).all()):
         raise ValueError(
             "Every ground truth box needs a finite center, size, yaw and velocity and a positive "

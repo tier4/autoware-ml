@@ -815,7 +815,7 @@ class Sparse4DHead(nn.Module):
         # Every layer matches against the same boxes and slots, so they go to the host once
         slot_owners = self.tracker.slot_owners(lanes).cpu().numpy()
         ground_truth = pad_ground_truth(
-            encode_ground_truth(gt_boxes, gt_labels, device, torch.float32),
+            encode_ground_truth(gt_boxes, gt_labels, device),
             gt_instance_ids,
             device,
         )

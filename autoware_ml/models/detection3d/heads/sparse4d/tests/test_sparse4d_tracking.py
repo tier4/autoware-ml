@@ -140,9 +140,7 @@ class TestSparse4DTracking(unittest.TestCase):
                 [-5.0, 3.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0],
             ]
         )
-        ground_truth = encode_ground_truth(
-            [boxes], [torch.tensor([1, 1])], torch.device("cpu"), torch.float32
-        )[0]
+        ground_truth = encode_ground_truth([boxes], [torch.tensor([1, 1])], torch.device("cpu"))[0]
         pred_anchor = torch.randn(1, 8, NORMALIZED_BOX3D_DIM) * 20.0
         # Query 0 (a slot) sits far off, queries 4 and 5 sit exactly on the two boxes
         pred_anchor[0, 4] = ground_truth.anchor[0]
@@ -174,7 +172,7 @@ class TestSparse4DTracking(unittest.TestCase):
             torch.tensor([[-5.0, 3.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]]),
         ]
         encoded = encode_ground_truth(
-            boxes, [torch.tensor([0, 1]), torch.tensor([2])], torch.device("cpu"), torch.float32
+            boxes, [torch.tensor([0, 1]), torch.tensor([2])], torch.device("cpu")
         )
 
         padded = pad_ground_truth(
@@ -193,9 +191,7 @@ class TestSparse4DTracking(unittest.TestCase):
         """
         head = build_sparse4d_head(make_anchor())
         box = torch.tensor([[5.0, -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]])
-        ground_truth = encode_ground_truth(
-            [box], [torch.tensor([1])], torch.device("cpu"), torch.float32
-        )[0]
+        ground_truth = encode_ground_truth([box], [torch.tensor([1])], torch.device("cpu"))[0]
         pred_anchor = torch.randn(1, 8, NORMALIZED_BOX3D_DIM) * 20.0
         pred_anchor[0, 4] = ground_truth.anchor[0]
         cls_logits = torch.full((1, 8, 2), -6.0)
@@ -221,7 +217,6 @@ class TestSparse4DTracking(unittest.TestCase):
             [torch.zeros((0, 9))],
             [torch.zeros((0,), dtype=torch.long)],
             torch.device("cpu"),
-            torch.float32,
         )[0]
 
         targets = head._assign_targets(

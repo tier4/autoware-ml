@@ -88,9 +88,7 @@ def _stage(batch_size: int = 1) -> list:
 
 def _query_on_box(class_index: int) -> tuple[torch.Tensor, list[EncodedGroundTruth], torch.Tensor]:
     """A box of the class and the predictions of one sample, query 3 on the box."""
-    ground_truth = encode_ground_truth(
-        [CAR], [torch.tensor([class_index])], torch.device("cpu"), torch.float32
-    )[0]
+    ground_truth = encode_ground_truth([CAR], [torch.tensor([class_index])], torch.device("cpu"))[0]
     pred_anchor = torch.randn(1, NUM_ANCHOR, NORMALIZED_BOX3D_DIM) * 20.0
     pred_anchor[0, 3] = ground_truth.anchor[0]
     cls_logits = torch.full((1, NUM_ANCHOR, 3), -6.0)
@@ -172,9 +170,7 @@ class TestSparse4DHead(unittest.TestCase):
                 self.subTest(value=value),
                 self.assertRaisesRegex(ValueError, "BBoxesPhysicalFilter"),
             ):
-                encode_ground_truth(
-                    [boxes], [torch.tensor([0])], torch.device("cpu"), torch.float32
-                )
+                encode_ground_truth([boxes], [torch.tensor([0])], torch.device("cpu"))
 
     def test_a_box_without_a_positive_size_is_rejected(self) -> None:
         """
@@ -186,9 +182,7 @@ class TestSparse4DHead(unittest.TestCase):
             boxes = CAR.clone()
             boxes[0, index] = size
             with self.subTest(size=size), self.assertRaisesRegex(ValueError, "finite center, size"):
-                encode_ground_truth(
-                    [boxes], [torch.tensor([0])], torch.device("cpu"), torch.float32
-                )
+                encode_ground_truth([boxes], [torch.tensor([0])], torch.device("cpu"))
 
     def test_unknown_box_center_is_rejected(self) -> None:
         """
@@ -197,9 +191,7 @@ class TestSparse4DHead(unittest.TestCase):
         """
         gt_boxes = torch.tensor([[float("nan"), -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]])
         with self.assertRaisesRegex(ValueError, "finite center"):
-            encode_ground_truth(
-                [gt_boxes], [torch.tensor([0])], torch.device("cpu"), torch.float32
-            )[0]
+            encode_ground_truth([gt_boxes], [torch.tensor([0])], torch.device("cpu"))[0]
 
     def test_loss_is_finite_without_ground_truth(self) -> None:
         """
