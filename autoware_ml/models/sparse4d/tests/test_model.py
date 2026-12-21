@@ -594,13 +594,11 @@ class TestSparse4DModel(unittest.TestCase):
                 self._check_det_head_export(path, enc_channels, feature_strides)
 
     @requires_cuda_spconv
-    def test_det_head_export_computes_in_bf16_with_fp32_positions(self) -> None:
+    def test_det_head_exports_in_fp32(self) -> None:
         """
-        Input: the split det head exported to ONNX at the default fp32 precision.
-        Expected: the graph inputs and outputs are fp32, every aggregation node reads fp32
-        keypoints, weights and features and int32 grids and returns fp32, every keypoint node
-        outside the learned offsets layer is fp32, the anchors leave the graph from fp32 values and
-        the decoder runs its matrix products in bf16, the dtypes the head trains in.
+        Input: the split det head exported to ONNX.
+        Expected: every float value of the graph is fp32, and every aggregation node reads fp32
+        keypoints, weights and features and int32 grids and returns fp32.
         """
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "det3d_head.onnx"
@@ -632,20 +630,7 @@ class TestSparse4DModel(unittest.TestCase):
                     [types[name] for name in (*node.input, *node.output)],
                     [fp32, fp32, fp32, fp32, int32, int32, fp32],
                 )
-        key_point_types = {
-            types[name]
-            for node in graph.node
-            if "/kps_generator/" in node.name and "/learnable_fc/" not in node.name
-            for name in node.output
-            if types.get(name) in (fp32, bf16)
-        }
-        self.assertEqual(key_point_types, {fp32})
-        producers = {name: node for node in graph.node for name in node.output}
-        for name in ("prediction", "temp_anchor_out"):
-            self.assertEqual(types[producers[name].input[0]], fp32)
-        self.assertIn(
-            bf16, {types[node.input[0]] for node in graph.node if node.op_type == "MatMul"}
-        )
+        self.assertFalse({bf16, onnx.TensorProto.FLOAT16} & set(types.values()))
 
     def _det_head_export_spec(
         self, enc_channels: tuple[int, ...], feature_strides: tuple[int, ...]

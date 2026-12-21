@@ -99,15 +99,6 @@ SPARSE4D_EXPORT_OUTPUT_NAMES = (
 )
 
 
-def explicit_dtypes(device: torch.device) -> torch.autocast:
-    """Turn autocast off for the branches that compute in their own dtype.
-
-    Their modules cast to the compute dtype of their config themselves, so training runs the
-    dtypes of the export. The encoder and the segmentation head keep the trainer precision.
-    """
-    return torch.autocast(device.type, enabled=False)
-
-
 class ForwardBranches(NamedTuple):
     """Outputs of the shared encoder pass and the two heads.
 
@@ -289,17 +280,15 @@ class Sparse4DModel(PTv3BaseModel):
             raise ValueError("The Sparse4D head needs the frame metadata of every sample.")
         point = self.encode_batch(multi_task_batch_inputs)
         # Fuse before the decoder, SerializedUnpooling pops the encoder chain
-        with explicit_dtypes(point.feat.device):
-            det3d_stages = self.det_fusion(point)
+        det3d_stages = self.det_fusion(point)
         seg3d_logits = self.seg3d_head(point)
-        with explicit_dtypes(point.feat.device):
-            det3d_outputs = self.bbox_head(
-                det3d_stages,
-                timestamps_seconds=frame_meta.timestamps,
-                lidar2global=frame_meta.ego2globals,
-                scene_tokens=frame_meta.scene_tokens,
-                gt_detections=multi_task_batch_inputs.multi_task_gt_batch.detection3d_gt_batch,
-            )
+        det3d_outputs = self.bbox_head(
+            det3d_stages,
+            timestamps_seconds=frame_meta.timestamps,
+            lidar2global=frame_meta.ego2globals,
+            scene_tokens=frame_meta.scene_tokens,
+            gt_detections=multi_task_batch_inputs.multi_task_gt_batch.detection3d_gt_batch,
+        )
         return ForwardBranches(det3d_outputs=det3d_outputs, seg3d_logits=seg3d_logits)
 
     def compute_metrics(
