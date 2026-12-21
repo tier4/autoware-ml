@@ -103,5 +103,5 @@ def decode_exported_detection3d_outputs(
     batch_scores[0, label_pred, torch.arange(num_proposals, device=score.device)] = score
     centers, heights, dims, rots, vels = bbox_pred.unsqueeze(0).split([2, 1, 3, 2, 2], dim=1)
     return head.decode_proposals(
-        batch_scores=batch_scores, rots=rots, dims=dims, centers=centers, heights=heights, vels=vels
+        scores=batch_scores, rots=rots, dims=dims, centers=centers, heights=heights, vels=vels
     )

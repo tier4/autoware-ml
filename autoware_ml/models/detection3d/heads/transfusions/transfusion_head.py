@@ -987,7 +987,7 @@ class TransFusionHead(nn.Module):
             batch_vels = batch_vels[..., -self.num_proposals :].float()
 
         return self.decode_proposals(
-            batch_scores=batch_scores,
+            scores=batch_scores,
             rots=batch_rots,
             dims=batch_dims,
             centers=batch_centers,
@@ -997,7 +997,7 @@ class TransFusionHead(nn.Module):
 
     def decode_proposals(
         self,
-        batch_scores: Float32[torch.Tensor, "batch_size num_classes num_proposals"],
+        scores: Float32[torch.Tensor, "batch_size num_classes num_proposals"],
         rots: Float32[torch.Tensor, "batch_size 2 num_proposals"],
         dims: Float32[torch.Tensor, "batch_size 3 num_proposals"],
         centers: Float32[torch.Tensor, "batch_size 2 num_proposals"],
@@ -1007,7 +1007,7 @@ class TransFusionHead(nn.Module):
         """Decode the scored proposals of the last decoder layer into the final detections.
 
         Args:
-            batch_scores: Score of every class per proposal, already calibrated by the dense
+            scores: Score of every class per proposal, already calibrated by the dense
                 heatmap.
             rots: Rotation channels of the proposals.
             dims: Dimension channels of the proposals.
@@ -1016,9 +1016,10 @@ class TransFusionHead(nn.Module):
             vels: Velocity channels of the proposals, None for a head without velocity.
 
         Returns:
-            The boxes that pass the score, range and NMS filters, one entry per batch element.
+            The boxes that pass the configured score, range and NMS filters, one entry per batch
+            element.
         """
-        bbox_scores, bbox_classes = self.bbox_coder.decode_heatmaps(heatmaps=batch_scores)
+        bbox_scores, bbox_classes = self.bbox_coder.decode_heatmaps(heatmaps=scores)
         pred_bboxes = self.bbox_coder.decode_boxes(
             rots=rots,
             dims=dims,
