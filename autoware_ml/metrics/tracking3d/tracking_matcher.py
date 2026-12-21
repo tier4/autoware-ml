@@ -12,66 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Matching of the tracked boxes to the ground truth boxes, shared by the tracking metrics.
-
-Every tracking metric starts from the :class:`TrackingMatcher` of a class in a frame: the BEV
-center distance of every ground truth and tracked box pair, and the pairs within the match
-distance. The metrics differ in what they pair, over which frames, and by what they choose among
-the pairs within reach:
-
-```mermaid
-flowchart TD
-    frame["TrackingFrame<br/>tracked boxes from the score threshold on"]
-    gate["TrackingMatcher, per class and frame<br/>distance, reachable, similarity"]
-    clear["CLEAR MOT match, frame by frame<br/>previous pair first, then smallest total distance"]
-    ignored["Unpaired tracked boxes claim ignored boxes<br/>greedy in score order, as in detection"]
-    identity["One pairing per stream, object to track<br/>most frames with both boxes within reach"]
-    alignment["One pairing per frame, box to box<br/>largest total of similarity times alignment"]
-    mota["Mota<br/>counts the pairs of every frame"]
-    idf1["Idf1<br/>counts the boxes within reach of a paired object and track"]
-    hota["Hota<br/>counts the pairs at every similarity threshold they reach"]
-
-    frame --> gate --> clear --> ignored
-    clear --> mota
-    gate --> identity --> idf1
-    gate --> alignment --> hota
-    ignored --> mota
-    ignored --> idf1
-    ignored --> hota
-```
-
-| Metric   | Pairs            | Looks at                     | Chooses by                          |
-| -------- | ---------------- | ---------------------------- | ----------------------------------- |
-| ``Mota`` | boxes, per frame | the frame and the one before | previous pair, then total distance  |
-| ``Idf1`` | object and track | the whole stream             | most frames within reach            |
-| ``Hota`` | boxes, per frame | the whole stream             | total of similarity times alignment |
-
-- ``Mota``: an object keeps the track of the previous frame while it stays within reach, even
-  where another tracked box lies nearer. The pairs of a frame depend on no later frame.
-- ``Idf1``: every object gets at most one track for the whole stream. A box on another track
-  is a miss and that tracked box a false positive, however near the two lie.
-- ``Hota``: the alignment of an object and a track is what they share over the stream, so a
-  track keeps its object where another box lies nearer. A frame has one pairing, and a pair
-  matches at the localization thresholds its similarity reaches.
-
-All three leave out the tracked boxes that claim an ignored box after the CLEAR MOT match, so a
-box is left out of all of them or of none. ``Mota`` and ``Idf1`` match at the match distance
-alone, ``Hota`` at 19 similarity thresholds within it.
-
-How the matching differs from the detection metrics of
-:mod:`autoware_ml.metrics.detection3d.matching`:
-
-| Matching      | Detection                              | Tracking                            |
-| ------------- | -------------------------------------- | ----------------------------------- |
-| Assignment    | greedy, the highest score claims first | one to one with the best total      |
-| Score         | orders the claims of every prediction  | keeps the boxes from a threshold on |
-| Identity      | none                                   | track ids and instance ids          |
-| Frames        | each on its own                        | in time order, per stream           |
-| Cost          | center or corner distance              | center distance                     |
-| Thresholds    | several distances, a match for each    | one match distance                  |
-| Classes       | per class or class agnostic            | per class                           |
-| Ignored boxes | claimed after the counted boxes        | claimed after the CLEAR MOT match   |
-"""
+"""Matching of the tracked boxes to the ground truth boxes, shared by the tracking metrics."""
 
 from __future__ import annotations
 
