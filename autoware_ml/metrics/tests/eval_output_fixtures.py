@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 
 import torch
@@ -256,3 +257,56 @@ class AddedFrameCounter(FrameStatisticsMetric[list[int]]):
         report = MetricReport()
         report.record("added_frames", float(len(statistics)))
         return report
+
+
+class SlowFrameOrderRecorder(AddedFrameCounter):
+    """A frame-statistics metric that reports the point count of every frame in the order added.
+
+    It takes longer over a frame with more points, so a large frame handed to a worker
+    process finishes after the smaller frames that follow it.
+    """
+
+    seconds_per_point = 0.02
+
+    def add_frame(self, statistics: list[int], frame: FramePoints, view: PointClassView) -> None:
+        """Wait in proportion to the frame's points, then note their number.
+
+        Args:
+            statistics: Point counts of the frames added so far.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+        """
+        time.sleep(self.seconds_per_point * frame.coord.shape[0])
+        super().add_frame(statistics, frame, view)
+
+    def report(self, statistics: list[int], view: PointClassView) -> MetricReport:
+        """Report the number of frames and the point count at every position.
+
+        Args:
+            statistics: Point counts of every frame of the bucket, in the order added.
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            ``added_frames`` and one ``points_of_frame_{position}`` per frame.
+        """
+        report = super().report(statistics, view)
+        for position, points in enumerate(statistics):
+            report.record(f"points_of_frame_{position}", float(points))
+        return report
+
+
+class FailingFrameMetric(AddedFrameCounter):
+    """A frame-statistics metric that fails on every frame."""
+
+    def add_frame(self, statistics: list[int], frame: FramePoints, view: PointClassView) -> None:
+        """Fail.
+
+        Args:
+            statistics: Point counts of the frames added so far.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+
+        Raises:
+            ValueError: Always.
+        """
+        raise ValueError("this metric fails on every frame")

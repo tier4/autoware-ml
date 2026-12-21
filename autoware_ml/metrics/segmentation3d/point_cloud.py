@@ -32,13 +32,24 @@ A grouped view folds the labels onto the behaviour taxonomy when a frame is slic
 reads its own uncertainty scalars, reduced at update from the group-marginalized
 distribution, under a ``grouped/`` key prefix.
 
+With ``frame_workers`` above zero, worker processes slice the frames and compute their
+statistics while the model runs on the next batch. The suite adds each frame's statistics to
+the totals in the order the frames arrived, so the report does not depend on the number of
+workers.
+
 Test only and single process, statistics and cache are CPU held. Validation uses the
 confusion suite.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import multiprocessing
+import pickle
 from abc import abstractmethod
+from collections import deque
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -205,6 +216,12 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
     ``add_frame`` changes the statistics in place and sees the frames in the order
     they were evaluated, so a floating-point sum comes out the same whether the
     frames arrive one by one at update or as the frames of a state.
+
+    At update the suite hands every frame to ``add_frame`` on empty statistics, possibly
+    in a worker process, and adds the result to the bucket's totals with
+    ``merge_statistics`` in frame order. A metric whose ``add_frame`` adds a frame's own
+    numbers to the statistics gets the same totals either way; the default
+    ``merge_statistics`` adds the statistics field by field.
     """
 
     @abstractmethod
@@ -227,6 +244,23 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
             frame: Points and boxes of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """
+
+    def merge_statistics(
+        self, statistics: StatisticsT, frame_statistics: StatisticsT
+    ) -> StatisticsT:
+        """Add the statistics of one frame to the statistics of the bucket.
+
+        The default adds the two field by field with :func:`add_statistics`. Override it
+        when the statistics are not a sum over frames.
+
+        Args:
+            statistics: Statistics of the bucket so far, changed in place where possible.
+            frame_statistics: What ``add_frame`` made of one frame on empty statistics.
+
+        Returns:
+            The statistics of the bucket with the frame added.
+        """
+        return add_statistics(statistics, frame_statistics)
 
     @abstractmethod
     def report(self, statistics: StatisticsT, view: PointClassView) -> MetricReport:
@@ -255,8 +289,237 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
         if statistics is None:
             statistics = self.new_statistics(view)
             for frame in state.frames:
-                self.add_frame(statistics, frame, view)
+                frame_statistics = self.new_statistics(view)
+                self.add_frame(frame_statistics, frame, view)
+                statistics = self.merge_statistics(statistics, frame_statistics)
         return self.report(statistics, view)
+
+
+def add_statistics(total: Any, part: Any) -> Any:
+    """Add the statistics ``part`` to ``total``, field by field.
+
+    Arrays add element-wise in place, numbers add, lists are extended and dictionaries
+    and dataclasses add value by value. Both sides must have the same structure.
+
+    Args:
+        total: Statistics so far, changed in place where the type allows.
+        part: Statistics of the same structure to add.
+
+    Returns:
+        ``total`` with ``part`` added, the same object unless it is a number.
+
+    Raises:
+        TypeError: If the two sides differ in type or hold a type that has no sum.
+        ValueError: If two dictionaries have different keys.
+    """
+    if type(total) is not type(part) and not (
+        isinstance(total, (int, float, np.number)) and isinstance(part, (int, float, np.number))
+    ):
+        raise TypeError(
+            f"Cannot add statistics of type {type(part).__name__} to {type(total).__name__}."
+        )
+    if dataclasses.is_dataclass(total) and not isinstance(total, type):
+        for field in dataclasses.fields(total):
+            setattr(
+                total,
+                field.name,
+                add_statistics(getattr(total, field.name), getattr(part, field.name)),
+            )
+        return total
+    if isinstance(total, np.ndarray):
+        total += part
+        return total
+    if isinstance(total, list):
+        total.extend(part)
+        return total
+    if isinstance(total, dict):
+        if total.keys() != part.keys():
+            raise ValueError("Cannot add statistics dictionaries with different keys.")
+        for key in total:
+            total[key] = add_statistics(total[key], part[key])
+        return total
+    if isinstance(total, (int, float, np.number)) and not isinstance(total, bool):
+        return total + part
+    raise TypeError(f"Statistics of type {type(total).__name__} have no sum.")
+
+
+_StatisticsKey = tuple[str, int, "MetricRange | None"]
+
+
+@dataclass
+class _ViewPlan:
+    """The frame-statistics metrics of one taxonomy view and how to slice a frame for them.
+
+    Attributes:
+        name: Name of the view.
+        view: Class taxonomy of the view.
+        fold_lut: LUT folding the trained labels onto the view, ``None`` for the per-class
+            view.
+        members: Per metric its position among the view's components, the metric, the
+            mask column of its filter (``None`` for the whole scene) and its range windows.
+    """
+
+    name: str
+    view: PointClassView
+    fold_lut: np.ndarray | None
+    members: list[
+        tuple[int, FrameStatisticsMetric[Any], int | None, tuple[MetricRange | None, ...]]
+    ]
+
+
+@dataclass
+class FrameStatisticsPlan:
+    """What the frame-statistics metrics of one stage make of a frame.
+
+    Holds no statistics, so the suite can hand it to worker processes once and send
+    them frames.
+
+    Attributes:
+        views: One plan per taxonomy view.
+    """
+
+    views: list[_ViewPlan]
+
+    def component(self, view_name: str, index: int) -> FrameStatisticsMetric[Any]:
+        """The metric at a position of a view.
+
+        Args:
+            view_name: Name of the view.
+            index: Position of the metric among the view's components.
+
+        Returns:
+            The metric.
+        """
+        for view_plan in self.views:
+            if view_plan.name == view_name:
+                for member_index, component, _, _ in view_plan.members:
+                    if member_index == index:
+                        return component
+        raise KeyError((view_name, index))
+
+    def frame_statistics(
+        self,
+        coord: np.ndarray,
+        pred: np.ndarray,
+        target: np.ndarray,
+        scalars: dict[str, tuple[np.ndarray, np.ndarray]],
+        boxes: np.ndarray,
+        labels: np.ndarray,
+        point_masks: np.ndarray | None,
+        box_masks: np.ndarray | None,
+        available: list[bool],
+    ) -> dict[_StatisticsKey, Any]:
+        """The statistics of one frame, for every bucket a frame-statistics metric reports.
+
+        The frame is sliced once for every (view, filter, range window) that such a metric
+        reports, and each metric of the bucket adds the slice to empty statistics. A frame
+        a filter could not cover is left out of that filter's buckets.
+
+        Args:
+            coord: Point coordinates of the frame.
+            pred: Predicted class of every point.
+            target: Ground truth class of every point.
+            scalars: Per view name, the confidence and the entropy of every point.
+            boxes: Detection ground truth boxes of the frame.
+            labels: Class index of every detection ground truth box.
+            point_masks: One keep-mask column per filter for the points, ``None`` when
+                the stage reads no filter.
+            box_masks: The same for the boxes.
+            available: Per filter, whether it covered this frame.
+
+        Returns:
+            Per (view, position of the metric, range window), the frame's statistics.
+        """
+        statistics: dict[_StatisticsKey, Any] = {}
+        for view_plan in self.views:
+            confidence_values, entropy_values = scalars[view_plan.name]
+            # Metrics that share a filter and a range window share the sliced frame.
+            buckets: dict[
+                tuple[int | None, MetricRange | None],
+                list[tuple[int, FrameStatisticsMetric[Any]]],
+            ] = {}
+            for index, component, column, windows in view_plan.members:
+                if column is not None and not (available and available[column]):
+                    continue
+                for metric_range in windows:
+                    buckets.setdefault((column, metric_range), []).append((index, component))
+            for (column, metric_range), members in buckets.items():
+                sliced = slice_frame(
+                    coord,
+                    pred,
+                    target,
+                    confidence_values,
+                    entropy_values,
+                    boxes,
+                    labels,
+                    metric_range,
+                    None if column is None or point_masks is None else point_masks[:, column],
+                    None if column is None or box_masks is None else box_masks[:, column],
+                    fold_lut=view_plan.fold_lut,
+                )
+                for index, component in members:
+                    frame_statistics = component.new_statistics(view_plan.view)
+                    component.add_frame(frame_statistics, sliced, view_plan.view)
+                    statistics[(view_plan.name, index, metric_range)] = frame_statistics
+        return statistics
+
+
+# Frames a suite leaves in the pool per worker before it waits for the oldest one. Each
+# holds the arrays of one frame, so this bounds the memory of the queue.
+_PENDING_FRAMES_PER_WORKER = 4
+# Worker pools by worker count, shared by every suite of the process. Each is started on
+# first use and stopped when the interpreter exits.
+_FRAME_POOLS: dict[int, ProcessPoolExecutor] = {}
+# The plans a worker process has unpickled, by the digest of their pickle.
+_WORKER_PLANS: dict[str, FrameStatisticsPlan] = {}
+
+
+def _start_frame_worker() -> None:
+    """Keep a worker on one thread: the pool already uses the other cores."""
+    torch.set_num_threads(1)
+
+
+def frame_pool(workers: int) -> ProcessPoolExecutor:
+    """The process pool of ``workers`` processes that computes frame statistics.
+
+    The workers are spawned rather than forked: the test process holds CUDA and
+    dataloader threads, which a forked child would inherit in an unknown state.
+
+    Args:
+        workers: Number of worker processes.
+
+    Returns:
+        The pool, started on the first call for this worker count.
+    """
+    pool = _FRAME_POOLS.get(workers)
+    if pool is None:
+        pool = ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=_start_frame_worker,
+        )
+        _FRAME_POOLS[workers] = pool
+    return pool
+
+
+def _frame_statistics_in_worker(
+    digest: str, plan_pickle: bytes, frame: tuple[Any, ...]
+) -> dict[_StatisticsKey, Any]:
+    """Run :meth:`FrameStatisticsPlan.frame_statistics` in a worker process.
+
+    Args:
+        digest: Digest of ``plan_pickle``, under which the worker keeps the plan.
+        plan_pickle: The pickled plan, unpickled once per worker.
+        frame: Arguments of ``frame_statistics``.
+
+    Returns:
+        The frame's statistics.
+    """
+    plan = _WORKER_PLANS.get(digest)
+    if plan is None:
+        plan = pickle.loads(plan_pickle)
+        _WORKER_PLANS[digest] = plan
+    return plan.frame_statistics(*frame)
 
 
 def _reads_raw_points(component: Metric[Any]) -> bool:
@@ -306,6 +569,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         ),
         class_table: Segmentation3DClassTable | None = None,
         grouped_components: list[Metric[PointCloudSeg3DState]] | None = None,
+        frame_workers: int = 0,
         **kwargs: Any,
     ) -> None:
         """Validate the taxonomy setup and register the point-cache states.
@@ -321,9 +585,15 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
                 folded view. Comes together with ``grouped_components``.
             grouped_components: Metrics reading the behaviour-group view under the
                 ``grouped/`` key prefix.
+            frame_workers: Worker processes that compute the frame statistics. ``0``
+                computes them in the calling process. The report is the same for every
+                value.
             **kwargs: Forwarded to :class:`MetricSuite`.
         """
         super().__init__(components=components, ranges=ranges, **kwargs)
+        self._frame_workers = int(frame_workers)
+        if self._frame_workers < 0:
+            raise ValueError(f"frame_workers must be >= 0, got {frame_workers}.")
         self.num_classes = int(num_classes)
         if self.num_classes < 2:
             raise ValueError("num_classes must be >= 2 (entropy is normalized by log C).")
@@ -364,7 +634,11 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         # What the frame-statistics components added up so far, per view, position of
         # the component in its view and range window. Host held and not a registered
         # state: the suite is single process, see _require_single_process.
-        self._statistics: dict[tuple[str, int, MetricRange | None], Any] = {}
+        self._statistics: dict[_StatisticsKey, Any] = {}
+        # Frames handed to the worker pool whose statistics are not added yet, oldest
+        # first, and the plan of the stage with its pickle and digest for the workers.
+        self._pending: deque[Future[dict[_StatisticsKey, Any]]] = deque()
+        self._plan: tuple[EvalStage, FrameStatisticsPlan, bytes, str] | None = None
 
         # Filters, resolved to per-point keep-masks at update time (see the
         # detection suite for the same DDP-safe pattern).
@@ -438,8 +712,11 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         return views
 
     def reset(self) -> None:
-        """Drop the statistics together with the registered states."""
+        """Drop the statistics and the frames still in the pool with the registered states."""
         super().reset()
+        for future in self._pending:
+            future.cancel()
+        self._pending = deque()
         self._statistics = {}
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
@@ -515,6 +792,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             The suite's report, the grouped view's keys under the ``grouped`` view.
         """
         self._require_single_process()
+        self._add_pending_statistics(wait_for_all=True)
         report = super().compute()
         grouped_active = self._active_grouped_components()
         if grouped_active:
@@ -695,47 +973,97 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             box_masks: The same for the boxes.
             available: Per filter, whether it covered this frame.
         """
-        for view_name, components, view, fold_lut in self._statistics_views():
-            confidence_values, entropy_values = scalars[view_name]
-            # Metrics that share a filter and a range window share the sliced frame.
-            buckets: dict[
-                tuple[str, MetricRange | None],
-                tuple[int | None, list[tuple[int, FrameStatisticsMetric[Any]]]],
-            ] = {}
-            for index, component in enumerate(components):
-                if not isinstance(component, FrameStatisticsMetric):
-                    continue
-                if self._stage not in component.stages:
-                    continue
-                column = self._filter_index(component.filter)
-                if column is not None and not (available and available[column]):
-                    continue
-                windows = (None,) if component.range_invariant else (None, *self.ranges)
-                for metric_range in windows:
-                    buckets.setdefault((component.filter.cache_key, metric_range), (column, []))[
-                        1
-                    ].append((index, component))
-            for (_, metric_range), (column, members) in buckets.items():
-                sliced = self._frame(
-                    coord,
-                    pred,
-                    target,
-                    confidence_values,
-                    entropy_values,
-                    boxes,
-                    labels,
-                    metric_range,
-                    None
-                    if column is None or point_masks is None
-                    else point_masks[:, column].numpy(),
-                    None if column is None or box_masks is None else box_masks[:, column].numpy(),
-                    fold_lut=fold_lut,
-                )
-                for index, component in members:
-                    key = (view_name, index, metric_range)
-                    if key not in self._statistics:
-                        self._statistics[key] = component.new_statistics(view)
-                    component.add_frame(self._statistics[key], sliced, view)
+        _, plan, plan_pickle, digest = self._statistics_plan()
+        frame = (
+            coord.numpy(),
+            pred.numpy(),
+            target.numpy(),
+            {
+                name: (confidence_values.numpy(), entropy_values.numpy())
+                for name, (confidence_values, entropy_values) in scalars.items()
+            },
+            boxes.numpy(),
+            labels.numpy(),
+            None if point_masks is None else point_masks.cpu().numpy(),
+            None if box_masks is None else box_masks.cpu().numpy(),
+            available,
+        )
+        if not self._frame_workers:
+            self._merge_frame_statistics(plan.frame_statistics(*frame))
+            return
+        self._pending.append(
+            frame_pool(self._frame_workers).submit(
+                _frame_statistics_in_worker, digest, plan_pickle, frame
+            )
+        )
+        self._add_pending_statistics(wait_for_all=False)
+
+    def _statistics_plan(self) -> tuple[EvalStage, FrameStatisticsPlan, bytes, str]:
+        """The frame-statistics plan of this stage, built once per stage.
+
+        Returns:
+            The stage, its plan, the pickled plan and the digest of the pickle.
+        """
+        if self._plan is None or self._plan[0] != self._stage:
+            views = []
+            for name, components, view, fold_lut in self._statistics_views():
+                members = [
+                    (
+                        index,
+                        component,
+                        self._filter_index(component.filter),
+                        (None,) if component.range_invariant else (None, *self.ranges),
+                    )
+                    for index, component in enumerate(components)
+                    if isinstance(component, FrameStatisticsMetric)
+                    and self._stage in component.stages
+                ]
+                views.append(_ViewPlan(name, view, fold_lut, members))
+            plan = FrameStatisticsPlan(views)
+            try:
+                plan_pickle = pickle.dumps(plan)
+            except (pickle.PicklingError, AttributeError, TypeError) as error:
+                if not self._frame_workers:
+                    plan_pickle = b""
+                else:
+                    raise TypeError(
+                        "frame_workers sends the frame-statistics metrics to worker processes, "
+                        "so each of them has to pickle. Set frame_workers to 0 or make the "
+                        "metric picklable."
+                    ) from error
+            self._plan = (self._stage, plan, plan_pickle, hashlib.sha256(plan_pickle).hexdigest())
+        return self._plan
+
+    def _merge_frame_statistics(self, frame_statistics: dict[_StatisticsKey, Any]) -> None:
+        """Add the statistics of one frame to the totals of its buckets.
+
+        Args:
+            frame_statistics: Per (view, position of the metric, range window), what the
+                metric made of the frame.
+        """
+        _, plan, _, _ = self._statistics_plan()
+        views = {view_plan.name: view_plan.view for view_plan in plan.views}
+        for key, statistics in frame_statistics.items():
+            view_name, index, _ = key
+            component = plan.component(view_name, index)
+            if key not in self._statistics:
+                self._statistics[key] = component.new_statistics(views[view_name])
+            self._statistics[key] = component.merge_statistics(self._statistics[key], statistics)
+
+    def _add_pending_statistics(self, wait_for_all: bool) -> None:
+        """Add the statistics the pool has finished to the totals, in frame order.
+
+        Only the oldest frame is ever taken, so the totals grow in the order the frames
+        arrived whatever order the workers finish in. Without ``wait_for_all`` this
+        waits only while more frames are in the pool than ``_PENDING_FRAMES_PER_WORKER``
+        allows, which bounds the frames held in memory.
+
+        Args:
+            wait_for_all: Whether to wait for every frame in the pool.
+        """
+        limit = 0 if wait_for_all else _PENDING_FRAMES_PER_WORKER * self._frame_workers
+        while self._pending and (len(self._pending) > limit or self._pending[0].done()):
+            self._merge_frame_statistics(self._pending.popleft().result())
 
     def _bucket_statistics(
         self,
@@ -874,65 +1202,19 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         fold_lut: np.ndarray | None = None,
     ) -> FramePoints:
         """Slice the cached frame. ``fold_lut`` maps labels onto the grouped view."""
-        coord_np = coord.numpy()
-        boxes_np = boxes.numpy()
-        labels_np = labels.numpy()
-
-        keep = np.ones(coord_np.shape[0], dtype=bool) if region_mask is None else region_mask
-        if metric_range is not None:
-            keep = keep & self._range_mask(coord_np[:, :2], metric_range)
-        # Boxes are clipped by the same filter (footprint membership resolved at
-        # update) and by the radial range on their centers.
-        if boxes_np.shape[0]:
-            box_keep = (
-                np.ones(boxes_np.shape[0], dtype=bool)
-                if box_region_mask is None
-                else box_region_mask
-            )
-            if metric_range is not None:
-                box_keep = box_keep & self._range_mask(boxes_np[:, :2], metric_range)
-            boxes_np, labels_np = boxes_np[box_keep], labels_np[box_keep]
-
-        # Nothing sliced away (e.g. the whole-scene, no-range state) shares the cached
-        # arrays instead of copying them, so those are frozen below: an accidental
-        # in-place edit in a component must not corrupt the epoch's cache.
-        whole = bool(keep.all())
-        pred_np = pred.numpy()
-        target_np = target.numpy()
-        confidence_np = confidence_values.numpy()
-        entropy_np = entropy_values.numpy()
-        if not whole:
-            coord_np = coord_np[keep]
-            pred_np = pred_np[keep]
-            target_np = target_np[keep]
-            confidence_np = confidence_np[keep]
-            entropy_np = entropy_np[keep]
-        if fold_lut is not None:
-            pred_np = fold_labels(pred_np, fold_lut)
-            target_np = fold_labels(target_np, fold_lut)
-        # Validated once at update: slicing and folding keep every dtype, rank and row count,
-        # and this runs for every cached frame of every bucket.
-        frame = FramePoints.model_construct(
-            coord=coord_np,
-            pred=pred_np,
-            target=target_np,
-            confidence=confidence_np,
-            entropy=entropy_np,
-            gt_boxes=boxes_np,
-            gt_box_labels=labels_np,
+        return slice_frame(
+            coord.numpy(),
+            pred.numpy(),
+            target.numpy(),
+            confidence_values.numpy(),
+            entropy_values.numpy(),
+            boxes.numpy(),
+            labels.numpy(),
+            metric_range,
+            region_mask,
+            box_region_mask,
+            fold_lut=fold_lut,
         )
-        if whole:
-            for array in (
-                frame.coord,
-                frame.pred,
-                frame.target,
-                frame.confidence,
-                frame.entropy,
-                frame.gt_boxes,
-                frame.gt_box_labels,
-            ):
-                array.flags.writeable = False
-        return frame
 
     def _filter_masks(
         self,
@@ -1008,15 +1290,98 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             return torch.zeros((0, len(self._component_filters)), dtype=torch.bool)
         return torch.stack(columns, dim=1).cpu()
 
-    @staticmethod
-    def _range_mask(
-        xy: Float[np.ndarray, "num_rows 2"], metric_range: MetricRange
-    ) -> Bool[np.ndarray, " num_rows"]:
-        distance = np.linalg.norm(xy, axis=1)
-        keep = distance >= metric_range.min_distance
-        if metric_range.max_distance is not None:
-            keep &= distance < metric_range.max_distance
-        return keep
+
+def _range_mask(
+    xy: Float[np.ndarray, "num_rows 2"], metric_range: MetricRange
+) -> Bool[np.ndarray, " num_rows"]:
+    distance = np.linalg.norm(xy, axis=1)
+    keep = distance >= metric_range.min_distance
+    if metric_range.max_distance is not None:
+        keep &= distance < metric_range.max_distance
+    return keep
+
+
+def slice_frame(
+    coord_np: Float[np.ndarray, "num_points num_coord"],
+    pred_np: Int[np.ndarray, " num_points"],
+    target_np: Int[np.ndarray, " num_points"],
+    confidence_np: Float[np.ndarray, " num_points"],
+    entropy_np: Float[np.ndarray, " num_points"],
+    boxes_np: Float[np.ndarray, "num_gt_boxes num_box_params"],
+    labels_np: Int[np.ndarray, " num_gt_boxes"],
+    metric_range: MetricRange | None,
+    region_mask: Bool[np.ndarray, " num_points"] | None,
+    box_region_mask: Bool[np.ndarray, " num_gt_boxes"] | None,
+    fold_lut: np.ndarray | None = None,
+) -> FramePoints:
+    """The points and boxes of a frame that one bucket's filter and range window keep.
+
+    Args:
+        coord_np: Point coordinates of the frame.
+        pred_np: Predicted class of every point.
+        target_np: Ground truth class of every point.
+        confidence_np: Probability the model gives the reported class of every point.
+        entropy_np: Normalized entropy of every point.
+        boxes_np: Detection ground truth boxes of the frame.
+        labels_np: Class index of every detection ground truth box.
+        metric_range: Radial window in meters, or ``None`` for no clipping.
+        region_mask: Keep-mask of the bucket's filter for the points, ``None`` for the
+            whole scene.
+        box_region_mask: The same for the boxes.
+        fold_lut: LUT mapping the labels onto the grouped view, ``None`` per class.
+
+    Returns:
+        The sliced frame. It shares the given arrays, frozen, when nothing was sliced away.
+    """
+    keep = np.ones(coord_np.shape[0], dtype=bool) if region_mask is None else region_mask
+    if metric_range is not None:
+        keep = keep & _range_mask(coord_np[:, :2], metric_range)
+    # Boxes are clipped by the same filter (footprint membership resolved at
+    # update) and by the radial range on their centers.
+    if boxes_np.shape[0]:
+        box_keep = (
+            np.ones(boxes_np.shape[0], dtype=bool) if box_region_mask is None else box_region_mask
+        )
+        if metric_range is not None:
+            box_keep = box_keep & _range_mask(boxes_np[:, :2], metric_range)
+        boxes_np, labels_np = boxes_np[box_keep], labels_np[box_keep]
+
+    # Nothing sliced away (e.g. the whole-scene, no-range state) shares the given
+    # arrays instead of copying them, so those are frozen below: an accidental
+    # in-place edit in a component must not corrupt the epoch's cache.
+    whole = bool(keep.all())
+    if not whole:
+        coord_np = coord_np[keep]
+        pred_np = pred_np[keep]
+        target_np = target_np[keep]
+        confidence_np = confidence_np[keep]
+        entropy_np = entropy_np[keep]
+    if fold_lut is not None:
+        pred_np = fold_labels(pred_np, fold_lut)
+        target_np = fold_labels(target_np, fold_lut)
+    # Validated once at update: slicing and folding keep every dtype, rank and row count,
+    # and this runs for every frame of every bucket.
+    frame = FramePoints.model_construct(
+        coord=coord_np,
+        pred=pred_np,
+        target=target_np,
+        confidence=confidence_np,
+        entropy=entropy_np,
+        gt_boxes=boxes_np,
+        gt_box_labels=labels_np,
+    )
+    if whole:
+        for array in (
+            frame.coord,
+            frame.pred,
+            frame.target,
+            frame.confidence,
+            frame.entropy,
+            frame.gt_boxes,
+            frame.gt_box_labels,
+        ):
+            array.flags.writeable = False
+    return frame
 
 
 def valid_point_mask(

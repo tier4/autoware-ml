@@ -21,7 +21,9 @@ pinned without a model or GPU.
 
 from __future__ import annotations
 
+import dataclasses
 import unittest
+from concurrent.futures import Future
 
 import numpy as np
 import pytest
@@ -44,6 +46,7 @@ from autoware_ml.metrics.segmentation3d.point_cloud import (
     FramePoints,
     PointCloudSeg3DState,
     Segmentation3DPointCloudMetricSuite,
+    add_statistics,
     confidence,
     normalized_entropy,
 )
@@ -55,7 +58,9 @@ from autoware_ml.metrics.segmentation3d.spatial import (
 )
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.metrics.tests.eval_output_fixtures import (
+    FailingFrameMetric,
     RawPointsReader,
+    SlowFrameOrderRecorder,
     segmentation_eval_output,
     segmentation_frame,
 )
@@ -817,7 +822,9 @@ class TestFrameStatistics(unittest.TestCase):
                 )
         return components
 
-    def _suite(self, raw_points_reader: bool) -> Segmentation3DPointCloudMetricSuite:
+    def _suite(
+        self, raw_points_reader: bool, frame_workers: int = 0
+    ) -> Segmentation3DPointCloudMetricSuite:
         """A suite of both views, two range windows and a corridor filter."""
         components = self._components(with_boxes=True)
         if raw_points_reader:
@@ -837,6 +844,7 @@ class TestFrameStatistics(unittest.TestCase):
                 },
                 self.SEG3D_NAMES,
             ),
+            frame_workers=frame_workers,
         )
 
     def _random_frame(self, seed: int):
@@ -1055,3 +1063,239 @@ class TestFrameStatistics(unittest.TestCase):
         report = suite.result(EvalStage.TEST)
         self.assertEqual(report.metric_value(MetricKey(name="error_rate")), 0.5)
         self.assertEqual(report.metric_value(MetricKey(name="num_frames")), 1.0)
+
+    def test_worker_processes_report_what_the_calling_process_reports(self) -> None:
+        """Test that the report is the same whether worker processes compute the statistics.
+
+        Input: five random frames of 840 points and six boxes, given to a suite that
+            computes the frame statistics in the calling process and to one that hands
+            the frames to two worker processes. Both hold every frame-statistics metric
+            for the whole scene and a 40 m corridor, per class and grouped, with two range
+            windows.
+        Expected: the two suites report the same keys with the same values.
+        Check: the same metric names and bit-equal values, NaN equal to NaN, for more than
+            100 keys; the whole-scene error cluster count is above zero, so the frames do
+            hold errors; no frame is left in the pool after the report.
+        """
+        in_process = self._suite(raw_points_reader=False)
+        with_workers = self._suite(raw_points_reader=False, frame_workers=2)
+        for seed in range(self.NUM_FRAMES):
+            for suite in (in_process, with_workers):
+                suite.update(segmentation_eval_output([self._random_frame(seed)]))
+        expected = in_process.result(EvalStage.TEST)
+        reported = with_workers.result(EvalStage.TEST)
+        self.assertEqual(len(with_workers._pending), 0)
+        self.assertEqual(reported.metric_names(), expected.metric_names())
+        self.assertGreater(len(expected.metric_names()), 100)
+        for key in expected.metric_names():
+            self.assertTrue(
+                np.array_equal(
+                    reported.metric_value(key), expected.metric_value(key), equal_nan=True
+                ),
+                f"{key}: {reported.metric_value(key)!r} != {expected.metric_value(key)!r}",
+            )
+        self.assertGreater(expected.metric_value(MetricKey(name="error_cluster_count")), 0.0)
+
+    def test_worker_statistics_are_added_in_frame_order(self) -> None:
+        """Test that statistics from worker processes are added in the order of the frames.
+
+        Input: frames of 30, 1 and 2 points given one by one to a suite with two worker
+            processes and a metric that takes 0.02 s per point, so the first frame takes
+            0.6 s, twenty times as long as both later frames together.
+        Expected: the metric's statistics hold the frames in the order they were given,
+            not in the order the workers finished them.
+        Check: three frames reported, with 30, 1 and 2 points at positions 0, 1 and 2.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[SlowFrameOrderRecorder(stages=["test"])],
+            num_classes=2,
+            ranges=(),
+            frame_workers=2,
+        )
+        point_counts = (30, 1, 2)
+        for points in point_counts:
+            suite.update(
+                segmentation_eval_output(
+                    [
+                        segmentation_frame(
+                            coord=torch.zeros((points, 3)),
+                            pred=torch.zeros(points, dtype=torch.long),
+                            target=torch.zeros(points, dtype=torch.long),
+                            scores=torch.tensor([[0.9, 0.1]]).repeat(points, 1),
+                        )
+                    ]
+                )
+            )
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 3.0)
+        for position, points in enumerate(point_counts):
+            self.assertEqual(
+                report.metric_value(MetricKey(name=f"points_of_frame_{position}")), float(points)
+            )
+
+    def test_a_finished_frame_waits_for_the_unfinished_frames_before_it(self) -> None:
+        """Test that a frame's statistics are not added before those of an earlier frame.
+
+        Input: a suite with two worker processes whose pool holds two frames put there by
+            hand: the first one unfinished, the second one finished with a statistics list
+            of [2]. The first frame is then finished with [30].
+        Expected: nothing is added while the first frame is unfinished; once it is, both
+            are added, the first frame first.
+        Check: two frames still in the pool and no statistics after the first pass; an
+            empty pool and the statistics [30, 2] after the second pass.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[SlowFrameOrderRecorder(stages=["test"])],
+            num_classes=2,
+            ranges=(),
+            frame_workers=2,
+        )
+        key = ("per_class", 0, None)
+        first: Future = Future()
+        second: Future = Future()
+        second.set_result({key: [2]})
+        suite._pending.extend([first, second])
+        suite._add_pending_statistics(wait_for_all=False)
+        self.assertEqual(len(suite._pending), 2)
+        self.assertEqual(suite._statistics, {})
+
+        first.set_result({key: [30]})
+        suite._add_pending_statistics(wait_for_all=False)
+        self.assertEqual(len(suite._pending), 0)
+        self.assertEqual(suite._statistics, {key: [30, 2]})
+
+    def test_reset_drops_the_frames_still_in_the_pool(self) -> None:
+        """Test that a reset drops the frames whose statistics are still being computed.
+
+        Input: a suite with two worker processes and a metric that takes 0.02 s per point,
+            given a frame of 20 points, reset straight away, and then given a frame of
+            one point.
+        Expected: the report after the reset covers the second frame alone.
+        Check: no frame is left in the pool right after the reset; one frame reported,
+            with one point at position 0.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[SlowFrameOrderRecorder(stages=["test"])],
+            num_classes=2,
+            ranges=(),
+            frame_workers=2,
+        )
+        for points in (20, 1):
+            suite.update(
+                segmentation_eval_output(
+                    [
+                        segmentation_frame(
+                            coord=torch.zeros((points, 3)),
+                            pred=torch.zeros(points, dtype=torch.long),
+                            target=torch.zeros(points, dtype=torch.long),
+                            scores=torch.tensor([[0.9, 0.1]]).repeat(points, 1),
+                        )
+                    ]
+                )
+            )
+            if points == 20:
+                suite.reset()
+                self.assertEqual(len(suite._pending), 0)
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 1.0)
+        self.assertEqual(report.metric_value(MetricKey(name="points_of_frame_0")), 1.0)
+
+    def test_a_failure_in_a_worker_process_reaches_the_report(self) -> None:
+        """Test that a metric failing in a worker process fails the suite's report.
+
+        Input: a suite with two worker processes and a metric that raises on every frame,
+            given one frame of two points.
+        Expected: the failure is raised in the calling process when the report is asked
+            for, so a run cannot report without the frame.
+        Check: result raises ValueError with the metric's message.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[FailingFrameMetric(stages=["test"])],
+            num_classes=2,
+            ranges=(),
+            frame_workers=2,
+        )
+        suite.update(
+            segmentation_eval_output(
+                [
+                    segmentation_frame(
+                        coord=torch.zeros((2, 3)),
+                        pred=torch.tensor([0, 0]),
+                        target=torch.tensor([0, 1]),
+                        scores=torch.tensor([[0.9, 0.1], [0.8, 0.2]]),
+                    )
+                ]
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "this metric fails on every frame"):
+            suite.result(EvalStage.TEST)
+
+    def test_a_negative_number_of_workers_is_rejected(self) -> None:
+        """Test that the suite refuses a negative number of worker processes.
+
+        Input: a suite built with frame_workers of -1.
+        Expected: the constructor refuses it.
+        Check: ValueError naming frame_workers.
+        """
+        with self.assertRaisesRegex(ValueError, "frame_workers"):
+            Segmentation3DPointCloudMetricSuite(
+                components=[ErrorClusters(stages=["test"])], num_classes=2, frame_workers=-1
+            )
+
+
+@dataclasses.dataclass
+class _NestedStatistics:
+    """Statistics holding every kind of field ``add_statistics`` adds."""
+
+    counts: np.ndarray
+    total: int
+    weight: float
+    per_label: dict[int, list[float]]
+
+
+class TestAddStatistics(unittest.TestCase):
+    """Tests the field-by-field sum of two frame statistics."""
+
+    def test_adds_every_kind_of_field(self) -> None:
+        """Test that arrays, numbers, lists and dictionaries of a dataclass are each added.
+
+        Input: two statistics of one dataclass, the first with counts [1, 2], a total of
+            3, a weight of 0.5 and the credits {7: [0.25]}, the second with counts
+            [10, 20], a total of 4, a weight of 0.25 and the credits {7: [0.75, 1.0]}.
+        Expected: the first one holds the sum and is the object handed back.
+        Check: counts [11, 22] in the same array object, total 7, weight 0.75 and credits
+            {7: [0.25, 0.75, 1.0]}; the second statistics are unchanged.
+        """
+        counts = np.array([1, 2], dtype=np.int64)
+        total = _NestedStatistics(counts=counts, total=3, weight=0.5, per_label={7: [0.25]})
+        part = _NestedStatistics(
+            counts=np.array([10, 20], dtype=np.int64),
+            total=4,
+            weight=0.25,
+            per_label={7: [0.75, 1.0]},
+        )
+        summed = add_statistics(total, part)
+        self.assertIs(summed, total)
+        self.assertIs(total.counts, counts)
+        np.testing.assert_array_equal(total.counts, [11, 22])
+        self.assertEqual(total.total, 7)
+        self.assertEqual(total.weight, 0.75)
+        self.assertEqual(total.per_label, {7: [0.25, 0.75, 1.0]})
+        np.testing.assert_array_equal(part.counts, [10, 20])
+        self.assertEqual(part.per_label, {7: [0.75, 1.0]})
+
+    def test_statistics_of_another_structure_are_rejected(self) -> None:
+        """Test that statistics which do not have the same structure are not added.
+
+        Input: a list added to an array, two dictionaries with the keys {1} and {2}, and
+            two strings.
+        Expected: each pair is refused instead of being added in part.
+        Check: TypeError for the list and the array, ValueError naming the keys for the
+            dictionaries, TypeError for the strings, which have no sum.
+        """
+        with self.assertRaisesRegex(TypeError, "Cannot add statistics"):
+            add_statistics(np.zeros(2), [0.0, 0.0])
+        with self.assertRaisesRegex(ValueError, "different keys"):
+            add_statistics({1: 0}, {2: 0})
+        with self.assertRaisesRegex(TypeError, "have no sum"):
+            add_statistics("a", "b")
