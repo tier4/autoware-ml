@@ -43,6 +43,8 @@ class TrackingMatcher:
         pred_ids: Track ids of the tracked boxes of the class.
         distance: BEV center distance of every ground truth and tracked box pair in meters.
         reachable: Whether the pair lies within the match distance.
+        similarity: Similarity of every pair, 1 at no distance down to 0 from the match distance
+            on.
     """
 
     def __init__(self, frame: TrackingFrame, label: int, match_distance: float) -> None:
@@ -138,6 +140,22 @@ class TrackingMatcher:
         )
 
 
+def stream_positions(
+    frame_ids: list[Int64[np.ndarray, " num_boxes"]],
+) -> tuple[int, list[Int64[np.ndarray, " num_boxes"]]]:
+    """Index the boxes of every frame by the identity they carry over a stream.
+
+    Args:
+        frame_ids: Instance or track ids of the boxes of every frame of the stream.
+
+    Returns:
+        The number of identities of the stream, and for every frame the position of its boxes
+        among those identities, in id order.
+    """
+    stream_ids = np.unique(np.concatenate(frame_ids)) if frame_ids else np.zeros(0, dtype=np.int64)
+    return int(stream_ids.shape[0]), [np.searchsorted(stream_ids, ids) for ids in frame_ids]
+
+
 @dataclass(frozen=True)
 class ClearMotMatch:
     """CLEAR MOT match of the boxes of one class in one frame.
@@ -212,7 +230,7 @@ class ClearMotStreamMatcher:
         for matches in cls.match_stream(stream, match_distance, score_threshold):
             for label, match in matches.items():
                 class_matches[label].append(match)
-        return class_matches
+        return dict(class_matches)
 
     def match(self, frame: TrackingFrame) -> dict[int, ClearMotMatch]:
         """Match the next frame of the stream and keep its pairs for the frame after it.

@@ -172,8 +172,7 @@ class HotaCounts(_Counts):
 
     Attributes:
         tp: Ground truth boxes matched to a tracked box at the threshold.
-        fp: Tracked boxes without a match, without the boxes ``Mota`` counts as neither a match
-            nor a false positive.
+        fp: Tracked boxes without a match, without the boxes ``Mota`` leaves out.
         fn: Ground truth boxes without a match.
         association_sum: Sum over the matches of the association accuracy of their object and
             track: the matches of both over the boxes of either.
