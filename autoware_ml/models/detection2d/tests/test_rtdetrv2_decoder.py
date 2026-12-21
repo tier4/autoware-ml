@@ -310,8 +310,8 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             decoder.anchors.fill_(0.0)
             memory, spatial_shapes = decoder._get_encoder_input(self._feats())
 
-            as_lists = decoder._get_decoder_input(memory, spatial_shapes)
-            as_tuples = decoder._get_decoder_input(
+            as_lists = decoder._select_queries(memory, spatial_shapes)
+            as_tuples = decoder._select_queries(
                 memory, tuple(tuple(shape) for shape in spatial_shapes)
             )
 

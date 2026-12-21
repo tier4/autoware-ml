@@ -66,21 +66,20 @@ ANCHOR_GRID_SIZE = 0.05
 
 
 @dataclass(frozen=True)
-class RTDETRv2DecoderInput:
-    """Initial queries of the decoder layers and the query selection outputs for its loss.
+class RTDETRv2QuerySelection:
+    """Result of the query selection: the initial queries and the outputs for its loss.
 
     Attributes:
-        content: Initial content of every decoder query, the denoising queries first,
-            detached from the query selection.
+        content: Initial content of every selected query, detached from the query selection.
         ref_points_unact: Inverse sigmoid of the initial ``(cx, cy, w, h)`` box of every
-            decoder query, the denoising queries first, detached from the query selection.
+            selected query, detached from the query selection.
         enc_topk_logits: Class logits the query selection gave the selected tokens.
         enc_topk_bboxes: Normalized ``(cx, cy, w, h)`` boxes the query selection gave the
             selected tokens.
     """
 
-    content: Float[Tensor, "batch_size num_decoder_queries hidden_dim"]
-    ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"]
+    content: Float[Tensor, "batch_size num_queries hidden_dim"]
+    ref_points_unact: Float[Tensor, "batch_size num_queries 4"]
     enc_topk_logits: Float[Tensor, "batch_size num_queries num_classes"]
     enc_topk_bboxes: Float[Tensor, "batch_size num_queries 4"]
 
@@ -279,32 +278,43 @@ class RTDETRv2Decoder(nn.Module):
         anchors = torch.where(valid_mask, anchors, torch.inf)
         return anchors, valid_mask
 
-    def _get_decoder_input(
+    def _anchors(
+        self, spatial_shapes: Sequence[Sequence[int]], device: torch.device
+    ) -> tuple[Float[Tensor, "1 num_tokens 4"], Bool[Tensor, "1 num_tokens 1"]]:
+        """Return the anchors of the memory tokens, cached at inference when the sizes match.
+
+        Args:
+            spatial_shapes: ``(height, width)`` of each memory level.
+            device: Device of the memory.
+
+        Returns:
+            The inverse sigmoid of every anchor, +inf for the masked ones, in the dtype of the
+            parameters, and the mask of the others.
+        """
+        # Compared as lists: a tuple never equals the list of the cache.
+        cache_fits = [list(shape) for shape in spatial_shapes] == self._anchor_spatial_shapes
+        if not self.training and cache_fits:
+            return self.anchors, self.valid_mask
+        anchors, valid_mask = self._generate_anchors(spatial_shapes, self.anchor_border_margin)
+        # Follow the parameters, as the cached buffers do: a bfloat16 decoder needs bfloat16
+        # anchors, while under autocast they stay float32 as in the official code.
+        return anchors.to(device, self.enc_score_head.weight.dtype), valid_mask.to(device)
+
+    def _select_queries(
         self,
         memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
         spatial_shapes: Sequence[Sequence[int]],
-        denoising: ContrastiveDenoisingQueries | None = None,
-    ) -> RTDETRv2DecoderInput:
+    ) -> RTDETRv2QuerySelection:
         """Score every memory token and select the top ``num_queries`` as initial queries.
 
         Args:
             memory: Encoder tokens of every level, flattened and concatenated.
             spatial_shapes: ``(height, width)`` of each memory level.
-            denoising: Denoising queries to put in front of the selected ones.
 
         Returns:
-            The initial queries and the query selection outputs.
+            The selected queries and the query selection outputs.
         """
-        # Compared as lists: a tuple never equals the list of the cache.
-        cache_fits = [list(shape) for shape in spatial_shapes] == self._anchor_spatial_shapes
-        if not self.training and cache_fits:
-            anchors, valid_mask = self.anchors, self.valid_mask
-        else:
-            anchors, valid_mask = self._generate_anchors(spatial_shapes, self.anchor_border_margin)
-            # Follow the parameters, as the cached buffers do: a bfloat16 decoder needs
-            # bfloat16 anchors, while under autocast they stay float32 as in the official code.
-            anchors = anchors.to(memory.device, self.enc_score_head.weight.dtype)
-            valid_mask = valid_mask.to(memory.device)
+        anchors, valid_mask = self._anchors(spatial_shapes, memory.device)
         memory = valid_mask.to(memory.dtype) * memory
 
         output_memory = self.enc_output(memory)
@@ -327,22 +337,112 @@ class RTDETRv2Decoder(nn.Module):
         )
         enc_topk_bboxes = F.sigmoid(enc_topk_bbox_unact)
 
-        # Initial queries, detached from the query selection, after the denoising ones.
-        content = enc_topk_memory.detach()
-        ref_points_unact = enc_topk_bbox_unact.detach()
-        if denoising is not None:
-            # The denoising boxes come from the float32 ground truth: follow the parameters,
-            # like the anchors, so the concatenation keeps the official dtypes under autocast.
-            # The content comes from the decoder's own label embedding, so it already does.
-            boxes_unact = denoising.boxes_unact.to(self.enc_score_head.weight.dtype)
-            ref_points_unact = torch.concat([boxes_unact, ref_points_unact], dim=1)
-            content = torch.concat([denoising.content, content], dim=1)
-
-        return RTDETRv2DecoderInput(
-            content=content,
-            ref_points_unact=ref_points_unact,
+        return RTDETRv2QuerySelection(
+            content=enc_topk_memory.detach(),
+            ref_points_unact=enc_topk_bbox_unact.detach(),
             enc_topk_logits=enc_topk_logits,
             enc_topk_bboxes=enc_topk_bboxes,
+        )
+
+    def _build_denoising(
+        self,
+        gt_labels: Int[Tensor, "batch_size max_num_boxes"] | None,
+        gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"] | None,
+        num_valid_boxes: Int[Tensor, " batch_size"] | None,
+    ) -> ContrastiveDenoisingQueries | None:
+        """Build the denoising queries of a training step, if the decoder uses them.
+
+        Args:
+            gt_labels: Class index of every box of every image, padded past the valid count.
+            gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
+                size, padded past the valid count.
+            num_valid_boxes: Number of valid boxes of every image.
+
+        Returns:
+            The denoising queries, or None when ``num_denoising`` is 0.
+
+        Raises:
+            ValueError: If the ground truth is missing with denoising.
+        """
+        if self.denoising_class_embed is None:
+            return None
+        if gt_labels is None or gt_boxes is None or num_valid_boxes is None:
+            raise ValueError(
+                "Training with denoising needs gt_labels, gt_boxes and num_valid_boxes."
+            )
+        return build_contrastive_denoising_queries(
+            gt_labels,
+            gt_boxes,
+            num_valid_boxes,
+            self.num_classes,
+            self.num_queries,
+            self.denoising_class_embed,
+            num_denoising=self.num_denoising,
+            label_noise_ratio=self.label_noise_ratio,
+            box_noise_scale=self.box_noise_scale,
+        )
+
+    def _prepend_denoising(
+        self, selection: RTDETRv2QuerySelection, denoising: ContrastiveDenoisingQueries | None
+    ) -> tuple[
+        Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
+        Float[Tensor, "batch_size num_decoder_queries 4"],
+        Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None,
+    ]:
+        """Put the denoising queries, if any, in front of the selected ones.
+
+        Args:
+            selection: Result of the query selection.
+            denoising: Denoising queries of the step, or None.
+
+        Returns:
+            The content and the inverse sigmoid boxes of every decoder query, and the
+            self-attention mask that keeps the denoising queries from the others, or None.
+        """
+        if denoising is None:
+            return selection.content, selection.ref_points_unact, None
+        # The denoising boxes come from the float32 ground truth: follow the parameters, like
+        # the anchors, so the concatenation keeps the official dtypes under autocast. The
+        # content comes from the decoder's own label embedding, so it already does.
+        boxes_unact = denoising.boxes_unact.to(self.enc_score_head.weight.dtype)
+        content = torch.concat([denoising.content, selection.content], dim=1)
+        ref_points_unact = torch.concat([boxes_unact, selection.ref_points_unact], dim=1)
+        return content, ref_points_unact, denoising.attn_mask
+
+    def _split_denoising(
+        self,
+        out_bboxes: Float[Tensor, "num_layers batch_size num_decoder_queries 4"],
+        out_logits: Float[Tensor, "num_layers batch_size num_decoder_queries num_classes"],
+        denoising: ContrastiveDenoisingQueries | None,
+    ) -> tuple[
+        Float[Tensor, "num_layers batch_size num_queries 4"],
+        Float[Tensor, "num_layers batch_size num_queries num_classes"],
+        RTDETRv2DenoisingOutputs | None,
+    ]:
+        """Split the predictions of the denoising queries, if any, from the selected ones.
+
+        Args:
+            out_bboxes: Boxes of every layer and decoder query.
+            out_logits: Logits of every layer and decoder query.
+            denoising: Denoising queries of the step, or None.
+
+        Returns:
+            The boxes and logits of the selected queries, and the denoising outputs or None.
+        """
+        if denoising is None:
+            return out_bboxes, out_logits, None
+        split = [denoising.num_queries, self.num_queries]
+        dn_out_bboxes, out_bboxes = torch.split(out_bboxes, split, dim=2)
+        dn_out_logits, out_logits = torch.split(out_logits, split, dim=2)
+        return (
+            out_bboxes,
+            out_logits,
+            RTDETRv2DenoisingOutputs(
+                cls_scores=dn_out_logits,
+                bbox_preds=dn_out_bboxes,
+                positive_indices=denoising.positive_indices,
+                num_groups=denoising.num_groups,
+            ),
         )
 
     def forward(
@@ -404,50 +504,20 @@ class RTDETRv2Decoder(nn.Module):
                 missing with denoising.
         """
         memory, spatial_shapes = self._get_encoder_input(feats)
-
-        denoising = None
-        if self.num_denoising > 0:
-            if gt_labels is None or gt_boxes is None or num_valid_boxes is None:
-                raise ValueError(
-                    "Training with denoising needs gt_labels, gt_boxes and num_valid_boxes."
-                )
-            denoising = build_contrastive_denoising_queries(
-                gt_labels,
-                gt_boxes,
-                num_valid_boxes,
-                self.num_classes,
-                self.num_queries,
-                self.denoising_class_embed,
-                num_denoising=self.num_denoising,
-                label_noise_ratio=self.label_noise_ratio,
-                box_noise_scale=self.box_noise_scale,
-            )
-
-        decoder_input = self._get_decoder_input(memory, spatial_shapes, denoising)
+        denoising = self._build_denoising(gt_labels, gt_boxes, num_valid_boxes)
+        selection = self._select_queries(memory, spatial_shapes)
+        content, ref_points_unact, attn_mask = self._prepend_denoising(selection, denoising)
         out_bboxes, out_logits = self.decoder(
-            decoder_input.content,
-            decoder_input.ref_points_unact,
-            memory,
-            spatial_shapes,
-            attn_mask=denoising.attn_mask if denoising is not None else None,
+            content, ref_points_unact, memory, spatial_shapes, attn_mask
         )
-
-        denoising_outputs = None
-        if denoising is not None:
-            split = [denoising.num_queries, self.num_queries]
-            dn_out_bboxes, out_bboxes = torch.split(out_bboxes, split, dim=2)
-            dn_out_logits, out_logits = torch.split(out_logits, split, dim=2)
-            denoising_outputs = RTDETRv2DenoisingOutputs(
-                cls_scores=dn_out_logits,
-                bbox_preds=dn_out_bboxes,
-                positive_indices=denoising.positive_indices,
-                num_groups=denoising.num_groups,
-            )
+        out_bboxes, out_logits, denoising_outputs = self._split_denoising(
+            out_bboxes, out_logits, denoising
+        )
         return RTDETRv2HeadOutputs(
             all_cls_scores=out_logits,
             all_bbox_preds=out_bboxes,
-            encoder_cls_scores=decoder_input.enc_topk_logits,
-            encoder_bbox_preds=decoder_input.enc_topk_bboxes,
+            encoder_cls_scores=selection.enc_topk_logits,
+            encoder_bbox_preds=selection.enc_topk_bboxes,
             denoising=denoising_outputs,
         )
 
@@ -467,11 +537,8 @@ class RTDETRv2Decoder(nn.Module):
             ValueError: If ``feats`` does not hold one map per level.
         """
         memory, spatial_shapes = self._get_encoder_input(feats)
-        decoder_input = self._get_decoder_input(memory, spatial_shapes)
+        selection = self._select_queries(memory, spatial_shapes)
         out_bboxes, out_logits = self.decoder(
-            decoder_input.content,
-            decoder_input.ref_points_unact,
-            memory,
-            spatial_shapes,
+            selection.content, selection.ref_points_unact, memory, spatial_shapes
         )
         return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
