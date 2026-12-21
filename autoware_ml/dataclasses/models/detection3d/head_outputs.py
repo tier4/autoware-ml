@@ -234,40 +234,40 @@ class StreamPETRDenoisingOutputs(BaseModel):
       cls_scores: Class logits of every denoising slot, per decoder layer.
       bbox_preds: Encoded boxes of every denoising slot, per decoder layer, in the layout of
         ``StreamPETRHeadOutputs.all_bbox_preds``.
-      known_labels: Class of every noised query, ``num_classes`` for a query noised beyond the
-        radius that keeps it a positive.
-      known_boxes: Metric box ``[cx, cy, cz, l, w, h, yaw, vx, vy]`` every noised query was drawn
-        from.
-      batch_indices: Sample of every noised query.
-      slot_indices: Denoising slot of every noised query inside its sample.
+      known_labels: Class of every valid denoising slot, ``num_classes`` for a query noised
+        beyond the radius that keeps it a positive.
+      known_boxes: Metric box ``[cx, cy, cz, l, w, h, yaw, vx, vy]`` every valid denoising slot
+        was drawn from.
+      valid_masks: Denoising slots that were drawn from a ground truth box; the labels and the
+        boxes of the other slots are not used.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
 
     cls_scores: Float[torch.Tensor, "num_layers batch_size num_slots num_classes"]
     bbox_preds: Float[torch.Tensor, "num_layers batch_size num_slots 10"]
-    known_labels: Int64[torch.Tensor, " num_known"]
-    known_boxes: Float[torch.Tensor, "num_known 9"]
-    batch_indices: Int64[torch.Tensor, " num_known"]
-    slot_indices: Int64[torch.Tensor, " num_known"]
+    known_labels: Int64[torch.Tensor, "batch_size num_slots"]
+    known_boxes: Float[torch.Tensor, "batch_size num_slots 9"]
+    valid_masks: Bool[torch.Tensor, "batch_size num_slots"]
 
     @model_validator(mode="after")
-    def _check_layers_and_known_queries(self) -> StreamPETRDenoisingOutputs:
-        """Check that the logits and the boxes cover the same slots and every query is indexed."""
+    def _check_layers_and_slots(self) -> StreamPETRDenoisingOutputs:
+        """Check that the logits, the boxes and the targets cover the same slots."""
         if self.cls_scores.shape[:3] != self.bbox_preds.shape[:3]:
             raise ValueError(
                 "cls_scores and bbox_preds must cover the same layers, samples and slots, got "
                 f"{tuple(self.cls_scores.shape)} and {tuple(self.bbox_preds.shape)}."
             )
-        num_known = self.known_labels.shape[0]
+        slots = self.cls_scores.shape[1:3]
         for name, tensor in (
+            ("known_labels", self.known_labels),
             ("known_boxes", self.known_boxes),
-            ("batch_indices", self.batch_indices),
-            ("slot_indices", self.slot_indices),
+            ("valid_masks", self.valid_masks),
         ):
-            if tensor.shape[0] != num_known:
+            if tensor.shape[:2] != slots:
                 raise ValueError(
-                    f"{name} must describe the {num_known} noised queries, got {tensor.shape[0]}."
+                    f"{name} must describe the {tuple(slots)} samples and slots, got "
+                    f"{tuple(tensor.shape[:2])}."
                 )
         return self
 
