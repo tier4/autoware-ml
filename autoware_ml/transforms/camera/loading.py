@@ -62,19 +62,29 @@ class LoadImagesFromFile(BaseTransform):
             normalize_to_unit: Whether to divide pixel values by ``255``.
             cover_size: ``[height, width]`` the loaded images are downscaled to just cover,
                 keeping their aspect ratio, or None to serve them at their stored resolution.
-                An image already covered by it is served as stored, never upscaled. It cannot
+                An image no larger than it along a side is served as stored, never upscaled.
+                It pairs with a resize whose factor is relative to the covering one, the single
+                number form of ``resize_range`` in ``ResizeCropFlipRotImage``: an absolute range
+                tuned for the stored resolution would shrink the image a second time. It cannot
                 be combined with ``UndistortImage``: a distorted camera has to be undistorted
                 before any resize, and no transform runs before the loader.
+
+        Raises:
+            ValueError: If ``cover_size`` is not a height and a width, both positive.
         """
         super().__init__(probability=None)
         self.color_type = color_type
         self.normalize_to_unit = normalize_to_unit
+        if cover_size is not None and (len(cover_size) != 2 or min(cover_size) <= 0):
+            raise ValueError(
+                f"cover_size must be [height, width] of positive ints, got {cover_size}."
+            )
         self.cover_size = tuple(cover_size) if cover_size is not None else None
 
     def load_image(
         self, image_path: str
     ) -> tuple[Float32[torch.Tensor, "num_channels height width"], Float32[torch.Tensor, "3 3"]]:
-        """Read one image from disk as a float32 (num_channels, height, width) tensor.
+        """Read one image from disk, downscaled to cover ``cover_size`` when it is set.
 
         Args:
             image_path: Path of the image file.
@@ -151,6 +161,8 @@ class LoadImagesFromFile(BaseTransform):
             ),
             noises=None,  # Set once the misalignment augmentation has run
         )
+        # Images served as stored keep the stored lidar2images instead of a recomposed one,
+        # which differs by float32 round-off: the loader without cover_size stays bit-identical.
         if not torch.equal(image_transforms, torch.eye(3).expand_as(image_transforms)):
             camera_image_data = ImageSpaceTransform.apply_image_space_transform(
                 camera_image_data, images=images, image_transforms=image_transforms

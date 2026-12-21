@@ -263,6 +263,53 @@ class TestLoadImagesFromFile(unittest.TestCase):
                 )
             )
 
+    def test_cover_size_leaves_an_image_larger_along_one_side_only_as_stored(self) -> None:
+        """Test that an image larger than ``cover_size`` along one side only is not upscaled.
+
+        Input: one 4x6 image and a ``cover_size`` of 2x12, lower but wider than the image, which
+        only an 8x12 image would cover.
+        Expected: the stored 4x6 pixels and an untouched calibration.
+        Check: the pixel values, the augmented intrinsics equal to the stored ones and an
+        identity augmentation matrix.
+        """
+        sample = self.build_model_gt_sample([self.build_image_sample("camera0")])
+
+        output = LoadImagesFromFile(
+            cover_size=[IMAGE_HEIGHT // 2, IMAGE_WIDTH * 2], normalize_to_unit=False
+        )(sample)
+
+        self.assertIsNotNone(output.camera_image_data)
+        camera_image_data = output.camera_image_data
+        self.assertTrue(
+            torch.equal(
+                camera_image_data.images,
+                self.expected_images(["camera0"], normalize_to_unit=False),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                camera_image_data.augmented_camera_intrinsics, camera_image_data.camera_intrinsics
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                camera_image_data.image_augmentation_matrices,
+                torch.eye(4, dtype=torch.float32).repeat(1, 1, 1),
+            )
+        )
+
+    def test_cover_size_rejects_what_is_not_a_positive_height_and_width(self) -> None:
+        """Test that a ``cover_size`` that is not a positive height and width is rejected.
+
+        Input: a ``cover_size`` of one value, of three values and with a zero side.
+        Expected: the loader refuses each when it is built, before any image is read.
+        Check: ValueError naming ``cover_size``.
+        """
+        for cover_size in ([480], [480, 640, 3], [0, 640]):
+            with self.subTest(cover_size=cover_size):
+                with self.assertRaisesRegex(ValueError, "cover_size must be"):
+                    LoadImagesFromFile(cover_size=cover_size)
+
     def test_cover_size_downscales_the_images_and_their_intrinsics(self) -> None:
         """Test that a smaller ``cover_size`` downscales the images, their calibration following.
 

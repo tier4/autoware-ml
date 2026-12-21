@@ -34,6 +34,7 @@ from autoware_ml.transforms.camera.masking import (
     normalize_polygon,
     rasterize_polygon,
 )
+from autoware_ml.transforms.camera.resize import ImageSpaceTransform
 from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import PinholeCameraTestCase
 
 # The left half of the image: columns 0 to 2 of a 5 pixel wide image, every row.
@@ -766,6 +767,33 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
 
         with self.assertRaises(ValueError):
             transform(sample)
+
+    def test_filters_on_a_camera_resized_as_a_whole(self) -> None:
+        """Test that the boxes of a camera resized as a whole are filtered like on a raw one.
+
+        Input: one camera halved along both sides by an image-space resize, so its 100x50 image
+        comes with halved augmented intrinsics and the matching lidar2images, a region in the
+        middle of the image (pixels 40 to 59 now), a 1 m box 10 m ahead that lands inside it
+        (about pixels 47 to 53) and one 3 m to the left that lands beside it (about 31 to 38).
+        Expected: the region is normalized and the boxes are projected with the resized
+        calibration, so only the box inside the region is dropped.
+        Check: the labels of the kept boxes.
+        """
+        rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0], [10.0, 3.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        sample = self.build_frame(rows)
+        camera_image_data = sample.camera_image_data
+        halved = ImageSpaceTransform.apply_image_space_transform(
+            camera_image_data,
+            images=camera_image_data.images[..., ::2, ::2],
+            image_transforms=ImageSpaceTransform.image_scale_and_translation_matrix(
+                scale_x=0.5, scale_y=0.5
+            ).repeat(1, 1, 1),
+        )
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": CENTER}})
+
+        self.assertEqual(
+            self.kept_labels(transform(sample._replace(camera_image_data=halved))), [1]
+        )
 
 
 if __name__ == "__main__":

@@ -280,6 +280,8 @@ class EgoVehicleRegions:
 
         matrices = camera_image_data.image_augmentation_matrices[[index for index, _ in cameras]]
         # A resize of the whole image: a positive scale of each axis, nothing off the diagonal.
+        # A crop anchored at the image origin has the same form and is not detected, as the
+        # size of the raw image is not known here.
         scales = matrices.diagonal(dim1=-2, dim2=-1)[:, :2]
         resizes = torch.diag_embed(torch.cat([scales, torch.ones_like(scales)], dim=-1))
         is_resize = (scales > 0).all(dim=-1) & torch.isclose(matrices, resizes).flatten(1).all(
