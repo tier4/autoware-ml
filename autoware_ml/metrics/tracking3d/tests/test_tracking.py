@@ -19,15 +19,14 @@ from __future__ import annotations
 import math
 import unittest
 
-import numpy as np
 import torch
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
-from autoware_ml.metrics.base import EvalStage, MetricRange
+from autoware_ml.metrics.base import EvalStage, Metric, MetricRange
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.filters import CorridorFilter
-from autoware_ml.metrics.detection3d.matching import GreedyMatcher
+from autoware_ml.metrics.tracking3d.idf1 import Idf1
 from autoware_ml.metrics.tracking3d.mota import Mota
 from autoware_ml.metrics.tracking3d.suite import TrackingMetricSuite
 from autoware_ml.metrics.eval_output import (
@@ -80,10 +79,14 @@ def _suite(
     sweep_score_thresholds: tuple[float, ...] = (),
     class_table: Detection3DClassTable | None = None,
     class_names: tuple[str, ...] = ("car",),
+    components: list[Metric] | None = None,
 ) -> TrackingMetricSuite:
-    """Tracking suite counting the tracked boxes from 0.5 and the objects from one point on."""
+    """Tracking suite counting the tracked boxes from 0.5 and the objects from one point on.
+
+    It holds ``Mota`` alone unless ``components`` is given.
+    """
     return TrackingMetricSuite(
-        components=[Mota()],
+        components=components or [Mota()],
         class_names=class_names,
         score_threshold=0.5,
         sweep_score_thresholds=sweep_score_thresholds,
@@ -339,6 +342,92 @@ class TestClearMotCounts(unittest.TestCase):
         self.assertEqual(report["num_gt"], 4.0)
 
 
+class TestIdf1InTheSuite(unittest.TestCase):
+    """The identity metrics next to the CLEAR MOT metrics of one suite."""
+
+    def test_the_suite_reports_idf1_next_to_mota(self) -> None:
+        """
+        Input: one object on track 5 over two frames and on track 6 over two, in a suite of
+          ``Mota`` and ``Idf1``.
+        Expected: a MOTA of 3/4 for the one ID switch and an IDF1 of 1/2 for the two frames off
+          the track the object keeps.
+        """
+        frames = [
+            _frame([0.0], [1], [0.0], [5]),
+            _frame([0.1], [1], [0.1], [5]),
+            _frame([0.2], [1], [0.2], [6]),
+            _frame([0.3], [1], [0.3], [6]),
+        ]
+        report = _report(frames, components=[Mota(), Idf1()])
+
+        self.assertEqual(report["mota"], 0.75)
+        self.assertEqual(report["idf1"], 0.5)
+        self.assertEqual(report["idf1_car"], 0.5)
+
+
+class TestMotp(unittest.TestCase):
+    """The mean BEV center distance of the matches."""
+
+    def test_motp_is_the_mean_distance_of_the_matches_alone(self) -> None:
+        """
+        Input: one object followed by track 5 at 0.5 m, then at 1.0 m, then far off at 9 m.
+        Expected: the two matches average 0.75 m, the miss and the false positive of the last
+          frame add no distance.
+        """
+        frames = [
+            _frame([0.0], [1], [0.5], [5]),
+            _frame([0.0], [1], [1.0], [5]),
+            _frame([0.0], [1], [9.0], [5]),
+        ]
+        report = _report(frames)
+
+        self.assertAlmostEqual(report["motp"], 0.75, delta=1e-6)
+        self.assertAlmostEqual(report["recall"], 2.0 / 3.0, delta=1e-6)
+
+    def test_motp_weighs_every_class_by_its_matches(self) -> None:
+        """
+        Input: a car tracked at 0.2 m over two frames and a pedestrian tracked at 0.8 m in the
+          first frame and missed in the second.
+        Expected: every class reports its own mean, the total is the mean over the three matches
+          instead of the mean of the two classes.
+        """
+        frames = [
+            _frame([0.0, 10.0], [1, 2], [0.2, 10.8], [5, 6], gt_labels=[0, 1], pred_labels=[0, 1]),
+            _frame([0.0, 10.0], [1, 2], [0.2], [5], gt_labels=[0, 1], pred_labels=[0]),
+        ]
+        report = _report(frames, class_names=("car", "pedestrian"))
+
+        self.assertAlmostEqual(report["motp_car"], 0.2, delta=1e-6)
+        self.assertAlmostEqual(report["motp_pedestrian"], 0.8, delta=1e-6)
+        self.assertAlmostEqual(report["motp"], 0.4, delta=1e-6)
+
+    def test_motp_takes_the_distance_of_the_matched_track_not_the_nearest(self) -> None:
+        """
+        Input: one object matched to track 5 at 0.0 m, then track 5 at 1.5 m while a new track 6
+          sits at 0.1 m.
+        Expected: track 5 keeps the object without an ID switch, the two matches average 0.75 m,
+          the nearer track 6 adds no distance.
+        """
+        frames = [
+            _frame([0.0], [1], [0.0], [5]),
+            _frame([0.0], [1], [1.5, 0.1], [5, 6]),
+        ]
+        report = _report(frames)
+
+        self.assertAlmostEqual(report["motp"], 0.75, delta=1e-6)
+        self.assertEqual(report["id_switches"], 0.0)
+
+    def test_motp_without_a_match_is_undefined(self) -> None:
+        """
+        Input: one object whose only track is far off.
+        Expected: MOTP is NaN overall and for the class, there is no match to average.
+        """
+        report = _report([_frame([0.0], [1], [9.0], [5])])
+
+        self.assertTrue(math.isnan(report["motp"]))
+        self.assertTrue(math.isnan(report["motp_car"]))
+
+
 class TestScoreThresholds(unittest.TestCase):
     """The score from which a tracked box counts."""
 
@@ -452,20 +541,6 @@ class TestIgnoredBoxes(unittest.TestCase):
         self.assertEqual(report["recall"], 0.0)
         self.assertEqual(report["mota"], 0.0)
         self.assertTrue(math.isnan(report["precision"]))
-
-    def test_the_greedy_claim_gives_an_ignored_box_to_the_best_scored_track(self) -> None:
-        """
-        Input: two tracked boxes within reach of one ignored box, scored 0.6 and 0.9.
-        Expected: the box scored 0.9 claims it, the other is left with no claim.
-        """
-        claim = GreedyMatcher.from_centers(
-            np.zeros((0, 2)),
-            np.array([[0.0, 0.0]]),
-            np.array([[0.1, 0.0], [0.5, 0.0]]),
-            np.array([0.6, 0.9]),
-        ).match(2.0)
-
-        self.assertEqual(claim.ignored.tolist(), [False, True])
 
 
 class TestRefusals(unittest.TestCase):

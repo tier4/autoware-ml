@@ -471,13 +471,13 @@ class TestStreamPETRModel(unittest.TestCase):
             [_collated_box(1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4, 0.9)], [torch.tensor([1])]
         )
 
-        gt_boxes, gt_labels = _ground_truth(gt_detections, torch.zeros(1, dtype=torch.bool))
+        gt_boxes, gt_labels, _ = _ground_truth(gt_detections, torch.zeros(1, dtype=torch.bool))
 
         # The head regresses [x, y, z, l, w, h, yaw, vx, vy]; the vertical velocity is dropped.
         torch.testing.assert_close(
-            gt_boxes[0], torch.tensor([[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4]])
+            gt_boxes, torch.tensor([[[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4]]])
         )
-        self.assertEqual(gt_labels[0].dtype, torch.int64)
+        self.assertEqual(gt_labels.dtype, torch.int64)
 
     def test_a_training_forward_seeds_denoising_queries_and_predicts(self) -> None:
         """Test that a training forward seeds denoising queries and decodes one prediction per sample.
@@ -1511,12 +1511,10 @@ class TestStreamPETRPadding(unittest.TestCase):
                         torch.testing.assert_close(padded_losses[key], value, msg=key)
                     denoising = padded_outputs.detection3d().streampetr_head().denoising
                     self.assertIsNotNone(denoising)
-                    self.assertNotIn(2, denoising.batch_indices.tolist())
+                    self.assertFalse(denoising.valid_masks[2].any())
                     self.assertEqual(
-                        denoising.batch_indices.numel(),
-                        real_outputs.detection3d()
-                        .streampetr_head()
-                        .denoising.batch_indices.numel(),
+                        denoising.valid_masks.sum(),
+                        real_outputs.detection3d().streampetr_head().denoising.valid_masks.sum(),
                     )
                     self.assertIsNotNone(padded_images.grad)
                     self.assertEqual(torch.count_nonzero(padded_images.grad[2]), 0)

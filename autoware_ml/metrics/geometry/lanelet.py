@@ -47,6 +47,7 @@ from typing import Protocol
 import lanelet2
 import numpy as np
 import shapely  # TODO: remove the shapely operations of this module to speed up the evaluation.
+import torch
 from jaxtyping import Bool, Float
 from shapely import STRtree
 from shapely.geometry import Point, Polygon
@@ -448,9 +449,9 @@ class LaneletMap:
     def contains(
         self,
         tokens: tuple[str, ...],
-        xy: Float[np.ndarray, "num_points 2"],
+        xy: Float[np.ndarray, "num_points 2"] | Float[torch.Tensor, "num_points 2"],
         margin: float = 0.0,
-    ) -> Bool[np.ndarray, " num_points"]:
+    ) -> Bool[np.ndarray, " num_points"] | Bool[torch.Tensor, " num_points"]:
         """Boolean mask of map-frame ``xy`` points inside the union of ``tokens``.
 
         ``margin`` moves the region border by that many meters, its sign picking
@@ -466,21 +467,28 @@ class LaneletMap:
 
         Each geometry is answered by a raster lookup built once per map
         (:class:`RegionRaster`), equal to ``shapely.contains`` point for point.
+        A CUDA tensor is answered on its device, so only the rare points the float
+        edge test cannot decide go to shapely on the CPU; a CPU tensor goes through
+        the NumPy lookup.
 
         Args:
             tokens: Region tokens to unite.
-            xy: Map-frame points ``(N, 2)``.
+            xy: Map-frame points ``(N, 2)``, an array or a tensor.
             margin: Border shift in meters, negative erodes and positive dilates.
 
         Returns:
-            Boolean mask ``(N,)``.
+            Boolean mask ``(N,)``, a tensor on the device of ``xy`` when ``xy`` is one.
         """
         tokens = tuple(tokens)
         margin = float(margin)
-        xy = np.asarray(xy, dtype=np.float64)
+        is_tensor = isinstance(xy, torch.Tensor)
+        xy = xy.to(torch.float64) if is_tensor else np.asarray(xy, dtype=np.float64)
 
-        def inside(geometry: str, *key) -> np.ndarray:
-            return self._region_raster(geometry, *key).contains(xy)
+        def inside(
+            geometry: str, *key
+        ) -> Bool[np.ndarray, " num_points"] | Bool[torch.Tensor, " num_points"]:
+            raster = self._region_raster(geometry, *key)
+            return raster.contains_tensor(xy) if is_tensor else raster.contains(xy)
 
         mask = inside("region", tokens)
         if margin > 0.0:
