@@ -138,7 +138,10 @@ class RTDETRv2DecoderLayer(nn.Module):
         self.linear2 = nn.Linear(dim_feedforward, d_model)
         self.dropout4 = nn.Dropout(dropout)
         self.norm3 = nn.LayerNorm(d_model)
+        self._reset_parameters()
 
+    def _reset_parameters(self) -> None:
+        """Initialize the feed-forward weights with Xavier uniform."""
         nn.init.xavier_uniform_(self.linear1.weight)
         nn.init.xavier_uniform_(self.linear2.weight)
 
