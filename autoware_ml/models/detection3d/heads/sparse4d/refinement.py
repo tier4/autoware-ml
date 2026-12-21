@@ -25,7 +25,6 @@ import torch
 import torch.nn as nn
 from jaxtyping import Float
 
-from autoware_ml.models.common.layers.input_dtype import Linear
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
     NormalizedBox3DChannel,
@@ -62,7 +61,7 @@ class Refinement(NamedTuple):
 class SparseBox3DRefinementModule(nn.Module):
     """Refine anchor states, classify instances and estimate the box quality.
 
-    The layers run in the dtype of the instance features, the anchors and every output are fp32.
+    The anchors and every output are fp32.
     """
 
     def __init__(self, *, embed_dims: int, num_classes: int) -> None:
@@ -75,15 +74,15 @@ class SparseBox3DRefinementModule(nn.Module):
         super().__init__()
         self.refine_layers = nn.Sequential(
             *linear_relu_ln(embed_dims, 2, 2, embed_dims),
-            Linear(embed_dims, NORMALIZED_BOX3D_DIM),
+            nn.Linear(embed_dims, NORMALIZED_BOX3D_DIM),
         )
         self.cls_layers = nn.Sequential(
             *linear_relu_ln(embed_dims, 1, 2, embed_dims),
-            Linear(embed_dims, num_classes),
+            nn.Linear(embed_dims, num_classes),
         )
         self.quality_layers = nn.Sequential(
             *linear_relu_ln(embed_dims, 1, 2, embed_dims),
-            Linear(embed_dims, len(QualityChannel)),
+            nn.Linear(embed_dims, len(QualityChannel)),
         )
         cls_bias = -math.log((1.0 - 0.01) / 0.01)
         nn.init.constant_(self.cls_layers[-1].bias, cls_bias)

@@ -269,15 +269,14 @@ class TestSparse4DBlocks(unittest.TestCase):
         torch.testing.assert_close(base[:, 0], masked[:, 0])
         self.assertFalse(torch.allclose(base[:, 1], masked[:, 1]))
 
-    def test_the_blocks_compute_in_bf16_and_keep_the_geometry_and_outputs_fp32(self) -> None:
+    def test_the_blocks_keep_the_geometry_and_outputs_fp32_under_bf16_autocast(self) -> None:
         """
-        Input: bf16 instance features, fp32 anchors and an fp32 stage, through every block.
-        Expected: the anchor embedding, the aggregated and the attended features are bf16, the
-          keypoints, the refined anchors, the class and the quality logits are fp32, and every
-          parameter and its gradient stays fp32.
+        Input: fp32 instance features, anchors and stage, through every block under bf16 autocast.
+        Expected: the position embedding, the keypoints, the refined anchors, the class and the
+          quality logits are fp32, and every parameter and its gradient stays fp32.
         """
         torch.manual_seed(0)
-        encoder = SparseBox3DEncoder(embed_dims=8, compute_dtype="bfloat16")
+        encoder = SparseBox3DEncoder(embed_dims=8)
         generator = SparseBox3DKeyPointsGenerator(
             embed_dims=8, fix_scale=[[0.0, 0.0, 0.0]], num_learnable_pts=2
         )
@@ -291,24 +290,25 @@ class TestSparse4DBlocks(unittest.TestCase):
         anchor = torch.zeros((1, 3, NORMALIZED_BOX3D_DIM))
         anchor[..., :3] = 4.5
         anchor[..., 7] = 1.0
-        feature = torch.randn((1, 3, 8), dtype=torch.bfloat16)
+        feature = torch.randn((1, 3, 8))
+        position_embeds = []
+        encoder.pos_fc.register_forward_hook(lambda *args: position_embeds.append(args[-1]))
 
-        anchor_embed = encoder(anchor)
-        key_points = generator(anchor, feature)
-        aggregated = aggregation(feature, anchor, anchor_embed, [level])
-        attended = attention(aggregated, anchor_embed, feature.float(), anchor_embed.float())
-        refined = refine(attended, anchor, anchor_embed, torch.tensor([0.1]))
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            anchor_embed = encoder(anchor)
+            key_points = generator(anchor, feature)
+            aggregated = aggregation(feature, anchor, anchor_embed, [level])
+            attended = attention(aggregated, anchor_embed, feature, anchor_embed)
+            refined = refine(attended, anchor, anchor_embed, torch.tensor([0.1]))
         loss = refined.anchor.sum() + refined.cls_logits.sum() + refined.quality.sum()
         loss.backward()
 
+        self.assertEqual(attended.dtype, torch.bfloat16)
         for name, value in (
-            ("embed", anchor_embed),
-            ("aggregated", aggregated),
-            ("attn", attended),
+            ("position_embed", position_embeds[0]),
+            ("key_points", key_points),
+            *zip(refined._fields, refined),
         ):
-            with self.subTest(output=name):
-                self.assertEqual(value.dtype, torch.bfloat16)
-        for name, value in (("key_points", key_points), *zip(refined._fields, refined)):
             with self.subTest(output=name):
                 self.assertEqual(value.dtype, torch.float32)
         modules = (encoder, aggregation, attention, refine)

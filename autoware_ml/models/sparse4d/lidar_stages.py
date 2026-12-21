@@ -23,14 +23,13 @@ import torch
 import torch.nn as nn
 from jaxtyping import Float, Integer
 
-from autoware_ml.models.common.layers.input_dtype import Linear, resolve_dtype
 from autoware_ml.utils.point_cloud.structures import Point
 
 
 def _linear_bn_gelu(in_channels: int, out_channels: int) -> nn.Sequential:
     """Return a point-wise projection with batch norm and GELU."""
     return nn.Sequential(
-        Linear(in_channels, out_channels),
+        nn.Linear(in_channels, out_channels),
         nn.BatchNorm1d(out_channels, eps=1e-3, momentum=0.01),
         nn.GELU(),
     )
@@ -54,25 +53,20 @@ class PTv3Det3DFeaturePyramid(nn.Module):
     """Fuse the deepest encoder stage top-down into the finer stages and keep every fused stage.
 
     Every step mirrors one decoder unpooling step, reading the pooling chain without changing it.
-    The stages fuse in the compute dtype.
     """
 
-    def __init__(
-        self, stage_channels: Sequence[int], out_channels: int, compute_dtype: str = "bfloat16"
-    ) -> None:
+    def __init__(self, stage_channels: Sequence[int], out_channels: int) -> None:
         """Initialize the feature pyramid.
 
         Args:
             stage_channels: Feature dimensions of the stages from the finest fused one to the
                 deepest one.
             out_channels: Fused feature dimension.
-            compute_dtype: Dtype of the fused stages, a torch dtype name.
 
         Raises:
             ValueError: If fewer than two stages are given.
         """
         super().__init__()
-        self.compute_dtype = resolve_dtype(compute_dtype)
         if len(stage_channels) < 2:
             raise ValueError(f"The pyramid fuses at least two stages, got {list(stage_channels)}.")
         self.proj_skip = nn.ModuleList(
@@ -106,12 +100,12 @@ class PTv3Det3DFeaturePyramid(nn.Module):
             The fused stages from the finest to the coarsest.
         """
         levels: list[SparseStage] = []
-        child, coarse = point, self.proj_coarse[0](point.feat.to(self.compute_dtype))
+        child, coarse = point, self.proj_coarse[0](point.feat)
         # The fused stage of every step is projected for the next finer one, the last is not used
         next_projections = (*self.proj_coarse[1:], nn.Identity())
         for proj_skip, proj_next in zip(reversed(self.proj_skip), next_projections, strict=True):
             parent = child["pooling_parent"]
-            fused = proj_skip(parent.feat.to(self.compute_dtype)) + coarse[child["pooling_inverse"]]
+            fused = proj_skip(parent.feat) + coarse[child["pooling_inverse"]]
             levels.append(
                 SparseStage(feat=fused, grid_coord=parent.grid_coord, offset=parent.offset)
             )

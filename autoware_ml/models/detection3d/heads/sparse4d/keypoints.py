@@ -23,15 +23,13 @@ import torch
 import torch.nn as nn
 from jaxtyping import Float
 
-from autoware_ml.models.common.layers.input_dtype import Linear
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NormalizedBox3DChannel
 
 
 class SparseBox3DKeyPointsGenerator(nn.Module):
     """Generate 3D keypoints from anchors in the shared metric frame.
 
-    The keypoints are fp32, 16-bit metres would blur far keypoints. The learnable offsets layer
-    runs in the dtype of the instance features.
+    The keypoints are fp32, 16-bit metres would blur far keypoints.
     """
 
     def __init__(
@@ -60,7 +58,7 @@ class SparseBox3DKeyPointsGenerator(nn.Module):
         self.num_learnable_pts = num_learnable_pts
         self.num_pts: int = fix_scale_tensor.shape[0] + num_learnable_pts
         if num_learnable_pts > 0:
-            self.learnable_fc = Linear(embed_dims, num_learnable_pts * 3)
+            self.learnable_fc = nn.Linear(embed_dims, num_learnable_pts * 3)
 
     def forward(
         self,

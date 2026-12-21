@@ -23,7 +23,6 @@ import torch
 import torch.nn as nn
 from jaxtyping import Float
 
-from autoware_ml.models.common.layers.input_dtype import Linear
 from autoware_ml.ops.deformable_aggregation.sparse_deformable_aggregation import (
     SparseLevel,
     sparse_deformable_aggregation,
@@ -42,8 +41,7 @@ class SparseDeformableAggregation(nn.Module):
     stages and the keypoints of every feature group. Keypoints in empty space read zeros, so the
     weighted sum is divided by the weight that landed on occupied voxels.
 
-    The weights, the keypoints and the sampled features are fp32, the projections run in the
-    dtype of the instance features.
+    The weights, the keypoints and the sampled features are fp32.
     """
 
     def __init__(
@@ -76,8 +74,8 @@ class SparseDeformableAggregation(nn.Module):
         self.kps_generator = kps_generator
         self.num_pts: int = kps_generator.num_pts
         self.attn_drop = attn_drop
-        self.weights_fc = Linear(embed_dims, num_groups * num_levels * self.num_pts)
-        self.output_proj = Linear(embed_dims, embed_dims)
+        self.weights_fc = nn.Linear(embed_dims, num_groups * num_levels * self.num_pts)
+        self.output_proj = nn.Linear(embed_dims, embed_dims)
         self.proj_drop = nn.Dropout(proj_drop)
         nn.init.zeros_(self.weights_fc.weight)
         nn.init.zeros_(self.weights_fc.bias)
@@ -108,7 +106,7 @@ class SparseDeformableAggregation(nn.Module):
             self.training,
         )
         features = sparse_deformable_aggregation(key_points, weights, levels, _MIN_OCCUPANCY)
-        return instance_feature + self.proj_drop(self.output_proj(features.to(query.dtype)))
+        return instance_feature + self.proj_drop(self.output_proj(features))
 
 
 def _group_softmax(

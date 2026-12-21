@@ -19,10 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-
 import torch.nn as nn
-
-from autoware_ml.models.common.layers.input_dtype import LayerNorm, Linear
 
 
 def linear_relu_ln(
@@ -33,8 +30,8 @@ def linear_relu_ln(
     current_dims = input_dims
     for _ in range(out_loops):
         for _ in range(in_loops):
-            layers.append(Linear(current_dims, embed_dims))
+            layers.append(nn.Linear(current_dims, embed_dims))
             layers.append(nn.ReLU(inplace=True))
             current_dims = embed_dims
-        layers.append(LayerNorm(embed_dims))
+        layers.append(nn.LayerNorm(embed_dims))
     return layers

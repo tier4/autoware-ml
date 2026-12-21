@@ -22,7 +22,6 @@ import torch
 import torch.nn as nn
 from jaxtyping import Float
 
-from autoware_ml.models.common.layers.input_dtype import resolve_dtype
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NormalizedBox3DChannel
 from autoware_ml.models.detection3d.heads.sparse4d.layers import linear_relu_ln
 
@@ -30,19 +29,16 @@ from autoware_ml.models.detection3d.heads.sparse4d.layers import linear_relu_ln
 class SparseBox3DEncoder(nn.Module):
     """Embed anchor states into positional features.
 
-    The positions embed in fp32, bf16 steps 0.5 m beyond 64 m. The other fields and the output
-    run in the compute dtype.
+    The positions embed in fp32 with autocast off, bf16 steps 0.5 m beyond 64 m.
     """
 
-    def __init__(self, embed_dims: int, compute_dtype: str = "bfloat16") -> None:
+    def __init__(self, embed_dims: int) -> None:
         """Initialize the anchor encoder.
 
         Args:
             embed_dims: Output embedding dimension.
-            compute_dtype: Dtype of the embedding, a torch dtype name.
         """
         super().__init__()
-        self.compute_dtype = resolve_dtype(compute_dtype)
         self.pos_fc = nn.Sequential(*linear_relu_ln(embed_dims, 1, 2, 3))
         self.size_fc = nn.Sequential(*linear_relu_ln(embed_dims, 1, 2, 3))
         self.yaw_fc = nn.Sequential(*linear_relu_ln(embed_dims, 1, 2, 2))
@@ -53,17 +49,17 @@ class SparseBox3DEncoder(nn.Module):
         self, anchor: Float[torch.Tensor, "*batch anchor_dim"]
     ) -> Float[torch.Tensor, "*batch embed_dims"]:
         """Encode anchors ``(..., 10)`` into embeddings ``(..., C)``."""
-        pos_feat = self.pos_fc(
-            anchor[..., NormalizedBox3DChannel.X : NormalizedBox3DChannel.Z + 1].float()
-        )
-        fields = anchor.to(self.compute_dtype)
+        with torch.autocast(anchor.device.type, enabled=False):
+            pos_feat = self.pos_fc(
+                anchor[..., NormalizedBox3DChannel.X : NormalizedBox3DChannel.Z + 1].float()
+            )
         size_feat = self.size_fc(
-            fields[..., NormalizedBox3DChannel.LOG_LENGTH : NormalizedBox3DChannel.LOG_HEIGHT + 1]
+            anchor[..., NormalizedBox3DChannel.LOG_LENGTH : NormalizedBox3DChannel.LOG_HEIGHT + 1]
         )
         yaw_feat = self.yaw_fc(
-            fields[..., NormalizedBox3DChannel.SIN_YAW : NormalizedBox3DChannel.COS_YAW + 1]
+            anchor[..., NormalizedBox3DChannel.SIN_YAW : NormalizedBox3DChannel.COS_YAW + 1]
         )
         vel_feat = self.vel_fc(
-            fields[..., NormalizedBox3DChannel.VELOCITY_X : NormalizedBox3DChannel.VELOCITY_Y + 1]
+            anchor[..., NormalizedBox3DChannel.VELOCITY_X : NormalizedBox3DChannel.VELOCITY_Y + 1]
         )
-        return self.output_fc((pos_feat + size_feat + yaw_feat + vel_feat).to(self.compute_dtype))
+        return self.output_fc(pos_feat + size_feat + yaw_feat + vel_feat)

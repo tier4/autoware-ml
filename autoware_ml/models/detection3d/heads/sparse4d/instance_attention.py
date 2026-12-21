@@ -22,14 +22,11 @@ import torch
 import torch.nn as nn
 from jaxtyping import Bool, Float
 
-from autoware_ml.models.common.layers.input_dtype import Linear, MultiheadAttention
-
 
 class DecoupledInstanceAttention(nn.Module):
     """Instance attention with decoupled (concatenated) anchor embeddings.
 
-    With key inputs it reads the temporal memory. It computes in the dtype of the instance
-    features, the keys cast to it.
+    With key inputs it reads the temporal memory.
     """
 
     def __init__(self, embed_dims: int, num_heads: int, dropout: float) -> None:
@@ -41,9 +38,11 @@ class DecoupledInstanceAttention(nn.Module):
             dropout: Attention and residual dropout probability.
         """
         super().__init__()
-        self.attn = MultiheadAttention(embed_dims * 2, num_heads, dropout=dropout)
-        self.fc_value = Linear(embed_dims, embed_dims * 2, bias=False)
-        self.fc_out = Linear(embed_dims * 2, embed_dims, bias=False)
+        self.attn = nn.MultiheadAttention(
+            embed_dims * 2, num_heads, dropout=dropout, batch_first=True
+        )
+        self.fc_value = nn.Linear(embed_dims, embed_dims * 2, bias=False)
+        self.fc_out = nn.Linear(embed_dims * 2, embed_dims, bias=False)
         self.dropout = nn.Dropout(dropout)
 
     def forward(
@@ -70,16 +69,19 @@ class DecoupledInstanceAttention(nn.Module):
         Returns:
             Updated instance features ``(B, N, C)``.
         """
-        dtype = instance_feature.dtype
-        tokens = torch.cat([instance_feature, anchor_embed.to(dtype)], dim=-1)
+        tokens = torch.cat([instance_feature, anchor_embed], dim=-1)
         if key_feature is None:
             key_tokens = tokens
             value = self.fc_value(instance_feature)
         else:
-            key_feature = key_feature.to(dtype)
-            key_tokens = torch.cat([key_feature, key_embed.to(dtype)], dim=-1)
+            key_tokens = torch.cat([key_feature, key_embed], dim=-1)
             value = self.fc_value(key_feature)
-        attended = self.attn(
-            tokens, key_tokens, value, attn_mask=attn_mask, key_padding_mask=key_padding_mask
+        attended, _ = self.attn(
+            tokens,
+            key_tokens,
+            value,
+            attn_mask=attn_mask,
+            key_padding_mask=key_padding_mask,
+            need_weights=False,
         )
         return self.fc_out(tokens + self.dropout(attended))
