@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -31,6 +32,8 @@ from autoware_ml.utils.point_cloud.structures import pooled_sparse_shape
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
+from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
@@ -643,6 +646,34 @@ def test_point_loss_and_eval_output_work_at_the_point_level() -> None:
     assert frame.scores is not None and frame.scores.shape == (2, 3)
 
 
+class TestPTv3SegmentationEvalOutput(unittest.TestCase):
+    """The metrics read the float32 probabilities of the voxel every point lies in."""
+
+    def test_half_precision_logits_give_float32_probabilities(self) -> None:
+        """Test that the metrics read exact probabilities when the model ran under bf16 autocast.
+
+        Input: bf16 logits of three classes for 64 voxels, and one labelled point per voxel in
+            the reverse order of the voxels.
+        Expected: float32 scores that sum to one, and the class of the largest logit of its voxel
+            as the label of a point.
+        Check: the dtype and the row sums of the scores, and the predicted labels.
+        """
+        generator = torch.Generator().manual_seed(0)
+        logits = torch.randn((64, 3), generator=generator).to(torch.bfloat16)
+        batch = _seg3d_processed(
+            [torch.zeros((64, 5))],
+            torch.arange(63, -1, -1),
+            segment_frames=[torch.zeros(64, dtype=torch.long)],
+        )
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+        (frame,) = build_seg3d_model().build_eval_output(batch, outputs).segmentation3d.frames
+
+        self.assertEqual(frame.scores.dtype, torch.float32)
+        torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
+        self.assertEqual(frame.pred.tolist(), logits.argmax(dim=1).flip(0).tolist())
+
+
 def test_voxel_supervision_takes_the_majority_of_the_voxel_outside_training() -> None:
     """The label that scores the most points of the voxel supervises it."""
     labels, _ = voxel_supervision(
@@ -810,6 +841,7 @@ def test_predict_outputs_reconstructs_current_frame_point_predictions() -> None:
     assert predictions.pred_probs.shape == (3, 2)
     expected_probs = torch.softmax(voxel_logits, dim=1)[point_voxel_indices[:3]]
     assert torch.allclose(predictions.pred_probs, expected_probs)
+    assert predictions.point_mask.tolist() == [True, True, True, False]
 
 
 def test_point_serialization_accepts_explicit_depth_override() -> None:
@@ -1150,7 +1182,9 @@ def test_ptv3_frozen_encoder_supports_decoder_block_backward() -> None:
 # The tests below check the padding index kernels (`build_patch_order`,
 # `_get_padding_and_inverse`) directly: the fill layout they compute is not observable from
 # the attention outputs (a uniform key multiplicity cancels in the softmax).
-def _build_attention(patch_size: int, order_index: int = 0) -> SerializedAttention:
+def _build_attention(
+    patch_size: int, order_index: int = 0, rope_base: float | None = None
+) -> SerializedAttention:
     """Return a non-flash attention module with a fixed window size."""
     attention = SerializedAttention(
         channels=32,
@@ -1165,6 +1199,7 @@ def _build_attention(patch_size: int, order_index: int = 0) -> SerializedAttenti
         enable_flash=False,
         upcast_attention=False,
         upcast_softmax=False,
+        rope_base=rope_base,
     ).eval()
     # `__init__` zeroes `patch_size` when flash is off, and `forward` - which the fill tests
     # bypass to reach `_get_padding_and_inverse` - is what normally sets it.
@@ -1346,6 +1381,58 @@ def test_export_attention_matches_training_on_a_non_identity_second_order(
         training_feat = reference(training_point).feat[patch_size:]
     assert reference.patch_size == patch_size
     torch.testing.assert_close(export_feat, training_feat, atol=1e-5, rtol=1e-5)
+
+
+class TestRoPEAttentionExport(unittest.TestCase):
+    """Export path of an attention block with a rotary embedding."""
+
+    def test_projects_the_points_before_gathering_them_into_windows(self) -> None:
+        """
+        Input: a RoPE attention block in export mode with a window of four, and six points with
+        distinct coordinates in a shuffled order, which the window fill pads to eight rows.
+        Expected: the qkv projection reads the six points, not the eight gathered rows, and the
+        output matches the training path on the same points.
+        """
+        torch.manual_seed(0)
+        num_points, patch_size = 6, 4
+        feat = torch.randn(num_points, 32)
+        grid_coord = torch.randperm(num_points).unsqueeze(1) * torch.tensor([[1, 2, 3]])
+        order = torch.randperm(num_points).unsqueeze(0)
+
+        export = _build_attention(patch_size, rope_base=100.0)
+        export.export_mode = True
+        reference = _build_attention(patch_size, rope_base=100.0)
+        reference.load_state_dict(export.state_dict())
+        projected_rows = []
+        export.qkv.register_forward_hook(
+            lambda module, inputs, output: projected_rows.append(inputs[0].shape[0])
+        )
+
+        export_point = Point(
+            feat=feat.clone(),
+            grid_coord=grid_coord,
+            offset=torch.tensor([num_points]),
+            serialized_order=order,
+            serialized_inverse=torch.argsort(order, dim=1),
+            patch_order=build_patch_order(order, patch_size),
+        )
+        # The training window is the smallest sample's count: a window-sized filler sample in
+        # front keeps it at `patch_size`.
+        batch_order = torch.cat([torch.arange(patch_size).unsqueeze(0), order + patch_size], dim=1)
+        training_point = Point(
+            feat=torch.cat([torch.randn(patch_size, 32), feat]),
+            grid_coord=torch.cat([torch.zeros(patch_size, 3, dtype=torch.long), grid_coord]),
+            offset=torch.tensor([patch_size, patch_size + num_points]),
+            serialized_order=batch_order,
+            serialized_inverse=torch.argsort(batch_order, dim=1),
+        )
+
+        with torch.no_grad():
+            export_feat = export(export_point).feat
+            training_feat = reference(training_point).feat[patch_size:]
+
+        self.assertEqual(projected_rows, [num_points])
+        torch.testing.assert_close(export_feat, training_feat, atol=1e-5, rtol=1e-5)
 
 
 def test_export_rejects_a_multi_sample_batch() -> None:

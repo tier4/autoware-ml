@@ -343,6 +343,20 @@ class BaseBBoxes3D(ABC):
         ]
 
     @property
+    def valid_physical_masks(self) -> Bool[Tensor, " num_bboxes"]:
+        """
+        Mark the boxes whose center, size and yaw are finite and whose sizes are positive.
+
+        The box size targets are log-encoded, so a zero or negative extent is not representable.
+        The velocity is not checked.
+
+        Returns:
+            (N, ): Whether every box has a physical shape.
+        """
+        shape = self._bbox_params[:, : Box3DFieldIndex.YAW + 1]
+        return torch.isfinite(shape).all(dim=1) & (self.dims > 0.0).all(dim=1)
+
+    @property
     def bbox_labels(self) -> Int32[Tensor, " num_bboxes"]:
         """
         Get the labels of the 3D bounding boxes.

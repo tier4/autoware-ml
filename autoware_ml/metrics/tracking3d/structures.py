@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Frames, states and CLEAR MOT counts of the 3D tracking metrics."""
+"""Frames, states and event counts of the 3D tracking metrics."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Self
 
 import numpy as np
 from jaxtyping import Float, Int64
@@ -66,7 +67,24 @@ class TrackingFrame(BaseModel):
         )
 
 
-class ClearMotCounts(BaseModel):
+class _Counts(BaseModel):
+    """Counts that add up field by field, over classes and streams."""
+
+    model_config = ConfigDict(strict=True)
+
+    def __add__(self, other: Self) -> Self:
+        """Sum of every count of both."""
+        return type(self).model_validate(
+            {name: getattr(self, name) + getattr(other, name) for name in type(self).model_fields}
+        )
+
+    @classmethod
+    def total(cls, counts: Iterable[Self]) -> Self:
+        """Sum of every count over ``counts``."""
+        return sum(counts, cls())
+
+
+class ClearMotCounts(_Counts):
     """CLEAR MOT event counts, which the matching of every frame adds to in place.
 
     Attributes:
@@ -77,9 +95,8 @@ class ClearMotCounts(BaseModel):
         fragmentations: Matches of an object that was matched before but not in its previous frame.
         num_gt: Ground truth boxes.
         num_gt_tracks: Ground truth objects.
+        match_distance_sum: Sum of the BEV center distances of the matches in meters.
     """
-
-    model_config = ConfigDict(strict=True)
 
     tp: int = 0
     fp: int = 0
@@ -88,28 +105,20 @@ class ClearMotCounts(BaseModel):
     fragmentations: int = 0
     num_gt: int = 0
     num_gt_tracks: int = 0
-
-    def __add__(self, other: ClearMotCounts) -> ClearMotCounts:
-        """Sum of the counts of two sets of events."""
-        return ClearMotCounts(
-            tp=self.tp + other.tp,
-            fp=self.fp + other.fp,
-            fn=self.fn + other.fn,
-            id_switches=self.id_switches + other.id_switches,
-            fragmentations=self.fragmentations + other.fragmentations,
-            num_gt=self.num_gt + other.num_gt,
-            num_gt_tracks=self.num_gt_tracks + other.num_gt_tracks,
-        )
-
-    @classmethod
-    def total(cls, counts: Iterable[ClearMotCounts]) -> ClearMotCounts:
-        """Sum of the counts of every class."""
-        return sum(counts, cls())
+    match_distance_sum: float = 0.0
 
     @property
     def mota(self) -> float:
         """Multi-object tracking accuracy, NaN without ground truth."""
         return 1.0 - safe_division(self.fn + self.fp + self.id_switches, self.num_gt)
+
+    @property
+    def motp(self) -> float:
+        """Multi-object tracking precision, the mean BEV center distance of the matches in meters.
+
+        Lower is better. NaN without a match.
+        """
+        return safe_division(self.match_distance_sum, self.tp)
 
     @property
     def recall(self) -> float:
@@ -120,6 +129,41 @@ class ClearMotCounts(BaseModel):
     def precision(self) -> float:
         """Share of the tracked boxes that are matched, NaN without a tracked box."""
         return safe_division(self.tp, self.tp + self.fp)
+
+
+class IdentityCounts(_Counts):
+    """Identity match counts, which every stream and class add to.
+
+    Attributes:
+        idtp: Ground truth boxes matched to a box of the track their object is paired with.
+        idfp: Tracked boxes matched to no box of the object their track is paired with, without
+            the boxes ``Mota`` counts as neither a match nor a false positive.
+        idfn: Ground truth boxes matched to no box of the track their object is paired with.
+    """
+
+    idtp: int = 0
+    idfp: int = 0
+    idfn: int = 0
+
+    @property
+    def num_gt(self) -> int:
+        """Ground truth boxes."""
+        return self.idtp + self.idfn
+
+    @property
+    def idf1(self) -> float:
+        """Identity F1, NaN without any box."""
+        return safe_division(2 * self.idtp, 2 * self.idtp + self.idfp + self.idfn)
+
+    @property
+    def idp(self) -> float:
+        """Share of the tracked boxes that are identity matches, NaN without a tracked box."""
+        return safe_division(self.idtp, self.idtp + self.idfp)
+
+    @property
+    def idr(self) -> float:
+        """Share of the ground truth boxes that are identity matches, NaN without ground truth."""
+        return safe_division(self.idtp, self.num_gt)
 
 
 class TrackingState(BaseModel):
