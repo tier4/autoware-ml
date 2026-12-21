@@ -344,6 +344,55 @@ class MyTransform(BaseTransform):
 Every draw has to come from `random_state`, in an order and a number that do not depend on the
 sample, so every frame of a scene draws the same values.
 
+#### Serving the cameras late at test time
+
+`SensorTimeOffset` (`autoware_ml/transforms/camera_lidar/time_offset.py`) evaluates a camera-LiDAR
+model with the images taken a known time before the LiDAR sweep, for a time offset sensitivity
+test. The earlier images come from the dataset: a `T4Dataset` with `camera_history_frames`, over
+records built with `DatasetParams.camera_history_frames`, serves the earlier frames of every camera
+(see [Data Module](#data-module)), and the transform picks for every delayed camera the frame whose
+capture time is nearest to the sample time minus the delay.
+
+| Argument            | Effect                                                                         |
+| ------------------- | ------------------------------------------------------------------------------ |
+| `camera_delay_ms`   | how late the images are served, in milliseconds                                |
+| `cameras`           | channel names of the delayed cameras, all of them when unset                   |
+| `stack_knows_delay` | whether the earlier frame keeps its own timestamp and calibration              |
+
+With `stack_knows_delay: false`, the default, only the image is the earlier one: its timestamp and
+calibration stay those of the frame at the sample time, as for images that arrive late while the
+stack takes them as current, so the model sees the motion of the ego and of every object in the
+delay. With `true` the whole earlier frame is served, its timestamp and its calibration against
+the LiDAR frame with the ego pose at its capture time, as for a stack that stamps the images and
+compensates the motion of the ego, so only the motion of the objects remains. A delay that is no
+multiple of the frame period is served by the nearest frame (at 12 Hz, 100 ms by the frame 83 ms
+back), and a delay past the stored frames is refused. The transform works on the image records, so
+it goes before `LoadImagesFromFile`, and every later transform and the depth maps follow the
+earlier frame. With its defaults it changes nothing. Hydra replaces a list as a whole, so a config
+that adds the transform repeats the whole test pipeline it inherits:
+
+```yaml
+camera_delay_ms: 0.0
+
+datasets:
+  test:
+    camera_history_frames: 3
+    transforms:
+      pipeline:
+        - _target_: autoware_ml.transforms.camera_lidar.time_offset.SensorTimeOffset
+          camera_delay_ms: ${camera_delay_ms}
+        - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
+        # ... the rest of the test pipeline
+```
+
+```bash
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> camera_delay_ms=200
+```
+
+The dataset leaves out the records with fewer earlier frames than it serves, so every delay of a
+sweep is scored on the same frames, the run without delay included when it sets the same
+`camera_history_frames`.
+
 ### Runtime Data Preprocessing
 
 Runtime preprocessing is a `DataPreprocessor` the model owns. The task config declares it at
