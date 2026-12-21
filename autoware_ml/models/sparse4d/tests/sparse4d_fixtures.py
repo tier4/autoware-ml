@@ -26,7 +26,15 @@ from autoware_ml.models.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DHeadOutputs
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
-from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import Sparse4DHead
+from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssigner
+from autoware_ml.models.detection3d.heads.sparse4d.banks.instance_bank import InstanceBank
+from autoware_ml.models.detection3d.heads.sparse4d.criterion import Sparse4DCriterion
+from autoware_ml.models.detection3d.heads.sparse4d.decoder import Sparse4DDecoderConfig
+from autoware_ml.models.detection3d.heads.sparse4d.denoising import DenoisingQueryGenerator
+from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
+    Sparse4DHead,
+    Sparse4DTrackingConfig,
+)
 from autoware_ml.models.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import POINT_CLOUD_RANGE
 
@@ -42,28 +50,49 @@ def make_anchor(num_anchor: int = 8, low: float = 0.0, high: float = 8.0) -> Fix
     return FixedAnchor(anchors)
 
 
-def build_sparse4d_head(anchor: FixedAnchor, **overrides: object) -> Sparse4DHead:
+def build_sparse4d_head(
+    anchor: FixedAnchor,
+    *,
+    num_classes: int = 2,
+    num_anchor: int = 8,
+    num_temp_instances: int = 2,
+    point_cloud_range: Sequence[float] = POINT_CLOUD_RANGE,
+    feature_strides: Sequence[int] = (1,),
+    grid_size: float = 1.0,
+    dropout: float = 0.1,
+    attn_drop: float = 0.15,
+    denoising: DenoisingQueryGenerator | None = None,
+) -> Sparse4DHead:
     """Return a small temporal Sparse4D head matching the 8 m test geometry, its anchors filled."""
-    kwargs: dict[str, object] = {
-        "num_classes": 2,
-        "embed_dims": 32,
-        "anchor": anchor,
-        "num_anchor": 8,
-        "point_cloud_range": POINT_CLOUD_RANGE,
-        "grid_size": 1.0,
-        "feature_strides": (1,),
-        "num_decoder": 2,
-        "num_heads": 4,
-        "num_groups": 4,
-        "feedforward_channels": 64,
-        "num_learnable_pts": 2,
-        "num_output": 8,
-        "num_temp_instances": 2,
-        "min_observed_points": 1,
-        "track_birth_score": 0.0,
-    }
-    kwargs.update(overrides)
-    return fill_anchors(Sparse4DHead(**kwargs))
+    return fill_anchors(
+        Sparse4DHead(
+            num_classes=num_classes,
+            embed_dims=32,
+            instance_bank=InstanceBank(
+                num_anchor=num_anchor,
+                embed_dims=32,
+                anchor=anchor,
+                num_temp_instances=num_temp_instances,
+            ),
+            point_cloud_range=point_cloud_range,
+            grid_size=grid_size,
+            feature_strides=feature_strides,
+            tracking=Sparse4DTrackingConfig(min_observed_points=1, track_birth_score=0.0),
+            assigner=Sparse4DAssigner(),
+            criterion=Sparse4DCriterion(),
+            decoder=Sparse4DDecoderConfig(
+                num_decoder=2,
+                num_heads=4,
+                num_groups=4,
+                feedforward_channels=64,
+                num_learnable_pts=2,
+                dropout=dropout,
+                attn_drop=attn_drop,
+            ),
+            num_output=8,
+            denoising=denoising,
+        )
+    )
 
 
 def random_stage(
@@ -156,12 +185,12 @@ def head_loss(
     lanes: Sequence[int],
     gt_annotated_class_masks: Bool[torch.Tensor, "num_lanes num_classes"] | None = None,
 ) -> dict[str, Float[torch.Tensor, ""]]:
-    """Assign the outputs of the given lanes to their ground truth and compute the losses."""
-    targets = head.assign(
+    """Compute the losses of the outputs of the given lanes against their ground truth."""
+    return head.loss(
         outputs,
         [gt_detections.valid_bboxes_3d()[lane] for lane in lanes],
         [gt_detections.valid_labels_3d()[lane] for lane in lanes],
         [gt_detections.valid_bboxes_instance_ids()[lane] for lane in lanes],
         lanes,
-    )
-    return head.loss_from_targets(outputs, targets, lanes, gt_annotated_class_masks)
+        gt_annotated_class_masks,
+    ).losses.named()

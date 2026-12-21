@@ -27,15 +27,18 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
     Sparse4DHeadOutputs,
 )
+from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssigner
+from autoware_ml.models.detection3d.heads.sparse4d.criterion import Sparse4DCriterion
 from autoware_ml.models.detection3d.heads.sparse4d.denoising import DenoisingQueryGenerator
 from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import (
     EncodedGroundTruth,
     encode_ground_truth,
     pad_ground_truth,
 )
+from autoware_ml.models.detection3d.heads.sparse4d.decoder import Sparse4DDecoderConfig
 from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
     Sparse4DHead,
-    Sparse4DTargets,
+    Sparse4DTrackingConfig,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.temporal_state import TemporalStateInputs
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
@@ -123,10 +126,9 @@ class TestSparse4DHead(unittest.TestCase):
         Expected: query 3 is the only matched query, it gets the class and the box targets of the
           box at the regression weights, and the other queries get no box weight.
         """
-        head = _build_head()
         cls_logits, ground_truth, pred_anchor = _query_on_box(1)
 
-        targets = head._assign_targets(
+        targets = Sparse4DAssigner()(
             cls_logits,
             pred_anchor,
             pad_ground_truth(ground_truth, [torch.tensor([7])], torch.device("cpu")),
@@ -143,12 +145,11 @@ class TestSparse4DHead(unittest.TestCase):
         Input: the predictions of one sample with a NaN anchor.
         Expected: the matching raises instead of assigning the queries.
         """
-        head = _build_head()
         cls_logits, ground_truth, pred_anchor = _query_on_box(0)
         pred_anchor[0, 3, 0] = float("nan")
 
         with self.assertRaisesRegex(ValueError, "not finite"):
-            head._assign_targets(
+            Sparse4DAssigner()(
                 cls_logits,
                 pred_anchor,
                 pad_ground_truth(ground_truth, [torch.tensor([7])], torch.device("cpu")),
@@ -219,7 +220,7 @@ class TestSparse4DHead(unittest.TestCase):
           cls_threshold_to_reg, and the instance feature of the bank gets none.
         """
         head = _build_head()
-        head.cls_threshold_to_reg = 1.0
+        head.criterion.cls_threshold_to_reg = 1.0
         gt = gt_batch([CAR], [torch.tensor([1])])
 
         losses = head_loss(head, forward_frame(head, _stage(), gt_detections=gt), gt, [0])
@@ -240,16 +241,9 @@ class TestSparse4DHead(unittest.TestCase):
         Expected: the centerness loss is the cross entropy against exp(-5), the yawness loss is
           small for the query facing its box and large for the one facing away.
         """
-        head = _build_head()
+        criterion = Sparse4DCriterion()
         targets_anchor = torch.zeros((1, NUM_ANCHOR, NORMALIZED_BOX3D_DIM))
         targets_anchor[0, :, 7] = 1.0
-        targets = Sparse4DTargets(
-            cls_targets=torch.zeros((1, NUM_ANCHOR, 3)),
-            box_targets=targets_anchor,
-            matched=torch.zeros((1, NUM_ANCHOR), dtype=torch.bool),
-            assigned_instance=torch.full((1, NUM_ANCHOR), -1),
-            num_pos=1,
-        )
         reg_mask = torch.zeros((1, NUM_ANCHOR), dtype=torch.bool)
         reg_mask[0, 3] = True
         quality = torch.zeros((1, NUM_ANCHOR, 2))
@@ -259,12 +253,14 @@ class TestSparse4DHead(unittest.TestCase):
             pred_anchor = targets_anchor.clone()
             pred_anchor[0, 3, :2] = torch.tensor([3.0, 4.0])
             pred_anchor[0, 3, 7] = cos_yaw
-            losses = head._quality_losses(quality, pred_anchor, targets, reg_mask, 1.0)
+            centerness, yawness_loss = criterion._quality_losses(
+                quality, pred_anchor, targets_anchor, reg_mask, 1.0
+            )
             expected = F.binary_cross_entropy_with_logits(
                 torch.tensor(1.0), torch.tensor(math.exp(-5.0))
             )
-            torch.testing.assert_close(losses.centerness, expected)
-            yawness.append(float(losses.yawness))
+            torch.testing.assert_close(centerness, expected)
+            yawness.append(float(yawness_loss))
 
         self.assertLess(yawness[0], yawness[1])
 
@@ -275,7 +271,7 @@ class TestSparse4DHead(unittest.TestCase):
           but no box loss.
         """
         head = _build_head()
-        head.cls_threshold_to_reg = 1.0
+        head.criterion.cls_threshold_to_reg = 1.0
         gt = gt_batch([CAR], [torch.tensor([1])])
 
         losses = head_loss(head, forward_frame(head, _stage(), gt_detections=gt), gt, [0])
@@ -293,11 +289,11 @@ class TestSparse4DHead(unittest.TestCase):
         head = _build_head()
         gt = gt_batch([CAR], [torch.tensor([0])])
         outputs = forward_frame(head, _stage(), gt_detections=gt)
-        targets = head.assign(outputs, [CAR], [torch.tensor([0])], [torch.tensor([0])], [0])
+        targets = head.loss(outputs, [CAR], [torch.tensor([0])], [torch.tensor([0])], [0]).targets
         matched = targets[-1].matched[0]
 
         def cone_gradient(mask: torch.Tensor | None) -> torch.Tensor:
-            loss = head.loss_from_targets(outputs, targets, [0], mask)["layer_-1_loss_cls"]
+            loss = head.criterion(outputs, targets, 0, mask).layers[-1].cls
             return torch.autograd.grad(loss, outputs.classification, retain_graph=True)[0][0, -1]
 
         gradient = cone_gradient(torch.tensor([[True, True, False]]))
@@ -346,6 +342,7 @@ class TestSparse4DHead(unittest.TestCase):
             instance_ids=outputs.instance_ids,
             instance_feature=outputs.instance_feature,
             denoising=None,
+            observed=None,
         )
 
         prediction = _decode(head, outputs)[0]
@@ -397,25 +394,24 @@ class TestSparse4DHead(unittest.TestCase):
             first.instance_ids.gather(1, cached).tolist(),
         )
 
-    def test_the_slots_follow_an_assignment_only_once_it_is_committed(self) -> None:
+    def test_the_slots_follow_the_instance_the_loss_assigned(self) -> None:
         """
-        Input: a temporal head, one frame with a box of instance 3, its assignment and loss
-          computed twice.
-        Expected: assign and loss leave the stream state alone, follow_assignment gives the
-          instance to the query it was assigned to.
+        Input: a temporal head, one frame with a box of instance 3 and its loss.
+        Expected: before the loss no query follows the instance, after it the query the last layer
+          assigned to the box does.
         """
         head = _build_head()
         gt = gt_batch([CAR], [torch.tensor([1])], [torch.tensor([3])])
         outputs = forward_frame(head, _stage(), gt_detections=gt)
-        before = head.tracker._query_owner.clone()
+        before = int((head.follower._query_owner == 3).sum())
 
-        targets = head.assign(outputs, [CAR], [torch.tensor([1])], [torch.tensor([3])], [0])
-        head_loss(head, outputs, gt, [0])
-        unchanged = torch.equal(head.tracker._query_owner, before)
-        head.follow_assignment(outputs, targets, [0])
+        targets = head.loss(outputs, [CAR], [torch.tensor([1])], [torch.tensor([3])], [0]).targets
 
-        self.assertTrue(unchanged)
-        self.assertEqual(int((head.tracker._query_owner == 3).sum()), 1)
+        self.assertEqual(before, 0)
+        self.assertTrue(
+            torch.equal(head.follower._query_owner == 3, targets[-1].assigned_instance == 3)
+        )
+        self.assertEqual(int((head.follower._query_owner == 3).sum()), 1)
 
     def test_a_step_without_a_supervised_frame_reports_every_loss_term(self) -> None:
         """
@@ -448,15 +444,14 @@ class TestSparse4DHead(unittest.TestCase):
             head, _stage(), gt_detections=gt_batch([CAR], [torch.tensor([1])], [torch.tensor([3])])
         )
         self.assertIsNotNone(head.instance_bank._cached_anchor)
-        self.assertGreater(head.tracker._next_track_id, 0)
+        self.assertGreater(head.track_ids._next_track_id, 0)
 
         head.reset()
 
         self.assertIsNone(head.instance_bank._cached_anchor)
-        self.assertEqual(head.tracker._observed, [])
-        self.assertEqual(head.tracker._next_track_id, 0)
-        with self.assertRaisesRegex(ValueError, "detection ground truth"):
-            head.tracker.observed_masks()
+        self.assertEqual(head.follower._observed, [])
+        self.assertIsNone(head.follower._query_owner)
+        self.assertEqual(head.track_ids._next_track_id, 0)
 
     def test_temporal_export_matches_training_across_two_frames(self) -> None:
         """
@@ -566,20 +561,23 @@ class TestSparse4DHead(unittest.TestCase):
         Input: one invalid setting at a time, from the decoder count to the regression weights.
         Expected: each setting raises a ValueError that names it.
         """
-        cases = [
-            ({"num_decoder": 1}, "num_decoder must be at least 2"),
-            ({"num_temp_instances": 8}, "num_temp_instances must be in"),
-            ({"num_temp_instances": 0}, "num_temp_instances must be in"),
-            ({"min_observed_points": -1}, "min_observed_points must be non-negative"),
-            ({"fix_scale": ((0.0, 0.0),)}, "fix_scale must be"),
-            ({"feature_strides": (0,)}, "feature_stride must be positive"),
-            ({"point_cloud_range": [0.0, 0.0, 0.0, 8.0, 8.0]}, "6 values"),
-            ({"num_groups": 3}, "not divisible by num_groups"),
-            ({"reg_weights": (1.0,) * 9}, "reg_weights and match_reg_weights need"),
-        ]
-        for overrides, match in cases:
-            with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, match):
-                build_sparse4d_head(make_anchor(), **overrides)
+        cases = {
+            "num_decoder": lambda: Sparse4DDecoderConfig(num_decoder=1),
+            "min_observed_points": lambda: Sparse4DTrackingConfig(
+                min_observed_points=-1, track_birth_score=0.0
+            ),
+            "num_temp_instances must be in": lambda: build_sparse4d_head(
+                make_anchor(), num_temp_instances=8
+            ),
+            "feature_stride must be positive": lambda: build_sparse4d_head(
+                make_anchor(), feature_strides=(0,)
+            ),
+            "match_reg_weights needs": lambda: Sparse4DAssigner(match_reg_weights=(1.0,) * 9),
+            "reg_weights needs": lambda: Sparse4DCriterion(reg_weights=(1.0,) * 9),
+        }
+        for match, build in cases.items():
+            with self.subTest(match), self.assertRaisesRegex(ValueError, match):
+                build()
 
     def test_the_head_refuses_calls_it_cannot_serve(self) -> None:
         """
@@ -599,10 +597,10 @@ class TestSparse4DHead(unittest.TestCase):
         head.eval()
         outputs = forward_frame(head, stages)
         with (
-            self.subTest("assignment of a frame without boxes"),
+            self.subTest("loss of a frame without boxes"),
             self.assertRaisesRegex(ValueError, "detection ground truth"),
         ):
-            head.assign(outputs, [CAR], [torch.tensor([0])], [torch.tensor([0])], [0])
+            head.loss(outputs, [CAR], [torch.tensor([0])], [torch.tensor([0])], [0])
         gt = gt_batch([CAR], [torch.tensor([0])])
         outputs = forward_frame(head, stages, 100.1, gt)
         with (

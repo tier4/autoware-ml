@@ -295,6 +295,8 @@ class Sparse4DHeadOutputs(BaseModel):
       instance_feature: Instance features of the last decoder layer, read by the heads that
         build on the detections.
       denoising: Denoising queries of the training step, None when the head adds none.
+      observed: Per sample mask of the ground truth boxes whose instance was observed in the
+        stream so far, the boxes the loss supervises. None when the head got no ground truth.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
@@ -305,6 +307,7 @@ class Sparse4DHeadOutputs(BaseModel):
     instance_ids: Int64[torch.Tensor, "batch_size num_queries"]
     instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"]
     denoising: Sparse4DDenoisingOutputs | None
+    observed: list[Bool[torch.Tensor, " _num_gt_boxes"]] | None
 
     @model_validator(mode="after")
     def _check_layers_and_queries(self) -> Sparse4DHeadOutputs:
@@ -332,6 +335,11 @@ class Sparse4DHeadOutputs(BaseModel):
                 "instance_feature must lead with (batch_size, num_queries), got "
                 f"{tuple(self.instance_feature.shape)}."
             )
+        if self.observed is not None and len(self.observed) != self.classification.shape[0]:
+            raise ValueError(
+                f"observed must hold one mask per sample, got {len(self.observed)} for "
+                f"{self.classification.shape[0]} samples."
+            )
         if self.denoising is not None and (
             self.denoising.classification.shape[:2] != self.classification.shape[:2]
         ):
@@ -358,6 +366,9 @@ class Sparse4DHeadOutputs(BaseModel):
             instance_ids=self.instance_ids[mask],
             instance_feature=self.instance_feature[mask],
             denoising=None if self.denoising is None else self.denoising.select_samples(mask),
+            observed=None
+            if self.observed is None
+            else [masks for masks, keep in zip(self.observed, mask.tolist(), strict=True) if keep],
         )
 
 

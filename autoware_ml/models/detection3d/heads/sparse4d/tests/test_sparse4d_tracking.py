@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -26,15 +27,42 @@ from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import (
     encode_ground_truth,
     pad_ground_truth,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.instance_tracker import InstanceTracker
-from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
-    build_sparse4d_head,
-    make_anchor,
+from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssigner
+from autoware_ml.models.detection3d.heads.sparse4d.instance_tracker import (
+    SlotLayout,
+    TargetFollower,
+    TrackIdAssigner,
 )
 
 
 def _continue(batch_size: int) -> torch.Tensor:
     return torch.ones(batch_size, dtype=torch.bool)
+
+
+class _Trackers(NamedTuple):
+    """The target follower and the track id assigner of a head, advanced together."""
+
+    follower: TargetFollower
+    track_ids: TrackIdAssigner
+
+    @staticmethod
+    def build(
+        num_temp_instances: int, min_observed_points: int, track_birth_score: float
+    ) -> _Trackers:
+        layout = SlotLayout(num_temp_instances)
+        return _Trackers(
+            TargetFollower(layout, min_observed_points, track_birth_score),
+            TrackIdAssigner(layout, track_birth_score),
+        )
+
+    def begin_frame(
+        self,
+        lane_continues: torch.Tensor,
+        query_index: torch.Tensor | None,
+        num_query: int,
+    ) -> None:
+        self.follower.begin_frame(lane_continues, query_index, num_query)
+        self.track_ids.begin_frame(lane_continues, query_index)
 
 
 class TestSparse4DTracking(unittest.TestCase):
@@ -45,9 +73,7 @@ class TestSparse4DTracking(unittest.TestCase):
         Expected: instance 7 becomes a target in its first frame with at least 2 points and stays
           one afterwards, and instance 8 is a target from its first frame.
         """
-        tracker = InstanceTracker(
-            num_temp_instances=2, min_observed_points=2, track_birth_score=0.5
-        )
+        tracker = _Trackers.build(2, 2, 0.5)
         ids = [torch.tensor([7, 8])]
         point_counts = [[0, 5], [0, 5], [3, 5], [0, 0], [0, 1]]
         observed = []
@@ -55,8 +81,8 @@ class TestSparse4DTracking(unittest.TestCase):
             tracker.begin_frame(
                 _continue(1), None if frame_index == 0 else torch.zeros((1, 2), dtype=torch.long), 3
             )
-            observed.append(tracker.observe(ids, [torch.tensor(counts)])[0].tolist())
-            tracker.assign_track_ids(torch.zeros((1, 3)))
+            observed.append(tracker.follower.observe(ids, [torch.tensor(counts)])[0].tolist())
+            tracker.track_ids(torch.zeros((1, 3)))
 
         # Instance 7 is a target from its first frame with 2 points on, also without points later
         self.assertEqual([mask[0] for mask in observed], [False, False, True, True, True])
@@ -68,22 +94,20 @@ class TestSparse4DTracking(unittest.TestCase):
           stream while lane 0 continues.
         Expected: lane 0 keeps instance 1 and its track, lane 1 forgets instance 2 and its tracks.
         """
-        tracker = InstanceTracker(
-            num_temp_instances=2, min_observed_points=1, track_birth_score=0.5
-        )
+        tracker = _Trackers.build(2, 1, 0.5)
         tracker.begin_frame(_continue(2), None, 3)
-        tracker.observe(
+        tracker.follower.observe(
             [torch.tensor([1]), torch.tensor([2])], [torch.tensor([4]), torch.tensor([4])]
         )
-        tracker.assign_track_ids(torch.tensor([[0.9, 0.1, 0.9], [0.9, 0.1, 0.1]]))
+        tracker.track_ids(torch.tensor([[0.9, 0.1, 0.9], [0.9, 0.1, 0.1]]))
 
         tracker.begin_frame(torch.tensor([True, False]), torch.tensor([[0, 2], [0, 1]]), 3)
-        masks = tracker.observe(
+        masks = tracker.follower.observe(
             [torch.tensor([1]), torch.tensor([2])], [torch.tensor([0]), torch.tensor([0])]
         )
 
         self.assertEqual([mask.tolist() for mask in masks], [[True], [False]])
-        self.assertEqual(tracker._slot_track_id.tolist(), [[0, 1], [-1, -1]])
+        self.assertEqual(tracker.track_ids._slot_track_id.tolist(), [[0, 1], [-1, -1]])
 
     def test_a_state_made_in_inference_mode_restarts_a_stream_outside_it(self) -> None:
         """
@@ -91,16 +115,14 @@ class TestSparse4DTracking(unittest.TestCase):
           lane 1 starts a stream outside it.
         Expected: lane 1 starts with no owner in its slots.
         """
-        tracker = InstanceTracker(
-            num_temp_instances=2, min_observed_points=1, track_birth_score=0.5
-        )
+        tracker = _Trackers.build(2, 1, 0.5)
         with torch.inference_mode():
             tracker.begin_frame(_continue(2), None, 3)
-            tracker.assign_track_ids(torch.zeros((2, 3)))
+            tracker.track_ids(torch.zeros((2, 3)))
 
         tracker.begin_frame(torch.tensor([True, False]), torch.zeros((2, 2), dtype=torch.long), 3)
 
-        self.assertEqual(tracker._slot_owner[1].tolist(), [-1, -1])
+        self.assertEqual(tracker.follower._slot_owner[1].tolist(), [-1, -1])
 
     def test_slots_carry_the_owner_and_the_track_of_their_query(self) -> None:
         """
@@ -109,20 +131,18 @@ class TestSparse4DTracking(unittest.TestCase):
         Expected: each slot carries the owner and the track of the query it was cached from, and a
           new confident query starts the next track.
         """
-        tracker = InstanceTracker(
-            num_temp_instances=2, min_observed_points=1, track_birth_score=0.5
-        )
+        tracker = _Trackers.build(2, 1, 0.5)
         tracker.begin_frame(_continue(1), None, 4)
-        first = tracker.assign_track_ids(torch.tensor([[0.2, 0.9, 0.1, 0.8]]))
+        first = tracker.track_ids(torch.tensor([[0.2, 0.9, 0.1, 0.8]]))
         self.assertEqual(first.tolist(), [[-1, 0, -1, 1]])
-        tracker.set_query_owners(
+        tracker.follower.set_query_owners(
             [0], torch.tensor([[-1, 30, -1, 31]]), torch.tensor([[0.0, 0.9, 0.0, 0.8]])
         )
 
         # The bank cached query 3 into slot 0 and query 1 into slot 1
         tracker.begin_frame(_continue(1), torch.tensor([[3, 1]]), 4)
-        self.assertEqual(tracker.slot_owners([0]).tolist(), [[31, 30]])
-        second = tracker.assign_track_ids(torch.tensor([[0.1, 0.1, 0.7, 0.2]]))
+        self.assertEqual(tracker.follower.slot_owners([0]).tolist(), [[31, 30]])
+        second = tracker.track_ids(torch.tensor([[0.1, 0.1, 0.7, 0.2]]))
         # Slots keep their tracks whatever their score, a new confident query starts track 2
         self.assertEqual(second.tolist(), [[1, 0, 2, -1]])
 
@@ -133,7 +153,6 @@ class TestSparse4DTracking(unittest.TestCase):
         Expected: slot 0 keeps instance 10 on its query, the query on the other box takes instance
           11, and slot 1 is background.
         """
-        head = build_sparse4d_head(make_anchor())
         boxes = torch.tensor(
             [
                 [5.0, -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0],
@@ -150,7 +169,7 @@ class TestSparse4DTracking(unittest.TestCase):
         instance_ids = [torch.tensor([10, 11])]
 
         # Slot 0 follows instance 10, slot 1 follows instance 99 that left the scene
-        targets = head._assign_targets(
+        targets = Sparse4DAssigner()(
             cls_logits,
             pred_anchor,
             pad_ground_truth([ground_truth], instance_ids, torch.device("cpu")),
@@ -189,7 +208,6 @@ class TestSparse4DTracking(unittest.TestCase):
           without a track, with a query on the box.
         Expected: the box is matched once, to the query on it, and no slot takes it.
         """
-        head = build_sparse4d_head(make_anchor())
         box = torch.tensor([[5.0, -2.0, 0.5, 4.5, 1.9, 1.7, 0.4, 0.0, 0.0]])
         ground_truth = encode_ground_truth([box], [torch.tensor([1])], torch.device("cpu"))[0]
         pred_anchor = torch.randn(1, 8, NORMALIZED_BOX3D_DIM) * 20.0
@@ -197,7 +215,7 @@ class TestSparse4DTracking(unittest.TestCase):
         cls_logits = torch.full((1, 8, 2), -6.0)
         cls_logits[0, 4, 1] = 6.0
 
-        targets = head._assign_targets(
+        targets = Sparse4DAssigner()(
             cls_logits,
             pred_anchor,
             pad_ground_truth([ground_truth], [torch.tensor([-1])], torch.device("cpu")),
@@ -212,14 +230,13 @@ class TestSparse4DTracking(unittest.TestCase):
         Input: a frame without boxes and a slot following instance 10.
         Expected: no query is matched and every slot is background.
         """
-        head = build_sparse4d_head(make_anchor())
         ground_truth = encode_ground_truth(
             [torch.zeros((0, 9))],
             [torch.zeros((0,), dtype=torch.long)],
             torch.device("cpu"),
         )[0]
 
-        targets = head._assign_targets(
+        targets = Sparse4DAssigner()(
             torch.zeros((1, 8, 2)),
             torch.zeros((1, 8, NORMALIZED_BOX3D_DIM)),
             pad_ground_truth(
@@ -237,17 +254,17 @@ class TestSparse4DTracking(unittest.TestCase):
           below it and matched to instance 31.
         Expected: the slot of query 0 follows instance 30, and the slot of query 1 stays free.
         """
-        tracker = InstanceTracker(
-            num_temp_instances=2, min_observed_points=1, track_birth_score=0.5
-        )
+        tracker = _Trackers.build(2, 1, 0.5)
         tracker.begin_frame(_continue(1), None, 3)
-        tracker.assign_track_ids(torch.zeros((1, 3)))
-        tracker.set_query_owners([0], torch.tensor([[30, 31, -1]]), torch.tensor([[0.9, 0.1, 0.0]]))
+        tracker.track_ids(torch.zeros((1, 3)))
+        tracker.follower.set_query_owners(
+            [0], torch.tensor([[30, 31, -1]]), torch.tensor([[0.9, 0.1, 0.0]])
+        )
 
         tracker.begin_frame(_continue(1), torch.tensor([[0, 1]]), 3)
 
         # Query 1 matched instance 31 below the birth score, so its slot stays free
-        self.assertEqual(tracker.slot_owners([0]).tolist(), [[30, -1]])
+        self.assertEqual(tracker.follower.slot_owners([0]).tolist(), [[30, -1]])
 
     def test_slots_keep_their_owner_through_frames_without_assignment(self) -> None:
         """
@@ -257,27 +274,25 @@ class TestSparse4DTracking(unittest.TestCase):
           to, until it starts a new stream.
         Check: the slot owners of every frame.
         """
-        tracker = InstanceTracker(
-            num_temp_instances=2, min_observed_points=0, track_birth_score=0.3
-        )
+        tracker = _Trackers.build(2, 0, 0.3)
         confident = torch.full((2, 5), 0.9)
         tracker.begin_frame(torch.tensor([False, False]), None, 5)
-        tracker.assign_track_ids(confident)
+        tracker.track_ids(confident)
         owners = torch.tensor([[-1, -1, -1, 30, 31], [-1, -1, -1, 40, 41]])
-        tracker.set_query_owners([0, 1], owners, confident)
+        tracker.follower.set_query_owners([0, 1], owners, confident)
         # The bank caches queries 3 and 4 into the two slots of both lanes
         tracker.begin_frame(_continue(2), torch.tensor([[3, 4], [3, 4]]), 5)
-        tracker.assign_track_ids(confident)
-        self.assertEqual(tracker.slot_owners([0, 1]).tolist(), [[30, 31], [40, 41]])
+        tracker.track_ids(confident)
+        self.assertEqual(tracker.follower.slot_owners([0, 1]).tolist(), [[30, 31], [40, 41]])
 
-        tracker.set_query_owners([0], torch.full((1, 5), -1), confident[:1])
+        tracker.follower.set_query_owners([0], torch.full((1, 5), -1), confident[:1])
         # Slot 1 moves to slot 0 and a fresh query takes slot 1
         tracker.begin_frame(_continue(2), torch.tensor([[1, 4], [1, 4]]), 5)
-        tracker.assign_track_ids(confident)
-        self.assertEqual(tracker.slot_owners([0, 1]).tolist(), [[-1, -1], [41, -1]])
+        tracker.track_ids(confident)
+        self.assertEqual(tracker.follower.slot_owners([0, 1]).tolist(), [[-1, -1], [41, -1]])
 
         tracker.begin_frame(torch.tensor([False, True]), torch.tensor([[0, 1], [0, 1]]), 5)
-        self.assertEqual(tracker.slot_owners([0, 1]).tolist(), [[-1, -1], [41, -1]])
-        tracker.assign_track_ids(confident)
+        self.assertEqual(tracker.follower.slot_owners([0, 1]).tolist(), [[-1, -1], [41, -1]])
+        tracker.track_ids(confident)
         tracker.begin_frame(torch.tensor([True, False]), torch.tensor([[0, 1], [0, 1]]), 5)
-        self.assertEqual(tracker.slot_owners([0, 1]).tolist(), [[-1, -1], [-1, -1]])
+        self.assertEqual(tracker.follower.slot_owners([0, 1]).tolist(), [[-1, -1], [-1, -1]])

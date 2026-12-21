@@ -74,14 +74,3 @@ class Sparse4DFrameOutputs(NamedTuple):
 
 # Instance bank state at the temporal export graph boundary
 TEMPORAL_STATE_INPUT_NAMES = TemporalStateInputs._fields
-
-
-TEMPORAL_STATE_OUTPUT_NAMES = (
-    "temp_instance_feature_out",
-    "temp_anchor_out",
-    "temp_confidence_out",
-)
-
-
-# Query every state slot was selected from, the runtime carries its track ids into the slots
-TEMPORAL_QUERY_INDEX_OUTPUT_NAME = "temp_query_index_out"

@@ -419,6 +419,7 @@ def build_sparse4d_outputs(**overrides: object) -> Sparse4DHeadOutputs:
         "instance_ids": sample.long().view(-1, 1).expand(3, 7).clone(),
         "instance_feature": sample.view(-1, 1, 1).expand(3, 7, 32).clone(),
         "denoising": build_sparse4d_denoising(),
+        "observed": [torch.full((index + 1,), True) for index in range(3)],
     }
     fields.update(overrides)
     return Sparse4DHeadOutputs(**fields)
@@ -430,8 +431,8 @@ class TestSparse4DHeadOutputs(unittest.TestCase):
     def test_select_samples_keeps_the_selected_sample_in_every_field(self) -> None:
         """
         Input: outputs of three samples with denoising queries and the mask [False, True, False].
-        Expected: every field, the denoising queries included, keeps sample 1 only, and outputs
-          without denoising queries keep none.
+        Expected: every field, the denoising queries and the observed boxes included, keeps sample
+          1 only, and outputs without denoising queries keep none.
         """
         mask = torch.tensor([False, True, False])
         for denoising in (build_sparse4d_denoising(), None):
@@ -457,6 +458,7 @@ class TestSparse4DHeadOutputs(unittest.TestCase):
                 for tensor in tensors:
                     self.assertEqual(tensor.shape[0], 1)
                     self.assertTrue((tensor == 1).all())
+                self.assertEqual([masks.shape[0] for masks in selected.observed], [2])
 
     def test_every_output_must_cover_the_batch_layers_and_queries(self) -> None:
         """
@@ -470,6 +472,7 @@ class TestSparse4DHeadOutputs(unittest.TestCase):
             "instance_ids": {"instance_ids": torch.zeros(3, 6, dtype=torch.int64)},
             "instance_feature": {"instance_feature": torch.zeros(3, 6, 32)},
             "denoising": {"denoising": build_sparse4d_denoising(batch_size=2)},
+            "observed": {"observed": [torch.ones(1, dtype=torch.bool)]},
         }
         for name, overrides in cases.items():
             with self.subTest(name=name), self.assertRaisesRegex(ValidationError, name):
