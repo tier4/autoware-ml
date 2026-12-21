@@ -4,39 +4,59 @@ icon: lucide/route
 
 # Tracking Metrics
 
-`TrackingMetricSuite` scores the tracks of a temporal detector. A tracked box is a prediction with a track id in `instance_ids`, and the ground truth boxes carry the object identity in `gt_instance_ids`. A box with a negative track id is one the model does not track, it leaves the evaluation. The suite groups the scored frames by stream, as in [Boxes a stream has not observed](detection_3d.md#boxes-a-stream-has-not-observed), so a scene split between two batch positions is two streams, orders every stream by the timestamp of its frames, refuses a stream that holds two frames of one timestamp, and matches the tracked boxes from `score_threshold` on to the observed ground truth boxes of their class by BEV center distance up to `match_distance`. The pair of an object in the previous frame of its stream carries over while it stays within that distance, the remaining boxes are matched one to one by the smallest total distance (CLEAR MOT). `TrackingMatcher` gates the boxes of a class in a frame, runs this pairing and decides the ignored box claims below. A tracked box left unmatched that claims an ignored ground truth box of its class, one the stream has not observed yet or one beyond the distance of its class, nearest first and in score order as the detection suites claim, counts as neither a match nor a false positive. A tracked box beyond the distance of its class leaves. A query decodes into one box of its best class, so a track has at most one box per frame, and the suite refuses a frame that gives a track two. A label outside the class list is refused, and so are a component with a filter and range windows, since the suite matches every stream whole and reports no filtered or range slices.
+## TrackingMetricSuite
 
-Its `Mota` component reports `mota`, one minus the misses, false positives and ID switches over the ground truth boxes, with `motp`, `recall`, `precision`, `id_switches`, `fragmentations`, `id_switches_per_gt_track` and `num_gt`, and `mota_<class>`, `motp_<class>` and `id_switches_<class>` for every class with ground truth. `motp` is the mean BEV center distance of the matches in meters, so lower is better, unlike `mota`. It averages over every match, so a class with many matches weighs more than one with few, and it is NaN without a match, which a class with ground truth can be. An ID switch is a match whose track differs from the last track of its object, a fragmentation is a match of an object that was matched before but not in its previous frame. `mota_best` is the best MOTA over `score_threshold` and the `sweep_score_thresholds`, with its threshold in `mota_best_score_threshold` (NaN without ground truth), so it does not depend on the score calibration.
+`TrackingMetricSuite` scores the tracks of a temporal detector. A tracked box is a prediction with
+a track id in `instance_ids`, the ground truth boxes carry the object identity in
+`gt_instance_ids`.
 
-Its `Idf1` component reports `idf1`, `idp` and `idr`, and `idf1_<class>` for every class with ground truth. Where CLEAR MOT pairs the boxes frame by frame, IDF1 pairs the objects and the tracks of a class one to one over a whole stream, with the largest number of frames in which a box of the object and a box of the track lie within `match_distance`. Those boxes are the identity matches. `idr` is their share of the ground truth boxes, `idp` their share of the tracked boxes and `idf1` the harmonic mean of both, twice the matches over the ground truth boxes plus the tracked boxes. A track that follows one object from its first frame to its last scores 1, and an object split between two tracks keeps the longer one, so IDF1 falls with the time an object spends on a wrong track, where an ID switch counts once however long the wrong track lasts. A tracked box that is no identity match is a false positive, unless `Mota` leaves it out: the CLEAR MOT match of its frame gives it no ground truth box and it claims an ignored box, as above. A box on a counted object under another track than the paired one therefore stays a false positive next to an ignored box. The metrics read the tracked boxes from `score_threshold` on and are NaN where the count they divide by is zero, so `idf1` is 0 for tracks without ground truth and NaN without any box.
+```mermaid
+flowchart LR
+    frames["Scored frames"]
+    streams["Streams<br/>in time order"]
+    boxes["Boxes kept<br/>per class"]
+    match["Matching"]
+    metrics["Mota, Idf1, Hota"]
+    frames --> streams --> boxes --> match --> metrics
+```
 
-Its `Hota` component reports `hota`, `deta`, `assa`, `detre`, `detpr`, `assre`, `asspr` and `loca`, and `hota_<class>` for every class with ground truth. The similarity of a ground truth and a tracked box is one minus their BEV center distance over `match_distance`, 1 at no distance and 0 from `match_distance` on. At a localization threshold a pair of boxes matches from that similarity on, where a similarity up to 1e-4 below a threshold reaches it, and every metric but `loca` is the mean over the thresholds 0.05 to 0.95 in steps of 0.05, so with a `match_distance` of 2 m the matches reach from 1.9 m down to 0.1 m. `deta` is the matches over the ground truth boxes plus the tracked boxes less the matches, `detre` their share of the ground truth boxes and `detpr` their share of the tracked boxes. The association accuracy of a match is the matches of its object and its track over the boxes of either in the stream, `assa` is its mean over the matches, and `assre` and `asspr` take the boxes of the object and of the track alone. `hota` is the geometric mean of `deta` and `assa` at every threshold, so a miss or a false positive and a box on a wrong track cost alike, where MOTA is led by detection and IDF1 by association. MOTA counts an ID switch once however long the wrong track lasts, the association accuracy falls with the time an object spends off its main track. MOTA also matches at `match_distance` alone and leaves the localization to `motp`, where `hota` itself falls with the distance of a track from its object: a track 1 m off at a `match_distance` of 2 m keeps a `mota` of 1 with a `motp` of 1.0 and has a `hota` of 0.526. `loca` is the mean similarity of the matches, averaged over the thresholds with a match. The overall values sum the counts of every class and stream at a threshold, as `Mota` and `Idf1` do, so `hota` is not the mean of `hota_<class>`. A frame pairs the boxes of a class one to one with the largest total similarity, each weighed by the share of their frames in which the object and the track lie near each other over the stream, so a track keeps its object where another box lies nearer. A tracked box `Mota` leaves out, as above, is paired as any other box, so the pairing is that of the stream without its ignored boxes: it can give a left out box the object that CLEAR MOT carried over to another track. At a threshold where the box has no match it counts as neither a false positive nor a box of its track. A frame has one pairing for every threshold, so where a left out box gets the object, the object is a miss at the thresholds above the similarity of the two and the box CLEAR MOT paired with it is a false positive there, where `Mota` counts a match. The metrics read the tracked boxes from `score_threshold` on and are NaN where the count they divide by is zero. The association metrics are 0 at a threshold without a match.
+- **Streams** - The frames are grouped by stream and ordered by timestamp. A stream is the run of
+  frames one batch position serves of one scene, see
+  [Boxes a stream has not observed](detection_3d.md#boxes-a-stream-has-not-observed).
+- **Tracked boxes kept** - Those with a track id of 0 or more, a score from `score_threshold` on
+  and a center within the distance of their class.
+- **Ignored boxes** - A ground truth box the stream has not observed yet, or beyond the distance
+  of its class, is no miss. A tracked box that claims it is no false positive.
+- **Refused** - Two frames of one timestamp in a stream, two boxes of one track in a frame, a
+  label outside the class list, range windows and a component with a filter. The suite matches
+  every stream whole.
+- **Values** - Overall values sum the counts of every class and stream, they are not the mean of
+  the values per class. A value is NaN where the count it divides by is zero.
 
 ## How the tracking metrics match
 
-Every tracking metric starts from the same gate of a class in a frame: the BEV center distance of
-every ground truth and tracked box pair, and the pairs within `match_distance`. The metrics differ
-in what they pair, over which frames, and by what they choose among the pairs within reach:
+Every metric starts from the same gate of a class in a frame: the BEV center distance of every
+ground truth and tracked box pair, and the pairs within `match_distance`. They differ in what
+they pair and over which frames:
 
 ```mermaid
 flowchart TD
-    frame["Frame of a stream<br/>tracked boxes from score_threshold on"]
-    gate["Gate, per class and frame<br/>distance, pairs within reach, similarity"]
-    clear["CLEAR MOT match, frame by frame<br/>previous pair first, then smallest total distance"]
-    ignored["Unpaired tracked boxes claim ignored boxes<br/>greedy in score order, as in detection"]
-    identity["One pairing per stream, object to track<br/>most frames with both boxes within reach"]
-    alignment["One pairing per frame, box to box<br/>largest total of similarity times alignment"]
-    mota["Mota<br/>counts the pairs of every frame"]
-    idf1["Idf1<br/>counts the boxes within reach of a paired object and track"]
-    hota["Hota<br/>counts the pairs at every similarity threshold they reach"]
+    gate["Gate, per class and frame<br/>pairs within match_distance"]
+    clear["CLEAR MOT match<br/>frame by frame"]
+    ignored["Unpaired tracked boxes<br/>claim ignored boxes"]
+    identity["One pairing per stream<br/>object to track"]
+    alignment["One pairing per frame<br/>box to box"]
+    mota["Mota"]
+    idf1["Idf1"]
+    hota["Hota"]
 
-    frame --> gate --> clear --> ignored
-    clear --> mota
+    gate --> clear --> mota
     gate --> identity --> idf1
     gate --> alignment --> hota
-    ignored --> mota
-    ignored --> idf1
-    ignored --> hota
+    clear --> ignored
+    ignored -. left out .-> mota
+    ignored -. left out .-> idf1
+    ignored -. left out .-> hota
 ```
 
 | Metric | Pairs            | Looks at                     | Chooses by                          |
@@ -45,27 +65,130 @@ flowchart TD
 | `Idf1` | object and track | the whole stream             | most frames within reach            |
 | `Hota` | boxes, per frame | the whole stream             | total of similarity times alignment |
 
-- **`Mota`** - An object keeps the track of the previous frame while it stays within reach, even
-  where another tracked box lies nearer. The pairs of a frame depend on no later frame.
-- **`Idf1`** - Every object gets at most one track for the whole stream. A box on another track
-  is a miss and that tracked box a false positive, however near the two lie.
-- **`Hota`** - The alignment of an object and a track is what they share over the stream, so a
-  track keeps its object where another box lies nearer. A frame has one pairing, and a pair
-  matches at the localization thresholds its similarity reaches.
+- **CLEAR MOT match** - An object keeps the track of the previous frame while it stays within
+  reach. The other boxes are paired one to one by the smallest total distance.
+- **Left out** - A tracked box without a pair claims an ignored box of its class, nearest first
+  and in score order as in detection. All three metrics leave these boxes out.
 
-All three leave out the tracked boxes that claim an ignored box after the CLEAR MOT match, so a
-box is left out of all of them or of none. `Mota` and `Idf1` match at `match_distance` alone,
-`Hota` at 19 similarity thresholds within it.
+## How the matching differs from 3D detection
 
-How the matching differs from [the detection metrics](detection_3d.md#how-the-detection-metrics-match):
+| Matching      | [3D detection](detection_3d.md#how-the-detection-metrics-match) | Tracking                            |
+| ------------- | --------------------------------------------------------------- | ----------------------------------- |
+| Assignment    | greedy, the highest score claims first                          | one to one with the best total      |
+| Score         | orders the claims of every prediction                           | keeps the boxes from a threshold on |
+| Identity      | none                                                            | track ids and instance ids          |
+| Frames        | each on its own                                                 | in time order, per stream           |
+| Cost          | center or corner distance                                       | center distance                     |
+| Thresholds    | several distances, a match for each                             | one match distance                  |
+| Classes       | per class or class agnostic                                     | per class                           |
+| Ignored boxes | claimed after the counted boxes                                 | claimed after the CLEAR MOT match   |
 
-| Matching      | Detection                              | Tracking                            |
-| ------------- | -------------------------------------- | ----------------------------------- |
-| Assignment    | greedy, the highest score claims first | one to one with the best total      |
-| Score         | orders the claims of every prediction  | keeps the boxes from a threshold on |
-| Identity      | none                                   | track ids and instance ids          |
-| Frames        | each on its own                        | in time order, per stream           |
-| Cost          | center or corner distance              | center distance                     |
-| Thresholds    | several distances, a match for each    | one match distance                  |
-| Classes       | per class or class agnostic            | per class                           |
-| Ignored boxes | claimed after the counted boxes        | claimed after the CLEAR MOT match   |
+## Metrics
+
+One object over eight frames, with the track id on it in every frame, one digit per frame, at no
+distance and `-` for a miss:
+
+| Track id per frame | `mota` | `idf1` | `hota` | What it shows                                       |
+| ------------------ | ------ | ------ | ------ | --------------------------------------------------- |
+| `55555555`         | 1.000  | 1.000  | 1.000  | a perfect track                                     |
+| `5555----`         | 0.500  | 0.667  | 0.500  | misses cost all three                               |
+| `56666666`         | 0.875  | 0.875  | 0.884  | one early ID switch                                 |
+| `55556666`         | 0.875  | 0.500  | 0.707  | the same switch in the middle, `mota` does not move |
+| `56565656`         | 0.125  | 0.500  | 0.707  | seven switches, `mota` alone counts each            |
+
+### Mota
+
+CLEAR MOT accuracy: one minus the errors over the ground truth boxes. Misses and false positives
+outnumber ID switches, so `mota` follows detection.
+
+```mermaid
+flowchart LR
+    fn["Misses"]
+    fp["False positives"]
+    ids["ID switches"]
+    mota["mota = 1 - errors / ground truth boxes"]
+    fn --> mota
+    fp --> mota
+    ids --> mota
+```
+
+| Key                                      | Meaning                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| `mota`, `mota_<class>`                   | one minus misses, false positives and ID switches over `num_gt`    |
+| `motp`, `motp_<class>`                   | mean BEV center distance of the matches in meters, lower is better |
+| `recall`, `precision`                    | matches over the ground truth boxes, and over the tracked boxes    |
+| `id_switches`, `id_switches_<class>`     | matches whose track differs from the last track of their object    |
+| `fragmentations`                         | matches of an object matched before, but not in its previous frame |
+| `id_switches_per_gt_track`               | ID switches over the objects                                       |
+| `num_gt`                                 | ground truth boxes                                                 |
+| `mota_best`, `mota_best_score_threshold` | best `mota` over `score_threshold` and `sweep_score_thresholds`    |
+
+- An ID switch counts once, however long the wrong track lasts.
+- `motp` averages over every match, so a class with many matches weighs more.
+- `mota_best` does not depend on the score calibration.
+
+### Idf1
+
+Identity F1: every object gets at most one track for the whole stream, the one it shares the most
+frames with. `idf1` falls with the time an object spends on another track.
+
+```mermaid
+flowchart LR
+    pair["Object and track<br/>paired over the stream"]
+    idtp["IDTP<br/>boxes of the pair<br/>within reach"]
+    idfn["IDFN<br/>other ground truth boxes"]
+    idfp["IDFP<br/>other tracked boxes"]
+    idf1["idf1 = 2 IDTP /<br/>(2 IDTP + IDFP + IDFN)"]
+    pair --> idtp --> idf1
+    pair --> idfn --> idf1
+    pair --> idfp --> idf1
+```
+
+| Key                    | Meaning                                      |
+| ---------------------- | -------------------------------------------- |
+| `idf1`, `idf1_<class>` | harmonic mean of `idp` and `idr`             |
+| `idp`                  | identity matches over the tracked boxes      |
+| `idr`                  | identity matches over the ground truth boxes |
+
+- A track that follows one object from its first frame to its last scores 1.
+- A box on a counted object under another track than the paired one is a false positive, even
+  next to an ignored box.
+
+### Hota
+
+Higher order tracking accuracy: the geometric mean of a detection and an association accuracy, so
+a miss or a false positive and a box on a wrong track cost alike.
+
+```mermaid
+flowchart LR
+    sim["Similarity<br/>1 - distance / match_distance"]
+    match["Matches at a threshold<br/>0.05 to 0.95"]
+    deta["deta<br/>matches over all boxes"]
+    assa["assa<br/>shared boxes of<br/>object and track"]
+    hota["hota = sqrt(deta x assa)<br/>mean over the thresholds"]
+    sim --> match
+    match --> deta --> hota
+    match --> assa --> hota
+```
+
+| Key                    | Meaning                                                                           |
+| ---------------------- | --------------------------------------------------------------------------------- |
+| `hota`, `hota_<class>` | geometric mean of `deta` and `assa`                                               |
+| `deta`                 | matches over the ground truth boxes plus the tracked boxes less the matches       |
+| `detre`, `detpr`       | matches over the ground truth boxes, and over the tracked boxes                   |
+| `assa`                 | mean over the matches: matches of their object and track over the boxes of either |
+| `assre`, `asspr`       | the same over the boxes of the object alone, and of the track alone               |
+| `loca`                 | mean similarity of the matches, over the thresholds with a match                  |
+
+- **Thresholds** - A pair matches at the thresholds its similarity reaches, 1e-4 of slack
+  included. With a `match_distance` of 2 m they reach from 1.9 m down to 0.1 m. Every key but
+  `loca` is the mean over the 19 thresholds.
+- **Pairing** - A frame pairs its boxes by the largest total of similarity times alignment, what
+  an object and a track share over the stream. A track keeps its object where another box lies
+  nearer.
+- **Localization** - `mota` matches at `match_distance` alone and leaves the distance to `motp`.
+  A track 1 m off at a `match_distance` of 2 m keeps a `mota` of 1 and has a `hota` of 0.526.
+- **Left out boxes** - A box `Mota` leaves out is paired as any other box, and counts as neither
+  a false positive nor a box of its track at the thresholds where it has no match. Where it gets
+  the object, the box CLEAR MOT paired with that object is a false positive at the thresholds
+  above its similarity.
