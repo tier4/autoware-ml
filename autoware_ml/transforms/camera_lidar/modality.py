@@ -62,12 +62,13 @@ class MaskSensorModalities(BaseTransform):
     turn zero, which is a black image as long as no mean and standard deviation normalization
     runs before the transform.
 
-    The ``depth_maps`` of the cameras are LiDAR points projected onto the images. When every
-    lidar is masked they are zeroed, so the transform can run after the transform that builds
-    them. Masking some lidars only needs the transform to run before it, so the depth maps are
-    built from the points that are left; with depth maps already built it raises. Zeroed
-    points are projected there too, from the lidar origin, so mask some lidars with ``remove``
-    when the depth maps are built afterwards.
+    The ``depth_maps`` of the cameras are the LiDAR points that ``LiDARDepthSparseTransform``
+    projects onto the images. Masking every lidar zeroes the depth maps, so
+    ``MaskSensorModalities`` can run after ``LiDARDepthSparseTransform``. Masking some lidars
+    needs ``MaskSensorModalities`` to run before ``LiDARDepthSparseTransform``, so the depth
+    maps are built from the points that are left; if the depth maps are already built,
+    ``MaskSensorModalities`` raises. Mask some lidars with ``remove`` then:
+    ``LiDARDepthSparseTransform`` would project a zeroed point too, at the lidar origin.
 
     The two lidar maskings are not the same input to a model. Zeroed points all sit at the
     sensor origin, so a voxel encoder still receives points. An empty point cloud is what a
@@ -233,7 +234,7 @@ class MaskSensorModalities(BaseTransform):
             raise ValueError(
                 f"{self.__class__.__name__}: the depth maps were built from every lidar, so "
                 f"masking {list(self.masked_lidar_names)} alone would leave their points in "
-                "them. Run the transform before the one that builds the depth maps."
+                "them. Run MaskSensorModalities before LiDARDepthSparseTransform."
             )
         # This is checked in the _validate_required_keys()
         point_cloud_data: BasePoints = (

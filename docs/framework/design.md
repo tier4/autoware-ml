@@ -360,10 +360,11 @@ measured. A source name needs `load_lidar_sources: true` on `LoadPointsFromFile`
 `LoadMultiSweepPointsFromFile`: they then read the index file of each frame, which names the
 points of each source, and every point carries its source through the later transforms.
 
-The LiDAR `depth_maps` of the cameras hold every lidar. Masking every lidar zeroes them, so the
-transform can go at the end of the pipeline, after `LiDARDepthSparseTransform`. Masking some
-lidars needs the transform before `LiDARDepthSparseTransform`, with `lidar_masking: remove`, so
-the depth maps are built from the points that are left; after it, the transform raises.
+The LiDAR `depth_maps` of the cameras, which `LiDARDepthSparseTransform` builds, hold every
+lidar. Masking every lidar zeroes them, so `MaskSensorModalities` can go at the end of the
+pipeline, after `LiDARDepthSparseTransform`. Masking some lidars needs `MaskSensorModalities`
+before `LiDARDepthSparseTransform`, with `lidar_masking: remove`, so the depth maps are built from
+the points that are left; placed after `LiDARDepthSparseTransform`, `MaskSensorModalities` raises.
 
 With its defaults the transform changes nothing, so it can stay in the pipeline and read its
 arguments from config variables that a run overrides:

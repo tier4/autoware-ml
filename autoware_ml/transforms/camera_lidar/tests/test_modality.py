@@ -215,12 +215,15 @@ class TestMaskSensorModalities(unittest.TestCase):
         """Test that one source cannot be masked once the depth maps hold every lidar.
 
         Input: a merged sample with depth maps built from both sources, and LIDAR_LEFT masked.
-        Expected: a ValueError that says to run the transform before the depth maps.
+        Expected: a ValueError that says to run MaskSensorModalities before
+        LiDARDepthSparseTransform.
         Check: the exception and its message.
         """
         sample = LiDARDepthSparseTransform()(build_merged_sample())
 
-        with self.assertRaisesRegex(ValueError, "before the one that builds the depth maps"):
+        with self.assertRaisesRegex(
+            ValueError, "Run MaskSensorModalities before LiDARDepthSparseTransform"
+        ):
             MaskSensorModalities(masked_lidar_names=["LIDAR_LEFT"])(sample)
 
     def test_masking_one_source_before_the_depth_maps_leaves_the_others_in_them(self) -> None:
