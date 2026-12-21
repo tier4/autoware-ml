@@ -199,48 +199,48 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                 "training logits",
                 trained.all_cls_scores[-1, 0, :2],
                 [
-                    [-5.0926685, -4.9046388, -5.2710462, -5.0450602],
-                    [-4.7463284, -3.9926560, -4.1864467, -4.4937391],
+                    [-4.7996016, -4.6549006, -4.9368324, -4.4797134],
+                    [-5.1255569, -4.4570694, -4.9836483, -3.9506669],
                 ],
             ),
             (
                 "training boxes",
                 trained.all_bbox_preds[-1, 0, :2],
                 [
-                    [0.4188611, 0.0577909, 0.0821474, 0.0321054],
-                    [0.3950585, 0.7353254, 0.0599515, 0.0315369],
+                    [0.5792974, 0.3516926, 0.0331899, 0.0450277],
+                    [0.6670545, 0.3481083, 0.0475249, 0.0369810],
                 ],
             ),
             (
                 "query selection boxes",
                 trained.encoder_bbox_preds[0, :2],
                 [
-                    [0.4326125, 0.0729205, 0.0471016, 0.0489068],
-                    [0.3951642, 0.6692883, 0.0482494, 0.0455886],
+                    [0.6225362, 0.3139094, 0.0325410, 0.0504762],
+                    [0.6675881, 0.3289750, 0.0388493, 0.0492244],
                 ],
             ),
             (
                 "denoising boxes",
                 trained.denoising.bbox_preds[-1, 0, :2],
                 [
-                    [0.4867300, 0.6324940, 0.1384946, 0.1885727],
-                    [0.1841097, 0.5447372, 0.0290585, 0.1913008],
+                    [0.4627006, 0.6380308, 0.1489206, 0.1730534],
+                    [0.2479440, 0.6632856, 0.0355898, 0.2366120],
                 ],
             ),
             (
                 "inference logits",
                 inferred.all_cls_scores[-1, 0, :2],
                 [
-                    [-4.7585688, -5.2980542, -5.0616765, -4.9846096],
-                    [-5.3978415, -4.2620835, -2.7276504, -4.0416360],
+                    [-5.1895890, -4.7682791, -4.9537826, -3.9880309],
+                    [-4.9087868, -4.7967601, -4.8710899, -4.4838457],
                 ],
             ),
             (
                 "inference boxes",
                 inferred.all_bbox_preds[-1, 0, :2],
                 [
-                    [0.4107333, 0.0586121, 0.0880483, 0.0368593],
-                    [0.7347142, 0.4303443, 0.0477703, 0.0337800],
+                    [0.6428399, 0.3600739, 0.0444906, 0.0410250],
+                    [0.5581587, 0.3495131, 0.0330064, 0.0462931],
                 ],
             ),
         )
@@ -395,7 +395,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         reached = [
             any(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
             for module in (
-                *decoder.dec_bbox_head,
+                *decoder.decoder.dec_bbox_head,
                 decoder.input_proj,
                 decoder.enc_output,
                 decoder.enc_bbox_head,
@@ -503,9 +503,9 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         """
         decoder = self._decoder()
 
-        for head in [decoder.enc_score_head, *decoder.dec_score_head]:
+        for head in [decoder.enc_score_head, *decoder.decoder.dec_score_head]:
             torch.testing.assert_close(torch.sigmoid(head.bias), torch.full((NUM_CLASSES,), 0.01))
-        for head in [decoder.enc_bbox_head, *decoder.dec_bbox_head]:
+        for head in [decoder.enc_bbox_head, *decoder.decoder.dec_bbox_head]:
             self.assertEqual(head.layers[-1].weight.abs().sum().item(), 0.0)
             self.assertEqual(head.layers[-1].bias.abs().sum().item(), 0.0)
 
@@ -514,9 +514,9 @@ class TestRTDETRv2Decoder(unittest.TestCase):
 
         Input: the decoders of RT-DETRv2-S (3 layers) and -M (6 layers) as trained on T4
         data: 8 classes, 256 channels, 300 queries, 3 levels of 4 points, cached anchors.
-        Expected: the same entry count per submodule and the same shapes of sampled entries
-        as the decoder in RT-DETRv2 checkpoints of the official code, except the anchors,
-        which are generated rather than saved.
+        Expected: the entries and shapes of the decoder in RT-DETRv2 checkpoints of the
+        official code, with the query position, score and box heads of the decoder layers under
+        ``decoder.``, and without the anchors, which are generated rather than saved.
         Check: the state dict entry counts and the shapes of the listed entries.
         """
         shapes = {
@@ -527,9 +527,10 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             "decoder.layers.0.cross_attn.num_points_scale": (12,),
             "decoder.layers.0.linear1.weight": (1024, 256),
             "denoising_class_embed.weight": (9, 256),
-            "query_pos_head.layers.0.weight": (512, 4),
+            "decoder.query_pos_head.layers.0.weight": (512, 4),
             "enc_bbox_head.layers.2.weight": (4, 256),
-            "dec_score_head.0.weight": (8, 256),
+            "decoder.dec_score_head.0.weight": (8, 256),
+            "decoder.dec_bbox_head.0.layers.2.weight": (4, 256),
         }
         for num_layers in (3, 6):
             with self.subTest(num_layers=num_layers):
@@ -545,14 +546,13 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                     dict(Counter(key.split(".")[0] for key in state)),
                     {
                         "input_proj": 18,
-                        "decoder": 23 * num_layers,
+                        # 23 per layer, its score head 2 and box head 6, the query position
+                        # head 4.
+                        "decoder": 31 * num_layers + 4,
                         "denoising_class_embed": 1,
-                        "query_pos_head": 4,
                         "enc_output": 4,
                         "enc_score_head": 2,
                         "enc_bbox_head": 6,
-                        "dec_score_head": 2 * num_layers,
-                        "dec_bbox_head": 6 * num_layers,
                     },
                 )
                 self.assertEqual({key: tuple(state[key].shape) for key in shapes}, shapes)

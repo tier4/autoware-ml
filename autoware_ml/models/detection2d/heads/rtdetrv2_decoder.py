@@ -23,8 +23,10 @@ RT-DETRv2 config uses is kept: class-aware query selection, no learned query con
 decoder level per encoder output. The attention samples with ``grid_sample``; the "discrete"
 sampling of the ``*_dsp`` configs is not ported.
 
-Parameter names match the official code, so its checkpoints load with ``strict=True`` once the
-``decoder.`` prefix is stripped and the two anchor buffers, ``anchors`` and ``valid_mask``, are
+Parameter names match the official code, except that the prediction heads of the decoder
+layers belong to :class:`RTDETRv2RefinementDecoder`. Official checkpoints load once the
+``decoder.`` prefix is stripped, ``query_pos_head``, ``dec_score_head`` and ``dec_bbox_head``
+are moved under ``decoder.``, and the two anchor buffers, ``anchors`` and ``valid_mask``, are
 dropped: they are generated from ``eval_spatial_size`` here instead of being saved.
 """
 
@@ -158,7 +160,9 @@ class RTDETRv2Decoder(nn.Module):
         decoder_layer = RTDETRv2DecoderLayer(
             hidden_dim, num_heads, dim_feedforward, dropout, len(feat_channels), num_points
         )
-        self.decoder = RTDETRv2RefinementDecoder(decoder_layer, num_layers, eval_idx)
+        self.decoder = RTDETRv2RefinementDecoder(
+            decoder_layer, num_layers, num_classes, hidden_dim, eval_idx
+        )
 
         self.num_denoising = num_denoising
         self.label_noise_ratio = label_noise_ratio
@@ -169,18 +173,9 @@ class RTDETRv2Decoder(nn.Module):
             )
             nn.init.normal_(self.denoising_class_embed.weight[:-1])
 
-        self.query_pos_head = RTDETRv2MLP(4, 2 * hidden_dim, hidden_dim, 2)
-
         self.enc_output = RTDETRv2EncoderOutput(hidden_dim)
         self.enc_score_head = nn.Linear(hidden_dim, num_classes)
         self.enc_bbox_head = RTDETRv2MLP(hidden_dim, hidden_dim, 4, 3)
-
-        self.dec_score_head = nn.ModuleList(
-            nn.Linear(hidden_dim, num_classes) for _ in range(num_layers)
-        )
-        self.dec_bbox_head = nn.ModuleList(
-            RTDETRv2MLP(hidden_dim, hidden_dim, 4, 3) for _ in range(num_layers)
-        )
 
         # Non-persistent, unlike the official code, so the cache follows eval_spatial_size.
         self._anchor_spatial_shapes: list[list[int]] | None = None
@@ -203,18 +198,12 @@ class RTDETRv2Decoder(nn.Module):
         self._reset_parameters()
 
     def _reset_parameters(self) -> None:
-        """Start every class at a 1% score and every box at its anchor or reference."""
+        """Start every class at a 1% score and every box at its anchor."""
         bias = -math.log((1 - 0.01) / 0.01)
         nn.init.constant_(self.enc_score_head.bias, bias)
         nn.init.constant_(self.enc_bbox_head.layers[-1].weight, 0)
         nn.init.constant_(self.enc_bbox_head.layers[-1].bias, 0)
-        for score_head, bbox_head in zip(self.dec_score_head, self.dec_bbox_head):
-            nn.init.constant_(score_head.bias, bias)
-            nn.init.constant_(bbox_head.layers[-1].weight, 0)
-            nn.init.constant_(bbox_head.layers[-1].bias, 0)
         nn.init.xavier_uniform_(self.enc_output.proj.weight)
-        nn.init.xavier_uniform_(self.query_pos_head.layers[0].weight)
-        nn.init.xavier_uniform_(self.query_pos_head.layers[1].weight)
         for proj in self.input_proj:
             nn.init.xavier_uniform_(proj.conv.weight)
 
@@ -433,9 +422,6 @@ class RTDETRv2Decoder(nn.Module):
             decoder_input.ref_points_unact,
             memory,
             spatial_shapes,
-            self.dec_bbox_head,
-            self.dec_score_head,
-            self.query_pos_head,
             attn_mask=denoising.attn_mask if denoising is not None else None,
         )
 
@@ -480,8 +466,5 @@ class RTDETRv2Decoder(nn.Module):
             decoder_input.ref_points_unact,
             memory,
             spatial_shapes,
-            self.dec_bbox_head,
-            self.dec_score_head,
-            self.query_pos_head,
         )
         return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
