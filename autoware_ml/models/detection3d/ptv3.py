@@ -35,7 +35,6 @@ from torch.onnx.operators import shape_as_tensor
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
-    TransFusionHeadOutputs,
 )
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
@@ -585,11 +584,4 @@ class PTv3Detection3DModel(PTv3BaseModel):
             KeyError: If ``outputs`` misses one of the head's exported outputs.
         """
         del multi_task_batch_inputs
-        return self.bbox_head.decode_outputs(
-            Detection3DHeadOutputs(
-                center_head_outputs=None,
-                transfusion_head_outputs=TransFusionHeadOutputs.from_export_tensors(
-                    outputs, self.bbox_head.export_output_names
-                ),
-            )
-        )
+        return self.bbox_head.decode_export_tensors(outputs)

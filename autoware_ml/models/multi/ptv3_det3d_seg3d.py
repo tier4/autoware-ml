@@ -36,7 +36,6 @@ from torch.optim.lr_scheduler import LRScheduler
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
-    TransFusionHeadOutputs,
 )
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
@@ -61,7 +60,6 @@ from autoware_ml.models.segmentation3d.heads.ptv3 import (
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.segmentation3d.ptv3_base import (
-    SEG3D_HEAD_OUTPUT_NAMES,
     PTv3BaseModel,
     PTv3EncoderExportModule,
     PTv3Seg3DHeadExportModule,
@@ -350,18 +348,10 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
         Raises:
             KeyError: If ``outputs`` misses an output of one of the two heads.
         """
-        pred_labels_name, pred_probs_name = SEG3D_HEAD_OUTPUT_NAMES
-        detection3d_predictions = self.bbox_head.decode_outputs(
-            Detection3DHeadOutputs(
-                center_head_outputs=None,
-                transfusion_head_outputs=TransFusionHeadOutputs.from_export_tensors(
-                    outputs, self.bbox_head.export_output_names
-                ),
-            )
-        )
+        detection3d_predictions = self.bbox_head.decode_export_tensors(outputs)
         return ModelPredictions(
             detection3d_predictions=detection3d_predictions.detection3d_predictions,
             segmentation3d_predictions=segmentation3d_predict_deployed_outputs(
-                outputs[pred_labels_name], outputs[pred_probs_name], multi_task_batch_inputs
+                outputs, multi_task_batch_inputs
             ),
         )

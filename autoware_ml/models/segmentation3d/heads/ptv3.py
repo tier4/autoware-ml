@@ -46,6 +46,7 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     prepare_point_module_for_export,
     set_block_serialization_order,
 )
+from autoware_ml.models.segmentation3d.ptv3_base import SEG3D_HEAD_OUTPUT_NAMES
 from autoware_ml.utils.point_cloud.structures import Point
 
 
@@ -661,9 +662,7 @@ def segmentation3d_predict_outputs(
 
 
 def segmentation3d_predict_deployed_outputs(
-    pred_labels: Int64[torch.Tensor, " num_voxels"],
-    pred_probs: Float[torch.Tensor, "num_voxels num_classes"],
-    batch_inputs: ModelBatchInputs,
+    outputs: Mapping[str, Shaped[torch.Tensor, "*shape"]], batch_inputs: ModelBatchInputs
 ) -> Segmentation3DPredictions:
     """Format the labels and probabilities of the deployed head for the current-frame points.
 
@@ -671,20 +670,26 @@ def segmentation3d_predict_deployed_outputs(
     are gathered as they are, for the points :func:`segmentation3d_predict_outputs` predicts for.
 
     Args:
-        pred_labels: Predicted class of every voxel.
-        pred_probs: Softmax probability of every class per voxel.
+        outputs: The deployed head outputs by name: ``pred_labels``, the predicted class of
+            every voxel, and ``pred_probs``, the softmax probability of every class per voxel.
         batch_inputs: Model inputs with the points and their voxels.
 
     Returns:
         The predicted label and the class probabilities of every current-frame point inside
         the voxel grid, in batch order, and the mask of those points.
+
+    Raises:
+        KeyError: If ``outputs`` misses ``pred_labels`` or ``pred_probs``.
     """
+    pred_labels_name, pred_probs_name = SEG3D_HEAD_OUTPUT_NAMES
+    pred_labels: Int64[torch.Tensor, " num_voxels"] = outputs[pred_labels_name]
+    pred_probs: Float[torch.Tensor, "num_voxels num_classes"] = outputs[pred_probs_name]
     point_batch, voxels_data, _ = voxelized_points(batch_inputs)
     predicted = _predicted_point_mask(point_batch, voxels_data)
     point_voxel_indices = voxels_data.point_voxel_indices
     return Segmentation3DPredictions(
         pred_labels=gather_voxel_rows(pred_labels, point_voxel_indices, predicted),
-        # A half precision engine returns its probabilities in half precision.
+        # The field is float32, and an engine built elsewhere may bind half precision outputs.
         pred_probs=gather_voxel_rows(pred_probs, point_voxel_indices, predicted).float(),
         point_mask=predicted,
     )

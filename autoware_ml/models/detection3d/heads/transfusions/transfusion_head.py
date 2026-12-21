@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 from types import MappingProxyType
 
-from jaxtyping import Bool, Float32, Int32, Int64
+from jaxtyping import Bool, Float32, Int32, Int64, Shaped
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -927,6 +927,29 @@ class TransFusionHead(nn.Module):
             if name != "vel" or self.use_velocity
         )
         return ("dense_heatmap", "query_heatmap_score", "query_labels", *branches)
+
+    def decode_export_tensors(
+        self, tensors: Mapping[str, Shaped[torch.Tensor, "*shape"]]
+    ) -> ModelPredictions:
+        """Decode the tensors a graph exported under :attr:`export_output_names`.
+
+        Args:
+            tensors: The exported head outputs by name.
+
+        Returns:
+            The predictions :meth:`decode_outputs` gives for the same head outputs.
+
+        Raises:
+            KeyError: If ``tensors`` misses one of the exported outputs.
+        """
+        return self.decode_outputs(
+            Detection3DHeadOutputs(
+                center_head_outputs=None,
+                transfusion_head_outputs=TransFusionHeadOutputs.from_export_tensors(
+                    tensors, self.export_output_names
+                ),
+            )
+        )
 
     def decode_outputs(self, outputs: Detection3DHeadOutputs) -> ModelPredictions:
         """Decode predictions into metric-space boxes.

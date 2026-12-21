@@ -41,7 +41,6 @@ from autoware_ml.models.segmentation3d.heads.ptv3 import (
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.segmentation3d.ptv3_base import (
-    SEG3D_HEAD_OUTPUT_NAMES,
     PTv3BaseModel,
     PTv3EncoderExportModule,
     PTv3Seg3DHeadExportModule,
@@ -183,9 +182,8 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
         Raises:
             KeyError: If ``outputs`` misses ``pred_labels`` or ``pred_probs``.
         """
-        pred_labels_name, pred_probs_name = SEG3D_HEAD_OUTPUT_NAMES
         return ModelPredictions(
             segmentation3d_predictions=segmentation3d_predict_deployed_outputs(
-                outputs[pred_labels_name], outputs[pred_probs_name], multi_task_batch_inputs
+                outputs, multi_task_batch_inputs
             )
         )
