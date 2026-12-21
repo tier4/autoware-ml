@@ -166,6 +166,15 @@ class TestLocalization(unittest.TestCase):
             self.assertAlmostEqual(report[name], 10 / 19)
         self.assertAlmostEqual(report["loca"], 0.5)
 
+    def test_a_box_just_below_a_threshold_does_not_reach_it(self) -> None:
+        """
+        Input: one object followed by track 5 at 1.001 m, a similarity of 0.4995.
+        Expected: the box matches at the 9 thresholds up to 0.45 and misses 0.5, a HOTA of 9/19.
+        """
+        report = _report([[tracking_frame([0.0], [1], [1.001], [5])]])
+
+        self.assertAlmostEqual(report["hota"], 9 / 19)
+
     def test_a_box_out_of_reach_matches_at_no_threshold(self) -> None:
         """
         Input: one object and track 5 at 3 m from it, beyond the 2 m match distance.
@@ -206,6 +215,21 @@ class TestLocalization(unittest.TestCase):
         report = _report([frames])
 
         self.assertAlmostEqual(report["asspr"], 15 / 19)
+
+    def test_the_boxes_of_an_object_off_its_track_lower_its_alignment(self) -> None:
+        """
+        Input: objects 2 and 1 at 1 m and 0 m with track 5 between them, 0.5 m from both, then
+          two frames with object 2 alone.
+        Expected: both objects share as much with the track, but object 2 holds three boxes and
+          object 1 one, so the first frame pairs object 1. Its one box matches at the 15
+          thresholds up to 0.75, an association recall of 15/19, where a match of object 2 shares
+          1 of its 3 boxes.
+        """
+        frames = [tracking_frame([1.0, 0.0], [2, 1], [0.5], [5])]
+        frames += [tracking_frame([1.0], [2], [], []) for _ in range(2)]
+        report = _report([frames])
+
+        self.assertAlmostEqual(report["assre"], 15 / 19)
 
     def test_a_track_shares_more_with_the_object_it_lies_nearer_to(self) -> None:
         """
@@ -386,6 +410,52 @@ class TestHotaCounts(unittest.TestCase):
         report = _report([frames])
 
         self.assertAlmostEqual(report["detpr"], (55 / 7 + 6) / 19)
+        self.assertAlmostEqual(report["asspr"], (27.5 / 6 + 14) / 19)
+
+    def test_a_left_out_box_out_of_reach_changes_no_pairing(self) -> None:
+        """
+        Input: an object with track 6 at 0.5 m on one side and track 5 at 0.5 m on the other,
+          then the object on track 7 over two frames with track 6 at 50 m in the first, and with
+          track 5 on an ignored box, 1.99 m from the object or 2.01 m.
+        Expected: track 5 is left out in both frames and matches at no threshold there, so every
+          metric is the same on either side of the match distance. Its boxes still weigh its
+          alignment, so the first frame pairs track 6 as without the ignored boxes: that match
+          shares 1 of the 2 boxes of track 6 at the 15 thresholds up to 0.75, next to the two
+          matches of track 7, an association precision of (12.5 + 4) / 19.
+        """
+
+        def frames(ignored_x: float) -> list[TrackingFrame]:
+            return [
+                tracking_frame([0.0], [1], [-0.5, 0.5], [6, 5]),
+                tracking_frame(
+                    [0.0], [1], [0.0, 50.0, ignored_x], [7, 6, 5], ignored_x=[ignored_x]
+                ),
+                tracking_frame([0.0], [1], [0.0, ignored_x], [7, 5], ignored_x=[ignored_x]),
+            ]
+
+        report = _report([frames(1.99)])
+
+        self.assertEqual(report, _report([frames(2.01)]))
+        self.assertAlmostEqual(report["asspr"], (12.5 + 4) / 19)
+
+    def test_a_left_out_box_that_gets_the_object_holds_it_at_every_threshold(self) -> None:
+        """
+        Input: an object on track 5, then with track 5 at 0.2 m, track 6 at 1.4 m and an ignored
+          box at 1.5 m, then on track 6 over six frames.
+        Expected: the second frame pairs the left out track 6 with the object at a similarity of
+          0.3. All 8 ground truth boxes match up to that threshold, with the box of track 5 as a
+          false positive, 8 of 9. Above it the object of the second frame is a miss and the box
+          of track 6 no tracked box, 7 of 9 over the other 13 thresholds, as without the ignored
+          box.
+        """
+        frames = [
+            tracking_frame([0.0], [1], [0.0], [5]),
+            tracking_frame([0.0], [1], [0.2, 1.4], [5, 6], ignored_x=[1.5]),
+        ]
+        frames += [tracking_frame([0.0], [1], [0.0], [6]) for _ in range(6)]
+        report = _report([frames])
+
+        self.assertAlmostEqual(report["deta"], 139 / 171)
 
     def test_a_box_below_the_score_threshold_leaves(self) -> None:
         """

@@ -140,22 +140,6 @@ class TrackingMatcher:
         )
 
 
-def stream_positions(
-    frame_ids: list[Int64[np.ndarray, " num_boxes"]],
-) -> tuple[int, list[Int64[np.ndarray, " num_boxes"]]]:
-    """Index the boxes of every frame by the identity they carry over a stream.
-
-    Args:
-        frame_ids: Instance or track ids of the boxes of every frame of the stream.
-
-    Returns:
-        The number of identities of the stream, and for every frame the position of its boxes
-        among those identities, in id order.
-    """
-    stream_ids = np.unique(np.concatenate(frame_ids)) if frame_ids else np.zeros(0, dtype=np.int64)
-    return int(stream_ids.shape[0]), [np.searchsorted(stream_ids, ids) for ids in frame_ids]
-
-
 @dataclass(frozen=True)
 class ClearMotMatch:
     """CLEAR MOT match of the boxes of one class in one frame.
@@ -261,3 +245,20 @@ class ClearMotStreamMatcher:
             )
         self._previous_tracks = tracks
         return matches
+
+
+def stream_positions(
+    frame_ids: list[Int64[np.ndarray, " num_boxes"]],
+) -> tuple[int, list[Int64[np.ndarray, " num_boxes"]]]:
+    """Index the boxes of every frame by the identity they carry over a stream.
+
+    Args:
+        frame_ids: Instance or track ids of the boxes of every frame of the stream, of one frame
+            at least.
+
+    Returns:
+        The number of identities of the stream, and for every frame the position of its boxes
+        among those identities, in id order.
+    """
+    stream_ids = np.unique(np.concatenate(frame_ids))
+    return int(stream_ids.shape[0]), [np.searchsorted(stream_ids, ids) for ids in frame_ids]

@@ -390,13 +390,13 @@ class TestHotaInTheSuite(unittest.TestCase):
 
     def test_a_box_on_a_threshold_reaches_it_off_the_origin(self) -> None:
         """
-        Input: one object at 10 m followed by track 5 at 11.8 m, a similarity of 0.1 that the
-          float32 boxes of the suite round.
+        Input: one object at 100 m followed by track 5 at 101.8 m, a similarity of 0.1 that the
+          float32 boxes of the suite round by more than 1e-6, and at 100.1 m.
         Expected: the box matches at the two thresholds 0.05 and 0.1, a HOTA of 2/19, and at all
           19 with the track 0.1 m from the object.
         """
-        on_low = _report([_frame([10.0], [1], [11.8], [5])], components=[Hota()])
-        on_high = _report([_frame([10.0], [1], [10.1], [5])], components=[Hota()])
+        on_low = _report([_frame([100.0], [1], [101.8], [5])], components=[Hota()])
+        on_high = _report([_frame([100.0], [1], [100.1], [5])], components=[Hota()])
 
         self.assertAlmostEqual(on_low["hota"], 2 / 19, delta=1e-6)
         self.assertAlmostEqual(on_high["hota"], 1.0, delta=1e-6)

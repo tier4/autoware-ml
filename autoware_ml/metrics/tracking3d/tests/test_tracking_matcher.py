@@ -398,8 +398,10 @@ class TestStreamPositions(unittest.TestCase):
         """
         Input: frames with the ids 7 and 3, then 9 and 7, then none.
         Expected: three identities, 3, 7 and 9 at the positions 0, 1 and 2, and no position for
-          the frame without a box.
+          the frame without a box. A stream without a frame has no ids to index and is refused.
         """
+        with self.assertRaises(ValueError):
+            stream_positions([])
         num_ids, positions = stream_positions(
             [
                 np.array([7, 3], dtype=np.int64),
