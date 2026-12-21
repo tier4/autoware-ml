@@ -59,6 +59,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state impor
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
     build_sparse4d_head,
+    fp32_export_modules,
     gt_batch,
     make_anchor,
     random_stage,
@@ -499,6 +500,7 @@ class TestSparse4DModel(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "frame metadata"):
             model(build_inputs())
 
+    @fp32_export_modules()
     def test_split_export_decodes_like_the_head_and_carries_the_bank_state(self) -> None:
         """
         Input: the det head graph of three encoder stages whose head samples the two fused ones,
@@ -543,6 +545,7 @@ class TestSparse4DModel(unittest.TestCase):
         self.assertFalse(torch.equal(frames[1]["classification"], frames[0]["classification"]))
 
     @requires_cuda_spconv
+    @fp32_export_modules()
     def test_the_deployment_reproduces_forward(self) -> None:
         """
         Input: a model whose window at every level is that level's voxel count, in eval mode,
@@ -594,11 +597,12 @@ class TestSparse4DModel(unittest.TestCase):
                 self._check_det_head_export(path, enc_channels, feature_strides)
 
     @requires_cuda_spconv
-    def test_det_head_exports_in_fp32(self) -> None:
+    def test_det_head_exports_its_layers_in_bf16(self) -> None:
         """
         Input: the split det head exported to ONNX.
-        Expected: every float value of the graph is fp32, and every aggregation node reads fp32
-        keypoints, weights and features and int32 grids and returns fp32.
+        Expected: the layers run in bf16, the graph inputs and outputs stay fp32 or integer, and
+        every aggregation node reads fp32 keypoints, weights and features and int32 grids and
+        returns fp32.
         """
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "det3d_head.onnx"
@@ -630,7 +634,8 @@ class TestSparse4DModel(unittest.TestCase):
                     [types[name] for name in (*node.input, *node.output)],
                     [fp32, fp32, fp32, fp32, int32, int32, fp32],
                 )
-        self.assertFalse({bf16, onnx.TensorProto.FLOAT16} & set(types.values()))
+        self.assertIn(bf16, set(types.values()))
+        self.assertNotIn(onnx.TensorProto.FLOAT16, set(types.values()))
 
     def _det_head_export_spec(
         self, enc_channels: tuple[int, ...], feature_strides: tuple[int, ...]

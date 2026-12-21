@@ -570,7 +570,8 @@ class Sparse4DHeadExportModule(nn.Module):
     """Export-only temporal Sparse4D head consuming the encoder stages the pyramid fuses.
 
     The graph inputs are the stage features from the finest to the deepest stage, the pooling
-    clusters and the voxel coordinates of every stage but the deepest, then the bank state.
+    clusters and the voxel coordinates of every stage but the deepest, then the bank state. The
+    graph runs its layers in bf16 under autocast, whatever precision the model trained at.
     """
 
     def __init__(
@@ -630,8 +631,9 @@ class Sparse4DHeadExportModule(nn.Module):
         Returns:
             The configured outputs of :meth:`Sparse4DHead.forward_temporal_export`, in order.
         """
-        fused = fuse_export_stages(self.det_fusion, inputs)
-        outputs = self.bbox_head.forward_temporal_export(
-            fused.stages, TemporalStateInputs(*fused.rest)
-        )._asdict()
+        with torch.autocast(inputs[0].device.type, dtype=torch.bfloat16):
+            fused = fuse_export_stages(self.det_fusion, inputs)
+            outputs = self.bbox_head.forward_temporal_export(
+                fused.stages, TemporalStateInputs(*fused.rest)
+            )._asdict()
         return tuple(outputs[name] for name in self.output_names)
