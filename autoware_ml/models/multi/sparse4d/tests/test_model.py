@@ -250,7 +250,7 @@ class TestSparse4DModel(unittest.TestCase):
                 model.reset_streams()
                 batch, outputs = _three_frame_step(model, padding, key_frames)
                 with mock.patch.object(model.bbox_head, "loss", wraps=model.bbox_head.loss) as loss:
-                    losses = model.detection3d_losses(batch, outputs).named()
+                    losses = model.detection3d_losses(batch, outputs).losses.named()
 
                 self.assertEqual(loss.call_args.args[0].classification.shape[0], len(lanes))
                 self.assertEqual(loss.call_args.args[4], lanes)
