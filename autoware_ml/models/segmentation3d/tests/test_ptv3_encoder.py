@@ -20,7 +20,6 @@ import itertools
 import math
 import unittest
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
 
 import pytest
