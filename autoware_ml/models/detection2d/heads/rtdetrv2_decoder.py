@@ -619,8 +619,9 @@ class RTDETRv2Decoder(nn.Module):
         labels = gt_labels.long()
         boxes = gt_boxes.float()
         if labels.shape[1] == 0:
-            # The gather of the assigned boxes in _losses cannot index a width-0 dimension;
-            # one padded column, never valid, gives it a box to gather for the background.
+            # The gather of the assigned boxes in _compute_query_losses cannot index a width-0
+            # dimension; one padded column, never valid, gives it a box to gather for the
+            # background.
             labels = labels.new_full((labels.shape[0], 1), -1)
             boxes = boxes.new_zeros((boxes.shape[0], 1, 4))
         valid = torch.arange(labels.shape[1], device=labels.device) < num_valid_boxes.to(
@@ -672,7 +673,7 @@ class RTDETRv2Decoder(nn.Module):
                 outputs.all_cls_scores[layer], outputs.all_bbox_preds[layer], labels, boxes, valid
             )
             losses.update(
-                self._losses(
+                self._compute_query_losses(
                     outputs.all_cls_scores[layer],
                     outputs.all_bbox_preds[layer],
                     gt_inds,
@@ -709,7 +710,7 @@ class RTDETRv2Decoder(nn.Module):
         gt_inds = self._match(
             outputs.encoder_cls_scores, outputs.encoder_bbox_preds, labels, boxes, valid
         )
-        return self._losses(
+        return self._compute_query_losses(
             outputs.encoder_cls_scores,
             outputs.encoder_bbox_preds,
             gt_inds,
@@ -755,7 +756,7 @@ class RTDETRv2Decoder(nn.Module):
         losses: dict[str, Float32[Tensor, ""]] = {}
         for layer in range(denoising.cls_scores.shape[0]):
             losses.update(
-                self._losses(
+                self._compute_query_losses(
                     denoising.cls_scores[layer],
                     denoising.bbox_preds[layer],
                     gt_inds,
@@ -839,7 +840,7 @@ class RTDETRv2Decoder(nn.Module):
             gt_inds[image, indices] = box_index + 1
         return gt_inds
 
-    def _losses(
+    def _compute_query_losses(
         self,
         logits: Float[Tensor, "batch_size num_queries num_classes"],
         bbox_preds: Float[Tensor, "batch_size num_queries 4"],
