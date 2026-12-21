@@ -107,7 +107,7 @@ class MyModel(ModuleBaseModel):
 
 5. **Metrics read `build_eval_output()`** - At validation and test the mixin feeds the typed
    `EvalOutput` it returns into every attached metric suite, see
-   [Metrics](../framework/metrics.md).
+   [Metrics](../metrics/design.md).
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
    `_partial_: true` in the YAML config. Override `build_optimizer_groups()` to expose parameter

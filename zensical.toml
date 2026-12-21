@@ -7,6 +7,9 @@ copyright = """
 Copyright &copy; 2026 TIER IV, Inc.
 """
 
+# Colors and labels of the figures of the metrics pages
+extra_css = ["stylesheets/metrics.css"]
+
 nav = [
   { "Home" = "index.md" },
   { "Getting Started" = [
@@ -16,10 +19,16 @@ nav = [
   ]},
   { "Framework" = [
     { "Design" = "framework/design.md" },
-    { "Metrics" = "framework/metrics.md" },
     { "Visualization" = "framework/visualization.md" },
     { "Identity" = "framework/identity.md" },
     { "Troubleshooting" = "framework/troubleshooting.md" },
+  ]},
+  { "Metrics" = [
+    { "Design" = "metrics/design.md" },
+    { "Detection" = "metrics/detection.md" },
+    { "Segmentation" = "metrics/segmentation.md" },
+    { "Tracking" = "metrics/tracking.md" },
+    { "Prediction" = "metrics/prediction.md" },
   ]},
   { "Databases" = [
     { "Design" = "databases/design.md" },
