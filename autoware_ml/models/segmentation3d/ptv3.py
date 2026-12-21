@@ -152,7 +152,8 @@ class PTv3Segmentation3DModel(PTv3BaseModel):
             outputs: Segmentation head outputs returned by :meth:`forward`.
 
         Returns:
-            The predicted labels and probabilities.
+            The predicted label and the class probabilities of every current-frame point inside
+            the voxel grid, and the mask of those points.
         """
         return ModelPredictions(
             segmentation3d_predictions=segmentation3d_predict_outputs(

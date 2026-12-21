@@ -106,6 +106,30 @@ class TestDeclarationKeepsTheModelMode(unittest.TestCase):
             self.assertTrue(model.voxel_encoder.training, type(model).__name__)
 
 
+class TestSerializedGridCoords(unittest.TestCase):
+    """The grid coordinates the serialized points export for the stages a head can rebuild."""
+
+    def test_every_stage_exports_the_grid_coordinates_of_its_voxels(self) -> None:
+        """Test that point_grid_coord_i holds the voxel coordinates of encoder stage i.
+
+        Input: a segmentation model with three encoder stages and one serialized batch.
+        Expected: point_grid_coord_0 is the input level's voxel coordinates and
+            point_grid_coord_1 the coordinates of the level pooled once, both as exported for
+            the encoder's pooling.
+        Check: the two exported tensors against the input and the pooled coordinates.
+        """
+        model = build_seg3d_model(
+            patch_sizes=(4, 4, 4), enc_channels=(8, 16, 32), dec_depths=(1, 1)
+        ).eval()
+
+        tensors = model.serialize_points(build_inputs())
+
+        torch.testing.assert_close(tensors["point_grid_coord_0"], tensors["grid_coord"])
+        torch.testing.assert_close(
+            tensors["point_grid_coord_1"], tensors["serialized_pooling_0_grid_coord"]
+        )
+
+
 @REQUIRES_SPARSE_CUDA
 class TestSeg3dDeployment(unittest.TestCase):
     """The segmentation model's deployment graphs and the export specs derived from them."""
