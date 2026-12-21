@@ -17,26 +17,156 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Self
 
 import numpy as np
+from jaxtyping import Bool, Float, Int64
 from scipy.optimize import linear_sum_assignment
 
 from autoware_ml.metrics.base import EvalStage, Metric
 from autoware_ml.metrics.report import MetricReport
-from autoware_ml.metrics.tracking3d.structures import HotaCounts, TrackingState
+from autoware_ml.metrics.tracking3d.structures import (
+    HOTA_LOCALIZATION_THRESHOLDS,
+    HotaCounts,
+    HotaCurve,
+    TrackingState,
+)
 from autoware_ml.metrics.tracking3d.tracking_matcher import (
     ClearMotMatch,
     ClearMotStreamMatcher,
     stream_positions,
 )
 
-# Localization thresholds of HOTA, 0.05 to 0.95 in steps of 0.05 as its paper sets them
-_LOCALIZATION_THRESHOLDS = np.arange(1, 20) / 20.0
+_LOCALIZATION_THRESHOLDS = np.array(HOTA_LOCALIZATION_THRESHOLDS)
 # A similarity this far below a threshold still reaches it, 0.2 mm at a match distance of 2 m.
 # The suite hands over float32 centers, which round the distance of a box on a threshold by up
 # to 1e-5 m at 100 m from the origin, a similarity of 5e-6 there.
 _THRESHOLD_SLACK = 1e-4
+
+
+@dataclass(frozen=True)
+class _HotaFrame:
+    """Boxes of one class in one frame, placed among the objects and the tracks of their stream.
+
+    Attributes:
+        gt_positions: Position of every ground truth box among the objects of the stream.
+        pred_positions: Position of every tracked box among the tracks of the stream.
+        similarity: Similarity of every ground truth and tracked box pair.
+        left_out: Whether the CLEAR MOT match of the frame leaves the tracked box out.
+    """
+
+    gt_positions: Int64[np.ndarray, " num_gts"]
+    pred_positions: Int64[np.ndarray, " num_preds"]
+    similarity: Float[np.ndarray, "num_gts num_preds"]
+    left_out: Bool[np.ndarray, " num_preds"]
+
+    def pair(
+        self, alignment: Float[np.ndarray, "num_objects num_tracks"]
+    ) -> tuple[Int64[np.ndarray, " num_pairs"], Int64[np.ndarray, " num_pairs"]]:
+        """Pair the boxes one to one with the largest total of alignment times similarity.
+
+        Args:
+            alignment: Alignment of every object and track of the stream.
+
+        Returns:
+            Indices of the ground truth and of the tracked box of every pair, among the boxes of
+            the frame.
+        """
+        return linear_sum_assignment(
+            alignment[np.ix_(self.gt_positions, self.pred_positions)] * self.similarity,
+            maximize=True,
+        )
+
+
+@dataclass(frozen=True)
+class _HotaStream:
+    """Boxes of one class over one stream, indexed by their object and their track.
+
+    Attributes:
+        num_objects: Objects of the stream.
+        num_tracks: Tracks of the stream.
+        frames: Frames of the stream that hold a box of the class, in time order.
+    """
+
+    num_objects: int
+    num_tracks: int
+    frames: list[_HotaFrame]
+
+    @classmethod
+    def from_matches(cls, matches: list[ClearMotMatch]) -> Self:
+        """Index the boxes of every frame among the objects and the tracks of the stream.
+
+        Args:
+            matches: CLEAR MOT match of the class in every frame of the stream that holds a box
+                of it, in time order.
+
+        Returns:
+            The stream of the class.
+        """
+        num_objects, gt_positions = stream_positions([match.matcher.gt_ids for match in matches])
+        num_tracks, pred_positions = stream_positions([match.matcher.pred_ids for match in matches])
+        return cls(
+            num_objects=num_objects,
+            num_tracks=num_tracks,
+            frames=[
+                _HotaFrame(
+                    gt_positions=frame_gt_positions,
+                    pred_positions=frame_pred_positions,
+                    similarity=match.matcher.similarity,
+                    left_out=np.isin(np.arange(frame_pred_positions.shape[0]), match.left_out),
+                )
+                for frame_gt_positions, frame_pred_positions, match in zip(
+                    gt_positions, pred_positions, matches, strict=True
+                )
+            ],
+        )
+
+    def num_gt_boxes(self) -> Int64[np.ndarray, " num_objects"]:
+        """Ground truth boxes of every object."""
+        return np.bincount(
+            np.concatenate([frame.gt_positions for frame in self.frames]),
+            minlength=self.num_objects,
+        )
+
+    def num_pred_boxes(self) -> Int64[np.ndarray, " num_tracks"]:
+        """Tracked boxes of every track, left out or not."""
+        return np.bincount(
+            np.concatenate([frame.pred_positions for frame in self.frames]),
+            minlength=self.num_tracks,
+        )
+
+    def num_kept_pred_boxes(self) -> Int64[np.ndarray, " num_tracks"]:
+        """Tracked boxes of every track that are not left out."""
+        return np.bincount(
+            np.concatenate([frame.pred_positions[~frame.left_out] for frame in self.frames]),
+            minlength=self.num_tracks,
+        )
+
+    def alignment(self) -> Float[np.ndarray, "num_objects num_tracks"]:
+        """Tell how much every object and track share over the stream.
+
+        An object and a track share, in every frame that holds a box of both, the similarity of
+        the two boxes over the similarity either has with any box. Their alignment is what they
+        share over the frames that hold a box of either. Every box of a track weighs in, left
+        out or not, so the alignment does not depend on the ignored boxes.
+
+        Returns:
+            Alignment of every object and track, between 0 and 1.
+        """
+        shared = np.zeros((self.num_objects, self.num_tracks))
+        for frame in self.frames:
+            either = (
+                frame.similarity.sum(axis=0, keepdims=True)
+                + frame.similarity.sum(axis=1, keepdims=True)
+                - frame.similarity
+            )
+            shared[np.ix_(frame.gt_positions, frame.pred_positions)] += np.divide(
+                frame.similarity, either, out=np.zeros_like(frame.similarity), where=either > 0
+            )
+        # Every object and track holds a box and shares at most one per frame, so the frames of
+        # either are never zero
+        return shared / (self.num_gt_boxes()[:, None] + self.num_pred_boxes()[None] - shared)
 
 
 class Hota(Metric[TrackingState]):
@@ -103,71 +233,34 @@ class Hota(Metric[TrackingState]):
         Returns:
             The HOTA report.
         """
-        counts: dict[int, list[HotaCounts]] = defaultdict(
-            lambda: [HotaCounts() for _ in _LOCALIZATION_THRESHOLDS]
-        )
+        counts: dict[int, HotaCurve] = defaultdict(HotaCurve)
         for stream in state.streams:
             # A class takes part in the frames that hold a box of it, the others add no count
             for label, matches in ClearMotStreamMatcher.match_classes(
                 stream, state.match_distance, state.score_threshold
             ).items():
-                counts[label] = [
-                    total + added
-                    for total, added in zip(counts[label], self._hota_counts(matches), strict=True)
-                ]
+                counts[label] += self._hota_curve(_HotaStream.from_matches(matches))
         report = MetricReport()
         for label, label_counts in counts.items():
-            if label_counts[0].num_gt > 0:
-                report.record(
-                    f"hota_{state.class_names[label]}",
-                    self._threshold_mean(
-                        label_counts, lambda threshold_counts: threshold_counts.hota
-                    ),
-                )
-        totals = [
-            HotaCounts.total(label_counts[index] for label_counts in counts.values())
-            for index in range(_LOCALIZATION_THRESHOLDS.shape[0])
-        ]
-        report.record("hota", self._threshold_mean(totals, lambda count: count.hota))
-        report.record("deta", self._threshold_mean(totals, lambda count: count.det_a))
-        report.record("assa", self._threshold_mean(totals, lambda count: count.ass_a))
-        report.record("detre", self._threshold_mean(totals, lambda count: count.det_re))
-        report.record("detpr", self._threshold_mean(totals, lambda count: count.det_pr))
-        report.record("assre", self._threshold_mean(totals, lambda count: count.ass_re))
-        report.record("asspr", self._threshold_mean(totals, lambda count: count.ass_pr))
-        # The similarity of the matches has no value at a threshold without one
-        report.record(
-            "loca",
-            self._threshold_mean(
-                [count for count in totals if count.tp > 0], lambda count: count.loc_a
-            ),
-        )
+            if label_counts.num_gt > 0:
+                report.record(f"hota_{state.class_names[label]}", label_counts.hota)
+        totals = HotaCurve.total(counts.values())
+        report.record("hota", totals.hota)
+        report.record("deta", totals.det_a)
+        report.record("assa", totals.ass_a)
+        report.record("detre", totals.det_re)
+        report.record("detpr", totals.det_pr)
+        report.record("assre", totals.ass_re)
+        report.record("asspr", totals.ass_pr)
+        report.record("loca", totals.loc_a)
         return report
 
     @staticmethod
-    def _threshold_mean(counts: list[HotaCounts], metric: Callable[[HotaCounts], float]) -> float:
-        """Mean of one metric over the localization thresholds.
+    def _hota_curve(stream: _HotaStream) -> HotaCurve:
+        """Pair the boxes of one class in one stream and count at every threshold.
 
-        Args:
-            counts: Counts at every threshold to average over.
-            metric: Metric of the counts at one threshold.
-
-        Returns:
-            The mean, NaN without a threshold or where the metric is NaN.
-        """
-        if not counts:
-            return float("nan")
-        return float(np.mean([metric(threshold_counts) for threshold_counts in counts]))
-
-    @staticmethod
-    def _hota_counts(matches: list[ClearMotMatch]) -> list[HotaCounts]:
-        """Match the boxes of one class in one stream and count at every threshold.
-
-        An object and a track share, in every frame that holds a box of both, the similarity of
-        the two boxes over the similarity either has with any box. Their alignment is what they
-        share over the frames that hold a box of either. A frame pairs its boxes one to one with
-        the largest total of alignment times similarity, and a pair matches at the thresholds its
-        similarity reaches.
+        A frame pairs its boxes one to one with the largest total of alignment times similarity,
+        and a pair matches at the thresholds its similarity reaches.
 
         A tracked box the CLEAR MOT match of its frame leaves out, as ``Mota`` does, is paired as
         any other box, so the pairing is that of the stream without its ignored boxes. At a
@@ -177,101 +270,64 @@ class Hota(Metric[TrackingState]):
         box CLEAR MOT paired with it is a false positive there.
 
         Args:
-            matches: CLEAR MOT match of the class in every frame of the stream that holds a box
-                of it, in time order.
+            stream: Boxes of the class over the stream.
 
         Returns:
             Counts of the class in the stream at every localization threshold.
         """
-        # Position of the boxes of every frame among the objects and the tracks of the stream
-        num_gt_ids, gt_positions = stream_positions([match.matcher.gt_ids for match in matches])
-        num_pred_ids, pred_positions = stream_positions(
-            [match.matcher.pred_ids for match in matches]
-        )
-        frames = [
-            (
-                gt_position,
-                pred_position,
-                match.matcher.similarity,
-                np.isin(np.arange(pred_position.shape[0]), match.left_out),
-            )
-            for gt_position, pred_position, match in zip(
-                gt_positions, pred_positions, matches, strict=True
-            )
-        ]
-
+        alignment = stream.alignment()
         num_thresholds = _LOCALIZATION_THRESHOLDS.shape[0]
-        gt_boxes = np.zeros(num_gt_ids, dtype=np.int64)
-        # Every box of a track, left out or not: these weigh the alignment alone, so the pairing
-        # does not depend on the ignored boxes
-        pred_boxes = np.zeros(num_pred_ids, dtype=np.int64)
-        # Boxes of every track that count at a threshold: a left out box counts where it matches
-        track_boxes = np.zeros((num_thresholds, num_pred_ids), dtype=np.int64)
-        shared = np.zeros((num_gt_ids, num_pred_ids))
-        for gt_position, pred_position, similarity, left_out in frames:
-            gt_boxes[gt_position] += 1
-            pred_boxes[pred_position] += 1
-            track_boxes[:, pred_position[~left_out]] += 1
-            either = (
-                similarity.sum(axis=0, keepdims=True)
-                + similarity.sum(axis=1, keepdims=True)
-                - similarity
-            )
-            shared[np.ix_(gt_position, pred_position)] += np.divide(
-                similarity, either, out=np.zeros_like(similarity), where=either > 0
-            )
-        # Every object and track holds a box and shares at most one per frame, so the frames of
-        # either are never zero
-        alignment = shared / (gt_boxes[:, None] + pred_boxes[None] - shared)
-
         similarity_sum = np.zeros(num_thresholds)
+        # Boxes of every track that count at a threshold: a left out box counts where it matches
+        num_counted_boxes = np.tile(stream.num_kept_pred_boxes(), (num_thresholds, 1))
         # Threshold, object and track of every match
         matched: list[np.ndarray] = [np.zeros((0, 3), dtype=np.int64)]
-        for gt_position, pred_position, similarity, left_out in frames:
-            gt_indices, pred_indices = linear_sum_assignment(
-                alignment[np.ix_(gt_position, pred_position)] * similarity, maximize=True
-            )
-            pair_similarity = similarity[gt_indices, pred_indices]
+        for frame in stream.frames:
+            gt_indices, pred_indices = frame.pair(alignment)
+            pair_similarity = frame.similarity[gt_indices, pred_indices]
             reached = pair_similarity[None] >= _LOCALIZATION_THRESHOLDS[:, None] - _THRESHOLD_SLACK
             threshold_indices, pair_indices = np.nonzero(reached)
-            match_tracks = pred_position[pred_indices[pair_indices]]
-            matched.append(
-                np.stack(
-                    [threshold_indices, gt_position[gt_indices[pair_indices]], match_tracks],
-                    axis=1,
-                )
-            )
+            match_objects = frame.gt_positions[gt_indices[pair_indices]]
+            match_tracks = frame.pred_positions[pred_indices[pair_indices]]
+            matched.append(np.stack([threshold_indices, match_objects, match_tracks], axis=1))
             # A track has one box per frame, so no entry repeats
-            match_left_out = left_out[pred_indices[pair_indices]]
-            track_boxes[threshold_indices[match_left_out], match_tracks[match_left_out]] += 1
+            match_left_out = frame.left_out[pred_indices[pair_indices]]
+            num_counted_boxes[threshold_indices[match_left_out], match_tracks[match_left_out]] += 1
             similarity_sum += (reached * pair_similarity).sum(axis=1)
-        matched_pairs = np.concatenate(matched)
-        tp = np.bincount(matched_pairs[:, 0], minlength=num_thresholds)
+        matches = np.concatenate(matched)
+        tp = np.bincount(matches[:, 0], minlength=num_thresholds)
+        fn = stream.num_gt_boxes().sum() - tp
+        fp = num_counted_boxes.sum(axis=1) - tp
+
         # An object and a track match in several frames: the matches of every pair at a threshold
-        pairs, pair_matches = np.unique(matched_pairs, axis=0, return_counts=True)
-        pair_gt_boxes = gt_boxes[pairs[:, 1]]
-        pair_pred_boxes = track_boxes[pairs[:, 0], pairs[:, 2]]
+        pairs, num_pair_matches = np.unique(matches, axis=0, return_counts=True)
+        pair_thresholds = pairs[:, 0]
+        num_object_boxes = stream.num_gt_boxes()[pairs[:, 1]]
+        num_track_boxes = num_counted_boxes[pair_thresholds, pairs[:, 2]]
         # Every match of a pair has the association scores of the pair
-        squared = pair_matches * pair_matches
-        association_sum, association_recall_sum, association_precision_sum = (
-            np.bincount(pairs[:, 0], weights=weights, minlength=num_thresholds)
-            for weights in (
-                squared / (pair_gt_boxes + pair_pred_boxes - pair_matches),
-                squared / pair_gt_boxes,
-                squared / pair_pred_boxes,
+        squared = num_pair_matches * num_pair_matches
+        association_sum = np.bincount(
+            pair_thresholds,
+            weights=squared / (num_object_boxes + num_track_boxes - num_pair_matches),
+            minlength=num_thresholds,
+        )
+        association_recall_sum = np.bincount(
+            pair_thresholds, weights=squared / num_object_boxes, minlength=num_thresholds
+        )
+        association_precision_sum = np.bincount(
+            pair_thresholds, weights=squared / num_track_boxes, minlength=num_thresholds
+        )
+        return HotaCurve(
+            counts=tuple(
+                HotaCounts(
+                    tp=int(tp[index]),
+                    fp=int(fp[index]),
+                    fn=int(fn[index]),
+                    association_sum=float(association_sum[index]),
+                    association_recall_sum=float(association_recall_sum[index]),
+                    association_precision_sum=float(association_precision_sum[index]),
+                    similarity_sum=float(similarity_sum[index]),
+                )
+                for index in range(num_thresholds)
             )
         )
-        fn = gt_boxes.sum() - tp
-        fp = track_boxes.sum(axis=1) - tp
-        return [
-            HotaCounts(
-                tp=int(tp[index]),
-                fp=int(fp[index]),
-                fn=int(fn[index]),
-                association_sum=float(association_sum[index]),
-                association_recall_sum=float(association_recall_sum[index]),
-                association_precision_sum=float(association_precision_sum[index]),
-                similarity_sum=float(similarity_sum[index]),
-            )
-            for index in range(num_thresholds)
-        ]

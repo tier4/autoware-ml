@@ -22,9 +22,13 @@ from typing import Self
 
 import numpy as np
 from jaxtyping import Float, Int64
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from autoware_ml.utils.arithmetic import safe_division
+
+
+# Localization thresholds of HOTA, 0.05 to 0.95 in steps of 0.05 as its paper sets them
+HOTA_LOCALIZATION_THRESHOLDS: tuple[float, ...] = tuple(step / 20.0 for step in range(1, 20))
 
 
 class TrackingFrame(BaseModel):
@@ -248,6 +252,89 @@ class HotaCounts(_Counts):
             The mean, 0 without a match and NaN without any box.
         """
         return safe_division(association_sum, self.tp) if self.tp else self.det_a
+
+
+class HotaCurve(BaseModel):
+    """HOTA counts at every localization threshold, which every stream and class add to.
+
+    Every metric is the mean of its value over the thresholds.
+
+    Attributes:
+        counts: Counts at every threshold of ``HOTA_LOCALIZATION_THRESHOLDS``, in their order.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+    counts: tuple[HotaCounts, ...] = Field(
+        default_factory=lambda: tuple(HotaCounts() for _ in HOTA_LOCALIZATION_THRESHOLDS)
+    )
+
+    def __add__(self, other: Self) -> Self:
+        """Sum of the counts of both at every threshold."""
+        return type(self)(
+            counts=tuple(
+                counts + other_counts
+                for counts, other_counts in zip(self.counts, other.counts, strict=True)
+            )
+        )
+
+    @classmethod
+    def total(cls, curves: Iterable[Self]) -> Self:
+        """Sum of the counts over ``curves`` at every threshold."""
+        return sum(curves, cls())
+
+    @property
+    def num_gt(self) -> int:
+        """Ground truth boxes, the same at every threshold."""
+        return self.counts[0].num_gt
+
+    @property
+    def hota(self) -> float:
+        """Mean of ``HotaCounts.hota`` over the thresholds."""
+        return self._mean([counts.hota for counts in self.counts])
+
+    @property
+    def det_a(self) -> float:
+        """Mean of ``HotaCounts.det_a`` over the thresholds."""
+        return self._mean([counts.det_a for counts in self.counts])
+
+    @property
+    def det_re(self) -> float:
+        """Mean of ``HotaCounts.det_re`` over the thresholds."""
+        return self._mean([counts.det_re for counts in self.counts])
+
+    @property
+    def det_pr(self) -> float:
+        """Mean of ``HotaCounts.det_pr`` over the thresholds."""
+        return self._mean([counts.det_pr for counts in self.counts])
+
+    @property
+    def ass_a(self) -> float:
+        """Mean of ``HotaCounts.ass_a`` over the thresholds."""
+        return self._mean([counts.ass_a for counts in self.counts])
+
+    @property
+    def ass_re(self) -> float:
+        """Mean of ``HotaCounts.ass_re`` over the thresholds."""
+        return self._mean([counts.ass_re for counts in self.counts])
+
+    @property
+    def ass_pr(self) -> float:
+        """Mean of ``HotaCounts.ass_pr`` over the thresholds."""
+        return self._mean([counts.ass_pr for counts in self.counts])
+
+    @property
+    def loc_a(self) -> float:
+        """Mean of ``HotaCounts.loc_a`` over the thresholds with a match, NaN without any.
+
+        The similarity of the matches has no value at a threshold without one.
+        """
+        return self._mean([counts.loc_a for counts in self.counts if counts.tp > 0])
+
+    @staticmethod
+    def _mean(values: list[float]) -> float:
+        """Mean of the values of a metric, NaN without a value or where one is NaN."""
+        return float(np.mean(values)) if values else math.nan
 
 
 class TrackingState(BaseModel):

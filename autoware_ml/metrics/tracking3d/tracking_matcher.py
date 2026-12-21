@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 from jaxtyping import Bool, Float, Int64
@@ -71,7 +72,7 @@ class TrackingMatcher:
         )
         self.reachable: Bool[np.ndarray, "num_gts num_preds"] = self.distance <= match_distance
 
-    @property
+    @cached_property
     def similarity(self) -> Float[np.ndarray, "num_gts num_preds"]:
         """Similarity of every pair: 1 at no distance, down to 0 from the match distance on."""
         return np.clip(1.0 - self.distance / self._match_distance, 0.0, 1.0)
