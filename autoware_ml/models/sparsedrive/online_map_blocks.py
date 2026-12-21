@@ -192,6 +192,7 @@ class PolylineInstanceBank(InstanceBank):
             **kwargs: Remaining arguments of :class:`InstanceBank`.
         """
         super().__init__(anchor_dim=2 * num_points, **kwargs)
+        self.num_points = num_points
 
     @staticmethod
     def project_anchor(
