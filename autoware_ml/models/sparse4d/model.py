@@ -24,19 +24,18 @@ from __future__ import annotations
 
 import itertools
 import operator
-from collections.abc import Mapping, Sequence
-from copy import deepcopy
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, ClassVar, NamedTuple
+from typing import Any, ClassVar
 
 import torch
-import torch.nn as nn
-from jaxtyping import Bool, Float, Shaped
+from jaxtyping import Float
+from torch.optim import Optimizer
+from torch.optim.lr_scheduler import LRScheduler
 
-from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
+from autoware_ml.deployment.graphs import DeploymentGraph, GraphTensor
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
-    Sparse4DHeadOutputs,
 )
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
@@ -44,23 +43,12 @@ from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.models.common.anchors import empty_anchors
-from autoware_ml.models.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid, SparseStage
-from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
-    Sparse4DHead,
-    Sparse4DTargets,
-)
+from autoware_ml.models.detection3d.heads.sparse4d.criterion import Sparse4DLosses
+from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import Sparse4DHead
 from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state import (
-    TEMPORAL_QUERY_INDEX_OUTPUT_NAME,
     TEMPORAL_STATE_INPUT_NAMES,
-    TEMPORAL_STATE_OUTPUT_NAMES,
-    Sparse4DFrameOutputs,
-    TemporalStateInputs,
-)
-from autoware_ml.models.detection3d.ptv3 import (
-    det3d_head_export_dynamic_axes,
-    det3d_head_export_input_names,
-    rebuild_point_chain,
 )
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.module_base_model import LogDictConfigs
@@ -69,6 +57,14 @@ from autoware_ml.models.multi.detection3d_frames import (
     detection3d_gt_batch,
     empty_unsupervised_predictions,
 )
+from autoware_ml.models.multi.losses import combine_seg3d_det3d_losses
+from autoware_ml.models.sparse4d.export import (
+    LIDAR_ENCODER_GRAPH,
+    SEG3D_HEAD_GRAPH,
+    SPARSE4D_EXPORT_OUTPUT_NAMES,
+    Sparse4DHeadExportModule,
+)
+from autoware_ml.models.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
@@ -83,58 +79,7 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
     PTv3Seg3DHeadExportModule,
     split_block_parameters,
 )
-
-# Graph names of the Sparse4D export. The encoder and the segmentation head are the PTv3
-# graphs under these names.
-LIDAR_ENCODER_GRAPH = "lidar_encoder"
-SEG3D_HEAD_GRAPH = "seg3d_head"
-DET3D_HEAD_GRAPH = "det3d_head"
-
-SPARSE4D_EXPORT_OUTPUT_NAMES = (
-    "classification",
-    "prediction",
-    "quality",
-    *TEMPORAL_STATE_OUTPUT_NAMES,
-    TEMPORAL_QUERY_INDEX_OUTPUT_NAME,
-)
-
-
-class ForwardBranches(NamedTuple):
-    """Outputs of the shared encoder pass and the two heads.
-
-    Attributes:
-        det3d_outputs: Outputs of the Sparse4D head.
-        seg3d_logits: Segmentation logits of every voxel.
-    """
-
-    det3d_outputs: Sparse4DHeadOutputs
-    seg3d_logits: Float[torch.Tensor, "num_voxels num_classes"]
-
-
-class DetectionSegmentationLosses(NamedTuple):
-    """Losses of one step with the detection supervision they came from.
-
-    Attributes:
-        metrics: Weighted losses and their terms by logged name.
-        det3d_targets: Detection targets of every decoder layer over the frames with boxes.
-        det3d_mask: Whether every frame takes part in the detection loss.
-    """
-
-    metrics: dict[str, Float[torch.Tensor, ""]]
-    det3d_targets: list[Sparse4DTargets]
-    det3d_mask: Bool[torch.Tensor, " batch_size"]
-
-
-class FusedExportInputs(NamedTuple):
-    """Fused stages of a head graph and the graph inputs that follow the stage inputs.
-
-    Attributes:
-        stages: Fused stages from the finest to the coarsest.
-        rest: Graph inputs after the stage inputs.
-    """
-
-    stages: list[SparseStage]
-    rest: tuple[Shaped[torch.Tensor, "..."], ...]
+from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 
 
 class Sparse4DModel(PTv3BaseModel):
@@ -143,6 +88,9 @@ class Sparse4DModel(PTv3BaseModel):
     # The instance bank and the tracker need lane-contiguous batches.
     requires_streaming: ClassVar[bool] = True
     skips_unsupervised_frames: ClassVar[bool] = True
+    encoder_graph: ClassVar[str] = LIDAR_ENCODER_GRAPH
+    # Frame outputs of the detection graph, in order
+    det3d_export_output_names: ClassVar[tuple[str, ...]] = SPARSE4D_EXPORT_OUTPUT_NAMES
 
     def __init__(
         self,
@@ -152,12 +100,17 @@ class Sparse4DModel(PTv3BaseModel):
         det_fusion: PTv3Det3DFeaturePyramid,
         bbox_head: Sparse4DHead,
         log_dict_configs: LogDictConfigs,
+        data_preprocessor: DataPreprocessor,
+        optimizer: Callable[..., Optimizer] | None = None,
+        scheduler: Callable[[Optimizer], LRScheduler] | None = None,
+        optimizer_group_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+        scheduler_config: Mapping[str, Any] | None = None,
+        metric_suites: Sequence[MetricSuite] | None = None,
         segmentation3d_loss_weight: float = 1.0,
         detection3d_loss_weight: float = 1.0,
         grid_size: float | None = None,
         point_cloud_range: Sequence[float] | None = None,
         partial_annotations: PartialAnnotations | None = None,
-        **kwargs: Any,
     ) -> None:
         """Initialize the Sparse4D model.
 
@@ -169,13 +122,18 @@ class Sparse4DModel(PTv3BaseModel):
                 whose sparse voxels the detection head samples.
             bbox_head: Temporal Sparse4D query head.
             log_dict_configs: Logging settings of the step metrics.
+            data_preprocessor: Data preprocessor of the input batches.
+            optimizer: Callable that returns an optimizer when given model parameters.
+            scheduler: Callable that returns a scheduler when given the optimizer.
+            optimizer_group_overrides: Optimizer overrides by parameter group name.
+            scheduler_config: Lightning scheduler metadata such as ``interval``.
+            metric_suites: Metric suites accumulated during validation and test.
             segmentation3d_loss_weight: Weight of the segmentation loss term.
             detection3d_loss_weight: Weight of the detection loss term.
             grid_size: Voxel grid size of the encoder input.
             point_cloud_range: Point-cloud range of the encoder input.
             partial_annotations: Maps the dataset's per-sample annotation flag to the classes
                 the head must not supervise in that sample. None supervises every class.
-            **kwargs: Data preprocessor, optimizer, scheduler and metrics of the base model.
 
         Raises:
             ValueError: If the pyramid and the head disagree on the strides of the sampled levels.
@@ -186,7 +144,12 @@ class Sparse4DModel(PTv3BaseModel):
             grid_size=grid_size,
             point_cloud_range=point_cloud_range,
             log_dict_configs=log_dict_configs,
-            **kwargs,
+            data_preprocessor=data_preprocessor,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            optimizer_group_overrides=optimizer_group_overrides,
+            scheduler_config=scheduler_config,
+            metric_suites=metric_suites,
         )
         # Stage k pools by the product of the first k encoder strides
         stage_strides = list(itertools.accumulate(encoder.stride, operator.mul, initial=1))
@@ -202,8 +165,8 @@ class Sparse4DModel(PTv3BaseModel):
         self.det_fusion = det_fusion
         self.bbox_head = bbox_head
         self.partial_annotations = partial_annotations
-        self.segmentation3d_loss_weight = float(segmentation3d_loss_weight)
-        self.detection3d_loss_weight = float(detection3d_loss_weight)
+        self.segmentation3d_loss_weight = segmentation3d_loss_weight
+        self.detection3d_loss_weight = detection3d_loss_weight
 
     def build_optimizer_groups(self) -> Mapping[str, Sequence[torch.nn.Parameter]]:
         """Group the pretrained encoder parameters apart from the newly initialized heads."""
@@ -240,26 +203,6 @@ class Sparse4DModel(PTv3BaseModel):
             )
 
     def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
-        """Run one shared PTv3 encoder pass and branch into both heads.
-
-        Args:
-            multi_task_batch_inputs: Model inputs with the voxels, the frame metadata and the
-                detection ground truth.
-
-        Returns:
-            The Sparse4D head outputs and the segmentation logits.
-        """
-        branches = self.forward_branches(multi_task_batch_inputs)
-        return ModelOutputs(
-            detection3d_head_outputs=Detection3DHeadOutputs(
-                center_head_outputs=None,
-                transfusion_head_outputs=None,
-                sparse4d_head_outputs=branches.det3d_outputs,
-            ),
-            segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=branches.seg3d_logits),
-        )
-
-    def forward_branches(self, multi_task_batch_inputs: ModelBatchInputs) -> ForwardBranches:
         """Encode the batch once and run the detection and the segmentation heads.
 
         The frame metadata places every frame of a stream for the temporal head, the boxes feed
@@ -270,7 +213,7 @@ class Sparse4DModel(PTv3BaseModel):
                 train or evaluate, the detection ground truth.
 
         Returns:
-            The detection outputs and the segmentation logits.
+            The Sparse4D head outputs and the segmentation logits.
 
         Raises:
             ValueError: If the batch carries no frame metadata.
@@ -289,30 +232,54 @@ class Sparse4DModel(PTv3BaseModel):
             scene_tokens=frame_meta.scene_tokens,
             gt_detections=multi_task_batch_inputs.multi_task_gt_batch.detection3d_gt_batch,
         )
-        return ForwardBranches(det3d_outputs=det3d_outputs, seg3d_logits=seg3d_logits)
+        return ModelOutputs(
+            detection3d_head_outputs=Detection3DHeadOutputs(
+                center_head_outputs=None,
+                transfusion_head_outputs=None,
+                sparse4d_head_outputs=det3d_outputs,
+            ),
+            segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=seg3d_logits),
+        )
 
     def compute_metrics(
         self,
         multi_task_batch_inputs: ModelBatchInputs,
         multi_task_outputs: ModelOutputs,
     ) -> dict[str, Float[torch.Tensor, ""]]:
-        """Compute combined segmentation and detection losses.
+        """Compute the combined segmentation and detection losses and log the step values.
 
         Frames without ground-truth boxes and samples padding a streaming lane skip the
-        detection loss.
+        detection loss. The step values name the detection terms of the last layer only.
         """
-        metrics = self.detection_segmentation_metrics(
-            multi_task_batch_inputs, multi_task_outputs
-        ).metrics
-        self.log_step_metrics(metrics, multi_task_batch_inputs)
-        return metrics
+        seg3d_losses = segmentation3d_point_loss(
+            self.seg3d_head, multi_task_outputs.segmentation3d().logits, multi_task_batch_inputs
+        )
+        det3d_losses = self.detection3d_losses(multi_task_batch_inputs, multi_task_outputs)
+        self.log_step_metrics(
+            self.combine_losses(seg3d_losses, det3d_losses.named(last_layer_only=True)),
+            multi_task_batch_inputs,
+        )
+        return self.combine_losses(seg3d_losses, det3d_losses.named())
 
-    def detection_segmentation_metrics(
+    def combine_losses(
+        self,
+        seg3d_losses: Mapping[str, Float[torch.Tensor, ""]],
+        det3d_losses: Mapping[str, Float[torch.Tensor, ""]],
+    ) -> dict[str, Float[torch.Tensor, ""]]:
+        """Weight and sum the segmentation and the detection losses by logged name."""
+        return combine_seg3d_det3d_losses(
+            seg3d_losses,
+            det3d_losses,
+            self.segmentation3d_loss_weight,
+            self.detection3d_loss_weight,
+        )
+
+    def detection3d_losses(
         self,
         multi_task_batch_inputs: ModelBatchInputs,
         multi_task_outputs: ModelOutputs,
-    ) -> DetectionSegmentationLosses:
-        """Compute the segmentation and the detection losses without logging them.
+    ) -> Sparse4DLosses:
+        """Compute the detection losses of the supervised frames.
 
         A batch without a supervised frame runs the same losses over no frame, so every step
         reports the same terms, as the epoch sync of the logged values across ranks needs.
@@ -322,57 +289,30 @@ class Sparse4DModel(PTv3BaseModel):
             multi_task_outputs: Raw outputs from :meth:`forward`.
 
         Returns:
-            The weighted losses, the detection targets of every decoder layer over the frames
-            with boxes and the mask of those frames.
+            The detection losses of every decoder layer.
         """
-        seg3d_logits = multi_task_outputs.segmentation3d().logits
-        det3d_outputs = multi_task_outputs.detection3d().sparse4d_head()
-        seg3d_metrics = segmentation3d_point_loss(
-            self.seg3d_head, seg3d_logits, multi_task_batch_inputs
-        )
-
         gt_detections = detection3d_gt_batch(multi_task_batch_inputs)
         # Samples that pad a streaming lane take no part in the loss
-        supervised = multi_task_batch_inputs.multi_task_gt_batch.supervised_mask()
-        det3d_mask = detection3d_frame_mask(gt_detections) & supervised.to(
+        supervised_mask = detection3d_frame_mask(
+            gt_detections
+        ) & multi_task_batch_inputs.multi_task_gt_batch.supervised_mask().to(
             gt_detections.gt_bboxes_3d.device
         )
-        supervised = det3d_mask.tolist()
-        lanes = det3d_mask.nonzero().flatten().tolist()
-        supervised_outputs = det3d_outputs.select_samples(det3d_mask)
-        det3d_targets = self.bbox_head.assign(
-            supervised_outputs,
-            _flagged(gt_detections.valid_bboxes_3d(), supervised),
-            _flagged(gt_detections.valid_labels_3d(), supervised),
-            _flagged(gt_detections.valid_bboxes_instance_ids(), supervised),
-            lanes,
-        )
-        self.bbox_head.follow_assignment(supervised_outputs, det3d_targets, lanes)
+        lanes = supervised_mask.nonzero().flatten().tolist()
         annotated_class_masks = None
         if self.partial_annotations is not None:
             status = gt_detections.gt_traffic_cone_barrier_bbox_status
             annotated_class_masks = self.partial_annotations.build_annotated_class_masks(
-                None if status is None else status[det3d_mask]
+                None if status is None else status[supervised_mask]
             )
-        det3d_metrics = self.bbox_head.loss_from_targets(
-            supervised_outputs, det3d_targets, lanes, annotated_class_masks
-        )
-
-        seg3d_loss = seg3d_metrics["loss"]
-        weighted_seg3d_loss = self.segmentation3d_loss_weight * seg3d_loss
-        weighted_det3d_loss = self.detection3d_loss_weight * det3d_metrics["loss"]
-        metrics: dict[str, Float[torch.Tensor, ""]] = {
-            "seg3d_loss_ce": seg3d_metrics["loss_ce"],
-            "seg3d_loss_lovasz": seg3d_metrics["loss_lovasz"],
-            "seg3d_loss": seg3d_loss,
-            "weighted_seg3d_loss": weighted_seg3d_loss,
-            "weighted_det3d_loss": weighted_det3d_loss,
-            "loss": weighted_det3d_loss + weighted_seg3d_loss,
-        }
-        metrics.update({f"det3d_{name}": value for name, value in det3d_metrics.items()})
-        return DetectionSegmentationLosses(
-            metrics=metrics, det3d_targets=det3d_targets, det3d_mask=det3d_mask
-        )
+        return self.bbox_head.loss(
+            multi_task_outputs.detection3d().sparse4d_head().select_samples(supervised_mask),
+            [gt_detections.valid_bboxes_3d()[lane] for lane in lanes],
+            [gt_detections.valid_labels_3d()[lane] for lane in lanes],
+            [gt_detections.valid_bboxes_instance_ids()[lane] for lane in lanes],
+            lanes,
+            annotated_class_masks,
+        ).losses
 
     def log_step_metrics(
         self, metrics: dict[str, Float[torch.Tensor, ""]], multi_task_batch_inputs: ModelBatchInputs
@@ -380,17 +320,13 @@ class Sparse4DModel(PTv3BaseModel):
         """Log the per-step values of rank 0 in training, to watch the convergence in an epoch.
 
         Args:
-            metrics: Losses of the step.
+            metrics: Step values to log.
             multi_task_batch_inputs: Model inputs of the step.
         """
         if not self.training:
             return
         self.log_dict(
-            {
-                f"train_step/{name}": value.detach()
-                for name, value in metrics.items()
-                if "_layer_" not in name or "_layer_-1_" in name
-            },
+            {f"train_step/{name}": value.detach() for name, value in metrics.items()},
             on_step=True,
             on_epoch=False,
             batch_size=self.get_log_batch_size(multi_task_batch_inputs),
@@ -473,7 +409,7 @@ class Sparse4DModel(PTv3BaseModel):
                     sparse_shape,
                     serialization_depth,
                 ).build_deployment_graph(),
-                name=LIDAR_ENCODER_GRAPH,
+                name=self.encoder_graph,
             ),
             replace(
                 PTv3Seg3DHeadExportModule(
@@ -484,37 +420,12 @@ class Sparse4DModel(PTv3BaseModel):
             Sparse4DHeadExportModule(
                 self.det_fusion,
                 self.bbox_head,
-                self.det3d_export_output_names(),
+                self.det3d_export_output_names,
                 len(self.encoder.stride) + 1,
             ).build_deployment_graph(),
         )
 
-    def deployment_forward(
-        self,
-        multi_task_batch_inputs: ModelBatchInputs,
-        executors: Mapping[str, GraphExecutor],
-        device: torch.device,
-    ) -> Mapping[str, GraphTensor]:
-        """Serialize the points, run ``lidar_encoder``, then every head graph the model declares.
-
-        Args:
-            multi_task_batch_inputs: The preprocessed single-sample batch, holding the voxels.
-            executors: The executors of this run, one per declared graph, by graph name.
-            device: Device the graphs run on; each executor moves its inputs there.
-
-        Returns:
-            Every head's outputs by name, in the order the heads are declared.
-        """
-        tensors = self._deployment_inputs(multi_task_batch_inputs)
-        encoder = executors[LIDAR_ENCODER_GRAPH]
-        tensors.update(encoder.run(**{name: tensors[name] for name in encoder.input_names}))
-        outputs: dict[str, GraphTensor] = {}
-        for name, head in executors.items():
-            if name != LIDAR_ENCODER_GRAPH:
-                outputs.update(head.run(**{key: tensors[key] for key in head.input_names}))
-        return outputs
-
-    def _deployment_inputs(
+    def deployment_inputs(
         self, multi_task_batch_inputs: ModelBatchInputs
     ) -> dict[str, GraphTensor]:
         """Serialize the points and add the empty bank state the first frame of a stream reads.
@@ -529,111 +440,3 @@ class Sparse4DModel(PTv3BaseModel):
         state = self.bbox_head.temporal_state_export_inputs(tensors["voxels"].device)
         tensors.update(zip(TEMPORAL_STATE_INPUT_NAMES, state, strict=True))
         return tensors
-
-    def det3d_export_output_names(self) -> tuple[str, ...]:
-        """Frame outputs of the detection graph, in order."""
-        return SPARSE4D_EXPORT_OUTPUT_NAMES
-
-
-def _flagged(
-    values: Sequence[Shaped[torch.Tensor, "..."]], flags: Sequence[bool]
-) -> list[Shaped[torch.Tensor, "..."]]:
-    """Select the entries of the flagged samples from a per-sample list."""
-    return [value for value, flagged in zip(values, flags, strict=True) if flagged]
-
-
-def fuse_export_stages(
-    det_fusion: PTv3Det3DFeaturePyramid, inputs: Sequence[Shaped[torch.Tensor, "..."]]
-) -> FusedExportInputs:
-    """Fuse the encoder stages a head graph takes ahead of its other inputs.
-
-    Args:
-        det_fusion: Detection feature pyramid.
-        inputs: Stage features from the finest to the deepest stage, the pooling clusters and the
-            voxel coordinates of every stage but the deepest, then the other graph inputs.
-
-    Returns:
-        The fused stages and the other graph inputs.
-    """
-    num_stages = det_fusion.num_stages
-    grid_end = 3 * num_stages - 2
-    feats = inputs[:num_stages]
-    clusters = inputs[num_stages : 2 * num_stages - 1]
-    grid_coords = inputs[2 * num_stages - 1 : grid_end]
-    return FusedExportInputs(
-        stages=det_fusion(rebuild_point_chain(feats, clusters, grid_coords)),
-        rest=tuple(inputs[grid_end:]),
-    )
-
-
-class Sparse4DHeadExportModule(nn.Module):
-    """Export-only temporal Sparse4D head consuming the encoder stages the pyramid fuses.
-
-    The graph inputs are the stage features from the finest to the deepest stage, the pooling
-    clusters and the voxel coordinates of every stage but the deepest, then the bank state. The
-    graph runs its layers in bf16 under autocast, whatever precision the model trained at.
-    """
-
-    def __init__(
-        self,
-        det_fusion: PTv3Det3DFeaturePyramid,
-        bbox_head: Sparse4DHead,
-        output_names: Sequence[str],
-        stage_count: int,
-    ) -> None:
-        """Initialize the export-only head module.
-
-        Args:
-            det_fusion: Detection feature pyramid (copied internally).
-            bbox_head: Export-ready temporal head.
-            output_names: Frame outputs the graph returns, in order.
-            stage_count: Number of encoder stages, the input level included.
-
-        Raises:
-            ValueError: If an output name is no frame output of the head.
-        """
-        super().__init__()
-        unknown = sorted(set(output_names) - set(Sparse4DFrameOutputs._fields))
-        if unknown:
-            raise ValueError(f"The head graph has no outputs {unknown}.")
-        self.det_fusion = deepcopy(det_fusion).eval()
-        self.bbox_head = bbox_head
-        self.output_names = tuple(output_names)
-        self.stage_count = stage_count
-        self.finest_stage = stage_count - det_fusion.num_stages
-
-    def build_deployment_graph(self) -> DeploymentGraph:
-        """Declare this module as the ``det3d_head`` graph.
-
-        Returns:
-            The graph from the fused stages and the bank state of the last frame to the frame
-            outputs and the next bank state.
-        """
-        return DeploymentGraph(
-            DET3D_HEAD_GRAPH,
-            module=self,
-            input_names=(
-                *det3d_head_export_input_names(self.stage_count, self.finest_stage),
-                *TEMPORAL_STATE_INPUT_NAMES,
-            ),
-            output_names=self.output_names,
-            onnx_dynamic_axes=det3d_head_export_dynamic_axes(self.stage_count, self.finest_stage),
-        )
-
-    def forward(
-        self, *inputs: Shaped[torch.Tensor, "..."]
-    ) -> tuple[Shaped[torch.Tensor, "..."], ...]:
-        """Fuse the encoder stages and decode one frame with the bank state of the last one.
-
-        Args:
-            *inputs: Stage features, pooling clusters, voxel coordinates and the bank state.
-
-        Returns:
-            The configured outputs of :meth:`Sparse4DHead.forward_temporal_export`, in order.
-        """
-        with torch.autocast(inputs[0].device.type, dtype=torch.bfloat16):
-            fused = fuse_export_stages(self.det_fusion, inputs)
-            outputs = self.bbox_head.forward_temporal_export(
-                fused.stages, TemporalStateInputs(*fused.rest)
-            )._asdict()
-        return tuple(outputs[name] for name in self.output_names)

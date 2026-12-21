@@ -65,11 +65,11 @@ from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
     random_stage,
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
-from autoware_ml.models.sparse4d.model import (
+from autoware_ml.models.sparse4d.export import (
     SPARSE4D_EXPORT_OUTPUT_NAMES,
-    Sparse4DModel,
     Sparse4DHeadExportModule,
 )
+from autoware_ml.models.sparse4d.model import Sparse4DModel
 from autoware_ml.models.segmentation3d.encoders.voxel import SweepSplitVoxelFeatureEncoder
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
@@ -229,12 +229,10 @@ class TestSparse4DModel(unittest.TestCase):
         """
         Input: a key frame, its padding copy and a non-key frame, each with one box, then three
           frames that are all padding.
-        Expected: only the key frame reaches the assignment, a step without a supervised frame
+        Expected: only the key frame reaches the head loss, a step without a supervised frame
           gives zero detection terms that still backpropagate.
         """
         model = _build_model()
-        zero = torch.zeros((), requires_grad=True)
-        seg3d_losses = {"loss": zero, "loss_ce": zero, "loss_lovasz": zero}
         cases = [
             ([False, True, False], [True, True, False], [0]),
             ([True, True, True], [True, True, True], []),
@@ -243,30 +241,18 @@ class TestSparse4DModel(unittest.TestCase):
             with self.subTest(padding=padding, key_frames=key_frames):
                 model.reset_streams()
                 batch, outputs = _three_frame_step(model, padding, key_frames)
-                with (
-                    mock.patch(
-                        f"{Sparse4DModel.__module__}.segmentation3d_point_loss",
-                        return_value=seg3d_losses,
-                    ),
-                    mock.patch.object(
-                        model.bbox_head, "assign", wraps=model.bbox_head.assign
-                    ) as assign,
-                ):
-                    losses = model.detection_segmentation_metrics(batch, outputs)
+                with mock.patch.object(model.bbox_head, "loss", wraps=model.bbox_head.loss) as loss:
+                    losses = model.detection3d_losses(batch, outputs).named()
 
-                self.assertEqual(losses.det3d_mask.tolist(), [lane in lanes for lane in range(3)])
-                self.assertEqual(assign.call_args.args[4], lanes)
-                self.assertEqual(len(assign.call_args.args[1]), len(lanes))
-                self.assertTrue(torch.isfinite(losses.metrics["loss"]))
+                self.assertEqual(loss.call_args.args[0].classification.shape[0], len(lanes))
+                self.assertEqual(loss.call_args.args[4], lanes)
+                self.assertEqual(len(loss.call_args.args[1]), len(lanes))
+                self.assertTrue(torch.isfinite(losses["loss"]))
                 if not lanes:
                     self.assertTrue(
-                        all(
-                            float(value) == 0.0
-                            for name, value in losses.metrics.items()
-                            if name.startswith("det3d_") and "loss" in name
-                        )
+                        all(float(value) == 0.0 for name, value in losses.items() if "loss" in name)
                     )
-                losses.metrics["loss"].backward()
+                losses["loss"].backward()
 
     def test_the_model_refuses_a_head_sampling_other_strides_than_the_pyramid(self) -> None:
         """
@@ -329,30 +315,32 @@ class TestSparse4DModel(unittest.TestCase):
 
     def test_step_metrics_log_the_last_layer_in_training_only(self) -> None:
         """
-        Input: the losses of a step with a term of the first and of the last decoder layer, in
-          training and in evaluation.
-        Expected: training logs the step values without the terms of the earlier layers,
-          evaluation logs nothing.
+        Input: the losses of a training step and of an evaluation step.
+        Expected: training logs the step values with the detection terms of the last decoder
+          layer only and returns the terms of every layer, evaluation logs nothing.
         """
         model = _build_model()
-        batch, _ = _three_frame_step(model, [False] * 3, [True] * 3)
-        value = torch.ones(())
-        metrics = {
-            "loss": value,
-            "det3d_layer_0_loss_cls": value,
-            "det3d_layer_-1_loss_cls": value,
-        }
-        with mock.patch.object(model, "log_dict") as log_dict:
+        zero = torch.zeros((), requires_grad=True)
+        seg3d_losses = {"loss": zero, "loss_ce": zero, "loss_lovasz": zero}
+        with (
+            mock.patch(
+                f"{Sparse4DModel.__module__}.segmentation3d_point_loss",
+                return_value=seg3d_losses,
+            ),
+            mock.patch.object(model, "log_dict") as log_dict,
+        ):
             model.train()
-            model.log_step_metrics(metrics, batch)
+            batch, outputs = _three_frame_step(model, [False] * 3, [True] * 3)
+            metrics = model.compute_metrics(batch, outputs)
             model.eval()
-            model.log_step_metrics(metrics, batch)
+            model.compute_metrics(batch, outputs)
 
         log_dict.assert_called_once()
-        self.assertEqual(
-            set(log_dict.call_args.args[0]),
-            {"train_step/loss", "train_step/det3d_layer_-1_loss_cls"},
-        )
+        logged = set(log_dict.call_args.args[0])
+        self.assertIn("train_step/loss", logged)
+        self.assertIn("train_step/det3d_layer_-1_loss_cls", logged)
+        self.assertFalse(any("det3d_layer_0_" in name for name in logged))
+        self.assertIn("det3d_layer_0_loss_cls", metrics)
         self.assertTrue(log_dict.call_args.kwargs["on_step"])
 
     @requires_cuda_spconv
@@ -395,8 +383,6 @@ class TestSparse4DModel(unittest.TestCase):
         model = _build_model(
             PartialAnnotations(class_names=("car", "cone"), partially_annotated_classes=["cone"]),
         )
-        zero = torch.zeros((), requires_grad=True)
-        seg3d_losses = {"loss": zero, "loss_ce": zero, "loss_lovasz": zero}
         batch, outputs = _three_frame_step(model, [False, True, False], [True, True, True])
         detections = batch.multi_task_gt_batch.detection3d_gt_batch
         flagged = batch.replace(
@@ -408,17 +394,11 @@ class TestSparse4DModel(unittest.TestCase):
         )
         head = model.bbox_head
 
-        with (
-            mock.patch(
-                f"{Sparse4DModel.__module__}.segmentation3d_point_loss",
-                return_value=seg3d_losses,
-            ),
-            mock.patch.object(head, "loss_from_targets", wraps=head.loss_from_targets) as spy,
-        ):
-            model.detection_segmentation_metrics(flagged, outputs)
-            self.assertEqual(spy.call_args.args[3].tolist(), [[True, False], [True, True]])
+        with mock.patch.object(head, "loss", wraps=head.loss) as spy:
+            model.detection3d_losses(flagged, outputs)
+            self.assertEqual(spy.call_args.args[5].tolist(), [[True, False], [True, True]])
             with self.assertRaisesRegex(ValueError, "gt_traffic_cone_barrier_bbox_status"):
-                model.detection_segmentation_metrics(batch, outputs)
+                model.detection3d_losses(batch, outputs)
 
     @requires_cuda_spconv
     def test_model_eval_output_and_predictions(self) -> None:
@@ -550,7 +530,7 @@ class TestSparse4DModel(unittest.TestCase):
         """
         Input: a model whose window at every level is that level's voxel count, in eval mode,
           and the first frame of a stream.
-        Expected: the three graphs, chained from _deployment_inputs() with the empty bank state,
+        Expected: the three graphs, chained from deployment_inputs() with the empty bank state,
           return the segmentation outputs, the last decoder layer and the bank state forward()
           gives, to 1e-5, and every spec exports the names and dynamic axes of its graph.
         Check: assert_deployment_reproduces_forward() and
@@ -690,7 +670,7 @@ class TestSparse4DModel(unittest.TestCase):
         aggregations = [
             node for node in graph.node if node.op_type == "SparseDeformableAggregation"
         ]
-        self.assertEqual(len(aggregations), len(model.bbox_head.deformable))
+        self.assertEqual(len(aggregations), len(model.bbox_head.blocks))
         self.assertEqual(
             {(node.domain, len(node.input)) for node in aggregations},
             {("autoware", 2 + 2 * len(feature_strides))},
