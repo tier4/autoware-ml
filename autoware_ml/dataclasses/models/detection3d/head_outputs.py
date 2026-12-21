@@ -181,7 +181,8 @@ class TransFusionHeadOutputs(BaseModel):
             The outputs holding the tensors of the names.
 
         Raises:
-            KeyError: If ``tensors`` holds no tensor for one of the names.
+            KeyError: If ``tensors`` misses ``dense_heatmap``, ``query_heatmap_score``,
+                ``query_labels`` or a per-proposal branch ``names`` lists.
             ValidationError: If ``names`` leave out a required branch.
         """
         branches = {
