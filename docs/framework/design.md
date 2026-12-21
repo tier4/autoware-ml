@@ -351,13 +351,14 @@ every frame's axis and only the size changes.
 | `lidar_translation_m`  | the points shifted, the cameras follow them                                            |
 | `seed`                 | seed of the axes and directions, the same for every magnitude of a sweep               |
 
-A camera error changes only the extrinsics, so the model projects between points and images with
-a wrong calibration. It is recorded in `noises` like the noise of `CalibrationMisalignment`, so
+A camera error changes only the extrinsics, so the model projects between points and images with a
+wrong calibration. It is recorded in `noises` like the noise of `CalibrationMisalignment`, so
 `LidarCameraFusion` still finds the true camera center, and when the sample carries
-`calibration_statuses` every camera is marked miscalibrated; in a pipeline with
-`CalibrationMisalignment`, put the transform after it, since that one overwrites the statuses. A
-LiDAR error moves the points and changes every camera by the inverse, so points and images still
-agree while the whole rig is off against the ground truth, which stays where it is: a wrong
+`calibration_statuses` every camera is marked miscalibrated. It may go before or after
+`CalibrationMisalignment`: each composes its noise with the one already there, and
+`CalibrationMisalignment` keeps a sample that already carries a noise miscalibrated when it skips
+it. A LiDAR error moves the points and changes every camera by the inverse, so points and images
+still agree while the whole rig is off against the ground truth, which stays where it is: a wrong
 LiDAR-to-vehicle calibration. The transform goes before the range filter and
 `LiDARDepthSparseTransform`, so the filtered cloud and the depth maps follow the error. With its
 defaults it changes nothing. Hydra replaces a list as a whole, so a config that adds the transform

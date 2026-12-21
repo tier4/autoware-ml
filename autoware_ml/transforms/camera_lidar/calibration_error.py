@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-from typing import cast
 
 from jaxtyping import Float64
 import numpy as np
@@ -37,7 +36,6 @@ from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.geometry.points.base_points import BasePoints
 from autoware_ml.transforms.base import BaseTransform
-from autoware_ml.transforms.camera_lidar.camera_lidar import apply_camera_frame_noises
 from autoware_ml.utils.calibration import CalibrationStatus
 
 # cspell:ignore rotvec
@@ -90,8 +88,9 @@ class SensorCalibrationError(BaseTransform):
     between LiDAR and images with a wrong calibration. ``E_c`` is composed into ``noises``,
     as the misalignment augmentation records its noise, so ``LidarCameraFusion`` still finds
     the true camera center; when the sample carries ``calibration_statuses``, every camera is
-    marked miscalibrated. In a pipeline with ``CalibrationMisalignment`` the transform goes
-    after it, since that one overwrites the statuses.
+    marked miscalibrated. With ``CalibrationMisalignment`` it may go before or after it: either
+    composes with the noise of the other, and ``CalibrationMisalignment`` keeps a sample that
+    already carries a noise miscalibrated when it skips it.
 
     LiDAR error: one error transform ``E_l`` per frame moves the LiDAR points,
     ``p' = R p + t``, and every camera follows, ``lidar2cam' = lidar2cam @ inv(E_l)``, so
@@ -188,7 +187,9 @@ class SensorCalibrationError(BaseTransform):
         camera_image_data = model_gt_sample.camera_image_data
         if self.moves_cameras:
             # This is checked in the _validate_required_keys()
-            camera_image_data = cast(BaseImages, camera_image_data)
+            images: BaseImages = (
+                model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
+            )
             camera_errors = np.stack(
                 [
                     error_transform(
@@ -199,23 +200,21 @@ class SensorCalibrationError(BaseTransform):
                         float(timestamp),
                     )
                     for name, timestamp in zip(
-                        camera_image_data.camera_names,
-                        camera_image_data.timestamps.tolist(),
+                        images.camera_names,
+                        images.timestamps.tolist(),
                         strict=True,
                     )
                 ]
             )
             calibration_statuses = (
                 None
-                if camera_image_data.calibration_statuses is None
+                if images.calibration_statuses is None
                 else torch.full_like(
-                    camera_image_data.calibration_statuses, CalibrationStatus.MISCALIBRATED.value
+                    images.calibration_statuses, CalibrationStatus.MISCALIBRATED.value
                 )
             )
-            camera_image_data = apply_camera_frame_noises(
-                camera_image_data,
-                torch.from_numpy(camera_errors).to(camera_image_data.lidar2cams),
-                calibration_statuses,
+            camera_image_data = images.apply_camera_frame_noises(
+                torch.from_numpy(camera_errors).to(images.lidar2cams), calibration_statuses
             )
 
         if self.moves_lidar:

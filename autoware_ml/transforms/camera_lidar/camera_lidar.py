@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from typing import Literal
 
 import cv2
-from jaxtyping import Float32, Int64
+from jaxtyping import Float32
 from matplotlib.colors import Colormap
 import matplotlib.pyplot as plt
 import numpy as np
@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict, NonNegativeFloat, model_validator
 import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
-from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
+from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.geometry.points.base_points import BasePoints
 from autoware_ml.transforms.base import BaseTransform
 from autoware_ml.transforms.camera.resize import ImageSpaceTransform
@@ -161,43 +161,6 @@ class TranslationRange(BaseModel):
         )
 
 
-def apply_camera_frame_noises(
-    camera_image_data: BaseImages,
-    noises: Float32[torch.Tensor, "num_cameras 4 4"],
-    calibration_statuses: Int64[torch.Tensor, " num_cameras"] | None,
-) -> BaseImages:
-    """Compose a per-camera noise into the extrinsics and refresh the projections.
-
-    The noise acts in the camera frame, ``T_noisy = T_noise @ T_lidar2cam``, so an
-    x-translation shifts projected points along the camera's x-axis. ``lidar2images`` is
-    rebuilt from ``augmented_camera_intrinsics`` so it stays consistent with any image-space
-    augmentation that already ran. When the container already holds ``noises``, the stored
-    noise becomes ``noise @ old_noise``, so ``inv(noises) @ lidar2cams`` still gives the
-    true extrinsics.
-
-    Args:
-        camera_image_data: Container whose extrinsics are perturbed.
-        noises: Per-camera 4x4 noise transforms.
-        calibration_statuses: Per-camera status written alongside the noise, None to keep
-            the container's statuses.
-
-    Returns:
-        A validated copy of ``camera_image_data`` with the perturbation applied.
-    """
-    noisy_lidar2cams = noises @ camera_image_data.lidar2cams
-    total_noises = noises if camera_image_data.noises is None else noises @ camera_image_data.noises
-    update = {
-        "lidar2cams": noisy_lidar2cams,
-        "lidar2images": compose_lidar2images(
-            camera_image_data.augmented_camera_intrinsics, noisy_lidar2cams
-        ),
-        "noises": total_noises,
-    }
-    if calibration_statuses is not None:
-        update["calibration_statuses"] = calibration_statuses
-    return BaseImages.model_validate(camera_image_data.model_copy(update=update))
-
-
 class CalibrationMisalignment(BaseTransform):
     """Calibration misalignment augmentation for camera-LiDAR calibration.
 
@@ -215,9 +178,15 @@ class CalibrationMisalignment(BaseTransform):
     Required keys:
         - camera_image_data: BaseImages with ``lidar2cams`` and ``augmented_camera_intrinsics``.
 
+    A sample whose ``noises`` are already set, by a camera error of ``SensorCalibrationError``
+    that ran earlier, stays miscalibrated when the augmentation is skipped, and an applied noise
+    is composed with the one already there, so the two transforms may run in either order.
+
     Generated keys:
-        - camera_image_data.calibration_statuses: per-camera ``CalibrationStatus`` value.
-        - camera_image_data.noises: per-camera 4x4 noise transform (when applied).
+        - camera_image_data.calibration_statuses: per-camera ``CalibrationStatus`` value,
+          miscalibrated when the noise is applied or the sample already carries ``noises``.
+        - camera_image_data.noises: per-camera 4x4 noise transform (when applied), composed with
+          the noise already there.
         - camera_image_data.lidar2cams / lidar2images: perturbed by the noise (when applied).
     """
 
@@ -257,20 +226,27 @@ class CalibrationMisalignment(BaseTransform):
     def on_skip(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Mark every camera as calibrated when the augmentation is skipped.
 
+        A sample that already carries ``noises`` was perturbed by an earlier transform, so its
+        cameras are marked miscalibrated instead.
+
         Args:
             model_gt_sample: Sample whose ``camera_image_data`` receives the statuses.
 
         Returns:
-            Updated ModelGTSample with all cameras flagged ``CalibrationStatus.CALIBRATED``.
+            Updated ModelGTSample with all cameras flagged ``CalibrationStatus.CALIBRATED``,
+            or ``CalibrationStatus.MISCALIBRATED`` when ``noises`` is set.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
         num_cameras = camera_image_data.lidar2cams.shape[0]
-        calibration_statuses = torch.full(
-            (num_cameras,), CalibrationStatus.CALIBRATED.value, dtype=torch.int64
+        status = (
+            CalibrationStatus.CALIBRATED
+            if camera_image_data.noises is None
+            else CalibrationStatus.MISCALIBRATED
         )
+        calibration_statuses = torch.full((num_cameras,), status.value, dtype=torch.int64)
         return model_gt_sample._replace(
             camera_image_data=BaseImages.model_validate(
                 camera_image_data.model_copy(update={"calibration_statuses": calibration_statuses})
@@ -301,8 +277,8 @@ class CalibrationMisalignment(BaseTransform):
             (num_cameras,), CalibrationStatus.MISCALIBRATED.value, dtype=torch.int64
         )
         return model_gt_sample._replace(
-            camera_image_data=apply_camera_frame_noises(
-                camera_image_data, noises, calibration_statuses
+            camera_image_data=camera_image_data.apply_camera_frame_noises(
+                noises, calibration_statuses
             )
         )
 
@@ -461,7 +437,8 @@ class LidarCameraFusion(BaseTransform):
 
     Required keys:
         - camera_image_data: RGB images with their calibration, ``noises`` when the
-          calibration-misalignment augmentation ran.
+          extrinsics were perturbed, by ``CalibrationMisalignment`` or by a camera error of
+          ``SensorCalibrationError``.
         - point_cloud_data: points with XYZ and intensity features.
 
     Generated keys:

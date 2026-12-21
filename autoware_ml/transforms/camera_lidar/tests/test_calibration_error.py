@@ -28,7 +28,11 @@ from autoware_ml.transforms.camera_lidar.calibration_error import (
     SensorCalibrationError,
     error_transform,
 )
-from autoware_ml.transforms.camera_lidar.camera_lidar import LidarCameraFusion
+from autoware_ml.transforms.camera_lidar.camera_lidar import (
+    AxisActivation,
+    CalibrationMisalignment,
+    LidarCameraFusion,
+)
 from autoware_ml.types.geometry import PointFeatureName
 from autoware_ml.utils.calibration import CalibrationStatus
 
@@ -115,6 +119,26 @@ def build_sample(
         camera_image_data=camera_image_data,
         detection3d_gt_bboxes_3d=None,
         segmentation3d_gt_sample=None,
+    )
+
+
+def with_noise(sample: ModelGTSample, shift_y: float) -> ModelGTSample:
+    """Perturb every camera by a shift of ``shift_y`` along y, recorded in ``noises``."""
+    noise = torch.eye(4).repeat(len(CAMERA_NAMES), 1, 1)
+    noise[:, 1, 3] = shift_y
+    noisy_lidar2cams = noise @ sample.camera_image_data.lidar2cams
+    return sample._replace(
+        camera_image_data=BaseImages.model_validate(
+            sample.camera_image_data.model_copy(
+                update={
+                    "lidar2cams": noisy_lidar2cams,
+                    "lidar2images": compose_lidar2images(
+                        sample.camera_image_data.augmented_camera_intrinsics, noisy_lidar2cams
+                    ),
+                    "noises": noise,
+                }
+            )
+        )
     )
 
 
@@ -279,24 +303,8 @@ class TestSensorCalibrationError(unittest.TestCase):
         camera center, ``(-(i + 1), 0, 0)`` for camera i.
         Check: the noises, the statuses and the centers within float32 tolerance.
         """
-        sample = build_sample(with_statuses=True)
-        old_noise = torch.eye(4).repeat(len(CAMERA_NAMES), 1, 1)
-        old_noise[:, 1, 3] = 0.3
-        noisy_lidar2cams = old_noise @ sample.camera_image_data.lidar2cams
-        sample = sample._replace(
-            camera_image_data=BaseImages.model_validate(
-                sample.camera_image_data.model_copy(
-                    update={
-                        "lidar2cams": noisy_lidar2cams,
-                        "lidar2images": compose_lidar2images(
-                            sample.camera_image_data.augmented_camera_intrinsics,
-                            noisy_lidar2cams,
-                        ),
-                        "noises": old_noise,
-                    }
-                )
-            )
-        )
+        sample = with_noise(build_sample(with_statuses=True), shift_y=0.3)
+        old_noise = sample.camera_image_data.noises.clone()
         before = copy.deepcopy(sample)
 
         result = SensorCalibrationError(camera_rotation_deg=2.0, camera_translation_m=0.5)(sample)
@@ -322,11 +330,38 @@ class TestSensorCalibrationError(unittest.TestCase):
             torch.full((len(CAMERA_NAMES),), CalibrationStatus.MISCALIBRATED.value),
         )
 
+    def test_camera_error_before_a_skipped_misalignment_stays_miscalibrated(self) -> None:
+        """Test that the camera error's statuses survive a later skipped misalignment.
+
+        Input: a sample with calibrated statuses, a camera error of 1 degree, then
+        ``CalibrationMisalignment`` with probability 0, as in a test pipeline that places the
+        error before the augmentation.
+        Expected: every camera miscalibrated, and the noise is still the camera error.
+        Check: the statuses and the noises within float32 tolerance.
+        """
+        sample = build_sample(with_statuses=True)
+        timestamps = sample.camera_image_data.timestamps.tolist()
+
+        result = CalibrationMisalignment(probability=0.0, activate=AxisActivation(roll=True))(
+            SensorCalibrationError(camera_rotation_deg=1.0)(sample)
+        )
+
+        torch.testing.assert_close(
+            result.camera_image_data.calibration_statuses,
+            torch.full((len(CAMERA_NAMES),), CalibrationStatus.MISCALIBRATED.value),
+        )
+        for index, (name, timestamp) in enumerate(zip(CAMERA_NAMES, timestamps)):
+            np.testing.assert_allclose(
+                result.camera_image_data.noises[index].double().numpy(),
+                error_transform(1.0, 0.0, 0, name, timestamp),
+                atol=1e-6,
+            )
+
     def test_camera_error_keeps_missing_statuses_missing(self) -> None:
         """Test that a camera error adds no statuses to a sample that has none.
 
         Input: a sample without calibration statuses and a camera shift of 0.1 m.
-        Expected: no statuses, so the sample batches with samples the error skipped.
+        Expected: no statuses, since a sample without them is not part of a calibration task.
         Check: the statuses are None.
         """
         result = SensorCalibrationError(camera_translation_m=0.1)(build_sample())
@@ -336,18 +371,35 @@ class TestSensorCalibrationError(unittest.TestCase):
     def test_lidar_error_keeps_noises_and_statuses(self) -> None:
         """Test that a LiDAR error leaves the noise record and the statuses as they are.
 
-        Input: a sample with calibrated statuses and no noise, and a LiDAR error of 1 degree.
-        Expected: still no noise and every camera still calibrated, since cameras and points
-        agree with each other.
-        Check: the noises and the statuses.
+        Input: a sample with calibrated statuses, once without a noise and once whose cameras
+        already carry a noise ``N`` (a 0.3 m shift along y), and a LiDAR error of 1 degree and
+        0.2 m.
+        Expected: no noise stays no noise and ``N`` stays ``N``, since the cameras follow the
+        points and the noise acts in the camera frame; every camera is still calibrated.
+        Check: the noises exactly and the statuses.
         """
-        result = SensorCalibrationError(lidar_rotation_deg=1.0)(build_sample(with_statuses=True))
+        for noise_y in (None, 0.3):
+            with self.subTest(noise_y=noise_y):
+                sample = build_sample(with_statuses=True)
+                if noise_y is not None:
+                    sample = with_noise(sample, shift_y=noise_y)
+                old_noise = sample.camera_image_data.noises
+                old_noise = None if old_noise is None else old_noise.clone()
 
-        self.assertIsNone(result.camera_image_data.noises)
-        torch.testing.assert_close(
-            result.camera_image_data.calibration_statuses,
-            torch.full((len(CAMERA_NAMES),), CalibrationStatus.CALIBRATED.value),
-        )
+                result = SensorCalibrationError(lidar_rotation_deg=1.0, lidar_translation_m=0.2)(
+                    sample
+                )
+
+                if old_noise is None:
+                    self.assertIsNone(result.camera_image_data.noises)
+                else:
+                    torch.testing.assert_close(
+                        result.camera_image_data.noises, old_noise, rtol=0.0, atol=0.0
+                    )
+                torch.testing.assert_close(
+                    result.camera_image_data.calibration_statuses,
+                    torch.full((len(CAMERA_NAMES),), CalibrationStatus.CALIBRATED.value),
+                )
 
     def test_camera_error_follows_error_transform(self) -> None:
         """Test that each camera's error is the draw of its name and image timestamp.
@@ -421,7 +473,8 @@ class TestSensorCalibrationError(unittest.TestCase):
 
         Input: a camera error of 1 degree and a LiDAR error of 0.2 m, seed 0.
         Expected: each camera's extrinsics equal the composition of its draw, the old
-        extrinsics and the inverse LiDAR draw.
+        extrinsics and the inverse LiDAR draw, and its noise is the camera draw alone, since
+        the LiDAR error moves the cameras with the points.
         Check: every matrix within float32 tolerance.
         """
         sample = build_sample()
@@ -438,6 +491,9 @@ class TestSensorCalibrationError(unittest.TestCase):
                 result.camera_image_data.lidar2cams[index].double().numpy(),
                 camera @ old[index] @ np.linalg.inv(lidar),
                 atol=1e-5,
+            )
+            np.testing.assert_allclose(
+                result.camera_image_data.noises[index].double().numpy(), camera, atol=1e-6
             )
 
     def test_missing_sensor_raises(self) -> None:
