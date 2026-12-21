@@ -150,7 +150,8 @@ class DatasetRecord(BaseModel, DataModelInterface):
 
       # Image frame data
       image_frames: Image frames of the sample, the frames of every camera at the sample time
-        first and one list per camera sweep after it.
+        first and one list per camera sweep after it. The sweeps are the past key frames, or
+        the earlier frames of every camera when the dataset sets ``camera_history_frames``.
 
       # Lidar sources data
       lidar_sources: List of lidar source data models.

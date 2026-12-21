@@ -1191,6 +1191,57 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
             self.build_streaming_data_module(train_frame_sampling=FRAME_SAMPLING)
 
 
+class _CameraHistoryDatabase(FakeDatabase):
+    """A fake database whose test split stores 2 earlier frames of every camera."""
+
+    @property
+    def scenarios(self) -> Mapping[str, object]:
+        """One scenario group whose test split holds the earlier camera frames."""
+        history = DatasetParams(dataset_name="history", sample_steps=1, camera_history_frames=2)
+        return {
+            "group": SimpleNamespace(
+                scenario_data={SplitType.TEST: [SimpleNamespace(dataset_params=history)]}
+            )
+        }
+
+
+class TestCameraHistorySources(unittest.TestCase):
+    def test_that_a_source_cannot_serve_more_history_than_its_database_stores(self) -> None:
+        """
+        Test that the datamodule checks the earlier camera frames a dataset serves.
+
+        Input: a database storing 2 earlier frames for the test split, read by test datasets
+          serving 2 and 3 earlier frames.
+        Expected: 2 is accepted, 3 is refused before any record is read.
+        Check: the datamodule is built, then ValueError naming the source.
+        """
+
+        def build(camera_history_frames: int) -> DataModule:
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+            database = _CameraHistoryDatabase(Path(directory.name), pl.DataFrame(), "history")
+            dataset = T4Dataset(
+                database_root_path=str(database.root_path),
+                transforms=None,
+                dataset_tasks={},
+                lidar_intensity_scale=database.lidar_intensity_scale,
+                camera_history_frames=camera_history_frames,
+            )
+            return DataModule(
+                splitter=SingleSplitSplitter(),
+                sources={"history": DatasetSource(database=database, test_dataset=dataset)},
+                train_dataloader=None,
+                validation_dataloader=None,
+                test_dataloader=None,
+                predict_dataloader=None,
+                train_frame_sampling=None,
+            )
+
+        self.assertIsInstance(build(2), DataModule)
+        with self.assertRaisesRegex(ValueError, "Source history serves 3 earlier frames"):
+            build(3)
+
+
 class _NonKeyFrameDatabase(FakeDatabase):
     """A fake database whose streamed dataset serves the frames between its key frames.
 

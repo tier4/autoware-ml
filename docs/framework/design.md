@@ -156,6 +156,17 @@ reads a split that holds one. The other datasets of the database are not affecte
 losses leave these frames out sets `skips_unsupervised_frames`. Every other model refuses a test run
 on such frames when it is set up, and a batch that holds one outside of prediction.
 
+A test that serves a camera late needs the frames of that camera before the sample time. The
+records store the past key frames of every camera, which are 0.5 s or more apart on most
+corpora. A dataset that sets `camera_history_frames: N`, which only T4Dataset reads, stores the
+`N` earlier frames of every camera instead, key frames or not, each calibrated against the LiDAR
+frame of the record with the ego pose at its own capture time. A `T4Dataset` with
+`camera_history_frames: N` then serves them in `ModelGTSample.image_history_samples`, nearest
+first and by camera name, and leaves out the records with fewer earlier frames of a served camera
+(the first frames of a scene), so every delay of a sweep is scored on the same frames. The
+datamodule refuses a dataset that asks for more earlier frames than its database stores for the
+split.
+
 ### Dataset
 
 `BaseDataset` turns one record into a `ModelGTSample` and runs the transforms on it:
