@@ -24,8 +24,10 @@ from unittest.mock import MagicMock, patch
 
 from hydra.core.global_hydra import GlobalHydra
 from hydra.core.hydra_config import HydraConfig
+from hydra.types import RunMode
 from mlflow.entities import RunStatus
 from mlflow.tracking import MlflowClient
+from omegaconf import OmegaConf
 
 import autoware_ml.cli.runtime as cli_runtime
 import autoware_ml.utils.cli.helpers as helpers
@@ -35,6 +37,7 @@ from autoware_ml.loggers.run import (
     AUTOWARE_ML_RUN_REOPENED_ENV,
 )
 from autoware_ml.scripts.cli import test as test_script
+import autoware_ml.utils.runtime as utils_runtime
 from autoware_ml.utils.config.settings import Settings
 
 CONFIG_NAME = "default_task"
@@ -66,6 +69,28 @@ class TestIsMultirun(unittest.TestCase):
         for args in (["seed=1"], ["hydra.mode=RUN"], ["experiment_name=-m"]):
             with self.subTest(args=args):
                 self.assertFalse(cli_runtime.is_multirun(args))
+
+    def test_every_spelling_of_the_mode_override_is_parsed(self) -> None:
+        """
+        Test that a ``hydra.mode`` override is read by its parsed key and last value.
+
+        Input: the mode override with an override prefix, quoted, as ``RunMode.MULTIRUN``,
+            followed by ``hydra.mode=RUN``, and deleted.
+        Expected: a multirun for the first three, no multirun when a later override sets
+            ``RUN`` or the key is deleted.
+        Check: the result of ``is_multirun`` for each argument list.
+        """
+        for args in (
+            ["++hydra.mode=MULTIRUN"],
+            ["+hydra.mode=MULTIRUN"],
+            ['hydra.mode="MULTIRUN"'],
+            ["hydra.mode=RunMode.MULTIRUN"],
+        ):
+            with self.subTest(args=args):
+                self.assertTrue(cli_runtime.is_multirun(["seed=1,2", *args]))
+        for args in (["hydra.mode=MULTIRUN", "hydra.mode=RUN"], ["~hydra.mode"]):
+            with self.subTest(args=args):
+                self.assertFalse(cli_runtime.is_multirun(["seed=1,2", *args]))
 
 
 class TestResolveHydraArgvMultirun(unittest.TestCase):
@@ -163,6 +188,57 @@ class TestRuntimeEnvironmentMultirun(unittest.TestCase):
         self.assertEqual(env_updates, NO_RUN_ENVIRONMENT)
 
 
+class TestInstantiateTrainerMultirun(unittest.TestCase):
+    """A job of a multirun refuses a trainer that uses more than one device."""
+
+    def instantiate(self, devices: int, mode: RunMode | None):
+        """Instantiate a CPU trainer on ``devices`` devices under the Hydra ``mode``.
+
+        ``None`` stands for no Hydra run at all.
+        """
+        hydra_config = MagicMock()
+        hydra_config.initialized.return_value = mode is not None
+        hydra_config.get.return_value.mode = mode
+        cfg = OmegaConf.create(
+            {
+                "trainer": {
+                    "_target_": "lightning.Trainer",
+                    "accelerator": "cpu",
+                    "devices": devices,
+                    "enable_checkpointing": False,
+                    "enable_progress_bar": False,
+                }
+            }
+        )
+        with patch.object(utils_runtime, "HydraConfig", hydra_config):
+            return utils_runtime.instantiate_trainer(cfg, [], None, Path(tempfile.gettempdir()))
+
+    def test_multirun_refuses_more_than_one_device(self) -> None:
+        """
+        Test that a multirun job stops before fit when its trainer uses two devices.
+
+        Input: a CPU trainer on two devices in a Hydra multirun.
+        Expected: a ValueError naming ``trainer.devices=1``, so Lightning never starts the
+            processes that would rerun the whole sweep.
+        Check: the raised error.
+        """
+        with self.assertRaisesRegex(ValueError, "trainer.devices=1"):
+            self.instantiate(devices=2, mode=RunMode.MULTIRUN)
+
+    def test_one_device_or_a_single_run_is_accepted(self) -> None:
+        """
+        Test that the check leaves one-device multiruns and multi-device single runs alone.
+
+        Input: one device in a multirun, two devices in a single run, two devices outside
+            Hydra.
+        Expected: a trainer each time, with the requested number of devices.
+        Check: the world size of each trainer.
+        """
+        for devices, mode in ((1, RunMode.MULTIRUN), (2, RunMode.RUN), (2, None)):
+            with self.subTest(devices=devices, mode=mode):
+                self.assertEqual(self.instantiate(devices, mode).world_size, devices)
+
+
 class TestTestMultirunJobs(unittest.TestCase):
     """A test multirun through the CLI runtime runs every job in its own run."""
 
@@ -192,8 +268,9 @@ class TestTestMultirunJobs(unittest.TestCase):
             ``seed=1,2`` and an override the CLI adds, on ``default_task.yaml`` with an MLflow
             store in a temporary directory; the evaluation is replaced by a recorder.
         Expected: two jobs, each with its own seed, run and Hydra directory
-            ``<working_dir>/tasks/<experiment>/_hydra/multirun/<date>/<time>/<job number>``;
-            the store holds two finished runs, each tagged with its job's Hydra directory.
+            ``<working_dir>/tasks/<experiment>/_hydra/multirun/<date>/<time>/<job number>``,
+            with its checkpoint directory inside; the store holds two finished runs, each
+            tagged with its job's Hydra directory.
         Check: what the recorder saw in every job and the runs of the store.
         """
         tracking_uri = f"sqlite:///{self.tmp_path / 'mlruns' / 'mlflow.db'}"
@@ -205,6 +282,7 @@ class TestTestMultirunJobs(unittest.TestCase):
                 {
                     "seed": cfg.seed,
                     "output_dir": Path(HydraConfig.get().runtime.output_dir),
+                    "checkpoint_dir": Path(cfg.callbacks.model_checkpoint.dirpath),
                     "run_id": run.run_id,
                     "hydra_dir": run.hydra_dir,
                 }
@@ -254,6 +332,7 @@ class TestTestMultirunJobs(unittest.TestCase):
         for job_num, job in enumerate(jobs):
             self.assertEqual(job["output_dir"], sweep_dir / str(job_num))
             self.assertEqual(job["hydra_dir"], job["output_dir"])
+            self.assertEqual(job["checkpoint_dir"], job["output_dir"] / "checkpoints")
 
         client = MlflowClient(tracking_uri=tracking_uri)
         experiment = client.get_experiment_by_name(f"{EXPERIMENT_GROUP_NAME}/{EXPERIMENT_NAME}")

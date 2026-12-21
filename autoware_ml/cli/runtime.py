@@ -31,6 +31,7 @@ from pathlib import Path
 
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
+from hydra.core.override_parser.overrides_parser import OverridesParser
 
 from autoware_ml.builders.experiment_logger_builder import build_experiment_logger
 from autoware_ml.loggers.experiment_logger import ExperimentLogger
@@ -54,7 +55,9 @@ HYDRA_CONFIG_NAME_OPTION = "--config-name"
 HYDRA_CONFIG_PATH_OPTION = "--config-path"
 HYDRA_SEARCHPATH_PREFIX = "hydra.searchpath="
 HYDRA_MULTIRUN_FLAGS = frozenset({"-m", "--multirun"})
-HYDRA_MULTIRUN_MODE_OVERRIDE = "hydra.mode=MULTIRUN"
+HYDRA_MODE_KEY = "hydra.mode"
+# The two spellings of the multirun mode that Hydra's RunMode field accepts.
+HYDRA_MULTIRUN_MODE_VALUES = frozenset({"MULTIRUN", "RunMode.MULTIRUN"})
 TASK_CONFIG_PREFIX = "tasks"
 
 
@@ -65,11 +68,20 @@ def is_multirun(hydra_args: Sequence[str]) -> bool:
         hydra_args: Hydra arguments of the command, flags and overrides.
 
     Returns:
-        Whether they hold ``-m``, ``--multirun`` or ``hydra.mode=MULTIRUN``.
+        Whether they hold ``-m``, ``--multirun``, or a ``hydra.mode`` override whose last value is
+        ``MULTIRUN`` with any override prefix or quoting, or ``RunMode.MULTIRUN``. A
+        ``hydra.mode`` set in a config file is not read.
     """
-    return any(
-        arg in HYDRA_MULTIRUN_FLAGS or arg == HYDRA_MULTIRUN_MODE_OVERRIDE for arg in hydra_args
-    )
+    if any(arg in HYDRA_MULTIRUN_FLAGS for arg in hydra_args):
+        return True
+    mode_overrides = [
+        arg for arg in hydra_args if not arg.startswith("-") and HYDRA_MODE_KEY in arg
+    ]
+    mode = None
+    for override in OverridesParser.create().parse_overrides(mode_overrides):
+        if override.key_or_group == HYDRA_MODE_KEY:
+            mode = None if override.is_delete() else override.value()
+    return mode in HYDRA_MULTIRUN_MODE_VALUES
 
 
 def resolve_module_spec(module_name: str) -> ModuleSpec:
@@ -233,8 +245,8 @@ def runtime_environment(
         The environment variables binding the entrypoint to its run and Hydra directory.
 
     Raises:
-        ValueError: If both checkpoint and checkpoints are given, or a multirun would reopen the
-            source run of the resume checkpoint.
+        ValueError: If both checkpoint and checkpoints are given, a multirun would reopen the
+            source run of the resume checkpoint, or checkpoints are given outside deploy.
     """
     if checkpoint is not None and checkpoints:
         raise ValueError("Use either checkpoint or checkpoints, not both.")
@@ -244,7 +256,7 @@ def runtime_environment(
         if resume_checkpoint is not None and not new_run:
             raise ValueError(
                 "A multirun cannot continue the source run of the resume checkpoint in every "
-                "job. Pass --new-run to resume each job into a fresh run."
+                "job. Pass --new-run to start every job from that checkpoint in a fresh run."
             )
         yield {
             AUTOWARE_ML_RUN_ID_ENV: None,

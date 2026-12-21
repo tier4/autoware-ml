@@ -27,6 +27,7 @@ import hydra
 import lightning as L
 import torch
 from hydra.core.hydra_config import HydraConfig
+from hydra.types import RunMode
 from lightning.pytorch.loggers import Logger
 from lightning.pytorch.utilities.rank_zero import rank_zero_only
 from omegaconf import DictConfig, OmegaConf, open_dict
@@ -200,10 +201,27 @@ def instantiate_trainer(
 
     Returns:
         Instantiated Lightning trainer.
+
+    Raises:
+        ValueError: If the trainer uses more than one device in a job of a Hydra multirun.
     """
-    return hydra.utils.instantiate(
+    trainer = hydra.utils.instantiate(
         cfg.trainer,
         callbacks=callbacks,
         logger=trainer_logger if trainer_logger is not None else False,
         default_root_dir=str(root_dir),
     )
+    # Lightning starts the processes of the other devices with the command line of this one,
+    # which in a multirun holds the whole sweep, so each of them would run every job into a run
+    # of its own. The check runs before fit, which is where those processes start.
+    if (
+        trainer.world_size > 1
+        and HydraConfig.initialized()
+        and HydraConfig.get().mode == RunMode.MULTIRUN
+    ):
+        raise ValueError(
+            f"A Hydra multirun runs every job on one device, but this trainer uses "
+            f"{trainer.world_size}. Set trainer.devices=1, or start the jobs as separate "
+            "commands."
+        )
+    return trainer
