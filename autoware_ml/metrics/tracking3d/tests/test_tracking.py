@@ -23,9 +23,10 @@ import torch
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
-from autoware_ml.metrics.base import EvalStage, MetricRange
+from autoware_ml.metrics.base import EvalStage, Metric, MetricRange
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.filters import CorridorFilter
+from autoware_ml.metrics.tracking3d.idf1 import Idf1
 from autoware_ml.metrics.tracking3d.mota import Mota
 from autoware_ml.metrics.tracking3d.suite import TrackingMetricSuite
 from autoware_ml.metrics.eval_output import (
@@ -78,10 +79,14 @@ def _suite(
     sweep_score_thresholds: tuple[float, ...] = (),
     class_table: Detection3DClassTable | None = None,
     class_names: tuple[str, ...] = ("car",),
+    components: list[Metric] | None = None,
 ) -> TrackingMetricSuite:
-    """Tracking suite counting the tracked boxes from 0.5 and the objects from one point on."""
+    """Tracking suite counting the tracked boxes from 0.5 and the objects from one point on.
+
+    It holds ``Mota`` alone unless ``components`` is given.
+    """
     return TrackingMetricSuite(
-        components=[Mota()],
+        components=components or [Mota()],
         class_names=class_names,
         score_threshold=0.5,
         sweep_score_thresholds=sweep_score_thresholds,
@@ -335,6 +340,29 @@ class TestClearMotCounts(unittest.TestCase):
         self.assertEqual(report["id_switches"], 1.0)
         self.assertEqual(report["id_switches_per_gt_track"], 0.5)
         self.assertEqual(report["num_gt"], 4.0)
+
+
+class TestIdf1InTheSuite(unittest.TestCase):
+    """The identity metrics next to the CLEAR MOT metrics of one suite."""
+
+    def test_the_suite_reports_idf1_next_to_mota(self) -> None:
+        """
+        Input: one object on track 5 over two frames and on track 6 over two, in a suite of
+          ``Mota`` and ``Idf1``.
+        Expected: a MOTA of 3/4 for the one ID switch and an IDF1 of 1/2 for the two frames off
+          the track the object keeps.
+        """
+        frames = [
+            _frame([0.0], [1], [0.0], [5]),
+            _frame([0.1], [1], [0.1], [5]),
+            _frame([0.2], [1], [0.2], [6]),
+            _frame([0.3], [1], [0.3], [6]),
+        ]
+        report = _report(frames, components=[Mota(), Idf1()])
+
+        self.assertEqual(report["mota"], 0.75)
+        self.assertEqual(report["idf1"], 0.5)
+        self.assertEqual(report["idf1_car"], 0.5)
 
 
 class TestMotp(unittest.TestCase):
