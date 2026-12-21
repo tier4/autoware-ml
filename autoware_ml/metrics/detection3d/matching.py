@@ -19,6 +19,51 @@ APH, NDS, or TP errors. The state memoizes per class and threshold, so the
 expensive matching runs once and is shared across every metric. Matching is
 greedy and score-ordered with a configurable cost: nuScenes-style BEV center
 distance by default, corner distance optionally.
+
+Every detection metric matches with the claim pass of :class:`GreedyMatcher`: in score order a
+prediction claims the nearest unclaimed ground truth box of its frame within the threshold. A
+frame is matched on its own, no pair carries over to the next frame. The metrics differ in the
+boxes that compete for a claim, in the cost and in the thresholds they read:
+
+```mermaid
+flowchart TD
+    samples["Detection3DState.samples<br/>boxes of every frame"]
+    per_class["Boxes of one class<br/>cost of the suite, center or corner"]
+    weighted["Boxes of one class<br/>center distance"]
+    agnostic["Boxes of every class together<br/>center distance"]
+    curve["match_curve(label, threshold)<br/>memoized, shared by the metrics"]
+    sweep["Every threshold of thresholds<br/>AP metrics"]
+    point["tp_threshold alone<br/>error metrics"]
+    risk["Every threshold of thresholds<br/>CollisionWeightedMeanAP"]
+    floor["Predictions from min_score on, match_threshold alone<br/>ConfusionMatrix"]
+    operating["Predictions from every confidence on, match_threshold alone<br/>CriticalFPFN"]
+
+    samples --> per_class --> curve
+    curve --> sweep
+    curve --> point
+    samples --> weighted --> risk
+    samples --> agnostic
+    agnostic --> floor
+    agnostic --> operating
+```
+
+- Per class, AP metrics: ``MeanAP``, ``HeadingAP`` and the AP of ``Nds`` read the curve of
+  every threshold and take the mean, the detail keys of ``TpErrors`` report every threshold.
+- Per class, error metrics: the errors of ``Nds`` and ``TpErrors``, ``CornerError``,
+  ``NearestSurfaceError``, ``HeadingFlipRate``, ``CalibrationError`` and ``ConfidentErrorRate``
+  read the curve of ``tp_threshold`` alone, one operating point.
+- Per class: a prediction claims a box of its own class alone, so a car on a truck is a false
+  positive and the truck a miss. Every prediction takes part, whatever its score, and the curve
+  keeps the score order, so one match serves every score of the precision and recall curve.
+- Class agnostic: a prediction claims a box of any class. ``ConfusionMatrix`` reads the two
+  labels of every pair, ``CriticalFPFN`` counts the boxes left without a pair. Both count at a
+  score, so they match the predictions from that score on.
+- Ignored boxes: in every path a prediction left without a counted box claims an ignored box
+  the same way and leaves the evaluation.
+
+The tracking metrics pair the boxes otherwise: one to one with the best total over a frame or a
+stream, and with the identities the boxes carry over the stream, see
+:mod:`autoware_ml.metrics.tracking3d.tracking_matcher`.
 """
 
 from __future__ import annotations
