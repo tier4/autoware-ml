@@ -75,13 +75,14 @@ class InstanceBank(nn.Module):
         min_time_interval: float = 0.05,
         max_time_interval: float = 2.0,
         confidence_decay: float = 0.36,
+        anchor_dim: int = NORMALIZED_BOX3D_DIM,
     ) -> None:
         """Initialize the instance bank.
 
         Args:
             num_anchor: Total number of instances per frame.
             embed_dims: Instance feature dimension.
-            anchor: Initial anchors ``(num_anchor, 10)``, derived from the data.
+            anchor: Initial anchors ``(num_anchor, anchor_dim)``, derived from the data.
             num_temp_instances: Number of instances propagated across frames.
             default_time_interval: Time interval in seconds used without
                 temporal history.
@@ -93,16 +94,17 @@ class InstanceBank(nn.Module):
             confidence_decay: Decay of the cached instance confidence per
                 second, applied as ``confidence_decay ** dt``, so the memory
                 horizon does not depend on the frame rate.
+            anchor_dim: Width of an anchor, the 3D box layout by default.
 
         Raises:
             ValueError: If the anchors have another shape, the temporal instances do not fit the
                 anchors, the time gate is empty or the confidence decay leaves ``(0, 1]``.
         """
         super().__init__()
-        if tuple(anchor.anchors.shape) != (num_anchor, NORMALIZED_BOX3D_DIM):
+        if tuple(anchor.anchors.shape) != (num_anchor, anchor_dim):
             raise ValueError(
                 f"The anchors have the shape {tuple(anchor.anchors.shape)}, the bank needs "
-                f"{(num_anchor, NORMALIZED_BOX3D_DIM)}."
+                f"{(num_anchor, anchor_dim)}."
             )
         if not 0 < num_temp_instances < num_anchor:
             raise ValueError(
@@ -117,6 +119,7 @@ class InstanceBank(nn.Module):
         if not 0 < confidence_decay <= 1:
             raise ValueError(f"confidence_decay must be in (0, 1], got {confidence_decay}.")
         self.num_anchor = num_anchor
+        self.anchor_dim = anchor_dim
         self.embed_dims = embed_dims
         self.num_temp_instances = num_temp_instances
         self.default_time_interval = default_time_interval
@@ -298,7 +301,7 @@ class InstanceBank(nn.Module):
                 (batch_size, self.num_temp_instances, self.embed_dims)
             )
             self._cached_anchor = self.anchor.anchors.new_zeros(
-                (batch_size, self.num_temp_instances, NORMALIZED_BOX3D_DIM)
+                (batch_size, self.num_temp_instances, self.anchor_dim)
             )
             self._cached_confidence = self.anchor.anchors.new_zeros(
                 (batch_size, self.num_temp_instances)
@@ -398,7 +401,7 @@ class InstanceBank(nn.Module):
 
         Args:
             instance_feature: Instance features of the last layer ``(B, N, C)``.
-            anchor: Anchors refined by the last layer ``(B, N, 10)``.
+            anchor: Anchors refined by the last layer ``(B, N, D)``.
             cls_logits: Class logits of the last layer ``(B, N, num_classes)``.
             prev_confidence: Previous confidence of the temporal block
                 ``(B, K)``, zeros for reset slots.
@@ -423,7 +426,7 @@ class InstanceBank(nn.Module):
         # The anchor width is a constant of the exported graph
         return TemporalSelection(
             feature=instance_feature.gather(1, index.expand(-1, -1, instance_feature.shape[-1])),
-            anchor=anchor.gather(1, index.expand(-1, -1, NORMALIZED_BOX3D_DIM)),
+            anchor=anchor.gather(1, index.expand(-1, -1, self.anchor_dim)),
             confidence=top_confidence,
             query_index=top_index,
         )

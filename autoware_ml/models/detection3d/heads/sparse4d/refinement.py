@@ -50,12 +50,12 @@ class Refinement(NamedTuple):
     Attributes:
         anchor: Refined anchors.
         cls_logits: Class logits.
-        quality: Centerness and yawness logits.
+        quality: Centerness and yawness logits, None for a head without quality.
     """
 
     anchor: Float[torch.Tensor, "batch_size num_queries anchor_dim"]
     cls_logits: Float[torch.Tensor, "batch_size num_queries num_classes"]
-    quality: Float[torch.Tensor, "batch_size num_queries 2"]
+    quality: Float[torch.Tensor, "batch_size num_queries 2"] | None
 
 
 class SparseBox3DRefinementModule(nn.Module):
