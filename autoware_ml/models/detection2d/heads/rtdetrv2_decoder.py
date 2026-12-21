@@ -60,6 +60,10 @@ from autoware_ml.models.detection2d.task_modules.denoising import (
     build_contrastive_denoising_queries,
 )
 
+# Size of the anchors on the finest level, relative to the image size; doubled on each coarser
+# level. A constant of the official code.
+ANCHOR_GRID_SIZE = 0.05
+
 
 @dataclass(frozen=True)
 class RTDETRv2DecoderInput:
@@ -167,6 +171,7 @@ class RTDETRv2Decoder(nn.Module):
         self.num_denoising = num_denoising
         self.label_noise_ratio = label_noise_ratio
         self.box_noise_scale = box_noise_scale
+        self.denoising_class_embed: nn.Embedding | None = None
         if num_denoising > 0:
             self.denoising_class_embed = nn.Embedding(
                 num_classes + 1, hidden_dim, padding_idx=num_classes
@@ -191,7 +196,9 @@ class RTDETRv2Decoder(nn.Module):
             self._anchor_spatial_shapes = [
                 [eval_height // s, eval_width // s] for s in self.feat_strides
             ]
-            anchors, valid_mask = self._generate_anchors(self._anchor_spatial_shapes)
+            anchors, valid_mask = self._generate_anchors(
+                self._anchor_spatial_shapes, anchor_border_margin
+            )
             self.register_buffer("anchors", anchors, persistent=False)
             self.register_buffer("valid_mask", valid_mask, persistent=False)
 
@@ -234,24 +241,23 @@ class RTDETRv2Decoder(nn.Module):
             feat_flatten.append(feat.flatten(2).permute(0, 2, 1))
         return torch.concat(feat_flatten, 1), spatial_shapes
 
+    @staticmethod
     def _generate_anchors(
-        self,
-        spatial_shapes: Sequence[Sequence[int]],
-        grid_size: float = 0.05,
+        spatial_shapes: Sequence[Sequence[int]], border_margin: float
     ) -> tuple[Float32[Tensor, "1 num_tokens 4"], Bool[Tensor, "1 num_tokens 1"]]:
         """Build one anchor box per memory token.
 
-        Each anchor is centered on its token, with a size of ``grid_size`` of the image on
-        the finest level, doubled on each coarser one.
+        Each anchor is centered on its token, with a size of ``ANCHOR_GRID_SIZE`` of the image
+        on the finest level, doubled on each coarser one.
 
         Args:
             spatial_shapes: ``(height, width)`` of each memory level.
-            grid_size: Anchor size on the finest level, relative to the image size.
+            border_margin: Anchors closer than this to the image border, in normalized
+                coordinates, are masked out.
 
         Returns:
-            The inverse sigmoid of every anchor, +inf for the ones closer than
-            ``anchor_border_margin`` to the border, and the mask of the others, in float32 on
-            the CPU; the caller moves them.
+            The inverse sigmoid of every anchor, +inf for the masked ones, and the mask of the
+            others, in float32 on the CPU; the caller moves them.
         """
         anchors = []
         for level, (height, width) in enumerate(spatial_shapes):
@@ -262,12 +268,13 @@ class RTDETRv2Decoder(nn.Module):
             grid_xy = (grid_xy.unsqueeze(0) + 0.5) / torch.tensor(
                 [width, height], dtype=torch.float32
             )
-            wh = torch.ones_like(grid_xy) * grid_size * (2.0**level)
+            wh = torch.ones_like(grid_xy) * ANCHOR_GRID_SIZE * (2.0**level)
             anchors.append(torch.concat([grid_xy, wh], dim=-1).reshape(-1, height * width, 4))
 
         anchors = torch.concat(anchors, dim=1)
-        margin = self.anchor_border_margin
-        valid_mask = ((anchors > margin) * (anchors < 1 - margin)).all(-1, keepdim=True)
+        valid_mask = ((anchors > border_margin) & (anchors < 1 - border_margin)).all(
+            -1, keepdim=True
+        )
         anchors = inverse_sigmoid(anchors, eps=INVERSE_SIGMOID_EPS)
         anchors = torch.where(valid_mask, anchors, torch.inf)
         return anchors, valid_mask
@@ -293,7 +300,7 @@ class RTDETRv2Decoder(nn.Module):
         if not self.training and cache_fits:
             anchors, valid_mask = self.anchors, self.valid_mask
         else:
-            anchors, valid_mask = self._generate_anchors(spatial_shapes)
+            anchors, valid_mask = self._generate_anchors(spatial_shapes, self.anchor_border_margin)
             # Follow the parameters, as the cached buffers do: a bfloat16 decoder needs
             # bfloat16 anchors, while under autocast they stay float32 as in the official code.
             anchors = anchors.to(memory.device, self.enc_score_head.weight.dtype)

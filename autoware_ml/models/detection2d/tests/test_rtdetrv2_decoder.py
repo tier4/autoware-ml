@@ -351,9 +351,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         border, so all are valid and finite.
         Check: the sigmoid of the anchors and the mask.
         """
-        decoder = self._decoder(eval_spatial_size=None)
-
-        anchors, valid_mask = decoder._generate_anchors([[2, 3]])
+        anchors, valid_mask = RTDETRv2Decoder._generate_anchors([[2, 3]], border_margin=0.01)
 
         expected = torch.tensor(
             [[(col + 0.5) / 3, (row + 0.5) / 2, 0.05, 0.05] for row in range(2) for col in range(3)]
@@ -369,9 +367,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         +inf; its neighbor is valid.
         Check: the mask and the anchors of the first two tokens.
         """
-        decoder = self._decoder(eval_spatial_size=None)
-
-        anchors, valid_mask = decoder._generate_anchors([[1, 60]])
+        anchors, valid_mask = RTDETRv2Decoder._generate_anchors([[1, 60]], border_margin=0.01)
 
         self.assertEqual(valid_mask[0, :2, 0].tolist(), [False, True])
         self.assertTrue(torch.isinf(anchors[0, 0]).all())
