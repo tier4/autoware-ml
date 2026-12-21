@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import unittest
 from unittest.mock import MagicMock
 
 import torch
@@ -25,6 +26,8 @@ from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
 from autoware_ml.dataclasses.geometry.range_view import RangeViewData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
+from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.segmentation3d.frnet import FRNet, _FRNetExportModule
 from autoware_ml.models.tests.batch_inputs_fixtures import (
@@ -236,6 +239,28 @@ def test_frnet_with_preprocessing_runs_shared_step_end_to_end() -> None:
     assert "train/loss" in model.log_dict.call_args.args[0]
 
 
+class TestFRNetEvalOutput(unittest.TestCase):
+    """The metrics read the float32 probabilities of FRNet's points."""
+
+    def test_half_precision_logits_give_float32_probabilities(self) -> None:
+        """Test that the metrics read exact probabilities when the model ran under bf16 autocast.
+
+        Input: bf16 logits of three classes for the 64 points of a batch.
+        Expected: float32 scores that sum to one, and the class of the largest logit as the label.
+        Check: the dtype and the row sums of the scores, and the predicted labels.
+        """
+        generator = torch.Generator().manual_seed(0)
+        logits = torch.randn((64, 3), generator=generator).to(torch.bfloat16)
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+        eval_output = _make_frnet().build_eval_output(_make_batch(num_points=64), outputs)
+
+        (frame,) = eval_output.segmentation3d.frames
+        self.assertEqual(frame.scores.dtype, torch.float32)
+        torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
+        self.assertEqual(frame.pred.tolist(), logits.argmax(dim=1).tolist())
+
+
 def test_frnet_export_spec_declares_the_point_axes() -> None:
     """
     Input: a batch of five points over two range-view cells.
@@ -259,3 +284,39 @@ def test_frnet_export_spec_declares_the_point_axes() -> None:
         "pred_probs": {0: "num_points"},
     }
     assert [tuple(arg.shape) for arg in spec.args] == [(5, 4), (5, 3), (2, 3), (5,)]
+
+
+class TestFRNetDecodeOutputs(unittest.TestCase):
+    """Unit tests for the point-level predictions of FRNet."""
+
+    def test_predictions_cover_every_point_of_the_batch(self) -> None:
+        """Test that FRNet predicts for every point, which the point mask states.
+
+        Input: the logits of four points.
+        Expected: four labels and a mask selecting all four points.
+        Check: the labels and the mask.
+        """
+        logits = torch.tensor([[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 1.0], [5.0, 0.0, 0.0]])
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+        predictions = _make_frnet().decode_outputs(_make_batch(num_points=4), outputs)
+
+        segmentation = predictions.segmentation3d_predictions
+        self.assertEqual(segmentation.pred_labels.tolist(), [0, 1, 2, 0])
+        self.assertEqual(segmentation.point_mask.tolist(), [True] * 4)
+
+    def test_logits_of_fewer_points_than_the_batch_are_refused(self) -> None:
+        """Test that the mask covers the points of the batch, not the rows of the logits.
+
+        Input: the logits of three points and a batch of four points.
+        Expected: ValueError naming the four points of the mask and the three predictions.
+        Check: the error message.
+        """
+        outputs = ModelOutputs(
+            segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=torch.zeros((3, 3)))
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "point_mask selects 4 points, pred_labels describe 3"
+        ):
+            _make_frnet().decode_outputs(_make_batch(num_points=4), outputs)

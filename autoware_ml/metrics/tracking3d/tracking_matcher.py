@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from dataclasses import dataclass
+
 import numpy as np
 from jaxtyping import Bool, Float, Int64
 from scipy.optimize import linear_sum_assignment
@@ -30,8 +33,9 @@ _UNREACHABLE_COST = 1e6
 class TrackingMatcher:
     """Ground truth and tracked boxes of one class in one frame, gated by BEV center distance.
 
-    The distances and the pairs within reach depend on no earlier frame. On top of them the
-    matcher runs the CLEAR MOT match and decides which tracked boxes claim an ignored box.
+    The distances and the pairs within reach depend on no earlier frame, the identity metrics
+    read them directly. On top of them the matcher runs the CLEAR MOT match and decides which
+    tracked boxes claim an ignored box.
 
     Attributes:
         gt_ids: Instance ids of the ground truth boxes of the class.
@@ -126,3 +130,89 @@ class TrackingMatcher:
             .match(self._match_distance)
             .ignored
         )
+
+
+@dataclass(frozen=True)
+class ClearMotMatch:
+    """CLEAR MOT match of the boxes of one class in one frame.
+
+    Attributes:
+        matcher: Boxes of the class in the frame, the indices below index them.
+        pairs: Index of the tracked box every paired ground truth box got, by the index of the
+            ground truth box.
+        unpaired: Indices of the tracked boxes without a pair.
+        left_out: Indices of the unpaired tracked boxes that claim an ignored box of the class,
+            which are no false positive.
+    """
+
+    matcher: TrackingMatcher
+    pairs: dict[int, int]
+    unpaired: Int64[np.ndarray, " num_unpaired"]
+    left_out: Int64[np.ndarray, " num_left_out"]
+
+
+class ClearMotStreamMatcher:
+    """CLEAR MOT match of one stream, frame by frame.
+
+    Every class is matched apart. The matcher holds the track every object was paired with in
+    the last frame it matched: those pairs alone carry over to the next frame, whatever the class
+    of the object. One matcher serves one stream.
+    """
+
+    def __init__(self, match_distance: float) -> None:
+        """Start a stream without a previous frame.
+
+        Args:
+            match_distance: Largest BEV center distance of a match in meters.
+        """
+        self._match_distance = match_distance
+        self._previous_tracks: dict[int, int] = {}
+
+    @classmethod
+    def match_stream(
+        cls, stream: list[TrackingFrame], match_distance: float, score_threshold: float
+    ) -> Iterator[dict[int, ClearMotMatch]]:
+        """Match the frames of one stream in turn, on a matcher of its own.
+
+        Args:
+            stream: Frames of the stream in time order.
+            match_distance: Largest BEV center distance of a match in meters.
+            score_threshold: Score from which a tracked box counts.
+
+        Yields:
+            The match of every class with a ground truth or a tracked box in the frame, by class
+            and in class order, for every frame of the stream.
+        """
+        stream_matcher = cls(match_distance)
+        for frame in stream:
+            yield stream_matcher.match(frame.filter(score_threshold))
+
+    def match(self, frame: TrackingFrame) -> dict[int, ClearMotMatch]:
+        """Match the next frame of the stream and keep its pairs for the frame after it.
+
+        Args:
+            frame: Boxes of the frame that follows the last matched frame of the stream.
+
+        Returns:
+            The match of every class with a ground truth or a tracked box in the frame, by class
+            and in class order.
+        """
+        tracks: dict[int, int] = {}
+        matches: dict[int, ClearMotMatch] = {}
+        for label in np.union1d(frame.gt_labels, frame.pred_labels).tolist():
+            matcher = TrackingMatcher(frame, int(label), self._match_distance)
+            pairs = matcher.clear_mot_match(self._previous_tracks)
+            for gt_index, pred_index in pairs.items():
+                tracks[int(matcher.gt_ids[gt_index])] = int(matcher.pred_ids[pred_index])
+            unpaired = np.setdiff1d(
+                np.arange(matcher.pred_ids.shape[0]),
+                np.fromiter(pairs.values(), dtype=np.int64, count=len(pairs)),
+            )
+            matches[int(label)] = ClearMotMatch(
+                matcher=matcher,
+                pairs=pairs,
+                unpaired=unpaired,
+                left_out=unpaired[matcher.claims_ignored(unpaired)],
+            )
+        self._previous_tracks = tracks
+        return matches
