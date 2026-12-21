@@ -306,31 +306,19 @@ class RTDETRv2RefinementDecoder(nn.Module):
         ref_points = ref_points_detach
 
         output = target
-        for i, layer in enumerate(self.layers):
-            output = layer(
-                output,
-                ref_points_detach.unsqueeze(2),
-                memory,
-                memory_spatial_shapes,
-                attn_mask,
-                self.query_pos_head(ref_points_detach),
-            )
-            inter_ref_bbox = F.sigmoid(
-                self.dec_bbox_head[i](output)
-                + inverse_sigmoid(ref_points_detach, eps=INVERSE_SIGMOID_EPS)
+        for i in range(len(self.layers)):
+            output, bbox_delta, inter_ref_bbox = self._refine(
+                i, output, ref_points_detach, memory, memory_spatial_shapes, attn_mask
             )
             dec_out_logits.append(self.dec_score_head[i](output))
             if i == 0:
                 # The initial boxes are already detached.
                 dec_out_bboxes.append(inter_ref_bbox)
             else:
-                # Look forward twice (DINO): inter_ref_bbox with the gradient of the previous
-                # boxes, so this loss also trains the previous layer.
+                # Look forward twice (DINO): the same offset applied to the previous boxes with
+                # their gradient, so this loss also trains the previous layer.
                 dec_out_bboxes.append(
-                    F.sigmoid(
-                        self.dec_bbox_head[i](output)
-                        + inverse_sigmoid(ref_points, eps=INVERSE_SIGMOID_EPS)
-                    )
+                    F.sigmoid(bbox_delta + inverse_sigmoid(ref_points, eps=INVERSE_SIGMOID_EPS))
                 )
             ref_points = inter_ref_bbox
             ref_points_detach = inter_ref_bbox.detach()
@@ -361,17 +349,50 @@ class RTDETRv2RefinementDecoder(nn.Module):
         ref_points_detach = F.sigmoid(ref_points_unact)
         output = target
         for i in range(self.eval_idx + 1):
-            output = self.layers[i](
-                output,
-                ref_points_detach.unsqueeze(2),
-                memory,
-                memory_spatial_shapes,
-                query_pos_embed=self.query_pos_head(ref_points_detach),
-            )
-            inter_ref_bbox = F.sigmoid(
-                self.dec_bbox_head[i](output)
-                + inverse_sigmoid(ref_points_detach, eps=INVERSE_SIGMOID_EPS)
+            output, _, inter_ref_bbox = self._refine(
+                i, output, ref_points_detach, memory, memory_spatial_shapes
             )
             ref_points_detach = inter_ref_bbox.detach()
 
         return inter_ref_bbox.unsqueeze(0), self.dec_score_head[self.eval_idx](output).unsqueeze(0)
+
+    def _refine(
+        self,
+        i: int,
+        target: Float[Tensor, "batch_size num_decoder_queries d_model"],
+        ref_points_detach: Float[Tensor, "batch_size num_decoder_queries 4"],
+        memory: Float[Tensor, "batch_size num_tokens d_model"],
+        memory_spatial_shapes: Sequence[Sequence[int]],
+        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
+    ) -> tuple[
+        Float[Tensor, "batch_size num_decoder_queries d_model"],
+        Float[Tensor, "batch_size num_decoder_queries 4"],
+        Float[Tensor, "batch_size num_decoder_queries 4"],
+    ]:
+        """Run layer ``i`` on the queries and refine their boxes with its box head.
+
+        Args:
+            i: Layer index.
+            target: Query content.
+            ref_points_detach: Normalized ``(cx, cy, w, h)`` boxes of the queries, detached.
+            memory: Encoder tokens of every level, flattened and concatenated.
+            memory_spatial_shapes: ``(height, width)`` of each memory level.
+            attn_mask: Self-attention mask, True where attention is blocked.
+
+        Returns:
+            The updated query content, the box offset the layer predicts in inverse sigmoid
+            space, and the refined boxes, the offset applied to ``ref_points_detach``.
+        """
+        target = self.layers[i](
+            target,
+            ref_points_detach.unsqueeze(2),
+            memory,
+            memory_spatial_shapes,
+            attn_mask,
+            self.query_pos_head(ref_points_detach),
+        )
+        bbox_delta = self.dec_bbox_head[i](target)
+        inter_ref_bbox = F.sigmoid(
+            bbox_delta + inverse_sigmoid(ref_points_detach, eps=INVERSE_SIGMOID_EPS)
+        )
+        return target, bbox_delta, inter_ref_bbox
