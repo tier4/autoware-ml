@@ -411,32 +411,32 @@ class RTDETRv2Decoder(nn.Module):
 
     def _split_denoising(
         self,
-        out_bboxes: Float[Tensor, "num_layers batch_size num_decoder_queries 4"],
-        out_logits: Float[Tensor, "num_layers batch_size num_decoder_queries num_classes"],
+        out_logits: Float[Tensor, "num_output_layers batch_size num_decoder_queries num_classes"],
+        out_bboxes: Float[Tensor, "num_output_layers batch_size num_decoder_queries 4"],
         denoising: ContrastiveDenoisingQueries | None,
     ) -> tuple[
-        Float[Tensor, "num_layers batch_size num_queries 4"],
-        Float[Tensor, "num_layers batch_size num_queries num_classes"],
+        Float[Tensor, "num_output_layers batch_size num_queries num_classes"],
+        Float[Tensor, "num_output_layers batch_size num_queries 4"],
         RTDETRv2DenoisingOutputs | None,
     ]:
         """Split the predictions of the denoising queries, if any, from the selected ones.
 
         Args:
-            out_bboxes: Boxes of every layer and decoder query.
             out_logits: Logits of every layer and decoder query.
+            out_bboxes: Boxes of every layer and decoder query.
             denoising: Denoising queries of the step, or None.
 
         Returns:
-            The boxes and logits of the selected queries, and the denoising outputs or None.
+            The logits and boxes of the selected queries, and the denoising outputs or None.
         """
         if denoising is None:
-            return out_bboxes, out_logits, None
+            return out_logits, out_bboxes, None
         split = [denoising.num_queries, self.num_queries]
-        dn_out_bboxes, out_bboxes = torch.split(out_bboxes, split, dim=2)
         dn_out_logits, out_logits = torch.split(out_logits, split, dim=2)
+        dn_out_bboxes, out_bboxes = torch.split(out_bboxes, split, dim=2)
         return (
-            out_bboxes,
             out_logits,
+            out_bboxes,
             RTDETRv2DenoisingOutputs(
                 cls_scores=dn_out_logits,
                 bbox_preds=dn_out_bboxes,
@@ -507,11 +507,11 @@ class RTDETRv2Decoder(nn.Module):
         denoising = self._build_denoising(gt_labels, gt_boxes, num_valid_boxes)
         selection = self._select_queries(memory, spatial_shapes)
         content, ref_points_unact, attn_mask = self._prepend_denoising(selection, denoising)
-        out_bboxes, out_logits = self.decoder(
+        out_logits, out_bboxes = self.decoder(
             content, ref_points_unact, memory, spatial_shapes, attn_mask
         )
-        out_bboxes, out_logits, denoising_outputs = self._split_denoising(
-            out_bboxes, out_logits, denoising
+        out_logits, out_bboxes, denoising_outputs = self._split_denoising(
+            out_logits, out_bboxes, denoising
         )
         return RTDETRv2HeadOutputs(
             all_cls_scores=out_logits,
@@ -538,7 +538,7 @@ class RTDETRv2Decoder(nn.Module):
         """
         memory, spatial_shapes = self._get_encoder_input(feats)
         selection = self._select_queries(memory, spatial_shapes)
-        out_bboxes, out_logits = self.decoder(
+        out_logits, out_bboxes = self.decoder(
             selection.content, selection.ref_points_unact, memory, spatial_shapes
         )
         return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
