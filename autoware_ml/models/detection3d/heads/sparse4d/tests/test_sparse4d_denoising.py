@@ -37,7 +37,6 @@ from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
     random_stage,
 )
 
-_REG_WEIGHTS = torch.tensor([2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.2, 0.2])
 _NOISE_KWARGS = {
     "noise_center": 0.5,
     "noise_center_neg": 1.0,
@@ -81,8 +80,8 @@ class TestSparse4DDenoising(unittest.TestCase):
         """
         Input: two samples of two and one boxes with a budget of 12, so three groups of width four,
           and a sample without boxes.
-        Expected: positives carry the clean targets, one-hot labels and full regression weights,
-          negatives carry background targets, padding gets no weight, the noise stays within its
+        Expected: positives carry the clean targets and one-hot labels, negatives carry
+          background targets, padding gets no weight, the noise stays within its
           bounds, and a sample without boxes gives an empty group with an all-false mask.
         """
         gt_boxes, gt_labels = _build_gt()
@@ -92,7 +91,7 @@ class TestSparse4DDenoising(unittest.TestCase):
             gt_labels,
             num_query=8,
             num_classes=2,
-            reg_weights=_REG_WEIGHTS,
+            device=torch.device("cpu"),
         )
 
         # budget 12 with max_gt 2 gives 3 groups of width 4 (2 positive and 2 negative).
@@ -103,21 +102,16 @@ class TestSparse4DDenoising(unittest.TestCase):
         for group in range(3):
             pos = slice(group * 4, group * 4 + 2)
             neg = slice(group * 4 + 2, group * 4 + 4)
-            # Positives: clean targets, one-hot labels, full regression weights.
+            # Positives: clean targets and one-hot labels.
             self.assertTrue(torch.allclose(denoising.box_targets[0, pos], encoded_sample0))
-            self.assertTrue(
-                torch.allclose(denoising.box_weights[0, pos], _REG_WEIGHTS.expand(2, -1))
-            )
             self.assertTrue(torch.equal(denoising.cls_targets[0, pos].argmax(dim=-1), gt_labels[0]))
             self.assertEqual(denoising.cls_targets[0, pos].sum(), 2.0)
             # Negatives: background targets, no box supervision, cls supervised.
             self.assertEqual(denoising.cls_targets[0, neg].sum(), 0.0)
-            self.assertEqual(denoising.box_weights[0, neg].sum(), 0.0)
             self.assertTrue(torch.all(denoising.cls_weights[0, group * 4 : group * 4 + 4] == 1.0))
             # Sample 1 has one box: its second slot per half is padding.
             self.assertEqual(denoising.cls_weights[1, group * 4 + 1], 0.0)
             self.assertEqual(denoising.cls_weights[1, group * 4 + 3], 0.0)
-            self.assertEqual(denoising.box_weights[1, group * 4 + 1].sum(), 0.0)
 
         # Noise bounds: z offsets stay within the configured half-extent fractions
         # and heading rotations within the yaw half-range.
@@ -146,7 +140,7 @@ class TestSparse4DDenoising(unittest.TestCase):
             [torch.zeros((0,), dtype=torch.long)],
             num_query=8,
             num_classes=2,
-            reg_weights=_REG_WEIGHTS,
+            device=torch.device("cpu"),
         )
         self.assertEqual(empty.anchor.shape, (1, 0, NORMALIZED_BOX3D_DIM))
         self.assertEqual(empty.attn_mask.shape, (8, 8))
@@ -361,5 +355,5 @@ class TestSparse4DDenoising(unittest.TestCase):
                 gt_labels,
                 num_query=8,
                 num_classes=2,
-                reg_weights=_REG_WEIGHTS,
+                device=torch.device("cpu"),
             )

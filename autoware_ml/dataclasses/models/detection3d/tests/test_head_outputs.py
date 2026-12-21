@@ -405,7 +405,6 @@ def build_sparse4d_denoising(batch_size: int = 3, num_layers: int = 2) -> Sparse
         prediction=sample.view(-1, 1, 1, 1).expand(batch_size, num_layers, 4, 10).clone(),
         cls_targets=sample.view(-1, 1, 1).expand(batch_size, 4, 2).clone(),
         box_targets=sample.view(-1, 1, 1).expand(batch_size, 4, 10).clone(),
-        box_weights=sample.view(-1, 1, 1).expand(batch_size, 4, 10).clone(),
         cls_weights=sample.view(-1, 1).expand(batch_size, 4).clone(),
     )
 
@@ -451,7 +450,6 @@ class TestSparse4DHeadOutputs(unittest.TestCase):
                         selected.denoising.prediction,
                         selected.denoising.cls_targets,
                         selected.denoising.box_targets,
-                        selected.denoising.box_weights,
                         selected.denoising.cls_weights,
                     ]
                 else:
@@ -488,7 +486,6 @@ class TestSparse4DHeadOutputs(unittest.TestCase):
                 prediction=torch.zeros(1, 2, 4, 10),
                 cls_targets=torch.zeros(1, 4, 2),
                 box_targets=torch.zeros(1, 5, 10),
-                box_weights=torch.zeros(1, 4, 10),
                 cls_weights=torch.zeros(1, 4),
             )
 

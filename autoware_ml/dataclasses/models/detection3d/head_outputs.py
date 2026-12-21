@@ -232,8 +232,7 @@ class Sparse4DDenoisingOutputs(BaseModel):
       classification: Class logits of every denoising query for every decoder layer.
       prediction: Anchor states of every denoising query for every decoder layer.
       cls_targets: One-hot class targets of every denoising query.
-      box_targets: Anchor state targets of every denoising query.
-      box_weights: Regression weight of every anchor state channel of every denoising query.
+      box_targets: Anchor state targets of every denoising query, read for the positives only.
       cls_weights: Classification weight of every denoising query.
     """
 
@@ -243,7 +242,6 @@ class Sparse4DDenoisingOutputs(BaseModel):
     prediction: Float[torch.Tensor, "batch_size num_layers num_dn_queries anchor_dim"]
     cls_targets: Float[torch.Tensor, "batch_size num_dn_queries num_classes"]
     box_targets: Float[torch.Tensor, "batch_size num_dn_queries anchor_dim"]
-    box_weights: Float[torch.Tensor, "batch_size num_dn_queries anchor_dim"]
     cls_weights: Float[torch.Tensor, "batch_size num_dn_queries"]
 
     @model_validator(mode="after")
@@ -255,7 +253,6 @@ class Sparse4DDenoisingOutputs(BaseModel):
             "prediction": (batch_size, self.classification.shape[1], num_queries, anchor_dim),
             "cls_targets": (batch_size, num_queries, num_classes),
             "box_targets": (batch_size, num_queries, anchor_dim),
-            "box_weights": (batch_size, num_queries, anchor_dim),
             "cls_weights": (batch_size, num_queries),
         }
         for name, shape in expected.items():
@@ -280,7 +277,6 @@ class Sparse4DDenoisingOutputs(BaseModel):
             prediction=self.prediction[mask],
             cls_targets=self.cls_targets[mask],
             box_targets=self.box_targets[mask],
-            box_weights=self.box_weights[mask],
             cls_weights=self.cls_weights[mask],
         )
 

@@ -136,8 +136,6 @@ class TestSparse4DHead(unittest.TestCase):
         self.assertEqual(targets.assigned_instance[0, 3], 7)
         self.assertEqual(targets.cls_targets[0, 3, 1], 1.0)
         self.assertTrue(torch.allclose(targets.box_targets[0, 3], ground_truth[0].anchor[0]))
-        self.assertTrue(torch.allclose(targets.box_weights[0, 3], head.reg_weights))
-        self.assertEqual(targets.box_weights[0, :3].sum(), 0)
         self.assertEqual(targets.matched[0].tolist(), [index == 3 for index in range(NUM_ANCHOR)])
 
     def test_a_diverged_prediction_stops_the_matching(self) -> None:
@@ -248,7 +246,6 @@ class TestSparse4DHead(unittest.TestCase):
         targets = Sparse4DTargets(
             cls_targets=torch.zeros((1, NUM_ANCHOR, 3)),
             box_targets=targets_anchor,
-            box_weights=torch.zeros((1, NUM_ANCHOR, NORMALIZED_BOX3D_DIM)),
             matched=torch.zeros((1, NUM_ANCHOR), dtype=torch.bool),
             assigned_instance=torch.full((1, NUM_ANCHOR), -1),
             num_pos=1,

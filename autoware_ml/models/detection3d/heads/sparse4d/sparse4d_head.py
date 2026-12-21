@@ -83,8 +83,7 @@ class Sparse4DTargets(NamedTuple):
 
     Attributes:
         cls_targets: One-hot class targets.
-        box_targets: Anchor state targets.
-        box_weights: Regression weights, zero for unmatched queries and unknown channels.
+        box_targets: Anchor state targets, read for the matched queries only.
         matched: Whether every query is matched to a box.
         assigned_instance: Instance id of the box every query is matched to, -1 for background.
         num_pos: Number of matched queries.
@@ -92,7 +91,6 @@ class Sparse4DTargets(NamedTuple):
 
     cls_targets: Float[torch.Tensor, "batch_size num_queries num_classes"]
     box_targets: Float[torch.Tensor, "batch_size num_queries anchor_dim"]
-    box_weights: Float[torch.Tensor, "batch_size num_queries anchor_dim"]
     matched: Bool[torch.Tensor, "batch_size num_queries"]
     assigned_instance: Int64[torch.Tensor, "batch_size num_queries"]
     num_pos: int
@@ -509,7 +507,7 @@ class Sparse4DHead(nn.Module):
                     ],
                     num_query=num_query,
                     num_classes=self.num_classes,
-                    reg_weights=self.reg_weights,
+                    device=state.anchor.device,
                 )
 
         decoded = self._decode(self.levels(stages), state, denoising_queries)
@@ -535,7 +533,6 @@ class Sparse4DHead(nn.Module):
                 prediction=prediction[:, :, num_query:],
                 cls_targets=denoising_queries.cls_targets,
                 box_targets=denoising_queries.box_targets,
-                box_weights=denoising_queries.box_weights,
                 cls_weights=denoising_queries.cls_weights,
             ),
         )
@@ -703,7 +700,6 @@ class Sparse4DHead(nn.Module):
             (batch_size, num_queries, self.num_classes), dtype=torch.float32
         )
         box_targets = pred_anchor.new_zeros((batch_size, num_queries, NORMALIZED_BOX3D_DIM))
-        box_weights = pred_anchor.new_zeros((batch_size, num_queries, NORMALIZED_BOX3D_DIM))
         matched = torch.zeros((batch_size, num_queries), dtype=torch.bool, device=device)
         assigned_instance = torch.full(
             (batch_size, num_queries), -1, dtype=torch.long, device=device
@@ -712,7 +708,6 @@ class Sparse4DHead(nn.Module):
             sample_indices, pred_indices, ground_truth.labels[sample_indices, gt_indices]
         ] = 1.0
         box_targets[sample_indices, pred_indices] = ground_truth.anchor[sample_indices, gt_indices]
-        box_weights[sample_indices, pred_indices] = self.reg_weights
         matched[sample_indices, pred_indices] = True
         assigned_instance[sample_indices, pred_indices] = instance
         num_pos = int(pred_indices.shape[0])
@@ -720,7 +715,6 @@ class Sparse4DHead(nn.Module):
         return Sparse4DTargets(
             cls_targets=cls_targets,
             box_targets=box_targets,
-            box_weights=box_weights,
             matched=matched,
             assigned_instance=assigned_instance,
             num_pos=num_pos,
@@ -898,9 +892,7 @@ class Sparse4DHead(nn.Module):
                 cls_logits.detach().float().max(dim=-1).values.sigmoid() > self.cls_threshold_to_reg
             )
             reg_mask = layer_targets.matched & confident
-            box_error = (
-                pred_anchor.float() - layer_targets.box_targets
-            ).abs() * layer_targets.box_weights
+            box_error = (pred_anchor.float() - layer_targets.box_targets).abs() * self.reg_weights
             loss_box = (box_error * reg_mask[..., None]).sum() / avg_factor
             quality_losses = self._quality_losses(
                 outputs.quality[:, layer_index], pred_anchor, layer_targets, reg_mask, avg_factor
@@ -981,8 +973,10 @@ class Sparse4DHead(nn.Module):
                 avg_factor=dn_avg_factor,
             )
             dn_box_error = (
-                denoising.prediction[:, layer_index].float() - denoising.box_targets
-            ).abs() * denoising.box_weights
+                (denoising.prediction[:, layer_index].float() - denoising.box_targets).abs()
+                * self.reg_weights
+                * positive[..., None]
+            )
 
             prefix = "layer_-1" if layer_index == num_layers - 1 else f"layer_{layer_index}"
             loss_dict[f"{prefix}_loss_dn_cls"] = self.loss_cls_weight * dn_loss_cls

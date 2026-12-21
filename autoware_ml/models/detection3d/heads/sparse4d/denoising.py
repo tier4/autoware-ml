@@ -40,7 +40,6 @@ class Sparse4DDenoisingQueries(NamedTuple):
         anchor: Noised anchors of the denoising queries.
         cls_targets: One-hot class targets, zero for the negatives.
         box_targets: Anchor state targets of the positives.
-        box_weights: Regression weights, zero for the negatives and the padding.
         cls_weights: Classification weights, zero for the padding.
         attn_mask: Isolation mask of the regular and the denoising queries, True blocks.
     """
@@ -48,7 +47,6 @@ class Sparse4DDenoisingQueries(NamedTuple):
     anchor: Float[torch.Tensor, "batch_size num_dn_queries anchor_dim"]
     cls_targets: Float[torch.Tensor, "batch_size num_dn_queries num_classes"]
     box_targets: Float[torch.Tensor, "batch_size num_dn_queries anchor_dim"]
-    box_weights: Float[torch.Tensor, "batch_size num_dn_queries anchor_dim"]
     cls_weights: Float[torch.Tensor, "batch_size num_dn_queries"]
     attn_mask: Bool[torch.Tensor, "num_all_queries num_all_queries"]
 
@@ -68,6 +66,12 @@ class DenoisingQueryGenerator:
     Every group holds noised positives followed by displaced negatives. The noise is relative to
     the box size. Groups follow the DINO budget ``max(query_budget // (2 * max_gt), 1)``. A batch
     without boxes gets an empty group, so every training step reports the same denoising terms.
+
+    The defaults follow the contrastive denoising of DINO: a positive stays within half the box
+    of its source, close enough to be pulled back onto it, and a negative lands between half and
+    one box away, close enough to be confused with it, so the head learns to reject it. The size
+    jitters by up to about 20 percent, the heading by up to 22.5 degrees and the velocity by up
+    to 1 m/s.
     """
 
     def __init__(
@@ -168,7 +172,7 @@ class DenoisingQueryGenerator:
         *,
         num_query: int,
         num_classes: int,
-        reg_weights: Float[torch.Tensor, " anchor_dim"],
+        device: torch.device,
     ) -> Sparse4DDenoisingQueries:
         """Build the denoising queries of a batch.
 
@@ -177,8 +181,7 @@ class DenoisingQueryGenerator:
             gt_labels: Ground truth labels ``(M,)`` of every sample.
             num_query: Number of regular queries before the denoising tail.
             num_classes: Number of detection classes.
-            reg_weights: Regression weight of every anchor channel ``(10,)``, it also gives the
-                device and the type of every built tensor.
+            device: Device of the regular queries, the built tensors land there.
 
         Returns:
             The built queries.
@@ -187,17 +190,15 @@ class DenoisingQueryGenerator:
             ValueError: If a box has a non-finite center, yaw or velocity or a non-positive size.
         """
         max_gt = max(boxes.shape[0] for boxes in gt_boxes)
-        device = reg_weights.device
         group_width = 2 * max_gt
         num_groups = max(self.query_budget // group_width, 1) if group_width else 1
         total = num_groups * group_width
         batch_size = len(gt_boxes)
 
-        anchor = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
-        cls_targets = reg_weights.new_zeros((batch_size, total, num_classes), dtype=torch.float32)
-        box_targets = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
-        box_weights = reg_weights.new_zeros((batch_size, total, NORMALIZED_BOX3D_DIM))
-        cls_weights = reg_weights.new_zeros((batch_size, total))
+        anchor = torch.zeros((batch_size, total, NORMALIZED_BOX3D_DIM), device=device)
+        cls_targets = torch.zeros((batch_size, total, num_classes), device=device)
+        box_targets = torch.zeros((batch_size, total, NORMALIZED_BOX3D_DIM), device=device)
+        cls_weights = torch.zeros((batch_size, total), device=device)
 
         group_offsets = torch.arange(num_groups, device=device) * group_width
         encoded = encode_ground_truth(gt_boxes, gt_labels, device)
@@ -219,7 +220,6 @@ class DenoisingQueryGenerator:
             anchor[sample_index, neg_index] = negative.reshape(-1, NORMALIZED_BOX3D_DIM)
             cls_targets[sample_index, pos_index, ground_truth.labels.repeat(num_groups)] = 1.0
             box_targets[sample_index, pos_index] = ground_truth.anchor.repeat(num_groups, 1)
-            box_weights[sample_index, pos_index] = reg_weights
             cls_weights[sample_index, pos_index] = 1.0
             cls_weights[sample_index, neg_index] = 1.0
 
@@ -230,7 +230,6 @@ class DenoisingQueryGenerator:
             anchor=anchor,
             cls_targets=cls_targets,
             box_targets=box_targets,
-            box_weights=box_weights,
             cls_weights=cls_weights,
             attn_mask=attn_mask,
         )
