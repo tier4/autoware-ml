@@ -74,7 +74,8 @@ class MyModel(ModuleBaseModel):
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
         points = multi_task_batch_inputs.multi_task_gt_batch.point_cloud_gt_batch.points
-        probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
+        # The metrics decode outside autocast, where the softmax would keep half precision.
+        probs = torch.softmax(outputs.segmentation3d().logits, dim=1, dtype=torch.float32)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
                 pred_labels=probs.argmax(dim=1),

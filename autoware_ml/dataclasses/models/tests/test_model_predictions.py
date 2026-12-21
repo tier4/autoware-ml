@@ -81,6 +81,23 @@ class TestModelPredictions(unittest.TestCase):
                 point_mask=torch.tensor([True, False, True, False]),
             )
 
+    def test_segmentation3d_refuses_half_precision_probabilities(self) -> None:
+        """Test that the probabilities of a half precision softmax are refused.
+
+        Input: three predicted points with bf16 probabilities.
+        Expected: ValidationError naming ``pred_probs``.
+        Check: the fields the error is about.
+        """
+        with self.assertRaises(ValidationError) as caught:
+            Segmentation3DPredictions(
+                pred_labels=torch.zeros(3, dtype=torch.int64),
+                pred_probs=torch.full((3, 2), 0.5, dtype=torch.bfloat16),
+                point_mask=torch.ones(3, dtype=torch.bool),
+            )
+
+        fields = {error["loc"][0] for error in caught.exception.errors()}
+        self.assertEqual(fields, {"pred_probs"})
+
     def test_is_frozen(self) -> None:
         """Test that the container cannot be mutated after construction."""
         predictions = ModelPredictions(detection3d_predictions=None)
