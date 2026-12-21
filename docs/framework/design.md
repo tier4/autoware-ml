@@ -281,10 +281,10 @@ These draw for every frame on its own, with the flag on as well:
 | their `probability`             | whether the transform is applied                              |
 
 Every other transform draws nothing. `CalibrationMisalignment` and `SensorCalibrationError`
-therefore give every frame of a scene another miscalibration, which a real drive does not have. `ShuffleCameraOrder` has to run
-after a per-camera `ResizeCropFlipRotImage` or `CoverResizeCropFlipRotImage` in a consistent
-stream: the image augmentation of a camera belongs to its position in the camera order, which the
-shuffle changes from frame to frame.
+therefore give every frame of a scene another miscalibration, which a real drive does not have.
+`ShuffleCameraOrder` has to run after a per-camera `ResizeCropFlipRotImage` or
+`CoverResizeCropFlipRotImage` in a consistent stream: the image augmentation of a camera belongs
+to its position in the camera order, which the shuffle changes from frame to frame.
 
 `ResizeCropFlipRotImage` and `CoverResizeCropFlipRotImage` have `per_camera_augmentation`, true by
 default, to choose whether the cameras of one frame draw their own augmentation or share one. It
@@ -355,12 +355,13 @@ A camera error changes only the extrinsics, so the model projects between points
 a wrong calibration. It is recorded in `noises` like the noise of `CalibrationMisalignment`, so
 `LidarCameraFusion` still finds the true camera center, and when the sample carries
 `calibration_statuses` every camera is marked miscalibrated; in a pipeline with
-`CalibrationMisalignment`, put the transform after it, since that one overwrites the statuses. A LiDAR error moves the points and changes every camera by the inverse, so
-points and images still agree while the whole rig is off against the ground truth, which stays
-where it is: a wrong LiDAR-to-vehicle calibration. The transform goes after the image-space
-transforms, since it rebuilds `lidar2images` from `augmented_camera_intrinsics`, and before the
-range filter and `LiDARDepthSparseTransform`, so the filtered cloud and the depth maps follow the
-error. With its defaults it changes nothing:
+`CalibrationMisalignment`, put the transform after it, since that one overwrites the statuses. A
+LiDAR error moves the points and changes every camera by the inverse, so points and images still
+agree while the whole rig is off against the ground truth, which stays where it is: a wrong
+LiDAR-to-vehicle calibration. The transform goes before the range filter and
+`LiDARDepthSparseTransform`, so the filtered cloud and the depth maps follow the error. With its
+defaults it changes nothing. Hydra replaces a list as a whole, so a config that adds the transform
+repeats the whole test pipeline it inherits, with the transform in its place:
 
 ```yaml
 camera_rotation_deg: 0.0

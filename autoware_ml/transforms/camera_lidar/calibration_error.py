@@ -98,11 +98,9 @@ class SensorCalibrationError(BaseTransform):
     cameras and points still agree with each other while the whole rig is off against the
     ground truth: a wrong LiDAR-to-vehicle calibration. Boxes and labels stay where they are.
 
-    Both errors may be set at once. ``lidar2images`` is rebuilt from
-    ``augmented_camera_intrinsics``, so the transform runs after the image-space transforms.
-    It runs before the transforms that read the calibration or the points, such as the range
-    filter and ``LiDARDepthSparseTransform``, so the depth maps and the filtered cloud follow
-    the error.
+    Both errors may be set at once. The transform runs before the transforms that read the
+    calibration or the points, such as the range filter and ``LiDARDepthSparseTransform``, so
+    the depth maps and the filtered cloud follow the error.
 
     The axis and the direction depend on the timestamp of each image and point cloud, so every
     frame is off along its own axis and a test averages over directions. In a stream of frames
@@ -132,7 +130,6 @@ class SensorCalibrationError(BaseTransform):
         lidar_rotation_deg: float = 0.0,
         lidar_translation_m: float = 0.0,
         seed: int = 0,
-        probability: float | None = None,
     ) -> None:
         """Initialize the SensorCalibrationError transform.
 
@@ -142,13 +139,14 @@ class SensorCalibrationError(BaseTransform):
             lidar_rotation_deg: Rotation error of the LiDAR, in degrees.
             lidar_translation_m: Shift error of the LiDAR, in metres.
             seed: Seed of the axes and directions, the same for every magnitude of a sweep.
-            probability: Probability of applying the transform, None to always apply it.
 
         Raises:
             ValueError: If a rotation is not in [0, 180) degrees or a shift is negative or
                 not finite.
         """
-        super().__init__(probability=probability)
+        # No probability: a draw from it would come from the global random state, not from
+        # the seed and the frame.
+        super().__init__(probability=None)
         for name, value in (
             ("camera_rotation_deg", camera_rotation_deg),
             ("lidar_rotation_deg", lidar_rotation_deg),
