@@ -227,7 +227,7 @@ class TestInstantiateTrainerMultirun(unittest.TestCase):
 
     def test_one_device_or_a_single_run_is_accepted(self) -> None:
         """
-        Test that the check leaves one-device multiruns and multi-device single runs alone.
+        Test that the check accepts one device in a multirun and several in a single run.
 
         Input: one device in a multirun, two devices in a single run, two devices outside
             Hydra.
