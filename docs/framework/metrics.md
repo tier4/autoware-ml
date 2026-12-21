@@ -1489,15 +1489,26 @@ print(rotation.tolerated_level)
 
 Each compared metric reports its clean value, the score, drop and `within_tolerance` at every
 magnitude, its `tolerated_level` and `tolerance_is_lower_bound`, which is true when every
-tested magnitude passed and the model may tolerate more than the largest one tested. The
-result's `tolerated_level` is the smallest over the compared metrics. `to_markdown` renders one
-row per metric with the drop at every magnitude.
+tested magnitude passed and the model may tolerate more than the largest one tested. A metric
+whose smallest magnitude already fails has a `tolerated_level` of 0. The result's
+`tolerated_level` is the smallest over the compared metrics, a lower bound when every metric's
+is, and None when no metric was compared. `to_markdown` renders one row per metric with the drop
+at every magnitude, marks a drop past `max_drop` with "(over)" and a lower bound with "or more",
+and adds the perturbation and `max_drop`, the tolerated level over all metrics and the metrics
+left out with their reasons.
+
+Magnitudes are finite and positive, the clean run being magnitude 0, so an offset in the other
+direction, such as a camera that runs early instead of late, is a result of its own. Two
+magnitudes that print alike in six significant digits are refused, since the table and the
+reasons name each run by its magnitude.
 
 Perturb one kind at a time: a rotation and a shift of the extrinsics are two results, and the
 time offset a third. Set `max_drop` to a requirement, or at least to the noise floor, so that the
-spread of two evaluations of one unchanged setup does not end the envelope by itself. A model
-whose drop stays within the noise at every magnitude either tolerates the error or does not read
-the perturbed sensor: run the missing-modality case of that sensor before reading it as robust.
+spread of two evaluations of one unchanged setup does not end the envelope by itself. One call
+holds every metric it selects to one `max_drop`, so compare one metric family per call with its
+own limit, as for the delta. A model whose drop stays within the noise at every magnitude either
+tolerates the error or does not read the perturbed sensor: evaluate the same weights with the
+input of that sensor removed before reading the model as robust to it.
 
 ## Attaching metrics
 

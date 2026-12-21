@@ -31,7 +31,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, computed_field
 
 from autoware_ml.metrics.fusion.run_scores import (
     NotCompared,
@@ -87,11 +87,6 @@ class SensitivityCurve(BaseModel):
     tolerated_level: float
     tolerance_is_lower_bound: bool
 
-    @property
-    def worst_drop(self) -> float:
-        """Largest drop over the tested magnitudes."""
-        return max(point.drop for point in self.points)
-
 
 class PerturbationSensitivity(BaseModel):
     """
@@ -116,11 +111,13 @@ class PerturbationSensitivity(BaseModel):
     curves: tuple[SensitivityCurve, ...]
     not_compared: tuple[NotCompared, ...]
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def tolerated_level(self) -> float | None:
         """
         Largest magnitude every compared metric tolerates: the smallest tolerated level over
-        the curves, None when no metric was compared.
+        the curves, None when no metric was compared. When every curve passed every tested
+        magnitude it is a lower bound, as the curves' levels are.
         """
         if not self.curves:
             return None
@@ -151,9 +148,9 @@ class PerturbationSensitivity(BaseModel):
             )
         lines += ["", f"Perturbation: {self.perturbation}. Allowed drop: {self.max_drop:.4f}."]
         if self.tolerated_level is not None:
-            lines.append(
-                f"Tolerated by every compared metric: {self.tolerated_level:g} {self.unit}."
-            )
+            lower_bound = all(curve.tolerance_is_lower_bound for curve in self.curves)
+            level = f"{self.tolerated_level:g} {self.unit}" + (" or more" if lower_bound else "")
+            lines.append(f"Tolerated by every compared metric: {level}.")
         if self.not_compared:
             lines += ["", "Not compared:", ""]
             lines += [f"- {item.name}: {item.reason}" for item in self.not_compared]
@@ -197,8 +194,9 @@ def perturbation_sensitivity(
       PerturbationSensitivity: The curve of every compared metric and the metrics left out.
 
     Raises:
-      ValueError: If no magnitude is given, a magnitude is not finite or not positive, the
-        allowed drop is negative or not finite, or a pattern matches no metric name.
+      ValueError: If no magnitude is given, a magnitude is not finite or not positive, two
+        magnitudes print the same in the unit, the allowed drop is negative or not finite, or
+        a pattern matches no metric name.
     """
     if not perturbed:
         raise ValueError("A sensitivity needs at least one perturbed run.")
@@ -210,11 +208,20 @@ def perturbation_sensitivity(
             )
     if not math.isfinite(max_drop) or max_drop < 0.0:
         raise ValueError(f"max_drop must be finite and not negative, got {max_drop}.")
+    # A NumPy or pandas value would make the comparisons NumPy booleans, which the strict
+    # models refuse.
+    max_drop = float(max_drop)
 
     levels = tuple(sorted(float(level) for level in perturbed))
     runs: dict[str, RunScores] = {_CLEAN_RUN_NAME: clean}
     for level in levels:
-        runs[f"the run at {level:g} {unit}"] = perturbed[level]
+        run_name = f"the run at {level:g} {unit}"
+        if run_name in runs:
+            raise ValueError(
+                f"Two magnitudes both print as {level:g} {unit}, so their runs could not be told "
+                "apart in the reasons and the table."
+            )
+        runs[run_name] = perturbed[level]
 
     curves: list[SensitivityCurve] = []
     not_compared: list[NotCompared] = []
@@ -225,12 +232,12 @@ def perturbation_sensitivity(
         if gap is not None:
             not_compared.append(NotCompared(name=name, reason=gap))
             continue
-        sign = -1.0 if name in lower_names else 1.0
+        lower = name in lower_names
         clean_score = float(clean[name])
         points = []
         for level in levels:
             score = float(perturbed[level][name])
-            drop = sign * (clean_score - score)
+            drop = score - clean_score if lower else clean_score - score
             points.append(
                 SensitivityPoint(
                     level=level, score=score, drop=drop, within_tolerance=drop <= max_drop
@@ -254,7 +261,7 @@ def perturbation_sensitivity(
         perturbation=perturbation,
         unit=unit,
         levels=levels,
-        max_drop=float(max_drop),
+        max_drop=max_drop,
         curves=tuple(curves),
         not_compared=tuple(not_compared),
     )

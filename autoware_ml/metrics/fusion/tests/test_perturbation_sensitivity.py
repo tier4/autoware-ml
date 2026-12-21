@@ -17,6 +17,8 @@
 import math
 import unittest
 
+import numpy as np
+
 from autoware_ml.metrics.fusion.perturbation_sensitivity import perturbation_sensitivity
 from autoware_ml.metrics.fusion.run_scores import NotCompared
 
@@ -60,7 +62,6 @@ class TestPerturbationSensitivity(unittest.TestCase):
         self.assertEqual([point.level for point in curve.points], [0.5, 1.0, 2.0])
         self.assertEqual([point.score for point in curve.points], [0.75, 0.625, 0.25])
         self.assertEqual([point.drop for point in curve.points], [0.0, 0.125, 0.5])
-        self.assertEqual(curve.worst_drop, 0.5)
 
     def test_a_drop_equal_to_the_allowed_drop_is_within_tolerance(self) -> None:
         """Test that the allowed drop itself still passes, so the envelope includes its edge.
@@ -107,17 +108,18 @@ class TestPerturbationSensitivity(unittest.TestCase):
         """Test that passing every magnitude reports the largest one as a lower bound.
 
         Input: the runs at 0.5 and 1 deg with an allowed drop of 0.25.
-        Expected: tolerated level 1 deg, marked as a lower bound, and rendered as "1 or more".
-        Check: tolerated_level, tolerance_is_lower_bound and the Markdown row.
+        Expected: tolerated level 1 deg, marked as a lower bound, and rendered as "1 or more"
+        in the row and in the summary line, since every curve is a lower bound.
+        Check: tolerated_level, tolerance_is_lower_bound and the Markdown.
         """
         result = _sensitivity({0.5: AT_0_5, 1.0: AT_1}, max_drop=0.25)
 
         curve = result.curves[0]
         self.assertEqual(curve.tolerated_level, 1.0)
         self.assertTrue(curve.tolerance_is_lower_bound)
-        self.assertIn(
-            "| test/det3d/mAP | 0.7500 | +0.0000 | +0.1250 | 1 or more |", result.to_markdown()
-        )
+        markdown = result.to_markdown()
+        self.assertIn("| test/det3d/mAP | 0.7500 | +0.0000 | +0.1250 | 1 or more |", markdown)
+        self.assertIn("Tolerated by every compared metric: 1 deg or more.", markdown)
 
     def test_a_lower_is_better_metric_drops_when_it_grows(self) -> None:
         """Test that a growing calibration error counts as a positive drop.
@@ -187,6 +189,114 @@ class TestPerturbationSensitivity(unittest.TestCase):
         )
         self.assertIn("- test/det3d/nds: not reported by the run at 1 deg", result.to_markdown())
 
+    def test_a_metric_the_clean_run_lacks_is_listed_not_compared(self) -> None:
+        """Test that a metric the clean run lacks or reports as NaN is left out with the reason.
+
+        Input: ``test/det3d/nds`` reported only by the perturbed run, and an ece of NaN in the
+        clean run.
+        Expected: only mAP compared; nds not reported by the clean run, ece not finite there.
+        Check: the compared names and not_compared.
+        """
+        result = perturbation_sensitivity(
+            {**CLEAN, "test/det3d/ece": math.nan},
+            {1.0: {**AT_1, "test/det3d/nds": 0.5}},
+            perturbation="camera extrinsics rotation",
+            unit="deg",
+            names=["*"],
+            lower_is_better=["test/det3d/ece"],
+            max_drop=0.125,
+        )
+
+        self.assertEqual([curve.name for curve in result.curves], ["test/det3d/mAP"])
+        self.assertEqual(
+            result.not_compared,
+            (
+                NotCompared(name="test/det3d/ece", reason="not finite in the clean run"),
+                NotCompared(name="test/det3d/nds", reason="not reported by the clean run"),
+            ),
+        )
+
+    def test_the_markdown_holds_every_part_of_the_result(self) -> None:
+        """Test the whole Markdown rendering of a result.
+
+        Input: the runs at 0.5, 1 and 2 deg, and ``test/det3d/nds`` reported only by the clean
+        run.
+        Expected: one row per metric with the drop at every magnitude, "(over)" on the drops
+        past the allowed one, an unchanged lower-is-better metric as +0.0000, then the
+        perturbation and the allowed drop, the tolerated level and the metric left out.
+        Check: the rendering against the expected text.
+        """
+        result = perturbation_sensitivity(
+            {**CLEAN, "test/det3d/nds": 0.5},
+            {0.5: AT_0_5, 1.0: AT_1, 2.0: AT_2},
+            perturbation="camera extrinsics rotation",
+            unit="deg",
+            names=["*"],
+            lower_is_better=["test/det3d/ece"],
+            max_drop=0.125,
+        )
+
+        self.assertEqual(
+            result.to_markdown(),
+            "\n".join(
+                [
+                    "| Metric | Clean | Drop at 0.5 deg | Drop at 1 deg | Drop at 2 deg "
+                    "| Tolerated level (deg) |",
+                    "| --- | ---: | ---: | ---: | ---: | ---: |",
+                    "| test/det3d/mAP | 0.7500 | +0.0000 | +0.1250 | +0.5000 (over) | 1 |",
+                    "| test/det3d/ece | 0.1250 | +0.0000 | +0.0000 | +0.2500 (over) | 1 |",
+                    "",
+                    "Perturbation: camera extrinsics rotation. Allowed drop: 0.1250.",
+                    "Tolerated by every compared metric: 1 deg.",
+                    "",
+                    "Not compared:",
+                    "",
+                    "- test/det3d/nds: not reported by the run at 0.5 deg",
+                ]
+            ),
+        )
+
+    def test_the_tolerated_level_is_kept_in_a_dumped_result(self) -> None:
+        """Test that a dumped result keeps the tolerated level over the metrics.
+
+        Input: the runs at 0.5, 1 and 2 deg.
+        Expected: ``tolerated_level`` 1.0 in ``model_dump()``.
+        Check: the dumped value.
+        """
+        dumped = _sensitivity({0.5: AT_0_5, 1.0: AT_1, 2.0: AT_2}).model_dump()
+
+        self.assertEqual(dumped["tolerated_level"], 1.0)
+
+    def test_numpy_arguments_give_the_same_result(self) -> None:
+        """Test that an allowed drop and magnitudes given as NumPy values work as Python floats.
+
+        Input: the runs at 0.5, 1 and 2 deg keyed by ``np.float64``, and an allowed drop of
+        ``np.float64(0.125)``, as ``np.std`` or an MLflow table gives it.
+        Expected: the same result as with Python floats.
+        Check: equality of the two results.
+        """
+        perturbed = {0.5: AT_0_5, 1.0: AT_1, 2.0: AT_2}
+        numpy_perturbed = {np.float64(level): scores for level, scores in perturbed.items()}
+
+        result = _sensitivity(numpy_perturbed, max_drop=np.float64(0.125))
+
+        self.assertEqual(result, _sensitivity(perturbed))
+
+    def test_magnitudes_that_print_the_same_raise(self) -> None:
+        """Test that two magnitudes whose run names would collide are refused.
+
+        Input: 0.1 and 0.1000001 deg, and 1e6 and 1000001 deg, which print alike with 6
+        significant digits.
+        Expected: a ValueError naming the shared printed magnitude.
+        Check: assertRaises with the message.
+        """
+        for perturbed in ({0.1: AT_1, 0.1000001: AT_1}, {1e6: AT_1, 1000001.0: AT_1}):
+            with (
+                self.subTest(levels=list(perturbed)),
+                self.assertRaisesRegex(ValueError, "Two magnitudes both print as"),
+            ):
+                _sensitivity(perturbed)
+
     def test_no_compared_metric_has_no_tolerated_level(self) -> None:
         """Test that a result without any compared metric reports no tolerated level.
 
@@ -211,18 +321,24 @@ class TestPerturbationSensitivity(unittest.TestCase):
     def test_invalid_arguments_raise(self) -> None:
         """Test that a missing run, a bad magnitude, a bad allowed drop and a stray pattern raise.
 
-        Input: no perturbed run; magnitudes 0, -1 and NaN; allowed drops -0.1 and NaN; a
-        lower-is-better pattern that matches no selected name.
+        Input: no perturbed run; magnitudes 0, -1, NaN and infinity; allowed drops -0.1, NaN and
+        infinity; a lower-is-better pattern that matches no selected name.
         Expected: a ValueError for each.
         Check: assertRaises with the message.
         """
         with self.assertRaisesRegex(ValueError, "at least one perturbed run"):
             _sensitivity({})
-        for level in (0.0, -1.0, math.nan):
-            with self.assertRaisesRegex(ValueError, "finite and positive"):
+        for level in (0.0, -1.0, math.nan, math.inf):
+            with (
+                self.subTest(level=level),
+                self.assertRaisesRegex(ValueError, "finite and positive"),
+            ):
                 _sensitivity({level: AT_1})
-        for max_drop in (-0.1, math.nan):
-            with self.assertRaisesRegex(ValueError, "max_drop must be finite"):
+        for max_drop in (-0.1, math.nan, math.inf):
+            with (
+                self.subTest(max_drop=max_drop),
+                self.assertRaisesRegex(ValueError, "max_drop must be finite"),
+            ):
                 _sensitivity({1.0: AT_1}, max_drop=max_drop)
         with self.assertRaisesRegex(ValueError, "lower_is_better pattern"):
             _sensitivity({1.0: AT_1}, names=["test/det3d/mAP"])
