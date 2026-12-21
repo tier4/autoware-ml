@@ -38,7 +38,6 @@ from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSa
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.losses.detection3d.focal import SigmoidFocalLoss
 from autoware_ml.losses.detection3d.gaussian_focal import GaussianFocalLoss
-from autoware_ml.models.common.layers.input_dtype import LayerNorm, Linear, resolve_dtype
 from autoware_ml.models.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
@@ -184,7 +183,6 @@ class Sparse4DHead(nn.Module):
         max_time_interval: float = 2.0,
         confidence_decay: float = 0.36,
         denoising: DenoisingQueryGenerator | None = None,
-        compute_dtype: str = "bfloat16",
     ) -> None:
         """Initialize the Sparse4D head.
 
@@ -230,9 +228,6 @@ class Sparse4DHead(nn.Module):
             confidence_decay: Decay of the cached instance confidence per second.
             denoising: Builds the denoising queries appended in training steps, None trains
                 without them.
-            compute_dtype: Dtype of the instance features and the layers that read them, a
-                torch dtype name. Training and the export compute in it, the anchors, keypoints,
-                sampled features and outputs stay fp32.
 
         Raises:
             ValueError: If there are fewer than two decoder blocks or the weights do not cover the
@@ -261,7 +256,6 @@ class Sparse4DHead(nn.Module):
         self.cls_threshold_to_reg = cls_threshold_to_reg
         self.num_output = num_output
         self.denoising = denoising
-        self.compute_dtype = resolve_dtype(compute_dtype)
         self.reg_weights: Float[torch.Tensor, " anchor_dim"]
         self.register_buffer(
             "reg_weights", torch.tensor(list(reg_weights), dtype=torch.float32), persistent=False
@@ -284,21 +278,23 @@ class Sparse4DHead(nn.Module):
             confidence_decay=confidence_decay,
         )
         self.tracker = InstanceTracker(num_temp_instances, min_observed_points, track_birth_score)
-        self.anchor_encoder = SparseBox3DEncoder(embed_dims, compute_dtype)
+        self.anchor_encoder = SparseBox3DEncoder(embed_dims)
         self.gnn = nn.ModuleList(
             [
                 DecoupledInstanceAttention(embed_dims, num_heads, dropout)
                 for _ in range(num_decoder - 1)
             ]
         )
-        self.gnn_norm = nn.ModuleList([LayerNorm(embed_dims) for _ in range(num_decoder - 1)])
+        self.gnn_norm = nn.ModuleList([nn.LayerNorm(embed_dims) for _ in range(num_decoder - 1)])
         self.temp_gnn = nn.ModuleList(
             [
                 DecoupledInstanceAttention(embed_dims, num_heads, dropout)
                 for _ in range(num_decoder - 1)
             ]
         )
-        self.temp_gnn_norm = nn.ModuleList([LayerNorm(embed_dims) for _ in range(num_decoder - 1)])
+        self.temp_gnn_norm = nn.ModuleList(
+            [nn.LayerNorm(embed_dims) for _ in range(num_decoder - 1)]
+        )
         self.level_grids = nn.ModuleList(
             [SparseLevelGrid(point_cloud_range, grid_size, stride) for stride in feature_strides]
         )
@@ -319,20 +315,20 @@ class Sparse4DHead(nn.Module):
                 for _ in range(num_decoder)
             ]
         )
-        self.deformable_norm = nn.ModuleList([LayerNorm(embed_dims) for _ in range(num_decoder)])
+        self.deformable_norm = nn.ModuleList([nn.LayerNorm(embed_dims) for _ in range(num_decoder)])
         self.ffn = nn.ModuleList(
             [
                 nn.Sequential(
-                    Linear(embed_dims, feedforward_channels),
+                    nn.Linear(embed_dims, feedforward_channels),
                     nn.ReLU(inplace=True),
                     nn.Dropout(dropout),
-                    Linear(feedforward_channels, embed_dims),
+                    nn.Linear(feedforward_channels, embed_dims),
                     nn.Dropout(dropout),
                 )
                 for _ in range(num_decoder)
             ]
         )
-        self.ffn_norm = nn.ModuleList([LayerNorm(embed_dims) for _ in range(num_decoder)])
+        self.ffn_norm = nn.ModuleList([nn.LayerNorm(embed_dims) for _ in range(num_decoder)])
         self.refine = nn.ModuleList(
             [
                 SparseBox3DRefinementModule(embed_dims=embed_dims, num_classes=num_classes)
@@ -376,8 +372,8 @@ class Sparse4DHead(nn.Module):
             The per layer outputs over the regular and the denoising queries
             and the final state of the regular queries.
         """
-        instance_feature, anchor = state.instance_feature.to(self.compute_dtype), state.anchor
-        temp_feature = state.temp_feature.to(self.compute_dtype)
+        instance_feature, anchor = state.instance_feature, state.anchor
+        temp_feature = state.temp_feature
         num_query = instance_feature.shape[1]
         attn_mask = None
         key_padding_mask = None

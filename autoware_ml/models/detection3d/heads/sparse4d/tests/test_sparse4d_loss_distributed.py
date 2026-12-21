@@ -73,7 +73,6 @@ def _forward_batch() -> tuple[Sparse4DHead, Sparse4DHeadOutputs, Detection3DGTBa
         feature_strides=(2,),
         num_temp_instances=8,
         denoising=DenoisingQueryGenerator(query_budget=12),
-        compute_dtype="float32",
     ).train()
     gt = gt_batch(list(_BOXES), list(_LABELS))
     stages = [random_stage(_STAGE_DIMS, 128, batch_size=2)]
