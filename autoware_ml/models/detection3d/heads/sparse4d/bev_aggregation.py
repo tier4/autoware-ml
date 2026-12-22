@@ -29,6 +29,7 @@ from autoware_ml.ops.deformable_aggregation.bev_deformable_aggregation import (
 from autoware_ml.models.detection3d.heads.sparse4d.keypoint_aggregation import KeypointAggregation
 
 
+# TODO(amadeuszsz): Move the BEV aggregation op from ops into this module.
 class BEVKeypointAggregation(KeypointAggregation[BEVLevel]):
     """Sample dense BEV maps at the keypoints' (x, y), the height of a keypoint is not read."""
 
