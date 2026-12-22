@@ -283,14 +283,14 @@ class TestEvaluateExport(unittest.TestCase):
         self.model = ToyEvalModel(self.module, torch.device("cuda"))
         self.datamodule = _DataModule(DataLoaderConfig(batch_size=8))
 
-    def test_the_split_is_loaded_unshuffled_one_sample_per_batch_and_scored(self) -> None:
+    def test_the_split_is_loaded_in_order_one_sample_per_batch_and_scored(self) -> None:
         """Test that the step loads the test split in order, one sample per batch, and scores it.
 
         Input: the engine of the toy module, a test split of 12 samples whose dataloader
             settings say 16 per batch, shuffled, with 3 workers, and the default section,
             enabled.
         Expected: the data module is set up for ``test`` and builds the test dataloader with
-            batch size 1, unshuffled, and the other settings kept; both backends score 12
+            batch size 1, no shuffle, and the other settings kept; both backends score 12
             samples without error.
         Check: the set-up stage, the built dataloader settings and the two results.
         """
