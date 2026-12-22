@@ -179,25 +179,6 @@ class TestSegmentation3DEvalOutput(unittest.TestCase):
             segmentation3d_eval_output(ModelPredictions(), self.batch_inputs)
 
 
-class _PredictingModel(MetricEvalMixin):
-    """A model whose raw outputs are its decoded predictions."""
-
-    def decode_outputs(
-        self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelPredictions
-    ) -> ModelPredictions:
-        """Give the outputs back.
-
-        Args:
-            multi_task_batch_inputs: Batch of the outputs, unused.
-            outputs: The predictions of the batch.
-
-        Returns:
-            The predictions as they are.
-        """
-        del multi_task_batch_inputs
-        return outputs
-
-
 class TestDefaultBuildEvalOutput(unittest.TestCase):
     """The default eval output pairs the tasks the predictions carry."""
 
@@ -222,7 +203,7 @@ class TestDefaultBuildEvalOutput(unittest.TestCase):
             )
         )
 
-        eval_output = _PredictingModel().build_eval_output(
+        eval_output = MetricEvalMixin().build_eval_output(
             build_batch_inputs(point_cloud=point_cloud, segmentation=labels), predictions
         )
 
@@ -238,7 +219,7 @@ class TestDefaultBuildEvalOutput(unittest.TestCase):
         Expected: an eval output with both tasks unset.
         Check: both parts are None.
         """
-        eval_output = _PredictingModel().build_eval_output(build_batch_inputs(), ModelPredictions())
+        eval_output = MetricEvalMixin().build_eval_output(build_batch_inputs(), ModelPredictions())
 
         self.assertIsNone(eval_output.detection3d)
         self.assertIsNone(eval_output.segmentation3d)

@@ -808,6 +808,8 @@ class Affine(ImageSpaceTransform):
         - camera_image_data.images: warped images (when applied).
         - camera_image_data.augmented_camera_intrinsics / image_augmentation_matrices /
           lidar2images: composed with the affine (when applied).
+        - detection2d_gt_sample: 2D boxes moved by the affine (when applied and the sample
+          has some).
     """
 
     _required_keys = ["camera_image_data"]
@@ -829,7 +831,8 @@ class Affine(ImageSpaceTransform):
             model_gt_sample: Sample holding ``camera_image_data``.
 
         Returns:
-            Updated ModelGTSample with the warped images and the composed calibration.
+            Updated ModelGTSample with the warped images, the composed calibration and its 2D
+            boxes, when it has some, moved by the affine.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -852,12 +855,11 @@ class Affine(ImageSpaceTransform):
             ).reshape(int(height), int(width), -1)
             warped_images.append(torch.from_numpy(warped_hwc).permute(2, 0, 1))
 
-        return model_gt_sample._replace(
-            camera_image_data=self.apply_image_space_transform(
-                camera_image_data,
-                torch.stack(warped_images, dim=0).to(images),
-                torch.from_numpy(pixel_affines).to(torch.float32),
-            )
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
+            camera_image_data,
+            torch.stack(warped_images, dim=0).to(images),
+            torch.from_numpy(pixel_affines).to(torch.float32),
         )
 
     def sample_affine_matrix(self, height: int, width: int) -> npt.NDArray[np.float64]:

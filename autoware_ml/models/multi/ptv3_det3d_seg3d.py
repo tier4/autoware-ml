@@ -34,15 +34,15 @@ import torch.nn as nn
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
-from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
+from autoware_ml.dataclasses.models.detection3d.head_outputs import (
+    Detection3DHeadOutputs,
+)
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
-from autoware_ml.deployment.graphs import DeploymentGraph
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
+from autoware_ml.deployment.graphs import DeploymentGraph, GraphTensor
 from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.ptv3 import PTv3Det3DBEVNeck, PTv3Det3DHeadExportModule
 from autoware_ml.models.multi.detection3d_frames import (
@@ -55,6 +55,7 @@ from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
     PTv3Seg3DDecoderHead,
     segmentation3d_point_loss,
+    segmentation3d_predict_deployed_outputs,
     segmentation3d_predict_outputs,
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
@@ -243,8 +244,10 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
         metrics.update({f"det3d_{name}": value for name, value in det3d_metrics.items()})
         return metrics
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Produce the detection and the current frame segmentation eval data.
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
+        """Pair the boxes of the detection-annotated frames and the point labels with their targets.
 
         Frames without detection supervision contribute empty predictions and
         their (already empty) ground truth instead of being dropped: the
@@ -252,17 +255,27 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
         every rank, or torchmetrics' per-element list-state ``all_gather``
         deadlocks under DDP when ranks see different seg/det frame mixes.
         Empty prediction + empty ground truth is metric-neutral.
+
+        Args:
+            batch: Model inputs of the evaluation step.
+            predictions: Predictions :meth:`decode_outputs` gave for the batch.
+
+        Returns:
+            The detection frames and the segmentation frames of the batch.
+
+        Raises:
+            ValueError: If the predictions miss one of the two tasks, or hold another number
+                of detection samples than the batch.
         """
-        predictions = self.decode_outputs(batch, outputs)
+        detection3d = predictions.detection3d_predictions
+        if detection3d is None or predictions.segmentation3d_predictions is None:
+            raise ValueError(
+                "The eval output requires the 3D detection and 3D segmentation predictions."
+            )
         det3d_mask = detection3d_frame_mask(detection3d_gt_batch(batch))
-        scored_detection3d = empty_unsupervised_predictions(
-            predictions.detection3d_predictions, det3d_mask
-        )
-        return EvalOutput(
-            detection3d=detection3d_eval_output(
-                ModelPredictions(detection3d_predictions=scored_detection3d), batch
-            ),
-            segmentation3d=segmentation3d_eval_output(predictions, batch),
+        scored_detection3d = empty_unsupervised_predictions(detection3d, det3d_mask)
+        return super().build_eval_output(
+            batch, predictions.model_copy(update={"detection3d_predictions": scored_detection3d})
         )
 
     def decode_outputs(
@@ -315,4 +328,30 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             PTv3Det3DHeadExportModule(
                 self.bev_neck, self.bbox_head, len(self.encoder.stride) + 1
             ).build_deployment_graph(),
+        )
+
+    def decode_deployed_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> ModelPredictions:
+        """Decode the outputs of the two deployed heads as :meth:`decode_outputs` decodes
+        ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from.
+            outputs: The segmentation head's ``pred_labels`` and ``pred_probs`` and the
+                detection head's outputs, as :meth:`deployment_forward` returned them.
+
+        Returns:
+            The decoded boxes of every sample and the label of every current-frame point
+            inside the voxel grid.
+
+        Raises:
+            KeyError: If ``outputs`` misses an output of one of the two heads.
+        """
+        detection3d_predictions = self.bbox_head.decode_export_tensors(outputs)
+        return ModelPredictions(
+            detection3d_predictions=detection3d_predictions.detection3d_predictions,
+            segmentation3d_predictions=segmentation3d_predict_deployed_outputs(
+                outputs, multi_task_batch_inputs
+            ),
         )

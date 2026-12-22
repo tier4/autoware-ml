@@ -394,13 +394,15 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     ) -> MappingProxyType[str, Float32[torch.Tensor, " num_losses"]]:
         ...  # abstract, returns at least "loss"
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        ...  # decodes the outputs and pairs them with the ground truth for the metric suites
-
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
-        ...  # abstract, used by the predict step
+        ...  # abstract, the predictions of the predict step and of the metric suites
+
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
+        ...  # pairs the predictions with the ground truth for the metric suites
 
     def get_log_batch_size(self, multi_task_batch_inputs: ModelBatchInputs) -> int | None:
         ...
@@ -422,6 +424,13 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     def deployment_reset(self) -> None:
         ...  # forget what deployment_forward() keeps, so the next run starts a sequence
 
+    def decode_deployed_outputs(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        outputs: Mapping[str, Shaped[torch.Tensor, "*shape"]],
+    ) -> ModelPredictions:
+        ...  # the predictions of a deployed run, from the outputs of deployment_forward()
+
     def build_export_specs(self, multi_task_batch_inputs: ModelBatchInputs) -> dict[str, ExportSpec]:
         ...  # one spec per declared graph; hand-written specs for the models without graphs
 
@@ -437,8 +446,9 @@ The base class handles:
 - **Unified step logic** - All models share the same training, validation, test, and predict execution path
 - **Runtime data preprocessing** - Applies the `DataPreprocessor` of the model after batch transfer
 - **Metric logging** - Logs every entry of `compute_metrics()` under the stage prefix per epoch,
-  additionally per training step when `log_dict_configs` asks for it, and feeds
-  `build_eval_output()` into the attached metric suites at validation and test
+  additionally per training step when `log_dict_configs` asks for it, and at validation and
+  test decodes the outputs with `decode_outputs()` and feeds `build_eval_output()` into the
+  attached metric suites
 - **Predict step** - Runs forward and formats predictions via `decode_outputs()`
 - **Export contract** - Derives one export specification per declared graph by running
   `deployment_forward()` once on the model inputs

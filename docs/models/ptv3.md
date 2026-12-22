@@ -14,6 +14,8 @@ PointTransformerV3 is a LiDAR encoder for LiDAR 3D semantic segmentation and
   (`PTv3Det3DFeatureFusion`), scatters them onto a dense BEV canvas at the
   detection-head resolution, and feeds a `TransFusionHead`.
 
+The [Sparse4D](sparse4d.md) model builds its temporal detection on the PTv3 encoder.
+
 The models read single lidar frames, every point as `(x, y, z, intensity)`. The voxel feature
 encoder turns each voxel into the mean x, y, z and intensity of its points, 4 features per voxel,
 and the detection heads predict no velocity. The 6 cm teacher reads the current frame and one
@@ -195,8 +197,12 @@ autoware-ml deploy \
 ```
 
 The exported ONNX model returns both `pred_labels` and `pred_probs`. The
-probability output is produced by a final softmax layer, while training and
-evaluation continue to use logits inside the Lightning model.
+probability output is produced by a final softmax layer, and the label is its
+argmax. Training of the Lightning model uses the logits, and `decode_outputs()`
+takes the label from the same softmax; `decode_deployed_outputs()` gathers the
+two outputs for the current-frame points, so a deployed run gives the
+predictions `decode_outputs()` gives, up to the engine's precision. The
+detection head's named outputs are read back into the same decoder.
 
 Deployment runs through export modules (`PTv3EncoderExportModule`,
 `PTv3Seg3DHeadExportModule`, `PTv3Det3DHeadExportModule` in `ptv3_base.py` and

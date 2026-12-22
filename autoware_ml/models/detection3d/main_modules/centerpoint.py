@@ -33,7 +33,10 @@ from torch.optim.lr_scheduler import LRScheduler
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
-from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
+from autoware_ml.dataclasses.models.detection3d.head_outputs import (
+    CenterHeadOutputs,
+    Detection3DHeadOutputs,
+)
 from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule, GraphExecutor
 from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
@@ -241,7 +244,19 @@ class CenterPointDetection3DModel(ModuleBaseModel):
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
-        """Decode predictions for inference."""
+        """Decode predictions for inference.
+
+        Args:
+            multi_task_batch_inputs: Model inputs of the prediction step, unused.
+            outputs: Raw head outputs returned by :meth:`forward`.
+
+        Returns:
+            Decoded detector predictions for the current batch.
+
+        Raises:
+            ValueError: If ``outputs`` holds no detection head outputs.
+        """
+        del multi_task_batch_inputs
         if outputs.detection3d_head_outputs is None:
             raise ValueError(
                 "ModelOutputs must contain detection3d_head_outputs for CenterPoint decode_outputs pass."
@@ -302,4 +317,35 @@ class CenterPointDetection3DModel(ModuleBaseModel):
         )
         return executors["pts_backbone_neck_head_centerpoint"].run(
             spatial_features=spatial_features
+        )
+
+    def decode_deployed_outputs(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        outputs: Mapping[str, Float32[torch.Tensor, "batch_size channels height width"]],
+    ) -> ModelPredictions:
+        """Decode the deployed head maps as :meth:`decode_outputs` decodes ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from, unused.
+            outputs: The head maps :meth:`deployment_forward` returned, by name; ``vel`` is
+                read only when the head has a velocity branch.
+
+        Returns:
+            The detections of every sample.
+
+        Raises:
+            KeyError: When ``outputs`` misses a head map, and ``vel`` only with a velocity head.
+        """
+        del multi_task_batch_inputs
+        head_outputs = CenterHeadOutputs(
+            heatmap=outputs["heatmap"],
+            reg=outputs["reg"],
+            height=outputs["height"],
+            dim=outputs["dim"],
+            rot=outputs["rot"],
+            vel=outputs["vel"] if self.bbox_head.use_velocity else None,
+        )
+        return self.bbox_head.decode_outputs(
+            Detection3DHeadOutputs(center_head_outputs=head_outputs, transfusion_head_outputs=None)
         )

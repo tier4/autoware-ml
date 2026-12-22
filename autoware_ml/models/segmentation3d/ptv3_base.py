@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
-from typing import Any
+from typing import Any, ClassVar
 
 import torch
 import torch.nn as nn
@@ -136,6 +136,8 @@ class PTv3BaseModel(ModuleBaseModel):
     """
 
     EXPORT_ORDER = ("z", "z-trans")
+    # Name of the encoder graph, a model with its own graph names overrides it
+    encoder_graph: ClassVar[str] = ENCODER_GRAPH
 
     def __init__(
         self,
@@ -343,7 +345,7 @@ class PTv3BaseModel(ModuleBaseModel):
         executors: Mapping[str, GraphExecutor],
         device: torch.device,
     ) -> Mapping[str, GraphTensor]:
-        """Serialize the points, run ``ptv3_encoder``, then every head graph the model declares.
+        """Serialize the points, run the encoder graph, then every head graph the model declares.
 
         Args:
             multi_task_batch_inputs: The preprocessed single-sample batch, holding the voxels.
@@ -353,14 +355,27 @@ class PTv3BaseModel(ModuleBaseModel):
         Returns:
             Every head's outputs by name, in the order the heads are declared.
         """
-        tensors = self.serialize_points(multi_task_batch_inputs)
-        encoder = executors[ENCODER_GRAPH]
+        tensors = self.deployment_inputs(multi_task_batch_inputs)
+        encoder = executors[self.encoder_graph]
         tensors.update(encoder.run(**{name: tensors[name] for name in encoder.input_names}))
         outputs: dict[str, GraphTensor] = {}
         for name, head in executors.items():
-            if name != ENCODER_GRAPH:
+            if name != self.encoder_graph:
                 outputs.update(head.run(**{key: tensors[key] for key in head.input_names}))
         return outputs
+
+    def deployment_inputs(
+        self, multi_task_batch_inputs: ModelBatchInputs
+    ) -> dict[str, GraphTensor]:
+        """Inputs of every graph by name, the serialized points and what a head graph adds.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed single-sample batch, holding the voxels.
+
+        Returns:
+            The inputs of every graph by name.
+        """
+        return self.serialize_points(multi_task_batch_inputs)
 
     def serialize_points(self, multi_task_batch_inputs: ModelBatchInputs) -> dict[str, GraphTensor]:
         """Serialize the voxels of a single-sample batch and precompute every pooling tensor.

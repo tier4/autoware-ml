@@ -16,9 +16,9 @@
 
 ``MetricEvalMixin`` is mixed into ``BaseModel`` and drives the validation and
 test metric lifecycle for a list of :class:`~autoware_ml.metrics.base.MetricSuite`
-objects. ``build_eval_output`` decodes the raw outputs of a batch with the model's
-``decode_outputs`` and pairs the predictions with the ground truth, which gives the typed
-:class:`~autoware_ml.metrics.eval_output.EvalOutput`. The mixin checks every
+objects. The mixin decodes the raw outputs of a batch with the model's ``decode_outputs`` and
+pairs the predictions with the ground truth in ``build_eval_output``, which gives the typed
+:class:`~autoware_ml.metrics.eval_output.EvalOutput`. It checks every
 suite's requirements against the first batch, resets each suite at epoch start,
 calls ``update`` per batch, and ``result`` at epoch end, logging under
 ``{split}/{prefix}/{key}``.
@@ -142,7 +142,7 @@ class MetricEvalMixin:
     ) -> ModelPredictions:
         """Convert the raw outputs of a batch into the predictions the metrics score.
 
-        Declared here because :meth:`build_eval_output` calls it. ``ModuleBaseModel`` declares it
+        Declared here because the evaluation step calls it. ``ModuleBaseModel`` declares it
         abstract, so only a class that mixes this one in without ``ModuleBaseModel`` gets this
         version.
 
@@ -160,8 +160,10 @@ class MetricEvalMixin:
             f"{type(self).__name__} must implement decode_outputs() to evaluate its outputs."
         )
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode the outputs of a batch and pair them with its ground truth for the metric suites.
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
+        """Pair the predictions of a batch with its ground truth for the metric suites.
 
         The default pairs the 3D detection and the 3D segmentation predictions the model
         decoded, each with the ground truth of its task, which the batch has to carry for
@@ -170,12 +172,11 @@ class MetricEvalMixin:
 
         Args:
             batch: Model inputs as fed to the model.
-            outputs: Raw forward outputs.
+            predictions: Predictions :meth:`decode_outputs` gave for the batch.
 
         Returns:
             The eval output the attached metric suites read.
         """
-        predictions = self.decode_outputs(batch, outputs)
         return EvalOutput(
             detection3d=(
                 None
@@ -245,7 +246,7 @@ class MetricEvalMixin:
             if isinstance(outputs, Mapping) and "model_outputs" in outputs
             else outputs
         )
-        eval_output = self.build_eval_output(batch, raw_outputs)
+        eval_output = self.build_eval_output(batch, self.decode_outputs(batch, raw_outputs))
         if batch_idx == 0:
             self._check_requirements(list(suites), eval_output)
         for suite in suites:

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 650 150" width="650" height="150" role="img" aria-labelledby="fig4-title">
+  <title id="fig4-title">Ego on the left; the predicted box places the near face farther than ground truth, producing a positive error that means braking later.</title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="650" height="150" rx="10" fill="var(--surface)"/>
+  <rect x="20" y="58" width="44" height="24" rx="4" fill="var(--ego)"/>
+  <text x="42" y="50" class="svg-label strong" text-anchor="middle">ego</text>
+  <!-- GT box -->
+  <rect x="380" y="52" width="120" height="36" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
+  <!-- pred box -->
+  <rect x="424" y="52" width="120" height="36" rx="3" fill="none" stroke="var(--obj)" stroke-width="2"/>
+  <!-- dimension lines -->
+  <path d="M 64 106 L 380 106" stroke="var(--ink2)" stroke-width="1.5"/>
+  <path d="M 64 100 L 64 112 M 380 100 L 380 112" stroke="var(--ink2)" stroke-width="1.5"/>
+  <text x="222" y="122" class="svg-label small" text-anchor="middle">d_gt (dashed = ground truth near face)</text>
+  <path d="M 64 30 L 424 30" stroke="var(--obj)" stroke-width="1.5"/>
+  <path d="M 64 24 L 64 36 M 424 24 L 424 36" stroke="var(--obj)" stroke-width="1.5"/>
+  <text x="244" y="22" class="svg-label small" text-anchor="middle">d_pred (predicted near face)</text>
+  <text x="560" y="74" class="svg-label strong" fill="var(--danger)">err &gt; 0</text>
+  <text x="560" y="92" class="svg-label small">= brakes late</text>
+</svg>

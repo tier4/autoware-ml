@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-from jaxtyping import Bool, Float, Float32, Int64
+from jaxtyping import Bool, Float, Float32, Int, Int64, Shaped
 
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
@@ -46,6 +46,7 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     prepare_point_module_for_export,
     set_block_serialization_order,
 )
+from autoware_ml.models.segmentation3d.ptv3_base import SEG3D_HEAD_OUTPUT_NAMES
 from autoware_ml.utils.point_cloud.structures import Point
 
 
@@ -477,20 +478,22 @@ def assigned_point_mask(point_voxel_indices: torch.Tensor) -> torch.Tensor:
     return point_voxel_indices >= 0
 
 
-def gather_point_logits(
-    seg3d_logits: torch.Tensor, point_voxel_indices: torch.Tensor, mask: torch.Tensor
-) -> torch.Tensor:
-    """Gather the voxel logits of the selected points through their voxel row.
+def gather_voxel_rows(
+    voxel_values: Shaped[torch.Tensor, " num_voxels *channels"],
+    point_voxel_indices: Int[torch.Tensor, " num_points"],
+    mask: Bool[torch.Tensor, " num_points"],
+) -> Shaped[torch.Tensor, " num_selected *channels"]:
+    """Gather the voxel values of the selected points through their voxel row.
 
     Args:
-        seg3d_logits: Voxel-level logits of shape ``(num_voxels, num_classes)``.
+        voxel_values: One row per voxel, such as its logits, its label or its scores.
         point_voxel_indices: Voxel row of every point.
         mask: Points to gather, all of which must have a voxel.
 
     Returns:
-        Point-level logits of shape ``(mask.sum(), num_classes)``.
+        The row of every selected point's voxel.
     """
-    return seg3d_logits[point_voxel_indices[mask]]
+    return voxel_values[point_voxel_indices[mask]]
 
 
 def voxelized_points(
@@ -618,8 +621,24 @@ def segmentation3d_point_loss(
     return head.loss(seg3d_logits, labels, weights)
 
 
+def _predicted_point_mask(
+    point_batch: PointCloudGTBatch, voxels_data: VoxelsData
+) -> Bool[torch.Tensor, " num_points"]:
+    """Mask the points PTv3 predicts for: the current-frame points inside the voxel grid.
+
+    Args:
+        point_batch: The points of the batch.
+        voxels_data: The voxels a voxelizer built from them.
+
+    Returns:
+        The mask over the points of the batch.
+    """
+    current = current_frame_mask(point_batch.points, point_batch.timestamp_difference_dim)
+    return current & assigned_point_mask(voxels_data.point_voxel_indices)
+
+
 def segmentation3d_predict_outputs(
-    seg3d_logits: torch.Tensor, batch_inputs: ModelBatchInputs
+    seg3d_logits: Float[torch.Tensor, "num_voxels num_classes"], batch_inputs: ModelBatchInputs
 ) -> Segmentation3DPredictions:
     """Format segmentation predictions for the current-frame points.
 
@@ -632,13 +651,44 @@ def segmentation3d_predict_outputs(
         the voxel grid, in batch order, and the mask of those points.
     """
     point_batch, voxels_data, _ = voxelized_points(batch_inputs)
-    point_voxel_indices = voxels_data.point_voxel_indices
-    current = current_frame_mask(point_batch.points, point_batch.timestamp_difference_dim)
-    scored = current & assigned_point_mask(point_voxel_indices)
-    point_logits = gather_point_logits(seg3d_logits, point_voxel_indices, scored)
+    predicted = _predicted_point_mask(point_batch, voxels_data)
+    point_logits = gather_voxel_rows(seg3d_logits, voxels_data.point_voxel_indices, predicted)
     # The metrics decode outside autocast, where the softmax would keep half precision,
     # whose rows miss a sum of one by more than the point cloud suite accepts.
     point_probs = torch.softmax(point_logits, dim=1, dtype=torch.float32)
     return Segmentation3DPredictions(
-        pred_labels=point_probs.argmax(dim=1), pred_probs=point_probs, point_mask=scored
+        pred_labels=point_probs.argmax(dim=1), pred_probs=point_probs, point_mask=predicted
+    )
+
+
+def segmentation3d_predict_deployed_outputs(
+    outputs: Mapping[str, Shaped[torch.Tensor, "*shape"]], batch_inputs: ModelBatchInputs
+) -> Segmentation3DPredictions:
+    """Format the labels and probabilities of the deployed head for the current-frame points.
+
+    The deployed head returns the label and the softmax probabilities of every voxel, so they
+    are gathered as they are, for the points :func:`segmentation3d_predict_outputs` predicts for.
+
+    Args:
+        outputs: The deployed head outputs by name: ``pred_labels``, the predicted class of
+            every voxel, and ``pred_probs``, the softmax probability of every class per voxel.
+        batch_inputs: Model inputs with the points and their voxels.
+
+    Returns:
+        The predicted label and the class probabilities of every current-frame point inside
+        the voxel grid, in batch order, and the mask of those points.
+
+    Raises:
+        KeyError: If ``outputs`` misses ``pred_labels`` or ``pred_probs``.
+    """
+    pred_labels_name, pred_probs_name = SEG3D_HEAD_OUTPUT_NAMES
+    pred_labels: Int64[torch.Tensor, " num_voxels"] = outputs[pred_labels_name]
+    pred_probs: Float32[torch.Tensor, "num_voxels num_classes"] = outputs[pred_probs_name]
+    point_batch, voxels_data, _ = voxelized_points(batch_inputs)
+    predicted = _predicted_point_mask(point_batch, voxels_data)
+    point_voxel_indices = voxels_data.point_voxel_indices
+    return Segmentation3DPredictions(
+        pred_labels=gather_voxel_rows(pred_labels, point_voxel_indices, predicted),
+        pred_probs=gather_voxel_rows(pred_probs, point_voxel_indices, predicted),
+        point_mask=predicted,
     )
