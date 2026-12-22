@@ -38,7 +38,8 @@ class LoadImagesFromFile(BaseTransform):
     camera-lidar fusion read.
 
     With ``cover_size`` an image larger than that size is downscaled to just cover it while it
-    is still uint8, and its intrinsics follow as after any image-space transform.
+    is still uint8, and its intrinsics and the 2D boxes the sample already carries follow as
+    after any image-space transform.
 
     Required keys:
         - image_samples: one record per camera, with the image path and the calibration.
@@ -126,7 +127,8 @@ class LoadImagesFromFile(BaseTransform):
             model_gt_sample: ModelGTSample instance containing `image_samples`.
 
         Returns:
-            Updated ModelGTSample instance with loaded `camera_image_data`.
+            Updated ModelGTSample instance with loaded `camera_image_data`, and its 2D boxes,
+            when it has some, moved along with a downscale.
 
         Raises:
             ValueError: If the sample holds no image sample.
@@ -164,7 +166,7 @@ class LoadImagesFromFile(BaseTransform):
         # Images served as stored keep the stored lidar2images instead of a recomposed one,
         # which differs by float32 round-off: the loader without cover_size stays bit-identical.
         if not torch.equal(image_transforms, torch.eye(3).expand_as(image_transforms)):
-            camera_image_data = ImageSpaceTransform.apply_image_space_transform(
-                camera_image_data, images=images, image_transforms=image_transforms
+            return ImageSpaceTransform.apply_image_transform_to_sample(
+                model_gt_sample, camera_image_data, images=images, image_transforms=image_transforms
             )
         return model_gt_sample._replace(camera_image_data=camera_image_data)

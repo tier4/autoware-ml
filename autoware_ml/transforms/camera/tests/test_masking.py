@@ -782,7 +782,8 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0], [10.0, 3.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
         sample = self.build_frame(rows)
         camera_image_data = sample.camera_image_data
-        halved = ImageSpaceTransform.apply_image_space_transform(
+        halved = ImageSpaceTransform.apply_image_transform_to_sample(
+            sample,
             camera_image_data,
             images=camera_image_data.images[..., ::2, ::2],
             image_transforms=ImageSpaceTransform.image_scale_and_translation_matrix(
@@ -791,9 +792,7 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         )
         transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": CENTER}})
 
-        self.assertEqual(
-            self.kept_labels(transform(sample._replace(camera_image_data=halved))), [1]
-        )
+        self.assertEqual(self.kept_labels(transform(halved)), [1])
 
 
 if __name__ == "__main__":

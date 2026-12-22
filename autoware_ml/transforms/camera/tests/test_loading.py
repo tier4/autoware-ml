@@ -21,6 +21,7 @@ import unittest
 import torch
 from torchvision.io import write_png
 
+from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.geometry.images import ImageSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
@@ -331,6 +332,32 @@ class TestLoadImagesFromFile(unittest.TestCase):
                 camera_image_data.augmented_camera_intrinsics,
             )
         )
+
+    def test_cover_size_moves_the_2d_boxes_of_the_sample(self) -> None:
+        """Test that the 2D boxes a sample already carries follow the downscale of the loader.
+
+        Input: one 4x6 image, a ``cover_size`` of 2x3 and a sample carrying one 2D box in pixels
+        of the stored image, from (2, 1) to (4, 3) with its center at (3, 2).
+        Expected: the box is scaled by 0.5 like the image, and its label is kept.
+        Check: the box and the label of the loaded sample.
+        """
+        sample = self.build_model_gt_sample([self.build_image_sample("camera0")])._replace(
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[torch.tensor([[2.0, 1.0, 4.0, 3.0, 3.0, 2.0]])],
+                gt_labels_2d=[torch.tensor([5], dtype=torch.int32)],
+            )
+        )
+
+        output = LoadImagesFromFile(cover_size=[2, 3])(sample)
+
+        self.assertIsNotNone(output.detection2d_gt_sample)
+        self.assertTrue(
+            torch.equal(
+                output.detection2d_gt_sample.gt_bboxes_2d[0],
+                torch.tensor([[1.0, 0.5, 2.0, 1.5, 1.5, 1.0]]),
+            )
+        )
+        self.assertEqual(output.detection2d_gt_sample.gt_labels_2d[0].tolist(), [5])
 
     def test_cover_size_keeps_the_aspect_ratio_and_covers_after_rounding(self) -> None:
         """Test that a ``cover_size`` of another aspect ratio is covered, not matched.
