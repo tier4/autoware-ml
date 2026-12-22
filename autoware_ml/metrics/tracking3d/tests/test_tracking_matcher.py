@@ -23,6 +23,7 @@ import numpy as np
 from autoware_ml.metrics.tracking3d.tracking_matcher import (
     ClearMotStreamMatcher,
     TrackingMatcher,
+    stream_positions,
 )
 from autoware_ml.metrics.tracking3d.tests.tracking_frame_fixtures import tracking_frame
 
@@ -61,6 +62,19 @@ class TestGating(unittest.TestCase):
         matcher = TrackingMatcher(tracking_frame([0.0], [1], [2.0, 2.5], [7, 8]), 0, 2.0)
 
         self.assertEqual(matcher.reachable.tolist(), [[True, False]])
+
+    def test_the_similarity_falls_from_one_to_zero_at_the_match_distance(self) -> None:
+        """
+        Input: one ground truth box, tracked boxes 0 m, 0.5 m, 2.0 m and 2.5 m from it, a 2.0 m
+          match distance.
+        Expected: similarities of 1, 0.75, 0 and 0, a box beyond the match distance is no less
+          similar than one at it.
+        """
+        matcher = TrackingMatcher(
+            tracking_frame([0.0], [1], [0.0, 0.5, 2.0, 2.5], [6, 7, 8, 9]), 0, 2.0
+        )
+
+        self.assertEqual(matcher.similarity.tolist(), [[1.0, 0.75, 0.0, 0.0]])
 
     def test_a_class_without_boxes_gives_empty_pairs(self) -> None:
         """
@@ -349,12 +363,55 @@ class TestClearMotStreamMatcher(unittest.TestCase):
         self.assertEqual(matches[1][0].pairs, {0: 1})
         self.assertEqual(matches[1][0].unpaired.tolist(), [0])
 
+    def test_the_matches_of_a_stream_are_gathered_by_class_in_time_order(self) -> None:
+        """
+        Input: a stream of a car on its only track, then on the second of two tracks, with a bus
+          in the second frame alone.
+        Expected: two matches of the cars in the order of the frames and one of the buses, the
+          bus has none in the frame without a box of its class, and no entry for another class.
+        """
+        stream = [
+            tracking_frame([0.0], [1], [0.0], [7]),
+            tracking_frame([0.0, 50.0], [1, 2], [40.0, 0.0], [8, 7], gt_labels=[0, 1]),
+        ]
+        class_matches = ClearMotStreamMatcher.match_classes(stream, 2.0, 0.5)
+
+        self.assertEqual(sorted(class_matches), [0, 1])
+        self.assertEqual([match.pairs for match in class_matches[0]], [{0: 0}, {0: 1}])
+        self.assertEqual([match.pairs for match in class_matches[1]], [{}])
+        self.assertNotIn(2, class_matches)
+        with self.assertRaises(KeyError):
+            class_matches[2]
+
     def test_a_stream_without_frames_gives_no_match(self) -> None:
         """
         Input: a stream without a frame.
         Expected: no match.
         """
         self.assertEqual(list(ClearMotStreamMatcher.match_stream([], 2.0, 0.5)), [])
+
+
+class TestStreamPositions(unittest.TestCase):
+    """The position of the boxes of every frame among the identities of a stream."""
+
+    def test_every_box_gets_the_position_of_its_id_in_id_order(self) -> None:
+        """
+        Input: frames with the ids 7 and 3, then 9 and 7, then none.
+        Expected: three identities, 3, 7 and 9 at the positions 0, 1 and 2, and no position for
+          the frame without a box. A stream without a frame has no ids to index and is refused.
+        """
+        with self.assertRaises(ValueError):
+            stream_positions([])
+        num_ids, positions = stream_positions(
+            [
+                np.array([7, 3], dtype=np.int64),
+                np.array([9, 7], dtype=np.int64),
+                np.array([], dtype=np.int64),
+            ]
+        )
+
+        self.assertEqual(num_ids, 3)
+        self.assertEqual([position.tolist() for position in positions], [[1, 0], [2, 1], []])
 
 
 if __name__ == "__main__":

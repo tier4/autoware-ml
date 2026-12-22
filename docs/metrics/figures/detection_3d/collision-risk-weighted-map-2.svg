@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 232" width="660" height="232" role="img" aria-labelledby="fig-b2-scene-title">
+  <title id="fig-b2-scene-title">
+    Bird's-eye view: ego on a two-lane road. An oncoming vehicle closes fast (low time-to-collision, high weight); a parked car beyond the horizon reach can never be met (infinite
+    time-to-collision, weight zero).
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="660" height="232" rx="10" fill="var(--surface)"/>
+  <text x="330" y="24" class="svg-label strong" text-anchor="middle" fill="var(--accent-text)">weight follows collision TTC - not distance</text>
+  <!-- road, two lanes -->
+  <rect x="16" y="70" width="628" height="104" rx="6" fill="var(--chip-bg)"/>
+  <line x1="16" y1="122" x2="644" y2="122" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="14 12" opacity="0.5"/>
+  <!-- ego, lower lane, heading right -->
+  <rect x="30" y="136" width="46" height="26" rx="4" fill="var(--ego)"/>
+  <text x="53" y="184" class="svg-label small" text-anchor="middle">ego -></text>
+  <!-- oncoming vehicle, upper lane, heading left toward ego -->
+  <rect x="360" y="84" width="44" height="24" rx="4" fill="var(--obj)"/>
+  <path d="M 356 96 L 300 96" stroke="var(--danger)" stroke-width="2"/>
+  <path d="M 308 90 L 298 96 L 308 102" fill="none" stroke="var(--danger)" stroke-width="2"/>
+  <text x="382" y="66" class="svg-label small" text-anchor="middle">oncoming</text>
+  <rect x="430" y="82" width="16" height="30" rx="3" fill="var(--code-bg)"/>
+  <rect x="430" y="82" width="16" height="18.3" rx="3" fill="var(--accent)"/>
+  <text x="438" y="126" class="svg-label small" text-anchor="middle">TTC~1 s * w 0.61</text>
+  <!-- parked car, same lane, beyond the horizon reach -->
+  <line x1="470" y1="70" x2="470" y2="174" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 5" opacity="0.7"/>
+  <text x="470" y="62" class="svg-label small" text-anchor="middle">horizon reach</text>
+  <rect x="520" y="136" width="44" height="26" rx="4" fill="var(--obj)"/>
+  <text x="542" y="184" class="svg-label small" text-anchor="middle">parked, 70 m ahead</text>
+  <rect x="590" y="136" width="16" height="30" rx="3" fill="var(--code-bg)"/>
+  <text x="598" y="182" class="svg-label small" text-anchor="middle">TTC inf * w 0</text>
+</svg>

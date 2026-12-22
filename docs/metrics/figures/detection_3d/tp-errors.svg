@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 240" width="660" height="240" role="img" aria-labelledby="fig-tperr-title">
+  <title id="fig-tperr-title">
+    One matched pair annotated with the four true-positive errors: the center offset, the yaw gap, the size mismatch, and the velocity gap between the two heading arrows.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="8" y="8" width="644" height="224" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <g transform="translate(200 130)">
+    <rect x="-130" y="-46" width="260" height="92" rx="4" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
+    <g transform="translate(18 12) rotate(9)">
+      <rect x="-112" y="-36" width="224" height="72" rx="4" fill="var(--obj)" opacity="0.13"/>
+      <rect x="-112" y="-36" width="224" height="72" rx="4" fill="none" stroke="var(--obj)" stroke-width="2"/>
+    </g>
+    <circle cx="0" cy="0" r="3.5" fill="var(--ink2)"/>
+    <circle cx="18" cy="12" r="3.5" fill="var(--obj)"/>
+    <line x1="0" y1="0" x2="18" y2="12" stroke="var(--danger)" stroke-width="2.5"/>
+    <text x="-10" y="28" class="svg-label strong" text-anchor="end">ATE</text>
+    <line x1="0" y1="0" x2="176" y2="0" stroke="var(--ink2)" stroke-width="2"/>
+    <polygon points="176,-5 188,0 176,5" fill="var(--ink2)"/>
+    <line x1="18" y1="12" x2="170" y2="36" stroke="var(--obj)" stroke-width="2"/>
+    <polygon points="168,42 183,39 172,29" fill="var(--obj)"/>
+    <text x="196" y="26" class="svg-label strong">AVE</text>
+    <path d="M 128 12 A 110 110 0 0 1 126.6 29.2" fill="none" stroke="var(--danger)" stroke-width="2"/>
+    <text x="138" y="-8" class="svg-label strong">AOE</text>
+    <text x="-140" y="-58" class="svg-label strong" text-anchor="end">ASE</text>
+    <line x1="-138" y1="-54" x2="-116" y2="-40" stroke="var(--muted)" stroke-width="1.5"/>
+  </g>
+  <rect x="440" y="44" width="200" height="152" rx="8" fill="var(--chip-bg)" stroke="var(--line)"/>
+  <text x="540" y="68" class="svg-label strong" text-anchor="middle">reported per class</text>
+  <text x="456" y="94" class="svg-label small">ATE center offset [m]</text>
+  <text x="456" y="118" class="svg-label small">AOE yaw gap [rad]</text>
+  <text x="456" y="142" class="svg-label small">ASE 1 - size IoU</text>
+  <text x="456" y="166" class="svg-label small">AVE velocity gap [m/s]</text>
+  <text x="330" y="222" class="svg-label small" text-anchor="middle">Averaged over true positives selected at configured recall operating points.</text>
+</svg>
