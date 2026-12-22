@@ -388,6 +388,7 @@
     "xytext",
     "xywh",
     "xyxy",
+    "yawness",
     "ybound",
     "yscale",
     "yzhang",
