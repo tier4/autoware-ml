@@ -53,7 +53,7 @@ class Sparse4DFrameOutputs(NamedTuple):
     Attributes:
         classification: Class logits of every query.
         prediction: Anchor state of every query.
-        quality: Centerness and yawness logits of every query.
+        quality: Centerness and yawness logits of every query, None for a head without quality.
         instance_feature: Instance feature of every query.
         temp_instance_feature_out: Instance features of the state slots of the next frame.
         temp_anchor_out: Anchors of the state slots.
@@ -64,7 +64,7 @@ class Sparse4DFrameOutputs(NamedTuple):
 
     classification: Float[torch.Tensor, "batch_size num_queries num_classes"]
     prediction: Float[torch.Tensor, "batch_size num_queries anchor_dim"]
-    quality: Float[torch.Tensor, "batch_size num_queries 2"]
+    quality: Float[torch.Tensor, "batch_size num_queries 2"] | None
     instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"]
     temp_instance_feature_out: Float[torch.Tensor, "batch_size num_temp_instances embed_dims"]
     temp_anchor_out: Float[torch.Tensor, "batch_size num_temp_instances anchor_dim"]
