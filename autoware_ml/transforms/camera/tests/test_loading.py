@@ -225,78 +225,48 @@ class TestLoadImagesFromFile(unittest.TestCase):
         self.assertEqual(raw.camera_image_data.images.min().item(), 0.0)
         self.assertEqual(raw.camera_image_data.images.max().item(), 255.0)
 
-    def test_cover_size_leaves_a_covered_image_as_stored(self) -> None:
-        """Test that an image no larger than ``cover_size`` is served as stored, not upscaled.
+    def test_cover_size_leaves_an_image_it_would_upscale_as_stored(self) -> None:
+        """Test that an image no larger than ``cover_size`` along a side is served as stored.
 
-        Input: one 4x6 image, loaded with a ``cover_size`` of 4x6 and of 16x24.
-        Expected: both loads serve the stored 4x6 pixels and leave the calibration alone.
-        Check: the pixel values and the size of the images, the augmented intrinsics equal to
-        the stored ones and identity augmentation matrices.
-        """
-        sample = self.build_model_gt_sample([self.build_image_sample("camera0")])
-
-        output = LoadImagesFromFile(
-            cover_size=[IMAGE_HEIGHT, IMAGE_WIDTH], normalize_to_unit=False
-        )(sample)
-        larger = LoadImagesFromFile(cover_size=[IMAGE_HEIGHT * 4, IMAGE_WIDTH * 4])(sample)
-
-        self.assertIsNotNone(output.camera_image_data)
-        self.assertIsNotNone(larger.camera_image_data)
-        self.assertTrue(
-            torch.equal(
-                output.camera_image_data.images,
-                self.expected_images(["camera0"], normalize_to_unit=False),
-            )
-        )
-        self.assertEqual(larger.camera_image_data.images.shape[-2:], (IMAGE_HEIGHT, IMAGE_WIDTH))
-        for camera_image_data in (output.camera_image_data, larger.camera_image_data):
-            self.assertTrue(
-                torch.equal(
-                    camera_image_data.augmented_camera_intrinsics,
-                    camera_image_data.camera_intrinsics,
-                )
-            )
-            self.assertTrue(
-                torch.equal(
-                    camera_image_data.image_augmentation_matrices,
-                    torch.eye(4, dtype=torch.float32).repeat(1, 1, 1),
-                )
-            )
-
-    def test_cover_size_leaves_an_image_larger_along_one_side_only_as_stored(self) -> None:
-        """Test that an image larger than ``cover_size`` along one side only is not upscaled.
-
-        Input: one 4x6 image and a ``cover_size`` of 2x12, lower but wider than the image, which
-        only an 8x12 image would cover.
-        Expected: the stored 4x6 pixels and an untouched calibration.
+        Input: one 4x6 image, loaded with a ``cover_size`` of 4x6 (equal), 16x24 (larger), 2x12
+        (lower but wider) and 8x3 (taller but narrower). Covering either of the last two would
+        take an 8x12 image.
+        Expected: every load serves the stored 4x6 pixels and leaves the calibration alone.
         Check: the pixel values, the augmented intrinsics equal to the stored ones and an
         identity augmentation matrix.
         """
         sample = self.build_model_gt_sample([self.build_image_sample("camera0")])
+        cover_sizes = (
+            [IMAGE_HEIGHT, IMAGE_WIDTH],
+            [IMAGE_HEIGHT * 4, IMAGE_WIDTH * 4],
+            [IMAGE_HEIGHT // 2, IMAGE_WIDTH * 2],
+            [IMAGE_HEIGHT * 2, IMAGE_WIDTH // 2],
+        )
 
-        output = LoadImagesFromFile(
-            cover_size=[IMAGE_HEIGHT // 2, IMAGE_WIDTH * 2], normalize_to_unit=False
-        )(sample)
+        for cover_size in cover_sizes:
+            with self.subTest(cover_size=cover_size):
+                output = LoadImagesFromFile(cover_size=cover_size, normalize_to_unit=False)(sample)
 
-        self.assertIsNotNone(output.camera_image_data)
-        camera_image_data = output.camera_image_data
-        self.assertTrue(
-            torch.equal(
-                camera_image_data.images,
-                self.expected_images(["camera0"], normalize_to_unit=False),
-            )
-        )
-        self.assertTrue(
-            torch.equal(
-                camera_image_data.augmented_camera_intrinsics, camera_image_data.camera_intrinsics
-            )
-        )
-        self.assertTrue(
-            torch.equal(
-                camera_image_data.image_augmentation_matrices,
-                torch.eye(4, dtype=torch.float32).repeat(1, 1, 1),
-            )
-        )
+                self.assertIsNotNone(output.camera_image_data)
+                camera_image_data = output.camera_image_data
+                self.assertTrue(
+                    torch.equal(
+                        camera_image_data.images,
+                        self.expected_images(["camera0"], normalize_to_unit=False),
+                    )
+                )
+                self.assertTrue(
+                    torch.equal(
+                        camera_image_data.augmented_camera_intrinsics,
+                        camera_image_data.camera_intrinsics,
+                    )
+                )
+                self.assertTrue(
+                    torch.equal(
+                        camera_image_data.image_augmentation_matrices,
+                        torch.eye(4, dtype=torch.float32).repeat(1, 1, 1),
+                    )
+                )
 
     def test_cover_size_rejects_what_is_not_a_positive_height_and_width(self) -> None:
         """Test that a ``cover_size`` that is not a positive height and width is rejected.
