@@ -1,0 +1,9 @@
+/*
+ * Mermaid sizes every box from the width of its label at render time. With the web font of the
+ * page text, a diagram drawn before that font arrives is sized for the fallback font, and its
+ * labels spill out of their boxes once the font swaps in. A font the system already holds never
+ * swaps, so the boxes always fit.
+ */
+:root > * {
+  --md-mermaid-font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+}

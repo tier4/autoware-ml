@@ -23,10 +23,9 @@ import torch
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
-from autoware_ml.models.segmentation3d.heads.ptv3 import (
-    segmentation3d_eval_output,
-    segmentation3d_predict_outputs,
-)
+from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
+from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
+from autoware_ml.models.segmentation3d.heads.ptv3 import segmentation3d_predict_outputs
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
     build_point_cloud_batch,
@@ -79,7 +78,13 @@ class TestFloat32Probabilities(unittest.TestCase):
         Expected: the per class scores of the eval frame are float32 and sum to one per point.
         Check: the dtype and the row sums of the frame scores.
         """
-        (frame,) = segmentation3d_eval_output(self.logits, self.batch_inputs).frames
+        predictions = ModelPredictions(
+            segmentation3d_predictions=segmentation3d_predict_outputs(
+                self.logits, self.batch_inputs
+            )
+        )
+
+        (frame,) = segmentation3d_eval_output(predictions, self.batch_inputs).frames
 
         assert frame.scores is not None
         self.assertEqual(frame.scores.dtype, torch.float32)
