@@ -439,8 +439,8 @@ class TestSparse4DModel(unittest.TestCase):
 
         with torch.no_grad():
             outputs = model(batch)
-            eval_output = model.build_eval_output(batch, outputs)
             predictions = model.decode_outputs(batch, outputs)
+            eval_output = model.build_eval_output(batch, predictions)
 
         assert eval_output.detection3d is not None
         frame_meta = eval_output.detection3d.frames[0].frame_meta
@@ -466,7 +466,9 @@ class TestSparse4DModel(unittest.TestCase):
             for frame_index in range(2):
                 batch = frame_inputs(device, 100.0 + 0.1 * frame_index)
                 outputs = model(batch)
-                eval_outputs.append(model.build_eval_output(batch, outputs))
+                eval_outputs.append(
+                    model.build_eval_output(batch, model.decode_outputs(batch, outputs))
+                )
 
         first, second = (output.detection3d.frames[0] for output in eval_outputs)
         assert first.gt_instance_ids is not None and second.gt_instance_ids is not None
