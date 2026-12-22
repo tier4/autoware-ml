@@ -182,6 +182,9 @@ class Hota(Metric[TrackingState]):
     thresholds with a match alone. The overall values sum the counts of every class and stream
     at a threshold, they are not the mean of the values per class.
 
+    Paper: Luiten, Jonathon, et al. "HOTA: A Higher Order Metric for Evaluating Multi-Object
+    Tracking." International Journal of Computer Vision, 2021. https://arxiv.org/abs/2009.07736
+
     A frame pairs its boxes one to one with the largest total similarity, each weighed by how
     much its object and its track share over the whole stream, so a track keeps its object where
     another box lies nearer. A tracked box that ``Mota`` leaves out is paired as any other box
@@ -207,9 +210,9 @@ class Hota(Metric[TrackingState]):
 
     Example:
         One object over eight frames, with the track id on it in every frame at no distance and
-        ``-`` for a miss. A miss costs the detection accuracy, a second track costs the
-        association accuracy, and HOTA weighs both alike. MOTA scores one ID switch the same
-        early or in the middle, and seven switches far below one::
+        ``-`` for a miss. A miss costs the detection and the association accuracy, a second track
+        costs the association accuracy alone, and HOTA weighs both accuracies alike. MOTA scores
+        one ID switch the same early or in the middle, and seven switches far below one::
 
             frame    1  2  3  4  5  6  7  8
             track    5  5  5  5  5  5  5  5      mota 1.000   deta 1.000   assa 1.000   hota 1.000
