@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 250" width="560" height="250" role="img" aria-labelledby="fig-b2-title">
+  <title id="fig-b2-title">
+    Two curves over the confidence threshold: false positives in the collision set fall as the threshold rises while false negatives rise; both are read at the release operating point.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="560" height="250" rx="10" fill="var(--surface)"/>
+  <line x1="70" y1="30" x2="70" y2="200" stroke="var(--line)" stroke-width="1.5"/>
+  <line x1="70" y1="200" x2="500" y2="200" stroke="var(--line)" stroke-width="1.5"/>
+  <polyline fill="none" stroke="var(--obj)" stroke-width="2.5" points="70,50 140,78 210,108 280,132 350,152 420,166 500,176"/>
+  <polyline fill="none" stroke="var(--ego)" stroke-width="2.5" points="70,182 140,176 210,164 280,146 350,120 420,88 500,56"/>
+  <line x1="340" y1="36" x2="340" y2="200" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <circle cx="340" cy="149" r="5" fill="var(--obj)" stroke="var(--surface)" stroke-width="2"/>
+  <circle cx="340" cy="124" r="5" fill="var(--ego)" stroke="var(--surface)" stroke-width="2"/>
+  <text x="348" y="26" class="svg-label small">release operating point</text>
+  <text x="78" y="48" class="svg-label" fill="var(--obj)">FP in collision set - phantom brake</text>
+  <text x="78" y="62" class="svg-label small" fill="var(--obj)">(usability)</text>
+  <text x="492" y="48" class="svg-label" fill="var(--ego)" text-anchor="end">FN in collision set - missed object</text>
+  <text x="492" y="62" class="svg-label small" fill="var(--ego)" text-anchor="end">(safety)</text>
+  <text x="285" y="226" class="svg-label" text-anchor="middle">confidence threshold τ -></text>
+  <text x="26" y="115" class="svg-label" text-anchor="middle" transform="rotate(-90 26 115)">errors / frame</text>
+</svg>

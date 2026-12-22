@@ -25,24 +25,26 @@ from autoware_ml.metrics.report import MetricReport
 
 
 def raise_on_missing_requirements(
-    suites: Iterable[MetricSuite], eval_output: EvalOutput, producer: str
+    suites: Iterable[MetricSuite], eval_output: EvalOutput, model_name: str
 ) -> None:
     """Check that an eval output provides what every suite reads.
 
     Args:
         suites: The suites that will read the eval output.
         eval_output: The eval output of one batch.
-        producer: What built the eval output, named in the error.
+        model_name: The model whose predictions the eval output was built from, named in the
+            error.
 
     Raises:
         ValueError: When a suite needs a part the eval output lacks; it names the suite, the
-            missing parts and ``producer``.
+            missing parts and the model.
     """
     for suite in suites:
         missing = suite.requirements().check_requirements(eval_output)
         if missing:
             raise ValueError(
-                f"Suite {type(suite).__name__!r} needs {list(missing)}, not produced by {producer}."
+                f"Suite {type(suite).__name__!r} needs {list(missing)}, found neither in the "
+                f"predictions of {model_name} nor in the batch."
             )
 
 

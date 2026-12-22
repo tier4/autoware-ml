@@ -76,23 +76,23 @@ class TestReporting(unittest.TestCase):
         Check: the call returns.
         """
         raise_on_missing_requirements(
-            [self.detection, self.segmentation], self.eval_output, producer="Model.build"
+            [self.detection, self.segmentation], self.eval_output, model_name="Model"
         )
 
-    def test_a_missing_part_names_the_suite_the_part_and_the_producer(self) -> None:
-        """Test that a suite whose part is missing is named with what should have built it.
+    def test_a_missing_part_names_the_suite_the_part_and_the_model(self) -> None:
+        """Test that a suite whose part is missing is named with the model that should have predicted it.
 
         Input: the two suites and an eval output with detection frames only.
-        Expected: ValueError naming the segmentation suite, its frames and the producer.
+        Expected: ValueError naming the segmentation suite, its frames and the model.
         Check: the error message.
         """
         with self.assertRaisesRegex(
             ValueError,
             r"'Segmentation3DConfusionMatrixMetricSuite' needs \['segmentation3d frames'\], "
-            r"not produced by Model\.build\.",
+            r"found neither in the predictions of Model nor in the batch\.",
         ):
             raise_on_missing_requirements(
-                [self.detection, self.segmentation], self.detection_only, producer="Model.build"
+                [self.detection, self.segmentation], self.detection_only, model_name="Model"
             )
 
     def test_the_results_of_every_suite_are_reported_under_its_prefix(self) -> None:

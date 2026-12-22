@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 210" width="660" height="210" role="img" aria-labelledby="fig-d2-title">
+  <title id="fig-d2-title">
+    Wrongly-classified points on the drivable surface: every connected group is ringed as one cluster - a lone point and a dense blob each count as a single phantom obstacle, regardless of size.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="660" height="210" rx="10" fill="var(--surface)"/>
+  <rect x="10" y="50" width="640" height="120" rx="6" fill="var(--accent)" opacity="0.12"/>
+  <text x="24" y="72" class="svg-label small">drivable surface</text>
+  <rect x="36" y="96" width="44" height="24" rx="4" fill="var(--ego)"/>
+  <text x="58" y="140" class="svg-label small" text-anchor="middle">ego</text>
+  <!-- lone points: each its own size-1 cluster, ringed -->
+  <circle cx="230" cy="100" r="13" fill="none" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <circle cx="230" cy="100" r="4" fill="var(--obj)"/>
+  <circle cx="330" cy="128" r="13" fill="none" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <circle cx="330" cy="128" r="4" fill="var(--obj)"/>
+  <circle cx="420" cy="94" r="13" fill="none" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <circle cx="420" cy="94" r="4" fill="var(--obj)"/>
+  <text x="325" y="196" class="svg-label small" text-anchor="middle">single-point clusters - 1 phantom each</text>
+  <!-- dense blob: one cluster -->
+  <circle cx="548" cy="106" r="4" fill="var(--obj)"/>
+  <circle cx="560" cy="96" r="4" fill="var(--obj)"/>
+  <circle cx="572" cy="110" r="4" fill="var(--obj)"/>
+  <circle cx="556" cy="118" r="4" fill="var(--obj)"/>
+  <circle cx="568" cy="122" r="4" fill="var(--obj)"/>
+  <circle cx="578" cy="98" r="4" fill="var(--obj)"/>
+  <circle cx="547" cy="94" r="4" fill="var(--obj)"/>
+  <circle cx="562" cy="108" r="26" fill="none" stroke="var(--danger)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="652" y="42" class="svg-label strong" text-anchor="end">dense cluster - still 1 phantom</text>
+</svg>

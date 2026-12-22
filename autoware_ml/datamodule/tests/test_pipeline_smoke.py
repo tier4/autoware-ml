@@ -181,7 +181,9 @@ class TestPipelineSmoke(unittest.TestCase):
 
         with torch.no_grad():
             outputs = model(batch_inputs)
-            eval_output = model.build_eval_output(batch_inputs, outputs)
+            eval_output = model.build_eval_output(
+                batch_inputs, model.decode_outputs(batch_inputs, outputs)
+            )
 
         self.assertIsNotNone(eval_output.segmentation3d)
         frames = eval_output.segmentation3d.frames

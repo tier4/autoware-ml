@@ -14,11 +14,11 @@
 
 """The typed eval output a model hands to its metric suites.
 
-A model's ``build_eval_output`` returns one :class:`EvalOutput` per batch, holding the
-detection and the segmentation part a suite of each task reads. Every part is a sequence of
-per-frame models, so a suite loops over frames and reads typed fields instead of
-indexing a flat dict by key. The per-frame metadata the region and collision filters
-need (ego pose, scene token, lanelet map path) travels as the dataset's own
+``build_eval_output`` pairs the decoded predictions of a batch with its ground truth into one
+:class:`EvalOutput`, holding the detection and the segmentation part a suite of each task reads.
+Every part is a sequence of per-frame models, so a suite loops over frames and reads typed
+fields instead of indexing a flat dict by key. The per-frame metadata the region and collision
+filters need (ego pose, scene token, lanelet map path) travels as the dataset's own
 :class:`~autoware_ml.dataclasses.batch.frame_meta.FrameMetaSample`.
 
 :class:`MetricRequirements` is what a suite declares it needs from the output at its
@@ -151,7 +151,7 @@ class Segmentation3DEvalFrame(BaseModel):
     coord: Float[torch.Tensor, "num_points num_coord"]
     pred: Int[torch.Tensor, " num_points"]
     target: Int[torch.Tensor, " num_points"]
-    scores: Float[torch.Tensor, "num_points num_classes"] | None = None
+    scores: Float32[torch.Tensor, "num_points num_classes"] | None = None
     is_padding: bool = False
     key_frame: bool
     frame_meta: InstanceOf[FrameMetaSample] | None = None
