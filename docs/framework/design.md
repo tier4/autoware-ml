@@ -163,7 +163,7 @@ corpora. A dataset that sets `camera_history_frames: N`, which only T4Dataset re
 frame of the record with the ego pose at its own capture time. A `T4Dataset` with
 `camera_history_frames: N` then serves them in `ModelGTSample.image_history_samples`, nearest
 first and by camera name, and leaves out the records with fewer earlier frames of a served camera
-(the first frames of a scene), so every delay of a sweep is scored on the same frames. The
+(the first frames of a scene), so every delay up to that number is scored on the same records. The
 datamodule refuses a dataset that asks for more earlier frames than its database stores for the
 split. Every record already stores up to 9 earlier LiDAR sweeps, so a `T4Dataset` with
 `lidar_history_frames: N` only leaves out the records that store fewer than `N`.
@@ -348,12 +348,13 @@ sample, so every frame of a scene draws the same values.
 #### Serving a sensor late at test time
 
 `SensorTimeOffset` (`autoware_ml/transforms/camera_lidar/time_offset.py`) evaluates a model with
-the images or the LiDAR sweep taken a known time before the sample time, for a time offset
-sensitivity test. The earlier frames come from the dataset: a `T4Dataset` with
-`camera_history_frames`, over records built with `DatasetParams.camera_history_frames`, serves the
-earlier frames of every camera, and every record stores the earlier LiDAR sweeps (see
-[Data Module](#data-module)). The transform picks for every delayed sensor the frame whose capture
-time is nearest to the sample time minus the delay.
+the frames of the delayed sensors, the images of the cameras or the LiDAR sweep, taken a known
+time before their frames at the sample time, for a time offset sensitivity test. The earlier
+frames come from the dataset: a `T4Dataset` with `camera_history_frames`, over records built with
+`DatasetParams.camera_history_frames`, serves the earlier frames of every camera, and every record
+stores the earlier LiDAR sweeps (see [Data Module](#data-module)). The transform picks for every
+delayed sensor the frame whose capture time is nearest to the capture time of its frame at the
+sample time minus the delay.
 
 | Argument            | Effect                                                                         |
 | ------------------- | ------------------------------------------------------------------------------ |
@@ -372,18 +373,20 @@ compensates the motion of the ego, so only the motion of the objects remains.
 A LiDAR delay re-anchors the stored window of sweeps on the earlier sweep: it becomes the current
 frame, and the newer sweeps, the one at the sample time among them, become future sweeps of
 `LoadMultiSweepPointsFromFile`. With `stack_knows_delay: false` the earlier sweep stays in its own
-sensor frame and every timestamp moves by the delay, so the points are off the boxes and the
-cameras by the motion of the ego and of every object. With `true` `LoadPointsFromFile` moves the
-earlier sweep to the LiDAR frame at the sample time with its stored transform, so only the motion
-of the objects remains. The boxes stay those of the sample time. Point labels belong to the sweep
-at the sample time and the stored sweeps merge every lidar source, so a LiDAR delay refuses a
-sample with point labels or a single lidar source.
+sensor frame and every timestamp moves by the delay, so the points are off the boxes
+and the cameras by the motion of the ego and of every object. With `true` `LoadPointsFromFile`
+moves the earlier sweep to the LiDAR frame at the sample time with its stored transform, so only
+the motion of the objects remains. The boxes stay those of the sample time. Point labels belong to
+the sweep at the sample time and the stored sweeps merge every lidar source, so a LiDAR delay
+refuses a sample with point labels or a single lidar source.
 
-A delay that is no multiple of the frame period is served by the nearest frame (at 12 Hz, 100 ms by the frame 83 ms
-back), and a delay past the stored frames is refused. The transform works on the records, so it
-goes before `LoadImagesFromFile` and `LoadPointsFromFile`, and every later transform and the depth
-maps follow the earlier frames. With its defaults it changes nothing. Hydra replaces a list as a whole, so a config
-that adds the transform repeats the whole test pipeline it inherits:
+A delay that is no multiple of the frame period is served by the nearest frame (at 12 Hz, 100 ms
+by the frame 83 ms back). A delay whose nearest frame is more than half a frame period off is
+refused: it reaches past the stored frames, or a frame is missing from them. The transform works
+on the records, so it goes before `LoadImagesFromFile` and `LoadPointsFromFile`, and every later
+transform and the depth maps follow the earlier frames. With its defaults it changes nothing.
+Hydra replaces a list as a whole, so a config that adds the transform repeats the whole test
+pipeline it inherits:
 
 ```yaml
 camera_delay_ms: 0.0
@@ -407,8 +410,7 @@ autoware-ml test --config-name <task>/<model>/<config> --weights <path> camera_d
 autoware-ml test --config-name <task>/<model>/<config> --weights <path> lidar_delay_ms=200
 ```
 
-The dataset leaves out the records with fewer earlier frames than it serves or asks for, so every
-delay of a sweep is scored on the same frames, the run without delay included when it sets the
+The run without delay is scored on the same records as the delayed runs when its dataset sets the
 same `camera_history_frames` and `lidar_history_frames`.
 
 ### Runtime Data Preprocessing
@@ -439,7 +441,7 @@ changes replaced. The model inputs are a typed `ModelBatchInputs`. It holds the 
 `ModuleBaseModel.on_after_batch_transfer()` applies the preprocessor. Output-side
 shaping (e.g., logits -> probabilities, voxel-to-point scatter) lives
 **inside the model**, not in a framework pipeline: each model handles it in
-its own `forward()`, `compute_metrics()`, `build_eval_output()` and `decode_outputs()`.
+its own `forward()`, `compute_metrics()` and `decode_outputs()`.
 Keeping this logic in the model class avoids invisible load-bearing dependencies
 between config composition and metric correctness.
 
@@ -472,8 +474,8 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     ) -> MappingProxyType[str, Float32[torch.Tensor, " num_losses"]]:
         ...  # abstract, returns at least "loss"
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
-        ...  # the typed eval output the metric suites read, empty by default
+    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
+        ...  # decodes the outputs and pairs them with the ground truth for the metric suites
 
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs

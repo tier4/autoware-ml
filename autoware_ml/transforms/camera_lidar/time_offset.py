@@ -15,8 +15,9 @@
 """Cameras or LiDAR served late by a fixed time, for sensitivity tests.
 
 A camera-LiDAR model is tested for a time offset between its sensors by evaluating the same
-weights with the images of the cameras, or the LiDAR sweep, taken a known time before the
-sample time. The earlier frames come from the dataset: a ``T4Dataset`` with
+weights with the frames of the delayed sensors, the images of the cameras or the LiDAR sweep,
+taken a known time before their frames at the sample time. The earlier frames come from the
+dataset: a ``T4Dataset`` with
 ``camera_history_frames`` serves the earlier frames of every camera in
 ``image_history_samples``, and every record stores the past LiDAR sweeps, so the transform only
 picks one.
@@ -25,6 +26,7 @@ picks one.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import pairwise
 import math
 from typing import cast
 
@@ -35,35 +37,46 @@ from autoware_ml.dataclasses.geometry.images import ImageSample
 from autoware_ml.dataclasses.geometry.point_clouds import LiDARPointCloudSample
 from autoware_ml.transforms.base import BaseTransform
 
-_MS_PER_S = 1000.0
+_US_PER_S = 1_000_000
+_US_PER_MS = 1000.0
 
 
-def _nearest_frame(delays_ms: Sequence[float], delay_ms: float, sensor: str, hint: str) -> int:
+def _nearest_frame(timestamps: Sequence[float], delay_ms: float, sensor: str, hint: str) -> int:
     """
     Position of the frame whose delay is nearest to the asked one, the newer one at a tie.
 
+    The delays are counted in whole microseconds behind the first frame, so a delay halfway
+    between two frames keeps the newer one whatever the rounding of the timestamps. The frame
+    period is the shortest time between two of the frames.
+
     Args:
-        delays_ms: Delay of every candidate frame behind the sample time, from the frame at
-            the sample time (0) to the oldest one.
+        timestamps: Capture time of every candidate frame in seconds, from the frame at the
+            sample time to the oldest one.
         delay_ms: The asked delay.
         sensor: Name of the sensor, for the error message.
         hint: How to get older frames, for the error message.
 
     Returns:
-        int: Position of the nearest frame in ``delays_ms``.
+        int: Position of the nearest frame in ``timestamps``.
 
     Raises:
-        ValueError: If there is no earlier frame, or the asked delay is longer than the oldest
-            frame by more than half the time between the two oldest frames.
+        ValueError: If there is no earlier frame, or the nearest frame is off the asked delay
+            by more than half the frame period: the delay reaches past the oldest frame, or a
+            frame is missing between them.
     """
-    if len(delays_ms) < 2:
+    if len(timestamps) < 2:
         raise ValueError(f"{sensor} has no earlier frame to serve.")
-    nearest = min(range(len(delays_ms)), key=lambda index: abs(delays_ms[index] - delay_ms))
-    half_period_ms = (delays_ms[-1] - delays_ms[-2]) / 2.0
-    if nearest == len(delays_ms) - 1 and delay_ms > delays_ms[-1] + half_period_ms:
+    delays_us = [round((timestamps[0] - timestamp) * _US_PER_S) for timestamp in timestamps]
+    delay_us = delay_ms * _US_PER_MS
+    nearest = min(range(len(delays_us)), key=lambda index: abs(delays_us[index] - delay_us))
+    half_period_us = min(older - newer for newer, older in pairwise(delays_us)) / 2.0
+    if abs(delays_us[nearest] - delay_us) > half_period_us:
         raise ValueError(
-            f"{sensor} is asked {delay_ms:g} ms late, but its {len(delays_ms) - 1} earlier "
-            f"frames reach {delays_ms[-1]:.1f} ms back: {hint}."
+            f"{sensor} is asked {delay_ms:g} ms late, but its nearest frame is "
+            f"{delays_us[nearest] / _US_PER_MS:.1f} ms back, more than half its frame period of "
+            f"{2.0 * half_period_us / _US_PER_MS:.1f} ms off: its {len(delays_us) - 1} earlier "
+            f"frames reach {delays_us[-1] / _US_PER_MS:.1f} ms back. {hint}, or check the "
+            "history for a missing frame."
         )
     return nearest
 
@@ -71,12 +84,14 @@ def _nearest_frame(delays_ms: Sequence[float], delay_ms: float, sensor: str, hin
 class SensorTimeOffset(BaseTransform):
     """Serve the images of the cameras, or the LiDAR sweep, late by a fixed time.
 
-    Every delayed sensor gets the frame among its frame at the sample time and its earlier
-    frames whose capture time is nearest to the sample time minus the delay, the newer one at a
-    tie. A delay that is not a multiple of the sensor's frame period is therefore served by the
-    nearest frame: at 12 Hz, 100 ms is served by the frame 83 ms back. A delay of less than half
-    a frame period serves the frame at the sample time. The boxes stay those of the sample
-    time.
+    Every delayed sensor gets the frame, among its frame at the sample time and its earlier
+    frames, whose capture time is nearest to the capture time of its frame at the sample time
+    minus the delay, the newer one at a tie. A delay that is not a multiple of the sensor's
+    frame period is therefore served by the nearest frame: at 12 Hz, 100 ms is served by the
+    frame 83 ms back. A delay of less than half a frame period serves the frame at the sample
+    time. The frame period is the shortest time between two of the sensor's frames, so a frame
+    missing from the history, or a delay past its oldest frame, that leaves the nearest frame
+    more than half a period off the delay is refused. The boxes stay those of the sample time.
 
     Cameras: the frame of a delayed camera is replaced by its earlier frame. What changes
     depends on whether the stack knows the delay:
@@ -135,14 +150,15 @@ class SensorTimeOffset(BaseTransform):
         Args:
             camera_delay_ms: How late the images are served, in milliseconds.
             cameras: Channel names of the delayed cameras, None for every camera. A sample that
-                serves one camera at a time is delayed only when its camera is listed.
+                serves one camera at a time is delayed only when its camera is listed; a sample
+                that serves several must serve every listed camera.
             lidar_delay_ms: How late the LiDAR sweep is served, in milliseconds.
             stack_knows_delay: Whether the stack knows the capture time of the delayed frames,
                 so they keep their own timestamp and calibration.
 
         Raises:
-            ValueError: If a delay is negative or not finite, or the camera names are empty
-                or repeated.
+            ValueError: If a delay is negative or not finite, or the camera names are a string,
+                empty or repeated.
         """
         # No probability: a draw from it would come from the global random state, so which
         # frames are late would change between the runs of a sweep.
@@ -153,6 +169,8 @@ class SensorTimeOffset(BaseTransform):
         ):
             if not (math.isfinite(value) and value >= 0.0):
                 raise ValueError(f"{name} must be finite and not negative, got {value}.")
+        if isinstance(cameras, str):
+            raise ValueError(f"cameras must be a list of camera names, got {cameras!r}.")
         if cameras is not None and (len(cameras) == 0 or len(set(cameras)) != len(cameras)):
             raise ValueError(f"cameras must name distinct cameras, got {list(cameras)}.")
         self.camera_delay_ms = float(camera_delay_ms)
@@ -194,7 +212,8 @@ class SensorTimeOffset(BaseTransform):
 
         Raises:
             ValueError: If the images are already loaded, the sample carries no earlier frames,
-                or the delay reaches past the earlier frames of a camera.
+                a sample of several cameras misses a listed camera, or no frame of a camera
+                lies within half a frame period of the delay.
         """
         if model_gt_sample.camera_image_data is not None:
             raise ValueError(
@@ -210,6 +229,14 @@ class SensorTimeOffset(BaseTransform):
             )
         # This is checked in the _validate_required_keys()
         image_samples = cast(Sequence[ImageSample], model_gt_sample.image_samples)
+        # A sample of one camera, served by camera source, may leave the listed cameras out
+        if self.cameras is not None and len(image_samples) > 1:
+            missing = self.cameras - {image_sample.camera_name for image_sample in image_samples}
+            if missing:
+                raise ValueError(
+                    f"cameras lists {sorted(missing)}, which the sample does not serve: it "
+                    f"serves {[image_sample.camera_name for image_sample in image_samples]}."
+                )
         return model_gt_sample._replace(
             image_samples=[
                 self._delayed(image_sample, history[image_sample.camera_name])
@@ -233,19 +260,17 @@ class SensorTimeOffset(BaseTransform):
               not know the delay.
 
         Raises:
-            ValueError: If the camera has no earlier frame, or the delay is longer than the
-                oldest earlier frame by more than half the time between the two oldest frames.
+            ValueError: If the camera has no earlier frame, or the nearest frame is off the
+                delay by more than half the frame period: the delay reaches past the oldest
+                earlier frame, or a frame is missing from the history.
         """
         candidates = [image_sample, *earlier_samples]
-        delays_ms = [
-            (image_sample.timestamp - candidate.timestamp) * _MS_PER_S for candidate in candidates
-        ]
         chosen = candidates[
             _nearest_frame(
-                delays_ms,
+                [candidate.timestamp for candidate in candidates],
                 self.camera_delay_ms,
                 image_sample.camera_name,
-                "serve more with camera_history_frames",
+                "Serve more with camera_history_frames",
             )
         ]
         if self.stack_knows_delay:
@@ -297,10 +322,10 @@ class SensorTimeOffset(BaseTransform):
         candidates = [samples[0], *past]
         anchor = candidates[
             _nearest_frame(
-                [(sample_time - sample.timestamp) * _MS_PER_S for sample in candidates],
+                [sample.timestamp for sample in candidates],
                 self.lidar_delay_ms,
                 "The lidar",
-                "leave out the records with fewer earlier sweeps with lidar_history_frames of "
+                "Leave out the records with fewer earlier sweeps with lidar_history_frames of "
                 "the T4Dataset",
             )
         ]

@@ -112,8 +112,35 @@ def sample(
     )
 
 
+def with_earlier_steps(model_gt_sample: ModelGTSample, steps: list[int]) -> ModelGTSample:
+    """
+    Sample whose cameras keep only some of their earlier frames, as when frames were dropped.
+
+    Args:
+      model_gt_sample: Sample of 10 Hz cameras.
+      steps: Steps back of the earlier frames every camera keeps, nearest first.
+
+    Returns:
+      ModelGTSample: The sample with those earlier frames only.
+    """
+    cameras = [record.camera_name for record in model_gt_sample.image_samples]
+    return model_gt_sample._replace(
+        image_history_samples={
+            camera: [image_sample(camera, step) for step in steps] for camera in cameras
+        }
+    )
+
+
 def served(model_gt_sample: ModelGTSample) -> list[str]:
-    """File names of the served image records."""
+    """
+    File names of the served image records.
+
+    Args:
+      model_gt_sample: Sample after the transform.
+
+    Returns:
+      list[str]: The file name of every image record, in the order of the records.
+    """
     return [Path(record.image_path).name for record in model_gt_sample.image_samples]
 
 
@@ -125,13 +152,15 @@ class TestSensorTimeOffset(unittest.TestCase):
         Input: a sample with earlier frames, and one without.
         Expected: the same sample object back, and its records equal to a copy taken before.
         """
-        for model_gt_sample in (sample(), sample(with_history=False)):
+        for with_history in (True, False):
+            model_gt_sample = sample(with_history=with_history)
             before = copy.deepcopy(model_gt_sample.image_samples)
 
             result = SensorTimeOffset()(model_gt_sample)
 
-            self.assertIs(result, model_gt_sample)
-            self.assertEqual(served(result), [Path(r.image_path).name for r in before])
+            with self.subTest(with_history=with_history):
+                self.assertIs(result, model_gt_sample)
+                self.assertEqual(served(result), [Path(r.image_path).name for r in before])
 
     def test_that_a_delay_picks_the_frame_that_many_periods_back(self) -> None:
         """
@@ -159,6 +188,20 @@ class TestSensorTimeOffset(unittest.TestCase):
         for delay_ms, step in ((100.0, 1), (200.0, 2), (30.0, 0)):
             with self.subTest(delay_ms=delay_ms):
                 result = SensorTimeOffset(camera_delay_ms=delay_ms)(sample(period_ms=period_ms))
+                self.assertEqual(served(result)[0], f"CAM_FRONT_{step}.png")
+
+    def test_that_a_delay_halfway_between_frames_serves_the_newer_one(self) -> None:
+        """
+        Test that a delay halfway between two frames serves the newer frame.
+
+        Input: 10 Hz cameras with 3 earlier frames, delays of 50, 150 and 250 ms, each halfway
+          between two frames.
+        Expected: the frames 0, 1 and 2 steps back, whatever the rounding of the timestamps.
+        Check: the served file names of CAM_FRONT.
+        """
+        for delay_ms, step in ((50.0, 0), (150.0, 1), (250.0, 2)):
+            with self.subTest(delay_ms=delay_ms):
+                result = SensorTimeOffset(camera_delay_ms=delay_ms)(sample())
                 self.assertEqual(served(result)[0], f"CAM_FRONT_{step}.png")
 
     def test_that_an_unknown_delay_keeps_the_timestamp_and_calibration(self) -> None:
@@ -220,8 +263,8 @@ class TestSensorTimeOffset(unittest.TestCase):
         """
         Test that the earlier frames follow the camera name, not the position of the record.
 
-        Input: the image records in reversed order, as a camera shuffle leaves them, a 100 ms
-          delay.
+        Input: the image records in reversed order, as a dataset with camera_names or
+          camera_sources orders them, a 100 ms delay.
         Expected: each camera serves its own frame 1 step back.
         Check: the served file names.
         """
@@ -290,6 +333,64 @@ class TestSensorTimeOffset(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "camera_history_frames"):
             SensorTimeOffset(camera_delay_ms=360.0)(sample())
 
+    def test_that_one_earlier_frame_reaches_half_a_period_past_it(self) -> None:
+        """
+        Test the refusal margin when the history holds a single earlier frame.
+
+        Input: 1 earlier frame at 10 Hz, delays of 149 and 151 ms.
+        Expected: 149 ms serves the frame 1 step back, 151 ms raises a ValueError naming
+          camera_history_frames.
+        """
+        result = SensorTimeOffset(camera_delay_ms=149.0)(sample(num_earlier=1))
+        self.assertEqual(served(result)[0], "CAM_FRONT_1.png")
+
+        with self.assertRaisesRegex(ValueError, "camera_history_frames"):
+            SensorTimeOffset(camera_delay_ms=151.0)(sample(num_earlier=1))
+
+    def test_that_a_missing_frame_in_the_history_is_refused(self) -> None:
+        """
+        Test that a delay landing in the gap of a dropped frame fails instead of mixing delays.
+
+        Input: 10 Hz cameras whose earlier frames are 2 and 3 steps back (the frame 1 step back
+          dropped), and 1, 2 and 4 steps back (the frame 3 steps back dropped); delays of 100 and
+          200 ms on the first, 400 and 480 ms on the second.
+        Expected: 100 ms and 480 ms, whose nearest frame is 100 ms and 80 ms off, raise a
+          ValueError naming the missing frame; 200 ms and 400 ms serve the frames 2 and 4 steps
+          back.
+        Check: the served file names of CAM_FRONT and the errors.
+        """
+        gap_near = with_earlier_steps(sample(), [2, 3])
+        gap_far = with_earlier_steps(sample(), [1, 2, 4])
+
+        for delay_ms, model_gt_sample, step in ((200.0, gap_near, 2), (400.0, gap_far, 4)):
+            with self.subTest(delay_ms=delay_ms):
+                result = SensorTimeOffset(camera_delay_ms=delay_ms)(model_gt_sample)
+                self.assertEqual(served(result)[0], f"CAM_FRONT_{step}.png")
+        for delay_ms, model_gt_sample in ((100.0, gap_near), (480.0, gap_far)):
+            with (
+                self.subTest(delay_ms=delay_ms),
+                self.assertRaisesRegex(ValueError, "missing frame"),
+            ):
+                SensorTimeOffset(camera_delay_ms=delay_ms)(model_gt_sample)
+
+    def test_that_a_listed_camera_the_sample_does_not_serve_is_refused(self) -> None:
+        """
+        Test that a wrong camera name fails instead of turning the delay off.
+
+        Input: a 100 ms delay for CAM_TOP on a sample of CAM_FRONT and CAM_BACK, and for
+          CAM_BACK on a sample of CAM_FRONT only, as a dataset serving one camera per sample
+          gives.
+        Expected: the first raises a ValueError naming CAM_TOP; the second serves CAM_FRONT at
+          the sample time.
+        """
+        with self.assertRaisesRegex(ValueError, "CAM_TOP"):
+            SensorTimeOffset(camera_delay_ms=100.0, cameras=["CAM_TOP"])(sample())
+
+        result = SensorTimeOffset(camera_delay_ms=100.0, cameras=["CAM_BACK"])(
+            sample(cameras=("CAM_FRONT",))
+        )
+        self.assertEqual(served(result), ["CAM_FRONT_0.png"])
+
     def test_that_a_sample_without_earlier_frames_is_refused(self) -> None:
         """
         Test that a delay on a sample without earlier frames fails and names the setting.
@@ -319,14 +420,17 @@ class TestSensorTimeOffset(unittest.TestCase):
 
     def test_that_invalid_settings_are_refused(self) -> None:
         """
-        Test that negative or non-finite delays and empty or repeated camera lists are refused.
+        Test that negative or non-finite delays and camera lists that are a string, empty or
+        repeated are refused.
 
-        Input: delays of -1 ms and infinity; an empty list and a repeated camera.
+        Input: delays of -1 ms and infinity; a single camera name as a string, an empty list
+          and a repeated camera.
         Expected: a ValueError each.
         """
         for settings in (
             {"camera_delay_ms": -1.0},
             {"camera_delay_ms": float("inf")},
+            {"camera_delay_ms": 100.0, "cameras": "CAM_FRONT"},
             {"camera_delay_ms": 100.0, "cameras": []},
             {"camera_delay_ms": 100.0, "cameras": ["CAM_FRONT", "CAM_FRONT"]},
         ):

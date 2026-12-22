@@ -1059,9 +1059,10 @@ class T4RecordsGenerator:
         Extract the earlier frames of every camera of a T4 sample, key frames or not.
 
         Each camera walks its own ``sample_data.prev`` chain back from its frame at the sample
-        time, for ``camera_history_frames`` steps or up to the start of the scene. Every earlier
-        frame is calibrated against the lidar frame of the sample, with the ego pose at its own
-        capture time, so a test can serve it in place of the frame at the sample time.
+        time, for ``camera_history_frames`` steps, up to the start of the scene or up to the first
+        frame the dataset marks invalid, whose image may be missing. Every earlier frame is
+        calibrated against the lidar frame of the sample, with the ego pose at its own capture
+        time, so a test can serve it in place of the frame at the sample time.
 
         Args:
           image_channel_frame_data_models: Frame of every camera at the sample time.
@@ -1081,6 +1082,8 @@ class T4RecordsGenerator:
             )
             while len(camera_history) < num_frames and sd_record.prev:
                 sd_record = self.t4_devkit_dataset.get(SchemaName.SAMPLE_DATA, sd_record.prev)
+                if not sd_record.is_valid:
+                    break
                 camera_history.append(
                     self._extract_image_frame(
                         camera_sample_data_token=sd_record.token,

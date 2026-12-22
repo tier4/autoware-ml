@@ -18,7 +18,9 @@ The suite groups the frames of every stream in time order and matches the tracke
 ground truth of the same class by BEV center distance, keeping last frame's pairs while they
 stay in reach (CLEAR MOT). It reports MOTA, MOTP and ID switches overall and per class and
 fragmentations overall at the track score threshold, and the best MOTA over a sweep of score
-thresholds.
+thresholds. From the same boxes it reports IDF1, which pairs the objects and the tracks of a stream
+over all its frames, and HOTA, which scores detection and association together over a range of
+localization thresholds.
 """
 
 from __future__ import annotations

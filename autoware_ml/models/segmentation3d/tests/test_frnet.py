@@ -320,3 +320,24 @@ class TestFRNetDecodeOutputs(unittest.TestCase):
             ValueError, "point_mask selects 4 points, pred_labels describe 3"
         ):
             _make_frnet().decode_outputs(_make_batch(num_points=4), outputs)
+
+    def test_the_label_is_the_first_class_when_the_probabilities_tie(self) -> None:
+        """Test that the label is the argmax of the probabilities, as an exported head computes it.
+
+        Input: one point whose second logit is larger by less than float32 resolves after softmax.
+        Expected: label 0, the first of the two classes with equal probabilities, in the
+            predictions and in the eval output the metrics read.
+        Check: the two probabilities, and the label in both.
+        """
+        logits = torch.tensor([[0.0, 1e-9, -5.0]])
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+        model = _make_frnet()
+        batch = _make_batch(num_points=1)
+        predictions = model.decode_outputs(batch, outputs)
+        (frame,) = model.build_eval_output(batch, outputs).segmentation3d.frames
+
+        segmentation = predictions.segmentation3d_predictions
+        self.assertEqual(segmentation.pred_probs[0, 0], segmentation.pred_probs[0, 1])
+        self.assertEqual(segmentation.pred_labels.tolist(), [0])
+        self.assertEqual(frame.pred.tolist(), [0])

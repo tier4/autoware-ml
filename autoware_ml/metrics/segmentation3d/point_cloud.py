@@ -354,7 +354,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             if frame.scores is None:
                 raise ValueError(
                     "The point cloud suite reads the per-class scores of every point, the "
-                    "model's build_eval_output must attach them to the segmentation frames."
+                    "segmentation predictions of the model must carry them."
                 )
             coord = frame.coord.detach().to(dtype=torch.float32)
             pred = frame.pred.detach().reshape(-1).to(dtype=torch.long)

@@ -115,11 +115,11 @@ class T4Dataset(BaseDataset):
             carries in ``image_history_samples``, for a test that serves a camera late. The
             records must be built with at least as many (``DatasetParams.camera_history_frames``),
             and the records with fewer for a served camera, at the start of a scene, are left
-            out, so every delay of a sweep is scored on the same frames. 0 serves none.
+            out, so every delay up to that number is scored on the same records. 0 serves none.
           lidar_history_frames: Number of earlier lidar sweeps every served record must store,
             for a test that serves the lidar late. The records with fewer, at the start of a
-            scene, are left out, so every delay of a sweep is scored on the same frames. 0 keeps
-            every record.
+            scene, are left out, so every delay up to that number is scored on the same records.
+            0 keeps every record.
           map_provider: Resolves a scene token of this database to its lanelet map. The
             dataset resolves every frame's map path with it into the frame metadata the
             map-backed evaluation filters read. None when the database ships no maps.
@@ -228,8 +228,12 @@ class T4Dataset(BaseDataset):
 
     @property
     def serves_cameras(self) -> bool:
-        """Whether the samples carry the images of named cameras or the transforms load images."""
-        return self.served_cameras is not None or super().serves_cameras
+        """Whether the samples carry named cameras, earlier camera frames or loaded images."""
+        return (
+            self.served_cameras is not None
+            or self._camera_history_frames > 0
+            or super().serves_cameras
+        )
 
     @property
     def camera_history_frames(self) -> int:
@@ -680,6 +684,25 @@ class T4Dataset(BaseDataset):
         return lidar_pointcloud_samples
 
 
+def _step_camera_names(step: int) -> pl.Expr:
+    """
+    Channel names of the camera frames one step of the image frames holds.
+
+    Args:
+      step: Index of the list in ``image_frames``, 0 for the frames at the sample time.
+
+    Returns:
+      pl.Expr: The channel names, null for a record without that many lists.
+    """
+    return (
+        pl.col(DatasetTableSchema.IMAGE_FRAMES.name)
+        .list.get(step, null_on_oob=True)
+        .list.eval(
+            pl.element().struct.field(ImageFrameDatasetSchema.image_sensor_channel_name.name)
+        )
+    )
+
+
 def select_records_with_cameras(
     dataset_records_dataframe: pl.DataFrame, camera_names: Sequence[str]
 ) -> pl.DataFrame:
@@ -693,15 +716,8 @@ def select_records_with_cameras(
     Returns:
       pl.DataFrame: The records holding every camera.
     """
-    sample_camera_names = (
-        pl.col(DatasetTableSchema.IMAGE_FRAMES.name)
-        .list.first()
-        .list.eval(
-            pl.element().struct.field(ImageFrameDatasetSchema.image_sensor_channel_name.name)
-        )
-    )
     selected_records = dataset_records_dataframe.filter(
-        sample_camera_names.list.set_intersection(list(camera_names)).list.len()
+        _step_camera_names(0).list.set_intersection(list(camera_names)).list.len()
         == len(camera_names)
     )
     if selected_records.height == 0:
@@ -736,22 +752,17 @@ def select_records_with_camera_history(
     Raises:
       ValueError: If no record holds them.
     """
-    step_camera_names = dataset_records_dataframe.select(
-        pl.col(DatasetTableSchema.IMAGE_FRAMES.name).list.eval(
-            pl.element().list.eval(
-                pl.element().struct.field(ImageFrameDatasetSchema.image_sensor_channel_name.name)
-            )
-        )
-    ).to_series()
-    keep = [
-        len(record_step_names) > num_frames
-        and all(
-            set(record_step_names[0] if camera_names is None else camera_names) <= set(step_names)
-            for step_names in record_step_names[1 : num_frames + 1]
-        )
-        for record_step_names in step_camera_names.to_list()
+    required_names = _step_camera_names(0) if camera_names is None else pl.lit(list(camera_names))
+    holds_every_camera = [
+        # A step past the end of a record's lists gives null, which keeps no record
+        _step_camera_names(step)
+        .list.set_intersection(required_names)
+        .list.len()
+        .eq(required_names.list.unique().list.len())
+        .fill_null(False)
+        for step in range(1, num_frames + 1)
     ]
-    selected_records = dataset_records_dataframe.filter(pl.Series(keep, dtype=pl.Boolean))
+    selected_records = dataset_records_dataframe.filter(pl.all_horizontal(holds_every_camera))
     if selected_records.height == 0:
         raise ValueError(f"No record holds {num_frames} earlier frames of every camera.")
     logger.info(
