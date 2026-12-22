@@ -285,6 +285,44 @@ own reachable sets enter through the collision metrics, not through the filter.
 
 ![Bird's-eye view: the collision area is everything ego could collide with within the horizon at the lane speed limit under bounded steering, hard-clipped to the road; an object inside is kept, one off the road or beyond the horizon is dropped.](figures/design/collision.svg)
 
+### How a filter is applied
+
+A filter selects the elements a metric sees, before the metric matches or counts anything. The
+whole-scene metrics are not touched: a component with a filter is one more slice next to them.
+
+```mermaid
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
+flowchart LR
+    masks["update()<br/>one keep mask per filter<br/>and frame"]
+    select["compute()<br/>keep the elements<br/>of the filter"]
+    window["Range window<br/>clip by distance"]
+    metric["Metric<br/>matches and counts"]
+    masks --> select --> window --> metric
+```
+
+- **At update** - The suite asks every filter of its components for a keep mask of the frame,
+  from the frame metadata (ego pose, lanelet map), and stores the masks with the state. A filter
+  is asked only at the stages one of its components runs in.
+- **At compute** - The suite builds one state per filter and range window with `state_for()`,
+  and every component evaluates the state of its filter.
+- **Detection** - The mask selects the ground truth boxes, the ignored boxes and the predictions
+  alike, each box by its own footprint, after the ground truth filters of the suite (class
+  distance, point count, observation). The range window then clips both sides by distance, and
+  the matching runs on what is left.
+- **Boxes across the border** - Both sides are selected on their own. A prediction inside the
+  slice whose ground truth box lies outside is a false positive there, and a ground truth box
+  inside whose prediction lies outside is a miss, though the two match in the whole scene.
+- **Segmentation** - The mask selects points, and a point keeps its prediction and its label
+  together. The confusion suite adds the kept points of a frame to the bucket of the filter, the
+  point cloud suite keeps a mask over the points and one over the detection ground truth boxes
+  of the frame.
+- **Frames** - A frame the filter cannot evaluate, such as one of a scene without a lanelet map,
+  leaves the slice whole, see Coverage below.
+- **Keys** - The name of the filter is a level of the key, as in
+  `test/det3d/region_road/mAP_0m_50m`, see [Built-in suites](#built-in-suites).
+- **Tracking** - `TrackingMetricSuite` refuses a component with a filter, it matches every
+  stream whole.
+
 **Class catalog.** Every dataset family keeps a class catalog per task in
 `configs/metrics/<dataset>/<task>/class_catalog/`, one row per class name with its behaviour group,
 the distance it is evaluated up to (`max_distance`), its collision `motion_model` and `max_speed`,
