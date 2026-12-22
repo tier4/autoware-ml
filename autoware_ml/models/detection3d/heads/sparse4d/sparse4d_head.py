@@ -34,7 +34,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
 )
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
-from autoware_ml.models.sparse4d.lidar_stages import PTv3StageBEVPyramid, SparseStage
+from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3StageBEVPyramid, SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
     denormalize_boxes3d,

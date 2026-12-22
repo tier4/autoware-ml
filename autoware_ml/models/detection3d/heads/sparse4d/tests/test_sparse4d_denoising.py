@@ -25,12 +25,12 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DDeno
 from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
     DenoisingQueryGenerator,
 )
-from autoware_ml.models.sparse4d.lidar_stages import SparseStage
+from autoware_ml.models.multi.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
     normalize_boxes3d,
 )
-from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
+from autoware_ml.models.multi.sparse4d.tests.sparse4d_fixtures import (
     build_sparse4d_head,
     forward_frame,
     gt_batch,
