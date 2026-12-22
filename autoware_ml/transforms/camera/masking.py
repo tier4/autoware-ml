@@ -276,12 +276,13 @@ class EgoVehicleRegions:
                 ...]`` list of vertices in normalized raw-image coordinates or a list of them,
                 see :func:`normalize_region`.
             scene_polygons: For a scene, ``<database>/<scene_uuid>``, the key of ``polygons`` it
-                takes. When set, every scene of the data needs an entry. None, the default,
-                looks every frame up by its database.
+                takes. When set, every scene of the data needs an entry. None or empty, the
+                default, looks every frame up by its database.
 
         Raises:
             ValueError: If a region is malformed, see :func:`normalize_region`, a scene is not
-                named ``<database>/<scene_uuid>``, or a scene takes a key without polygons.
+                named ``<database>/<scene_uuid>``, or a scene takes a key ``polygons`` does
+                not have.
         """
         self.polygons = {
             str(group): {
@@ -296,11 +297,12 @@ class EgoVehicleRegions:
         for scene in self.scene_polygons:
             if scene.count("/") != 1:
                 raise ValueError(
-                    f"A scene is named <database>/<scene_uuid>, without its version, got {scene!r}."
+                    "A scene is named <database>/<scene_uuid>, its scene token without the "
+                    f"trailing /<version>, got {scene!r}."
                 )
         missing = sorted(set(self.scene_polygons.values()) - set(self.polygons))
         if missing:
-            raise ValueError(f"scene_polygons takes keys without polygons: {missing}.")
+            raise ValueError(f"scene_polygons maps onto keys polygons does not have: {missing}.")
         # The polygons and the raw image size are fixed for a camera, so every mask and outline
         # is built once, keyed by database, camera and image size.
         self._masks: dict[tuple[str, str, int, int], Bool[torch.Tensor, "height width"]] = {}
@@ -373,13 +375,13 @@ class EgoVehicleRegions:
             ValueError: If ``scene_polygons`` is set and has no entry for the scene.
         """
         scene = scene_name(scene_token)
-        if self.scene_polygons and scene not in self.scene_polygons:
-            raise ValueError(
-                f"Scene {scene!r} has no entry in scene_polygons. Once scene_polygons is set, "
-                "every scene takes the polygons of its own vehicle: map the scene onto the key "
-                "of its vehicle."
-            )
-        if scene in self.scene_polygons:
+        if self.scene_polygons:
+            if scene not in self.scene_polygons:
+                raise ValueError(
+                    f"Scene {scene!r} has no entry in scene_polygons. Once scene_polygons is "
+                    "set, every scene takes the polygons of its own vehicle: map the scene onto "
+                    "the key of its vehicle."
+                )
             return self.scene_polygons[scene]
         database = database_name(scene_token)
         return database if database in self.polygons else database_group(database)
@@ -468,7 +470,7 @@ class MaskEgoVehicle(BaseTransform):
                 in the range the images are loaded in. Zero, the default, paints them black.
             scene_polygons: For a scene, ``<database>/<scene_uuid>``, the key of ``polygons`` it
                 takes, see :class:`EgoVehicleRegions`. When set, every scene of the data needs an
-                entry. None, the default, looks every frame up by its database.
+                entry. None or empty, the default, looks every frame up by its database.
 
         Raises:
             ValueError: If the polygons or ``scene_polygons`` are malformed, see

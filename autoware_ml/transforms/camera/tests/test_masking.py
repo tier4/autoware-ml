@@ -368,7 +368,8 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
         """Test that a scene without an entry raises once scene_polygons is set.
 
         Input: polygons of db_j6gen2_v1 and of the key vehicle_1, and a frame of the scene
-        db_j6gen2_v1/other, which only the transform without scene_polygons can look up.
+        db_j6gen2_v1/other, which only a transform without scene_polygons, None or {}, can look
+        up.
         Expected: with scene_polygons set every scene takes the polygons of its own vehicle, so
         the unmapped scene raises and is named, instead of falling back to its database; without
         scene_polygons the same frame takes the polygons of its database.
@@ -381,23 +382,26 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
             MaskEgoVehicle(polygons=polygons, scene_polygons={"db_j6gen2_v1/uuid": "vehicle_1"})(
                 frame
             )
-        images = MaskEgoVehicle(polygons=polygons)(frame).camera_image_data.images
-        self.assertTrue(torch.all(images[0, :, :, :3] == 0.0))
+        for scene_polygons in (None, {}):
+            with self.subTest(scene_polygons=scene_polygons):
+                transform = MaskEgoVehicle(polygons=polygons, scene_polygons=scene_polygons)
+                images = transform(frame).camera_image_data.images
+                self.assertTrue(torch.all(images[0, :, :, :3] == 0.0))
 
     def test_rejects_malformed_scene_polygons(self) -> None:
         """Test that a scene map that can never apply as meant is rejected.
 
         Input: a scene named with its version, a scene named by its uuid alone, and a scene
-        mapped onto a key without polygons.
+        mapped onto a key polygons does not have.
         Expected: the first two would match no frame and the third would leave its scene
         unmasked, so each is rejected when the transform is built.
         Check: ValueError for each.
         """
         polygons = {"vehicle_1": {"CAM_0": LEFT_HALF}}
         for scene_polygons, message in (
-            ({"db_j6gen2_v1/uuid/0": "vehicle_1"}, "without its version"),
-            ({"uuid": "vehicle_1"}, "without its version"),
-            ({"db_j6gen2_v1/uuid": "vehicle_2"}, "without polygons"),
+            ({"db_j6gen2_v1/uuid/0": "vehicle_1"}, "without the trailing /<version>"),
+            ({"uuid": "vehicle_1"}, "without the trailing /<version>"),
+            ({"db_j6gen2_v1/uuid": "vehicle_2"}, "polygons does not have"),
         ):
             with self.subTest(scene_polygons=scene_polygons):
                 with self.assertRaisesRegex(ValueError, message):
