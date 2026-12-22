@@ -574,6 +574,7 @@ class BBoxesEgoVehicleFilter(BaseTransform):
                 :class:`EgoVehicleRegions`. Pass the polygons :class:`MaskEgoVehicle` paints.
             scene_polygons: For a scene, ``<database>/<scene_uuid>``, the key of ``polygons`` it
                 takes, see :class:`EgoVehicleRegions`. Pass the map :class:`MaskEgoVehicle` uses.
+                None or empty, the default, looks every frame up by its database.
 
         Raises:
             ValueError: If the polygons or ``scene_polygons`` are malformed, see
