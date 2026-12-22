@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 250" width="520" height="250" role="img" aria-labelledby="fig-e2-title">
+  <title id="fig-e2-title">
+    Two entropy distributions: correct points cluster at low entropy and misclassified points at high entropy; the more they separate, the higher the AUROC of entropy as an error detector.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="520" height="250" rx="10" fill="var(--surface)"/>
+  <line x1="60" y1="190" x2="490" y2="190" stroke="var(--line)" stroke-width="1.5"/>
+  <!-- correct points: low-entropy peak (green) -->
+  <polygon points="60,190 60,150 81,95 102,62 123,72 144,105 186,150 228,175 270,184 312,187 396,190 480,190" fill="var(--accent)" opacity="0.16"/>
+  <polyline points="60,150 81,95 102,62 123,72 144,105 186,150 228,175 270,184 312,187 396,190 480,190" fill="none" stroke="var(--accent)" stroke-width="2"/>
+  <!-- misclassified points: high-entropy peak (orange) -->
+  <polygon points="144,190 144,185 186,172 228,148 270,120 312,102 354,98 396,112 438,142 480,168 480,190" fill="var(--obj)" opacity="0.16"/>
+  <polyline points="144,185 186,172 228,148 270,120 312,102 354,98 396,112 438,142 480,168" fill="none" stroke="var(--obj)" stroke-width="2"/>
+  <text x="105" y="50" class="svg-label strong" fill="var(--accent-text)" text-anchor="middle">correct</text>
+  <text x="362" y="86" class="svg-label strong" fill="var(--obj)" text-anchor="middle">misclassified</text>
+  <text x="250" y="150" class="svg-label small" text-anchor="middle">overlap = confusable</text>
+  <text x="275" y="216" class="svg-label" text-anchor="middle">normalized entropy H -></text>
+  <text x="60" y="234" class="svg-label small" text-anchor="middle">0</text>
+  <text x="480" y="234" class="svg-label small" text-anchor="middle">1</text>
+  <text x="26" y="120" class="svg-label" text-anchor="middle" transform="rotate(-90 26 120)">point density</text>
+</svg>

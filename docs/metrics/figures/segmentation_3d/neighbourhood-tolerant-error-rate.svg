@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 210" width="660" height="210" role="img" aria-labelledby="fig-d4-title">
+  <title id="fig-d4-title">
+    Two misclassified points: one sits beside a point where the model predicted its true class and is forgiven; the other has no correct-class neighbour within the radius and counts as an error.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <!-- tolerated case -->
+  <rect x="16" y="20" width="300" height="170" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="30" y="42" class="svg-label strong">forgiven</text>
+  <circle cx="120" cy="110" r="34" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <text x="120" y="158" class="svg-label small" text-anchor="middle">radius r</text>
+  <circle cx="120" cy="110" r="6" fill="var(--danger)"/>
+  <text x="120" y="98" class="svg-label small" text-anchor="middle" fill="var(--danger)">pred A * GT B</text>
+  <circle cx="150" cy="122" r="6" fill="var(--accent)"/>
+  <circle cx="98" cy="128" r="6" fill="var(--accent)"/>
+  <text x="150" y="180" class="svg-label small" text-anchor="middle">neighbour predicted B -> tolerated</text>
+  <!-- error case -->
+  <rect x="344" y="20" width="300" height="170" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="358" y="42" class="svg-label strong">counts as error</text>
+  <circle cx="470" cy="110" r="34" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <circle cx="470" cy="110" r="6" fill="var(--danger)"/>
+  <text x="470" y="98" class="svg-label small" text-anchor="middle" fill="var(--danger)">pred A * GT B</text>
+  <circle cx="508" cy="128" r="6" fill="var(--accent)"/>
+  <circle cx="434" cy="132" r="6" fill="var(--accent)"/>
+  <text x="490" y="184" class="svg-label small" text-anchor="middle">nearest B is beyond r -> error</text>
+</svg>
