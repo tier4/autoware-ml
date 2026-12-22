@@ -1405,17 +1405,15 @@ The same component listed once more with a filter is one more reported slice.
 
 ## What a model provides
 
-One method. It maps the typed forward outputs and model inputs to the `EvalOutput` the suites
-read. Model-specific work like box decoding happens here, and the per-frame metadata the dataset
-supplies (ego pose, scene token, lanelet map path) is passed through by the shared builders.
+Its predictions. At validation and test `build_eval_output()` decodes the forward outputs with
+the model's `decode_outputs()`, the method the predict step uses, and pairs the predictions with
+the ground truth of the batch into the `EvalOutput` the suites read. The default pairs the 3D
+detection and the 3D segmentation predictions, each with the ground truth of its task, and the
+shared builders pass through the per-frame metadata the dataset supplies (ego pose, scene token,
+lanelet map path). A model that decodes its outputs needs nothing else.
 
-```python
-class ModelA(ModuleBaseModel):
-    def build_eval_output(self, batch, outputs):
-        return EvalOutput(
-            detection3d=detection3d_eval_output(self.decode_outputs(batch, outputs), batch)
-        )
-```
+A model overrides `build_eval_output()` only when its evaluation differs from its predictions.
+`PTv3Det3DSeg3DModel` does, to score the boxes on the frames with detection annotations only.
 
 The mixin feeds this output into every attached suite. The model never calls `update`, `compute`,
 or `result`.

@@ -36,12 +36,14 @@ from autoware_ml.metrics.detection3d.tp_errors import TpErrors
 from autoware_ml.metrics.eval_mixin import MetricEvalMixin
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.metrics.tests.eval_output_fixtures import (
     detection_eval_output,
     detection_frame,
     prediction,
 )
+from autoware_ml.models.tests.batch_inputs_fixtures import build_batch_inputs
 
 
 def _suite(recall_targets=None, thresholds=(0.5, 1.0, 2.0, 4.0), **kwargs):
@@ -375,6 +377,22 @@ def test_metric_eval_mixin_logs_val_map() -> None:
     assert model.logged_metrics[-1]["val/det3d/mAP"] == pytest.approx(1.0)
 
 
+class TestDecodeOutputsIsRequired(unittest.TestCase):
+    """The mixin scores the predictions of a model, so the model has to decode its outputs."""
+
+    def test_a_class_without_a_decoding_is_refused_by_name(self) -> None:
+        """Test that the mixin alone does not decode, and says which class has to.
+
+        Input: the bare mixin, which no model class completes.
+        Expected: NotImplementedError naming the class and ``decode_outputs()``.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(
+            NotImplementedError, r"MetricEvalMixin must implement decode_outputs\(\)"
+        ):
+            MetricEvalMixin().decode_outputs(build_batch_inputs(), ModelOutputs())
+
+
 def test_metric_eval_mixin_rejects_a_missing_eval_output_part() -> None:
     class _BadModel(_DummyDetection3DModel):
         def build_eval_output(self, batch: dict[str, Any], outputs: Any) -> EvalOutput:
@@ -382,7 +400,9 @@ def test_metric_eval_mixin_rejects_a_missing_eval_output_part() -> None:
 
     model = _BadModel(metric_suites=[_suite(thresholds=(0.5,))])
     model.on_validation_epoch_start()
-    with pytest.raises(ValueError, match="detection3d frames"):
+    with pytest.raises(
+        ValueError, match="detection3d frames.*in the predictions of _BadModel nor in the batch"
+    ):
         model.on_validation_batch_end(
             {"model_outputs": [_prediction([(0.0, 0.0)], [0.9], [0])]},
             {"gt_boxes": [_boxes([(0.0, 0.0)])], "gt_labels": [torch.tensor([0])]},
