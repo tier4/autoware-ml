@@ -251,13 +251,15 @@ class HotaCounts(_Counts):
         Returns:
             The mean, 0 without a match and NaN without any box.
         """
+        # Without a match ``det_a`` is 0 with boxes and NaN without any, the value to report
         return safe_division(association_sum, self.tp) if self.tp else self.det_a
 
 
 class HotaCurve(BaseModel):
     """HOTA counts at every localization threshold, which every stream and class add to.
 
-    Every metric is the mean of its value over the thresholds.
+    Every metric is the mean of its value over the thresholds, ``loc_a`` over those with a match
+    alone.
 
     Attributes:
         counts: Counts at every threshold of ``HOTA_LOCALIZATION_THRESHOLDS``, in their order.

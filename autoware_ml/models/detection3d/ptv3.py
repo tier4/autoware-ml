@@ -38,8 +38,6 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
-from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
@@ -481,20 +479,6 @@ class PTv3Detection3DModel(PTv3BaseModel):
         self.bev_neck = bev_neck
         self.bbox_head = bbox_head
         self.partial_annotations = partial_annotations
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode detections and pair them with ground truth for metrics.
-
-        Args:
-            batch: Model inputs of the evaluation step.
-            outputs: Raw head outputs returned by :meth:`forward`.
-
-        Returns:
-            The eval output consumed by the detection metric.
-        """
-        return EvalOutput(
-            detection3d=detection3d_eval_output(self.decode_outputs(batch, outputs), batch)
-        )
 
     def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
         """Run PTv3 feature extraction followed by the configured detection head.

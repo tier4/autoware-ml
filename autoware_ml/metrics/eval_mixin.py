@@ -16,7 +16,8 @@
 
 ``MetricEvalMixin`` is mixed into ``BaseModel`` and drives the validation and
 test metric lifecycle for a list of :class:`~autoware_ml.metrics.base.MetricSuite`
-objects. A model only implements ``build_eval_output``, returning the typed
+objects. ``build_eval_output`` decodes the raw outputs of a batch with the model's
+``decode_outputs`` and pairs the predictions with the ground truth, which gives the typed
 :class:`~autoware_ml.metrics.eval_output.EvalOutput`. The mixin checks every
 suite's requirements against the first batch, resets each suite at epoch start,
 calls ``update`` per batch, and ``result`` at epoch end, logging under
@@ -36,8 +37,12 @@ from typing import Any
 import torch.nn as nn
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
+from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.metrics.base import EvalStage, MetricSuite
+from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.metrics.report import MetricReport
 
 logger = logging.getLogger(__name__)
@@ -132,11 +137,36 @@ class MetricEvalMixin:
         clone.bind_stage(stage)
         return clone
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
-        """Map raw forward outputs and the batch to the typed eval output the metrics read.
+    def decode_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
+    ) -> ModelPredictions:
+        """Convert the raw outputs of a batch into the predictions the metrics score.
 
-        Override in a model that attaches metrics. The default produces an empty
-        output, which is correct for a model with no metrics.
+        Declared here because :meth:`build_eval_output` calls it. ``ModuleBaseModel`` declares it
+        abstract, so only a class that mixes this one in without ``ModuleBaseModel`` gets this
+        version.
+
+        Args:
+            multi_task_batch_inputs: Batch the outputs were computed from.
+            outputs: Raw outputs of the model's ``forward()``.
+
+        Returns:
+            Task-level predictions.
+
+        Raises:
+            NotImplementedError: If the model does not implement it.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} must implement decode_outputs() to evaluate its outputs."
+        )
+
+    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
+        """Decode the outputs of a batch and pair them with its ground truth for the metric suites.
+
+        The default pairs the 3D detection and the 3D segmentation predictions the model
+        decoded, each with the ground truth of its task, which the batch has to carry for
+        every task the model predicts. Override in a model whose evaluation differs from its
+        predictions, such as one that scores a task on the annotated frames only.
 
         Args:
             batch: Model inputs as fed to the model.
@@ -145,7 +175,19 @@ class MetricEvalMixin:
         Returns:
             The eval output the attached metric suites read.
         """
-        return EvalOutput()
+        predictions = self.decode_outputs(batch, outputs)
+        return EvalOutput(
+            detection3d=(
+                None
+                if predictions.detection3d_predictions is None
+                else detection3d_eval_output(predictions, batch)
+            ),
+            segmentation3d=(
+                None
+                if predictions.segmentation3d_predictions is None
+                else segmentation3d_eval_output(predictions, batch)
+            ),
+        )
 
     def _stage_suites(self, stage: EvalStage) -> nn.ModuleList:
         return self._suites_by_stage[stage.value]
@@ -214,8 +256,8 @@ class MetricEvalMixin:
             missing = suite.requirements().check_requirements(eval_output)
             if missing:
                 raise ValueError(
-                    f"Suite {type(suite).__name__!r} needs {list(missing)}, not produced by "
-                    f"{type(self).__name__}.build_eval_output."
+                    f"Suite {type(suite).__name__!r} needs {list(missing)}, found neither in the "
+                    f"predictions of {type(self).__name__} nor in the batch."
                 )
 
     def _log_metrics(self, stage: EvalStage) -> None:

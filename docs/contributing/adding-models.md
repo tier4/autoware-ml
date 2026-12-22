@@ -74,7 +74,8 @@ class MyModel(ModuleBaseModel):
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
         points = multi_task_batch_inputs.multi_task_gt_batch.point_cloud_gt_batch.points
-        probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
+        # The metrics decode outside autocast, where the softmax would keep half precision.
+        probs = torch.softmax(outputs.segmentation3d().logits, dim=1, dtype=torch.float32)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
                 pred_labels=probs.argmax(dim=1),
@@ -107,7 +108,7 @@ class MyModel(ModuleBaseModel):
 
 5. **Metrics read `build_eval_output()`** - At validation and test the mixin feeds the typed
    `EvalOutput` it returns into every attached metric suite, see
-   [Metrics](../metrics/design.md).
+   [Metrics](../metrics/design.md)
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
    `_partial_: true` in the YAML config. Override `build_optimizer_groups()` to expose parameter
@@ -467,8 +468,7 @@ data_preprocessor:
     the data they change replaced.
 
 Output-side shaping (logits -> probabilities, decoder scatter, voxel-to-point mapping, etc.) belongs
-**inside the model** - in `forward()`, `compute_metrics()`, `build_eval_output()` or
-`decode_outputs()`.
+**inside the model** - in `forward()`, `compute_metrics()` or `decode_outputs()`.
 
 ## Step 6: Train and Deploy
 

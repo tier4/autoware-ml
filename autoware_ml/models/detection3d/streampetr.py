@@ -38,8 +38,6 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule, GraphExecutor
 from autoware_ml.metrics.base import MetricSuite
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
-from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.common.multiview_image_encoder import MultiviewImageEncoder
 from autoware_ml.models.detection2d.heads.focal2d import FocalHead2D
 from autoware_ml.models.detection3d.heads.streampetr import MemoryBank, StreamPETRHead
@@ -618,14 +616,6 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         del multi_task_batch_inputs
         return ModelPredictions(
             detection3d_predictions=self.bbox_head.predict(outputs.detection3d().streampetr_head())
-        )
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode detections and pair them with ground truth for metrics."""
-        return EvalOutput(
-            detection3d=detection3d_eval_output(
-                predictions=self.decode_outputs(batch, outputs), batch_inputs=batch
-            )
         )
 
     def build_optimizer_groups(self) -> dict[str, list[nn.Parameter]]:

@@ -215,8 +215,13 @@ With 3 identity matches, 2 boxes of track 5 and 1 box of object A without one, `
 
 ### Hota
 
-Higher order tracking accuracy: the geometric mean of a detection and an association accuracy, so
-a miss or a false positive and a box on a wrong track cost alike.
+<!-- cspell:ignore Luiten -->
+
+Higher order tracking accuracy: the geometric mean of a detection and an association accuracy,
+which weigh alike. A miss lowers both, a box on a wrong track lowers the association accuracy
+alone. Paper: Luiten, Jonathon, et al.
+["HOTA: A Higher Order Metric for Evaluating Multi-Object Tracking."](https://arxiv.org/abs/2009.07736)
+International Journal of Computer Vision, 2021.
 
 ```text
 similarity = 1 - distance / match_distance
@@ -281,5 +286,6 @@ thresholds `hota` is 0.632.
   A track 1 m off at a `match_distance` of 2 m keeps a `mota` of 1 and has a `hota` of 0.526.
 - **Left out boxes** - A box `Mota` leaves out is paired as any other box, and counts as neither
   a false positive nor a box of its track at the thresholds where it has no match. Where it gets
-  the object, the box CLEAR MOT paired with that object is a false positive at the thresholds
-  above its similarity.
+  the object, the object is a miss at the thresholds above the similarity of the two, and the box
+  CLEAR MOT paired with that object is a false positive there, where `Mota` counts a match.
+- **Without a match** - `assa`, `assre` and `asspr` are 0 at a threshold without a match.
