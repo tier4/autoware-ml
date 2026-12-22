@@ -669,7 +669,7 @@ def motion_forward(
     bbox_head: Sparse4DHead,
     det3d_outputs: Sparse4DHeadOutputs,
     batch: ModelBatchInputs,
-    map_context: MapContext | None = None,
+    map_context: MapContext | None,
 ) -> MotionHeadOutputs:
     """Run the motion head on the last layer queries of the detection head.
 
