@@ -25,6 +25,7 @@ import torch.nn as nn
 from jaxtyping import Bool, Float, Int64, Integer
 from pydantic import BaseModel, ConfigDict, Field
 
+from autoware_ml.ops.deformable_aggregation.bev_deformable_aggregation import BEVLevel
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
@@ -33,7 +34,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
 )
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
-from autoware_ml.models.sparse4d.lidar_stages import SparseStage
+from autoware_ml.models.sparse4d.lidar_stages import PTv3StageBEVPyramid, SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
     denormalize_boxes3d,
@@ -43,6 +44,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.anchor_encoder import SparseB
 from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssigner, Sparse4DTargets
 from autoware_ml.models.detection3d.heads.sparse4d.banks.bank_state import BankState
 from autoware_ml.models.detection3d.heads.sparse4d.banks.instance_bank import InstanceBank
+from autoware_ml.models.detection3d.heads.sparse4d.bev_aggregation import BEVKeypointAggregation
 from autoware_ml.models.detection3d.heads.sparse4d.criterion import (
     Sparse4DCriterion,
     Sparse4DLosses,
@@ -50,9 +52,6 @@ from autoware_ml.models.detection3d.heads.sparse4d.criterion import (
 from autoware_ml.models.detection3d.heads.sparse4d.decoders.decoder import (
     Sparse4DDecoderBlock,
     Sparse4DDecoderConfig,
-)
-from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
-    SparseDeformableAggregation,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
     DenoisingQueryGenerator,
@@ -67,6 +66,10 @@ from autoware_ml.models.detection3d.heads.sparse4d.trackers.instance_tracker imp
     TargetFollower,
     TrackIdAssigner,
 )
+from autoware_ml.models.detection3d.heads.sparse4d.keypoint_aggregation import (
+    KeypointAggregation,
+    KeypointFeatureAggregation,
+)
 from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
 from autoware_ml.models.detection3d.heads.sparse4d.refinement import (
     QualityChannel,
@@ -76,7 +79,10 @@ from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state impor
     Sparse4DFrameOutputs,
     TemporalStateInputs,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import SparseLevelGrid
+from autoware_ml.models.detection3d.heads.sparse4d.voxel_aggregation import (
+    SparseLevelGrid,
+    VoxelKeypointAggregation,
+)
 
 
 class Sparse4DTrackingConfig(BaseModel):
@@ -152,6 +158,8 @@ class Sparse4DHead(nn.Module):
         decoder: Sparse4DDecoderConfig = Sparse4DDecoderConfig(),
         num_output: int = 300,
         denoising: DenoisingQueryGenerator | None = None,
+        bev_pyramid: PTv3StageBEVPyramid | None = None,
+        sample_voxels: bool = True,
     ) -> None:
         """Initialize the Sparse4D head.
 
@@ -170,11 +178,28 @@ class Sparse4DHead(nn.Module):
             num_output: Largest number of decoded boxes per sample.
             denoising: Builds the denoising queries appended in training steps, None trains
                 without them.
+            bev_pyramid: Builds the dense BEV maps of the stages the blocks sample, None samples
+                no BEV map. Every keypoint interpolates the 4 cells around its ``(x, y)``
+                bilinearly on every BEV level, its height is not read, and every keypoint inside
+                the map reads a feature.
+            sample_voxels: Sample the sparse voxels of the stages. Every keypoint interpolates the
+                8 voxels around it trilinearly on every stage, empty voxels read zeros and the
+                weighted sum is divided by the weight that landed on occupied voxels. Keeps the
+                height of the features, but a keypoint in empty space reads nothing. With both
+                sources every block adds the samples of both, each with its own weights.
 
         Raises:
-            ValueError: If the instance bank holds features of another width.
+            ValueError: If the instance bank holds features of another width, the head samples
+                neither the voxels nor BEV maps, or the BEV pyramid projects other stages.
         """
         super().__init__()
+        if not sample_voxels and bev_pyramid is None:
+            raise ValueError("The head samples the sparse voxels, BEV maps or both.")
+        if bev_pyramid is not None and bev_pyramid.stage_strides != list(feature_strides):
+            raise ValueError(
+                f"The head samples the stages of the strides {list(feature_strides)} but the BEV "
+                f"pyramid projects stages of {bev_pyramid.stage_strides}."
+            )
         if instance_bank.embed_dims != embed_dims:
             raise ValueError(
                 f"The instance bank holds {instance_bank.embed_dims} channels, the head "
@@ -183,6 +208,8 @@ class Sparse4DHead(nn.Module):
         self.num_classes = num_classes
         self.embed_dims = embed_dims
         self.num_decoder = decoder.num_decoder
+        self.bev_pyramid = bev_pyramid
+        self.sample_voxels = sample_voxels
         self.num_output = num_output
         self.denoising = denoising
         self.instance_bank = instance_bank
@@ -202,18 +229,7 @@ class Sparse4DHead(nn.Module):
                 Sparse4DDecoderBlock(
                     embed_dims,
                     decoder,
-                    deformable=SparseDeformableAggregation(
-                        embed_dims=embed_dims,
-                        num_groups=decoder.num_groups,
-                        num_levels=len(feature_strides),
-                        kps_generator=SparseBox3DKeyPointsGenerator(
-                            embed_dims=embed_dims,
-                            fix_scale=decoder.fix_scale,
-                            num_learnable_pts=decoder.num_learnable_pts,
-                        ),
-                        proj_drop=decoder.dropout,
-                        attn_drop=decoder.attn_drop,
-                    ),
+                    deformable=self._feature_aggregation(decoder, len(feature_strides)),
                     refine=SparseBox3DRefinementModule(
                         embed_dims=embed_dims, num_classes=num_classes
                     ),
@@ -229,16 +245,88 @@ class Sparse4DHead(nn.Module):
         self.follower.reset()
         self.track_ids.reset()
 
-    def levels(self, stages: Sequence[SparseStage]) -> list[SparseLevel]:
-        """Look up the voxels of every sampled stage once per frame."""
-        return [
-            grid(stage.feat, stage.grid_coord, stage.offset)
-            for grid, stage in zip(self.level_grids, stages, strict=True)
-        ]
+    def _feature_aggregation(
+        self, decoder: Sparse4DDecoderConfig, num_voxel_levels: int
+    ) -> KeypointFeatureAggregation:
+        """Build the keypoint sampling of one decoder block over every feature source.
+
+        Args:
+            decoder: Settings of the decoder blocks.
+            num_voxel_levels: Number of sampled stages.
+
+        Returns:
+            The sampling of the voxels and of the BEV maps the head reads, in this order.
+        """
+        kps_generator = SparseBox3DKeyPointsGenerator(
+            embed_dims=self.embed_dims,
+            fix_scale=decoder.fix_scale,
+            num_learnable_pts=decoder.num_learnable_pts,
+        )
+        aggregations: list[KeypointAggregation] = []
+        if self.sample_voxels:
+            aggregations.append(
+                VoxelKeypointAggregation(
+                    embed_dims=self.embed_dims,
+                    channels=self.embed_dims,
+                    num_groups=decoder.num_groups,
+                    num_levels=num_voxel_levels,
+                    num_points=kps_generator.num_pts,
+                    attn_drop=decoder.attn_drop,
+                )
+            )
+        if self.bev_pyramid is not None:
+            aggregations.append(
+                BEVKeypointAggregation(
+                    embed_dims=self.embed_dims,
+                    channels=self.bev_pyramid.channels,
+                    num_groups=decoder.num_groups,
+                    num_levels=self.bev_pyramid.num_levels,
+                    num_points=kps_generator.num_pts,
+                    attn_drop=decoder.attn_drop,
+                )
+            )
+        return KeypointFeatureAggregation(
+            kps_generator=kps_generator, aggregations=aggregations, proj_drop=decoder.dropout
+        )
+
+    def check_voxels(self, stages: Sequence[SparseStage]) -> None:
+        """Check that the voxels of every stage lie inside its grid.
+
+        The voxel lookup checks them too, a BEV only head checks them here, as its BEV maps would
+        read a voxel outside the grid in the wrong cell.
+        """
+        for grid, stage in zip(self.level_grids, stages, strict=True):
+            grid.check_voxels(stage.grid_coord)
+
+    def keypoint_sources(
+        self, stages: Sequence[SparseStage]
+    ) -> list[list[SparseLevel] | list[BEVLevel]]:
+        """Levels of every feature source the blocks sample, once per frame.
+
+        Args:
+            stages: Fused stages from the finest to the coarsest.
+
+        Returns:
+            The voxel lookup of every stage and the BEV maps the head reads, in the order of the
+            aggregations of every block.
+        """
+        sources: list[list[SparseLevel] | list[BEVLevel]] = []
+        if self.sample_voxels:
+            sources.append(
+                [
+                    grid(stage.feat, stage.grid_coord, stage.offset)
+                    for grid, stage in zip(self.level_grids, stages, strict=True)
+                ]
+            )
+        else:
+            self.check_voxels(stages)
+        if self.bev_pyramid is not None:
+            sources.append(self.bev_pyramid(stages))
+        return sources
 
     def _decode(
         self,
-        levels: Sequence[SparseLevel],
+        sources: Sequence[Sequence[SparseLevel] | Sequence[BEVLevel]],
         state: BankState,
         denoising: Sparse4DDenoisingQueries | None,
     ) -> _DecoderOutputs:
@@ -248,7 +336,7 @@ class Sparse4DHead(nn.Module):
         tail and never reach the merge or the final state.
 
         Args:
-            levels: Sampled stages with their voxel lookup.
+            sources: Levels of every feature source the blocks sample.
             state: Fresh instances of the frame and the cached ones warped into it.
             denoising: Optional denoising queries appended at the tail with
                 zero features and the isolation mask on the instance attention.
@@ -291,7 +379,7 @@ class Sparse4DHead(nn.Module):
                 anchor_embed,
                 temp_feature,
                 temp_anchor_embed,
-                levels,
+                sources,
                 state.time_interval,
                 attn_mask=attn_mask,
                 key_padding_mask=key_padding_mask,
@@ -388,7 +476,7 @@ class Sparse4DHead(nn.Module):
                     device=state.anchor.device,
                 )
 
-        decoded = self._decode(self.levels(stages), state, denoising_queries)
+        decoded = self._decode(self.keypoint_sources(stages), state, denoising_queries)
         self.instance_bank.cache(
             decoded.instance_feature, decoded.anchor, decoded.cls_logits, lidar2global
         )
@@ -442,7 +530,7 @@ class Sparse4DHead(nn.Module):
             state.prev2current,
         )
         decoded = self._decode(
-            self.levels(stages),
+            self.keypoint_sources(stages),
             BankState(
                 instance_feature=fresh.instance_feature,
                 anchor=fresh.anchor,

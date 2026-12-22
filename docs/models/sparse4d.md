@@ -6,7 +6,7 @@ icon: lucide/route
 
 Sparse4D (experimental) is a temporal lidar model built on sparse instances. `Sparse4DModel` runs the [PointTransformerV3](ptv3.md) encoder once per frame and feeds its stages to the heads:
 
-- Detection and tracking: `PTv3Det3DFeaturePyramid` fuses the deepest encoder stage top-down into finer ones and feeds a `Sparse4DHead`. Its queries sample the sparse voxels at keypoints around their anchors, predict velocity, and carry the most confident instances from one frame of a scenario to the next.
+- Detection and tracking: `PTv3Det3DFeaturePyramid` fuses the deepest encoder stage top-down into finer ones and feeds a `Sparse4DHead`. Its queries sample the sparse voxels at keypoints around their anchors, and with a `bev_pyramid` dense BEV maps of the stages next to them or, with `sample_voxels: false`, instead of them, predict velocity, and carry the most confident instances from one frame of a scenario to the next.
 - Segmentation: the PTv3 decoder head `PTv3Seg3DDecoderHead` labels every point.
 
 The model streams the frames of every scenario in order, so it trains and runs on scenes at a steady frame rate, such as 10 Hz scenes, see `StreamingDataModule`.
@@ -32,18 +32,18 @@ The model trains at the trainer precision. `Sparse4DHead` keeps the keypoints, t
 
 The `lidar_encoder` and `seg3d_head` graphs are the PTv3 encoder and segmentation head graphs under the Sparse4D names, see [PointTransformerV3](ptv3.md#split-export-module-contract). The other graphs are:
 
-- `det3d_head` - the temporal Sparse4D graph. It consumes the stage features from the finest pyramid stage to the deepest one with the pooling clusters and voxel coordinates in between, and takes the instance memory of the last frame (`temp_instance_feature`, `temp_anchor`, `temp_confidence`) with the continuity gate `temp_valid`, the frame gap `time_interval` and the transform `prev2current` from the last frame into the current one. The runtime opens the gate only for a frame gap within the `min_time_interval` and `max_time_interval` of the `Sparse4DHead` and passes its `default_time_interval` otherwise. Besides the last decoder layer of every query (`classification`, `prediction`, `quality`) it returns the memory of the next frame (`temp_*_out`) and `temp_query_index_out`, the query every memory slot was selected from, which lets the runtime carry the track of a query into its slot. The runtime decodes every query into one box of its best class, scored by the class probability times the centerness, and keeps the top `num_output` boxes, nothing is suppressed, as `Sparse4DHead.decode_outputs` does for the metrics. Every decoder layer samples the stages with one `autoware::SparseDeformableAggregation` node, which reads the keypoints, the sampling weights and the padded features and dense int32 voxel lookups of every stage, and is served by the TensorRT plugin of the same name. The graph runs its layers in bf16 under autocast, whatever `trainer.precision` the model trained at, and its inputs and outputs, the keypoints, the sampling weights and the sampled features stay fp32.
+- `det3d_head` - the temporal Sparse4D graph. It consumes the stage features from the finest pyramid stage to the deepest one with the pooling clusters and voxel coordinates in between, and takes the instance memory of the last frame (`temp_instance_feature`, `temp_anchor`, `temp_confidence`) with the continuity gate `temp_valid`, the frame gap `time_interval` and the transform `prev2current` from the last frame into the current one. The runtime opens the gate only for a frame gap within the `min_time_interval` and `max_time_interval` of the head's `instance_bank` and passes its `default_time_interval` otherwise. Besides the last decoder layer of every query (`classification`, `prediction`, `quality`) it returns the memory of the next frame (`temp_*_out`) and `temp_query_index_out`, the query every memory slot was selected from, which lets the runtime carry the track of a query into its slot. The runtime decodes every query into one box of its best class, scored by the class probability times the centerness, and keeps the top `num_output` boxes, nothing is suppressed, as `Sparse4DHead.decode_outputs` does for the metrics. Every decoder layer samples the stages with one `autoware::SparseDeformableAggregation` node, which reads the keypoints, the sampling weights and the padded features and dense int32 voxel lookups of every stage, and is served by the TensorRT plugin of the same name. With a `bev_pyramid` the graph also projects the stages of `model.bbox_head.bev_pyramid` onto dense BEV maps and every decoder layer reads every BEV level with four ONNX row gathers, the bilinear taps, and with `sample_voxels: false` it holds no plugin node. The graph runs its layers in bf16 under autocast, whatever `trainer.precision` the model trained at, and its inputs and outputs, the keypoints, the sampling weights and the sampled features stay fp32.
 
 ## Implementation
 
-| Path                                              | Description                                           |
-| ------------------------------------------------- | ----------------------------------------------------- |
-| `autoware_ml/models/sparse4d/model.py`            | Sparse4D Lightning model wrapper                      |
-| `autoware_ml/models/sparse4d/lidar_stages.py`     | Fused PTv3 stages the detection head samples          |
-| `autoware_ml/models/detection3d/heads/sparse4d/`  | Sparse4D temporal query detection head and its blocks |
-| `autoware_ml/anchors/`                            | Builders of the anchors derived from the data         |
-| `autoware_ml/ops/deformable_aggregation/`         | Sparse4D keypoint sampling export operators           |
-| `autoware_ml/datamodule/streaming_data_module.py` | Datamodule streaming the frames of every scenario     |
+| Path                                              | Description                                               |
+| ------------------------------------------------- | --------------------------------------------------------- |
+| `autoware_ml/models/sparse4d/model.py`            | Sparse4D Lightning model wrapper                          |
+| `autoware_ml/models/sparse4d/lidar_stages.py`     | Fused PTv3 stages and BEV maps the detection head samples |
+| `autoware_ml/models/detection3d/heads/sparse4d/`  | Sparse4D temporal query detection head and its blocks     |
+| `autoware_ml/anchors/`                            | Builders of the anchors derived from the data             |
+| `autoware_ml/ops/deformable_aggregation/`         | Sparse4D keypoint sampling export operators               |
+| `autoware_ml/datamodule/streaming_data_module.py` | Datamodule streaming the frames of every scenario         |
 
 ## Acknowledgment
 

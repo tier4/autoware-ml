@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import NamedTuple
 
@@ -23,6 +24,8 @@ import torch
 import torch.nn as nn
 from jaxtyping import Float, Integer
 
+from autoware_ml.ops.deformable_aggregation.bev_deformable_aggregation import BEVLevel
+from autoware_ml.models.detection3d.ptv3 import PTv3BEVEncoder, PTv3BEVProjection
 from autoware_ml.utils.point_cloud.structures import Point
 
 
@@ -111,3 +114,165 @@ class PTv3Det3DFeaturePyramid(nn.Module):
             )
             child, coarse = parent, proj_next(fused)
         return levels[::-1]
+
+
+class BEVGrid(NamedTuple):
+    """Cells of one BEV level.
+
+    Attributes:
+        cell_size: Metric size of a cell.
+        origin: Metric ``(x, y)`` of the outer corner of the first cell.
+        shape: Cell count ``(rows, columns)``, rows along y and columns along x.
+    """
+
+    cell_size: float
+    origin: tuple[float, float]
+    shape: tuple[int, int]
+
+
+def bev_grids(
+    point_cloud_range: Sequence[float],
+    grid_size: float,
+    projected_strides: Sequence[int],
+    num_downsampled: int,
+) -> list[BEVGrid]:
+    """Cells of the projected BEV levels and of the levels halved from the coarsest one.
+
+    Args:
+        point_cloud_range: Metric range of the voxel grid.
+        grid_size: Metric size of the input voxel grid.
+        projected_strides: Strides of the stages projected onto BEV, finest first.
+        num_downsampled: Levels halved from the coarsest projected level.
+
+    Returns:
+        The grid of every level, finest first.
+    """
+    num_cells_x, num_cells_y = (
+        round((point_cloud_range[axis + 3] - point_cloud_range[axis]) / grid_size)
+        for axis in (0, 1)
+    )
+    grids = [
+        BEVGrid(
+            cell_size=grid_size * stride,
+            origin=(point_cloud_range[0], point_cloud_range[1]),
+            shape=(math.ceil(num_cells_y / stride), math.ceil(num_cells_x / stride)),
+        )
+        for stride in projected_strides
+    ]
+    coarsest = grids[-1]
+    for level in range(1, num_downsampled + 1):
+        cell_size = coarsest.cell_size * 2**level
+        # A stride 2 convolution centers coarse cell j on fine cell 2j, so its grid starts earlier
+        shift = (cell_size - coarsest.cell_size) / 2
+        grids.append(
+            BEVGrid(
+                cell_size=cell_size,
+                origin=(point_cloud_range[0] - shift, point_cloud_range[1] - shift),
+                shape=(
+                    math.ceil(coarsest.shape[0] / 2**level),
+                    math.ceil(coarsest.shape[1] / 2**level),
+                ),
+            )
+        )
+    return grids
+
+
+class PTv3StageBEVPyramid(nn.Module):
+    """Dense BEV maps of fused sparse stages for heads that sample them at (x, y).
+
+    Every projected stage scatters its voxels onto the BEV grid of its stride with the maximum
+    over height. The coarsest projected map runs through a BEV encoder and halves into the
+    downsampled levels.
+    """
+
+    def __init__(
+        self,
+        *,
+        point_cloud_range: Sequence[float],
+        grid_size: float,
+        stage_strides: Sequence[int],
+        projected_strides: Sequence[int],
+        in_channels: int,
+        channels: int,
+        bev_encoder: PTv3BEVEncoder,
+        num_downsampled: int = 0,
+    ) -> None:
+        """Initialize the BEV pyramid.
+
+        Args:
+            point_cloud_range: Metric range of the voxel grid.
+            grid_size: Metric size of the input voxel grid.
+            stage_strides: Total pooling strides of the fused stages, finest first.
+            projected_strides: Strides of the stages projected onto BEV, finest first.
+            in_channels: Feature dimension of the fused stages.
+            channels: Feature dimension of the BEV maps.
+            bev_encoder: Encoder of the coarsest projected map.
+            num_downsampled: Levels halved from the encoded map, coarser than every stage.
+
+        Raises:
+            ValueError: If no stride is projected, a projected stride is not a stage stride or
+                the strides are unsorted.
+        """
+        super().__init__()
+        missing = [stride for stride in projected_strides if stride not in stage_strides]
+        if not projected_strides or missing or list(projected_strides) != sorted(projected_strides):
+            raise ValueError(
+                f"projected_strides {list(projected_strides)} must be a non-empty sorted subset "
+                f"of the stage strides {list(stage_strides)}."
+            )
+        self.channels = channels
+        self.stage_strides: list[int] = list(stage_strides)
+        self.stage_indices: list[int] = [
+            self.stage_strides.index(stride) for stride in projected_strides
+        ]
+        self.grids = bev_grids(point_cloud_range, grid_size, projected_strides, num_downsampled)
+        self.projections = nn.ModuleList(
+            PTv3BEVProjection(
+                in_channels, channels, output_shape=grid.shape, assume_valid_grid_coord=True
+            )
+            for grid in self.grids[: len(projected_strides)]
+        )
+        self.bev_encoder = bev_encoder
+        self.downsample = nn.ModuleList(
+            nn.Sequential(
+                nn.Conv2d(channels, channels, kernel_size=3, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(channels, eps=1e-3, momentum=0.01),
+                nn.ReLU(inplace=True),
+            )
+            for _ in range(num_downsampled)
+        )
+
+    @property
+    def num_levels(self) -> int:
+        """Number of returned BEV levels."""
+        return len(self.grids)
+
+    def forward(self, stages: Sequence[SparseStage]) -> list[BEVLevel]:
+        """Project the stages onto BEV and build the coarser levels.
+
+        Args:
+            stages: Features, voxel coordinates and batch offsets of the fused stages, finest
+                first.
+
+        Returns:
+            BEV levels from the finest to the coarsest.
+
+        Raises:
+            ValueError: If the stages are not the fused stages of the configured strides.
+        """
+        if len(stages) != len(self.stage_strides):
+            raise ValueError(
+                f"The pyramid projects stages of the strides {self.stage_strides}, but got "
+                f"{len(stages)} stages."
+            )
+        maps = [
+            projection(stages[index].feat, stages[index].grid_coord, stages[index].offset)
+            for projection, index in zip(self.projections, self.stage_indices, strict=True)
+        ]
+        maps[-1] = self.bev_encoder(maps[-1])
+        for downsample in self.downsample:
+            maps.append(downsample(maps[-1]))
+        return [
+            BEVLevel(feat, grid.origin, grid.cell_size)
+            for feat, grid in zip(maps, self.grids, strict=True)
+        ]
