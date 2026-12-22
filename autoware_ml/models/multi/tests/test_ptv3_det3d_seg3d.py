@@ -19,6 +19,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import torch
+import torch.nn as nn
 
 from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTBatch
 from autoware_ml.dataclasses.geometry.voxels import VoxelsData
@@ -30,14 +31,21 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.models.detection3d.ptv3 import PTv3Det3DFeatureFusion
 from autoware_ml.models.detection3d.tests.head_output_fixtures import build_transfusion_outputs
-from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import build_seg3d_head
+from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
+    build_bev_neck,
+    build_ptv3_encoder,
+    build_seg3d_head,
+)
+from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.multi.ptv3_det3d_seg3d import PTv3Det3DSeg3DModel
+from autoware_ml.models.segmentation3d.encoders.voxel import SweepSplitVoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import current_frame_mask
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
     build_detection3d_gt_batch,
     build_point_cloud_batch,
 )
+from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.utils.point_cloud.structures import Point
 
 
@@ -175,10 +183,19 @@ def test_compute_metrics_keeps_det3d_branch_in_graph_without_supervised_frames()
     assert float(metrics["loss"].detach()) == 0.0
 
 
-def _make_eval_model() -> SimpleNamespace:
-    def decode_outputs(outputs):
-        det3d_outputs = outputs.transfusion_head_outputs
-        batch_size = det3d_outputs.separate_head_outputs.heatmap.shape[0]
+class _IndexedBBoxHead(nn.Module):
+    """A detection head that decodes two boxes per sample, filled with the index of the sample."""
+
+    def decode_outputs(self, outputs: Detection3DHeadOutputs) -> ModelPredictions:
+        """Give every sample of the head outputs its two boxes.
+
+        Args:
+            outputs: Head outputs, read for the number of samples only.
+
+        Returns:
+            The boxes of every sample, all of class 0.
+        """
+        num_samples = outputs.transfusion_head().separate_head_outputs.heatmap.shape[0]
         return ModelPredictions(
             detection3d_predictions=[
                 Detection3DSamplePredictions(
@@ -186,24 +203,43 @@ def _make_eval_model() -> SimpleNamespace:
                     scores_3d=torch.full((2,), float(index)),
                     labels_3d=torch.zeros(2, dtype=torch.long),
                 )
-                for index in range(batch_size)
+                for index in range(num_samples)
             ]
         )
 
-    return SimpleNamespace(
-        bbox_head=SimpleNamespace(decode_outputs=decode_outputs),
+
+def _make_eval_model() -> PTv3Det3DSeg3DModel:
+    """Build the joint model with a detection head whose boxes are known.
+
+    Returns:
+        The model on the CPU.
+    """
+    return PTv3Det3DSeg3DModel(
+        encoder=build_ptv3_encoder(),
+        voxel_encoder=SweepSplitVoxelFeatureEncoder(),
+        seg3d_head=build_seg3d_head(),
+        bev_neck=build_bev_neck(),
+        bbox_head=_IndexedBBoxHead(),
+        log_dict_configs=LogDictConfigs(prog_bar=False),
+        data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
     )
 
 
 def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_frame() -> None:
-    """Per-frame metric-state alignment: torchmetrics list-state sync issues one
-    all_gather per entry, so every rank must contribute exactly one entry per
-    frame regardless of its seg/det frame mix."""
+    """Test that a frame without detection annotations keeps its entry, without boxes.
+
+    Torchmetrics syncs a list state with one all_gather per entry, so every rank must contribute
+    one entry per frame whatever frames it holds.
+
+    Input: two frames, the second with detection annotations, and two boxes predicted on each.
+    Expected: one entry per frame and task, the first without boxes and the second with both.
+    Check: the number of entries, and the boxes and scores of both detection entries.
+    """
     model = _make_eval_model()
     outputs = _make_outputs(batch_size=2)
     batch = _make_inputs([False, True])
 
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, outputs)
+    eval_out = model.build_eval_output(batch, outputs)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 2
@@ -218,11 +254,17 @@ def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_fr
 
 
 def test_build_eval_output_without_flagged_frames_keeps_neutral_entries() -> None:
+    """Test that a batch without detection annotations still gives one detection entry.
+
+    Input: one frame without detection annotations, and two boxes predicted on it.
+    Expected: one segmentation entry, and one detection entry without boxes.
+    Check: the number of entries and the shape of the boxes.
+    """
     model = _make_eval_model()
     outputs = _make_outputs(batch_size=1)
     batch = _make_inputs([False])
 
-    eval_out = PTv3Det3DSeg3DModel.build_eval_output(model, batch, outputs)
+    eval_out = model.build_eval_output(batch, outputs)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 1
