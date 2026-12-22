@@ -424,17 +424,19 @@ frames is so scored on its own sequence, and the split is loaded twice. The
 model decodes the outputs of both passes with `decode_deployed_outputs()`, pairs
 the predictions with the ground truth in `build_eval_output()` as a test run
 does, and copies of its own metric suites score them, so the two results differ
-only by what ran the graphs. The split is loaded one sample per batch, not at
-the batch size of its dataloader settings, as the deployed functions and the
-Autoware nodes run. The engines are loaded with the plugin libraries the build
-loaded, `deploy.tensorrt.plugin_libraries`. `num_samples` counts the scored
-samples: key frames that pad no lane.
+only by what ran the graphs. The split is loaded one sample per batch, as the
+deployed functions and the Autoware nodes run, and unshuffled, whatever the
+batch size and `shuffle` of its dataloader settings. The engines are loaded with
+the plugin libraries the build loaded, `deploy.tensorrt.plugin_libraries`.
+`num_samples` counts the scored samples: key frames that pad no lane.
 
 `deployed_torch` is the deployed function, not the model's `forward()`: it runs
 the exported graph modules and decodes their outputs as the TensorRT pass does.
-A difference between the two backends is what the engines change; a difference
+A difference between the two backends is what the engines change. A difference
 between `deployed_torch` and a test run of the checkpoint is what the export
-wrappers change.
+wrappers change, plus what the test run does differently: it runs in the
+trainer's precision, and PTv3 shuffles its serialization orders at random in
+`forward()`, also in eval mode, so its test metrics depend on the seed.
 
 The evaluation runs the engines on autoware-ml's preprocessing and scores them
 with the model's own Python post-processing. It measures how far the engines
@@ -457,7 +459,8 @@ The config is checked before the deploy run exists: an unknown key under
 `deploy.tensorrt` disabled, a model without `deployment_graphs()` or without
 `decode_deployed_outputs()`, a model without a metric suite for the split, and
 a split without dataloader settings or without a dataset source each stop the
-deploy.
+deploy. An evaluation that fails later leaves the exported artifacts in place
+and ends the deploy run as failed.
 
 ## Overriding at Runtime
 

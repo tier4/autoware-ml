@@ -19,12 +19,11 @@ logger and model deployment execution.
 """
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from types import MappingProxyType
 
 import hydra
 from hydra.core.hydra_config import HydraConfig
-from lightning.pytorch.loggers import Logger
 from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
 import torch
@@ -77,13 +76,11 @@ def deploy(
     output_dir: Path,
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
-    datamodule: DataModule,
-    evaluation_cfg: EvaluationConfig,
     config_name: str,
     release: str | None,
     tracker: str | None = None,
     run_id: str | None = None,
-) -> list[EvaluationResult]:
+) -> None:
     """Deploy the trained model for inference.
 
     Args:
@@ -92,16 +89,11 @@ def deploy(
         model: The trained model to be deployed.
         export_specs: The model's export specifications, resolved and checked before the
             deploy run exists.
-        datamodule: Data module the evaluation reads its split from.
-        evaluation_cfg: The ``deploy.evaluation`` section.
         config_name: User-facing config name stamped into the ONNX metadata.
         release: ``vMAJOR.MINOR.PATCH`` stamped into the ONNX metadata, or ``None``
             for an unversioned export.
         tracker: Active experiment tracker name recorded in the stamp, if any.
         run_id: Deploy run id recorded in the stamp, if any.
-
-    Returns:
-        The results of the evaluation, one per backend; empty when it is disabled.
     """
     deployment_exporter = DeploymentExport(
         deploy_cfg=deploy_cfg,
@@ -114,11 +106,6 @@ def deploy(
         run_id=run_id,
     )
     export_outputs = deployment_exporter.export()
-    results = []
-    if evaluation_cfg.enabled:
-        # Enabled only with the TensorRT export, whose plugin libraries the engines need.
-        plugin_libraries = resolve_tensorrt_plugin_libraries(deploy_cfg.tensorrt)
-        results = evaluate_export(evaluation_cfg, model, datamodule, output_dir, plugin_libraries)
     logger.info("Deployment completed successfully.")
     for path in export_outputs.onnx_exported_paths:
         if path.exists():
@@ -126,7 +113,6 @@ def deploy(
     for path in export_outputs.tensorrt_exported_paths:
         if path.exists():
             logger.info("TensorRT engine: %s", path)
-    return results
 
 
 @hydra.main(version_base=None, config_path=_CONFIG_PATH)
@@ -140,7 +126,7 @@ def main(cfg: DictConfig) -> None:
 
 
 def run_deploy(cfg: DictConfig) -> None:
-    """Export the configured model under its deploy run.
+    """Export the configured model under its deploy run, and evaluate the export when enabled.
 
     The deploy run, when the config has an experiment logger, records the config and the
     source checkpoints and is closed as failed if anything after its creation raises and as
@@ -191,9 +177,9 @@ def run_deploy(cfg: DictConfig) -> None:
 
     experiment_logger = build_experiment_logger(cfg)
     if experiment_logger is None:
-        _export(
-            cfg, config_name, model, export_specs, datamodule, evaluation_cfg, release, run=None
-        )
+        output_dir = _export(cfg, config_name, model, export_specs, release, run=None)
+        if evaluation_cfg.enabled:
+            _evaluate(cfg, evaluation_cfg, model, datamodule, output_dir)
         return
 
     run = build_run_context(
@@ -229,11 +215,10 @@ def run_deploy(cfg: DictConfig) -> None:
                     }
                 ),
             )
-            results = _export(
-                cfg, config_name, model, export_specs, datamodule, evaluation_cfg, release, run=run
-            )
-            if results:
-                _log_evaluation(trainer_logger, results)
+            output_dir = _export(cfg, config_name, model, export_specs, release, run=run)
+            if evaluation_cfg.enabled:
+                results = _evaluate(cfg, evaluation_cfg, model, datamodule, output_dir)
+                trainer_logger.log_metrics(flatten_results(results), step=0)
 
 
 def _build(
@@ -278,26 +263,22 @@ def _export(
     config_name: str,
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
-    datamodule: DataModule,
-    evaluation_cfg: EvaluationConfig,
     release: str | None,
     run: RunContext | None,
-) -> list[EvaluationResult]:
-    """Export the built model under the run's exports directory, and evaluate it when enabled.
+) -> Path:
+    """Export the built model under the run's exports directory.
 
     Args:
         cfg: Hydra configuration.
         config_name: User-facing config name.
         model: The built model.
         export_specs: The model's export specifications.
-        datamodule: Data module the evaluation reads its split from.
-        evaluation_cfg: The ``deploy.evaluation`` section.
         release: ``vMAJOR.MINOR.PATCH`` of the export, or ``None``.
         run: The deploy run, whose ``exports`` directory receives the outputs. Without one the
             outputs land in ``experiment_run_dir`` of the config.
 
     Returns:
-        The results of the evaluation, one per backend; empty when it is disabled.
+        The directory of the exported artifacts.
     """
     if run is not None:
         output_dir = run.exports_dir
@@ -309,31 +290,40 @@ def _export(
         )
     logger.info("Output directory for deployment: %s", output_dir)
 
-    return deploy(
+    deploy(
         deploy_cfg=cfg.deploy,
         output_dir=output_dir,
         model=model,
         export_specs=export_specs,
-        datamodule=datamodule,
-        evaluation_cfg=evaluation_cfg,
         config_name=config_name,
         release=release,
         tracker=run.logger if run is not None else None,
         run_id=run.run_id if run is not None else None,
     )
+    return output_dir
 
 
-def _log_evaluation(trainer_logger: Logger, results: Sequence[EvaluationResult]) -> None:
-    """Log every metric of the evaluated backends to the deploy run.
+def _evaluate(
+    cfg: DictConfig,
+    evaluation_cfg: EvaluationConfig,
+    model: ModuleBaseModel,
+    datamodule: DataModule,
+    output_dir: Path,
+) -> list[EvaluationResult]:
+    """Evaluate the engines of the export with the plugin libraries they were built with.
 
     Args:
-        trainer_logger: The Lightning logger bound to the deploy run.
-        results: The results of the evaluation, one per backend.
+        cfg: Hydra configuration, with the TensorRT export enabled.
+        evaluation_cfg: The ``deploy.evaluation`` section.
+        model: The exported model.
+        datamodule: Data module the evaluation reads its split from.
+        output_dir: The directory of the exported artifacts.
+
+    Returns:
+        The results of the evaluation, one per backend.
     """
-    metrics = list(flatten_results(results).items())
-    # MLflow takes at most 1000 metrics per call; a full metric config reports more.
-    for start in range(0, len(metrics), 1000):
-        trainer_logger.log_metrics(dict(metrics[start : start + 1000]), step=0)
+    plugin_libraries = resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)
+    return evaluate_export(evaluation_cfg, model, datamodule, output_dir, plugin_libraries)
 
 
 if __name__ == "__main__":

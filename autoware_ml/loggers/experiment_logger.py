@@ -227,7 +227,7 @@ class ExperimentLogger(ABC, Generic[TrainerLoggerT]):
             params: Resolved config.
 
         Yields:
-            The Lightning logger bound to the run, for what the stage records besides metrics.
+            The Lightning logger bound to the run, for what the stage records, such as its metrics.
         """
         with self.hold(run):
             trainer_logger = self.build_trainer_logger(run)
