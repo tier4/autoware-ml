@@ -18,7 +18,7 @@
 
 :class:`RTDETRv2RefinementDecoder` runs a stack of :class:`RTDETRv2DecoderLayer` with their
 prediction heads and refines the query boxes layer by layer; :class:`RTDETRv2MLP` and
-:class:`RTDETRv2EncoderOutput` are the prediction and token projection blocks of the decoders.
+:class:`RTDETRv2MemoryProjection` are the prediction and token projection blocks of the decoders.
 """
 
 from __future__ import annotations
@@ -71,8 +71,8 @@ class RTDETRv2MLP(nn.Module):
         return self.layers[-1](x)
 
 
-class RTDETRv2EncoderOutput(nn.Module):
-    """Linear projection and layer norm of the encoder tokens, the official ``enc_output``."""
+class RTDETRv2MemoryProjection(nn.Module):
+    """Linear projection and layer norm of the memory tokens, the official ``enc_output``."""
 
     def __init__(self, hidden_dim: int) -> None:
         """Initialize the projection.
@@ -245,9 +245,9 @@ class RTDETRv2RefinementDecoder(nn.Module):
 
     def forward(
         self,
-        content: Float[Tensor, "batch_size num_decoder_queries d_model"],
+        content: Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
         ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"],
-        memory: Float[Tensor, "batch_size num_tokens d_model"],
+        memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
         memory_spatial_shapes: Sequence[Sequence[int]],
         attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
     ) -> tuple[
@@ -281,9 +281,9 @@ class RTDETRv2RefinementDecoder(nn.Module):
 
     def _forward_training(
         self,
-        content: Float[Tensor, "batch_size num_decoder_queries d_model"],
+        content: Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
         ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"],
-        memory: Float[Tensor, "batch_size num_tokens d_model"],
+        memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
         memory_spatial_shapes: Sequence[Sequence[int]],
         attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None,
     ) -> tuple[
@@ -329,9 +329,9 @@ class RTDETRv2RefinementDecoder(nn.Module):
 
     def _forward_inference(
         self,
-        content: Float[Tensor, "batch_size num_decoder_queries d_model"],
+        content: Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
         ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"],
-        memory: Float[Tensor, "batch_size num_tokens d_model"],
+        memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
         memory_spatial_shapes: Sequence[Sequence[int]],
     ) -> tuple[
         Float[Tensor, "num_output_layers batch_size num_decoder_queries num_classes"],
@@ -359,21 +359,21 @@ class RTDETRv2RefinementDecoder(nn.Module):
 
     def _refine(
         self,
-        i: int,
-        content: Float[Tensor, "batch_size num_decoder_queries d_model"],
+        layer_idx: int,
+        content: Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
         ref_points_detach: Float[Tensor, "batch_size num_decoder_queries 4"],
-        memory: Float[Tensor, "batch_size num_tokens d_model"],
+        memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
         memory_spatial_shapes: Sequence[Sequence[int]],
         attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None,
     ) -> tuple[
-        Float[Tensor, "batch_size num_decoder_queries d_model"],
+        Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
         Float[Tensor, "batch_size num_decoder_queries 4"],
         Float[Tensor, "batch_size num_decoder_queries 4"],
     ]:
-        """Run layer ``i`` on the queries and refine their boxes with its box head.
+        """Run a layer on the queries and refine their boxes with its box head.
 
         Args:
-            i: Layer index.
+            layer_idx: Index of the layer.
             content: Query content.
             ref_points_detach: Normalized ``(cx, cy, w, h)`` boxes of the queries, detached.
             memory: Encoder tokens of every level, flattened and concatenated.
@@ -384,7 +384,7 @@ class RTDETRv2RefinementDecoder(nn.Module):
             The updated query content, the box offset the layer predicts in inverse sigmoid
             space, and the refined boxes, the offset applied to ``ref_points_detach``.
         """
-        content = self.layers[i](
+        content = self.layers[layer_idx](
             content,
             ref_points_detach.unsqueeze(2),
             memory,
@@ -392,7 +392,7 @@ class RTDETRv2RefinementDecoder(nn.Module):
             attn_mask,
             self.query_pos_head(ref_points_detach),
         )
-        bbox_delta = self.dec_bbox_head[i](content)
+        bbox_delta = self.dec_bbox_head[layer_idx](content)
         inter_ref_bbox = F.sigmoid(
             bbox_delta + inverse_sigmoid(ref_points_detach, eps=INVERSE_SIGMOID_EPS)
         )

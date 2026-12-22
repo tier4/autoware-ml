@@ -191,7 +191,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         queries = torch.zeros(2, NUM_QUERIES, HIDDEN_DIM)
         boxes = torch.zeros(2, NUM_QUERIES, 4)
-        memory, spatial_shapes = decoder._get_encoder_input(feats)
+        memory, spatial_shapes = decoder._build_memory(feats)
         mask = torch.zeros(NUM_QUERIES, NUM_QUERIES, dtype=torch.bool)
         with self.assertRaisesRegex(ValueError, "attn_mask"):
             decoder.decoder(queries, boxes, memory, spatial_shapes, attn_mask=mask)
@@ -308,7 +308,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         decoder = self._decoder().eval()
         with torch.no_grad():
             decoder.anchors.fill_(0.0)
-            memory, spatial_shapes = decoder._get_encoder_input(self._feats())
+            memory, spatial_shapes = decoder._build_memory(self._feats())
 
             as_lists = decoder._select_queries(memory, spatial_shapes)
             as_tuples = decoder._select_queries(
@@ -316,7 +316,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             )
 
         torch.testing.assert_close(
-            as_tuples.enc_topk_bboxes, as_lists.enc_topk_bboxes, rtol=0, atol=0
+            as_tuples.encoder_bbox_preds, as_lists.encoder_bbox_preds, rtol=0, atol=0
         )
 
     def test_rejects_an_eval_spatial_size_not_a_multiple_of_every_stride(self) -> None:

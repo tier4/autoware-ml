@@ -50,7 +50,7 @@ from autoware_ml.models.common.functional import inverse_sigmoid
 from autoware_ml.models.common.layers.conv import build_conv_norm
 from autoware_ml.models.detection2d.layers.rtdetrv2_decoder_layers import (
     RTDETRv2DecoderLayer,
-    RTDETRv2EncoderOutput,
+    RTDETRv2MemoryProjection,
     RTDETRv2MLP,
     RTDETRv2RefinementDecoder,
 )
@@ -61,8 +61,8 @@ from autoware_ml.models.detection2d.task_modules.denoising import (
 )
 
 # Size of the anchors on the finest level, relative to the image size; doubled on each coarser
-# level. A constant of the official code.
-ANCHOR_GRID_SIZE = 0.05
+# level. The grid_size constant of the official code.
+BASE_ANCHOR_SIZE = 0.05
 
 
 @dataclass(frozen=True)
@@ -71,17 +71,17 @@ class RTDETRv2QuerySelection:
 
     Attributes:
         content: Initial content of every selected query, detached from the query selection.
-        ref_points_unact: Inverse sigmoid of the initial ``(cx, cy, w, h)`` box of every
-            selected query, detached from the query selection.
-        enc_topk_logits: Class logits the query selection gave the selected tokens.
-        enc_topk_bboxes: Normalized ``(cx, cy, w, h)`` boxes the query selection gave the
+        boxes_unact: Inverse sigmoid of the initial ``(cx, cy, w, h)`` box of every selected
+            query, detached from the query selection.
+        encoder_cls_scores: Class logits the query selection gave the selected tokens.
+        encoder_bbox_preds: Normalized ``(cx, cy, w, h)`` boxes the query selection gave the
             selected tokens.
     """
 
     content: Float[Tensor, "batch_size num_queries hidden_dim"]
-    ref_points_unact: Float[Tensor, "batch_size num_queries 4"]
-    enc_topk_logits: Float[Tensor, "batch_size num_queries num_classes"]
-    enc_topk_bboxes: Float[Tensor, "batch_size num_queries 4"]
+    boxes_unact: Float[Tensor, "batch_size num_queries 4"]
+    encoder_cls_scores: Float[Tensor, "batch_size num_queries num_classes"]
+    encoder_bbox_preds: Float[Tensor, "batch_size num_queries 4"]
 
 
 class RTDETRv2Decoder(nn.Module):
@@ -177,7 +177,7 @@ class RTDETRv2Decoder(nn.Module):
             )
             nn.init.normal_(self.denoising_class_embed.weight[:-1])
 
-        self.enc_output = RTDETRv2EncoderOutput(hidden_dim)
+        self.enc_output = RTDETRv2MemoryProjection(hidden_dim)
         self.enc_score_head = nn.Linear(hidden_dim, num_classes)
         self.enc_bbox_head = RTDETRv2MLP(hidden_dim, hidden_dim, 4, 3)
 
@@ -213,10 +213,10 @@ class RTDETRv2Decoder(nn.Module):
         for proj in self.input_proj:
             nn.init.xavier_uniform_(proj.conv.weight)
 
-    def _get_encoder_input(
+    def _build_memory(
         self, feats: Sequence[Float[Tensor, "batch_size channels height width"]]
     ) -> tuple[Float[Tensor, "batch_size num_tokens hidden_dim"], list[list[int]]]:
-        """Project the encoder outputs and flatten them into one token sequence.
+        """Project the encoder outputs and flatten them into the memory of the decoder.
 
         Args:
             feats: Encoder output of every level.
@@ -246,7 +246,7 @@ class RTDETRv2Decoder(nn.Module):
     ) -> tuple[Float32[Tensor, "1 num_tokens 4"], Bool[Tensor, "1 num_tokens 1"]]:
         """Build one anchor box per memory token.
 
-        Each anchor is centered on its token, with a size of ``ANCHOR_GRID_SIZE`` of the image
+        Each anchor is centered on its token, with a size of ``BASE_ANCHOR_SIZE`` of the image
         on the finest level, doubled on each coarser one.
 
         Args:
@@ -267,7 +267,7 @@ class RTDETRv2Decoder(nn.Module):
             grid_xy = (grid_xy.unsqueeze(0) + 0.5) / torch.tensor(
                 [width, height], dtype=torch.float32
             )
-            wh = torch.ones_like(grid_xy) * ANCHOR_GRID_SIZE * (2.0**level)
+            wh = torch.ones_like(grid_xy) * BASE_ANCHOR_SIZE * (2.0**level)
             anchors.append(torch.concat([grid_xy, wh], dim=-1).reshape(-1, height * width, 4))
 
         anchors = torch.concat(anchors, dim=1)
@@ -339,9 +339,9 @@ class RTDETRv2Decoder(nn.Module):
 
         return RTDETRv2QuerySelection(
             content=enc_topk_memory.detach(),
-            ref_points_unact=enc_topk_bbox_unact.detach(),
-            enc_topk_logits=enc_topk_logits,
-            enc_topk_bboxes=enc_topk_bboxes,
+            boxes_unact=enc_topk_bbox_unact.detach(),
+            encoder_cls_scores=enc_topk_logits,
+            encoder_bbox_preds=enc_topk_bboxes,
         )
 
     def _build_denoising(
@@ -400,13 +400,13 @@ class RTDETRv2Decoder(nn.Module):
             self-attention mask that keeps the denoising queries from the others, or None.
         """
         if denoising is None:
-            return selection.content, selection.ref_points_unact, None
+            return selection.content, selection.boxes_unact, None
         # The denoising boxes come from the float32 ground truth: follow the parameters, like
         # the anchors, so the concatenation keeps the official dtypes under autocast. The
         # content comes from the decoder's own label embedding, so it already does.
         boxes_unact = denoising.boxes_unact.to(self.enc_score_head.weight.dtype)
         content = torch.concat([denoising.content, selection.content], dim=1)
-        ref_points_unact = torch.concat([boxes_unact, selection.ref_points_unact], dim=1)
+        ref_points_unact = torch.concat([boxes_unact, selection.boxes_unact], dim=1)
         return content, ref_points_unact, denoising.attn_mask
 
     def _split_denoising(
@@ -503,7 +503,7 @@ class RTDETRv2Decoder(nn.Module):
             ValueError: If ``feats`` does not hold one map per level, or the ground truth is
                 missing with denoising.
         """
-        memory, spatial_shapes = self._get_encoder_input(feats)
+        memory, spatial_shapes = self._build_memory(feats)
         denoising = self._build_denoising(gt_labels, gt_boxes, num_valid_boxes)
         selection = self._select_queries(memory, spatial_shapes)
         content, ref_points_unact, attn_mask = self._prepend_denoising(selection, denoising)
@@ -516,8 +516,8 @@ class RTDETRv2Decoder(nn.Module):
         return RTDETRv2HeadOutputs(
             all_cls_scores=out_logits,
             all_bbox_preds=out_bboxes,
-            encoder_cls_scores=selection.enc_topk_logits,
-            encoder_bbox_preds=selection.enc_topk_bboxes,
+            encoder_cls_scores=selection.encoder_cls_scores,
+            encoder_bbox_preds=selection.encoder_bbox_preds,
             denoising=denoising_outputs,
         )
 
@@ -536,9 +536,9 @@ class RTDETRv2Decoder(nn.Module):
         Raises:
             ValueError: If ``feats`` does not hold one map per level.
         """
-        memory, spatial_shapes = self._get_encoder_input(feats)
+        memory, spatial_shapes = self._build_memory(feats)
         selection = self._select_queries(memory, spatial_shapes)
         out_logits, out_bboxes = self.decoder(
-            selection.content, selection.ref_points_unact, memory, spatial_shapes
+            selection.content, selection.boxes_unact, memory, spatial_shapes
         )
         return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
