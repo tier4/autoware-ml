@@ -20,6 +20,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="560" height="250" rx="10" fill="var(--surface)"/>
   <line x1="70" y1="30" x2="70" y2="200" stroke="var(--line)" stroke-width="1.5"/>
   <line x1="70" y1="200" x2="500" y2="200" stroke="var(--line)" stroke-width="1.5"/>
   <polyline fill="none" stroke="var(--obj)" stroke-width="2.5" points="70,50 140,78 210,108 280,132 350,152 420,166 500,176"/>
