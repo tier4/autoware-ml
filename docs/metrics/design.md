@@ -251,26 +251,7 @@ Every metric can be reported over orthogonal, purely configurational axes.
 **Ranges.** Radial distance windows. Every key a metric emits is also emitted per range with a
 distance suffix. Detection clips boxes per range, segmentation buckets points.
 
-<div class="metrics-fig">
-<svg viewBox="0 0 660 240" width="660" height="240" role="img" aria-labelledby="fig-range-title">
-  <title id="fig-range-title">Concentric radial distance bins around ego. Every object or point falls into the bin of its distance from ego, and every metric key is emitted once per bin in addition to the unbinned value.</title>
-  <rect x="8" y="8" width="644" height="224" rx="10" fill="var(--surface)" stroke="var(--line)"/>
-  <text x="330" y="32" class="svg-label strong" text-anchor="middle">Radial range bins around ego</text>
-  <text x="330" y="52" class="svg-label small" text-anchor="middle">every reported key is emitted once more per bin, with a distance suffix</text>
-  <line x1="60" y1="200" x2="600" y2="200" stroke="var(--line)"/>
-  <path d="M 275 200 A 55 55 0 0 1 385 200" fill="none" stroke="var(--muted)" stroke-dasharray="4 4"/>
-  <path d="M 231 200 A 99 99 0 0 1 429 200" fill="none" stroke="var(--muted)" stroke-dasharray="4 4"/>
-  <path d="M 198 200 A 132 132 0 0 1 462 200" fill="none" stroke="var(--muted)" stroke-dasharray="4 4"/>
-  <rect x="308" y="186" width="44" height="28" rx="4" fill="var(--ego)"/>
-  <text x="288" y="226" class="svg-label small" text-anchor="middle">ego</text>
-  <text x="330" y="166" class="svg-label small" text-anchor="middle">0-50 m</text>
-  <text x="330" y="126" class="svg-label small" text-anchor="middle">50-90 m</text>
-  <text x="330" y="88" class="svg-label small" text-anchor="middle">90-120 m</text>
-  <rect x="336" y="169" width="24" height="14" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
-  <rect x="380" y="147" width="24" height="14" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
-  <rect x="426" y="153" width="24" height="14" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
-</svg>
-</div>
+![Concentric radial distance bins around ego. Every object or point falls into the bin of its distance from ego, and every metric key is emitted once per bin in addition to the unbinned value.](figures/design/range.svg)
 
 **Region filter.** `RegionFilter` keeps only the elements whose position, transformed to the map
 frame by the frame's ego pose, falls inside a chosen set of lanelet regions. Detection tests the
@@ -279,73 +260,12 @@ becomes its on-road or on-walkway variant. The bundled configs define the road s
 of the lanelet primitives road, road_shoulder, crosswalk, drivable_area, intersection_area and
 crosswalk_polygon, and the walkway slice as the walkway primitive.
 
-<div class="metrics-fig">
-<svg viewBox="0 0 660 230" width="660" height="230" role="img" aria-labelledby="fig-region-title">
-      <title id="fig-region-title">Bird's-eye view of the lanelet regions: a road band (including a crosswalk stripe, where the car drives) and a separate walkway band; objects are assigned to road, walkway, or neither, and metrics run per region. A car whose center is off the road but whose footprint overhangs it is still included, because membership is any footprint overlap (no threshold), not the center.</title>
-      <rect x="10" y="96" width="640" height="70" rx="6" fill="var(--ego)" opacity="0.14"/>
-      <line x1="10" y1="131" x2="650" y2="131" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="14 12" opacity="0.5"/>
-      <text x="24" y="120" class="svg-label small" fill="var(--ego)">road (drivable lanelet primitives)</text>
-      <rect x="418" y="96" width="30" height="70" fill="var(--ego)" opacity="0.22"/>
-      <text x="433" y="90" class="svg-label small" fill="var(--ego)" text-anchor="middle">crosswalk</text>
-      <rect x="10" y="60" width="640" height="26" rx="5" fill="var(--accent)" opacity="0.16"/>
-      <text x="24" y="52" class="svg-label small" fill="var(--accent-text)">walkway (pedestrian-only)</text>
-      <rect x="40" y="128" width="44" height="24" rx="4" fill="var(--ego)"/>
-      <text x="62" y="182" class="svg-label small" text-anchor="middle">ego</text>
-      <rect x="220" y="112" width="40" height="22" rx="3" fill="var(--obj)"/>
-      <rect x="330" y="134" width="40" height="22" rx="3" fill="var(--obj)"/>
-      <text x="290" y="182" class="svg-label small" text-anchor="middle">road slice</text>
-      <circle cx="520" cy="73" r="8" fill="var(--obj)"/>
-      <text x="520" y="52" class="svg-label small" text-anchor="middle">walkway slice</text>
-      <rect x="560" y="14" width="40" height="18" rx="3" fill="var(--muted)" opacity="0.5"/>
-      <text x="548" y="27" class="svg-label small" text-anchor="end">off-map -> whole-scene only</text>
-      <!-- car with its center off the road but its footprint overhanging onto it -> included (any overlap) -->
-      <rect x="452" y="159" width="52" height="28" rx="3" fill="var(--obj)" opacity="0.9" stroke="var(--ego)" stroke-width="2"/>
-      <line x1="444" y1="166" x2="512" y2="166" stroke="var(--ego)" stroke-width="1.5" stroke-dasharray="4 3"/>
-      <circle cx="478" cy="173" r="3" fill="var(--danger)"/>
-      <text x="478" y="152" class="svg-label strong" fill="var(--obj)" text-anchor="middle">overhangs road -> included</text>
-      <text x="478" y="207" class="svg-label small" fill="var(--muted)" text-anchor="middle">● center off-road</text>
-    </svg>
-</div>
+![Bird's-eye view of the lanelet regions: a road band (including a crosswalk stripe, where the car drives) and a separate walkway band; objects are assigned to road, walkway, or neither, and metrics run per region. A car whose center is off the road but whose footprint overhangs it is still included, because membership is any footprint overlap (no threshold), not the center.](figures/design/region.svg)
 
 An optional margin erodes the outer border of the union of the mapped regions, so noisy points at
 the edge of the mapped surface stop counting in the filtered slice.
 
-<div class="metrics-fig">
-<svg viewBox="0 0 660 250" width="660" height="250" role="img" aria-labelledby="fig-margin-title">
-      <title id="fig-margin-title">The border margin erodes only the outer border of the union of all mapped regions: strips along the top of the walkway and the bottom of the road are excluded, while the internal road-to-walkway border keeps its points on both sides - no dead gap between adjacent regions.</title>
-      <!-- walkway band -->
-      <rect x="10" y="50" width="640" height="42" fill="var(--accent)" opacity="0.16"/>
-      <text x="24" y="78" class="svg-label small" fill="var(--accent-text)">walkway</text>
-      <!-- road band, adjacent below -->
-      <rect x="10" y="92" width="640" height="98" fill="var(--ego)" opacity="0.14"/>
-      <text x="24" y="150" class="svg-label small" fill="var(--ego)">road</text>
-      <!-- eroded strips along the OUTER border of the union -->
-      <rect x="10" y="50" width="640" height="12" fill="var(--danger)" opacity="0.14"/>
-      <rect x="10" y="178" width="640" height="12" fill="var(--danger)" opacity="0.14"/>
-      <line x1="10" y1="62" x2="650" y2="62" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="5 4"/>
-      <line x1="10" y1="178" x2="650" y2="178" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="5 4"/>
-      <text x="340" y="174" class="svg-label small" fill="var(--danger)" text-anchor="middle">outer border ⊖ margin (negative margin) -> excluded</text>
-      <!-- internal border: intact -->
-      <line x1="10" y1="92" x2="650" y2="92" stroke="var(--ink2)" stroke-width="1.5"/>
-      <text x="340" y="110" class="svg-label small" text-anchor="middle">internal border (road <-> walkway) - not eroded, no gap</text>
-      <!-- margin dimension bracket -->
-      <path d="M 626 178 L 634 178 L 634 190 L 626 190" fill="none" stroke="var(--danger)" stroke-width="1.5"/>
-      <text x="620" y="188" class="svg-label small" fill="var(--danger)" text-anchor="end">margin</text>
-      <!-- points: kept near the internal border, both sides -->
-      <circle cx="460" cy="87" r="5" fill="var(--obj)"/>
-      <circle cx="460" cy="98" r="5" fill="var(--obj)"/>
-      <text x="472" y="90" class="svg-label small">kept - both sides</text>
-      <!-- points: dropped inside the eroded strips -->
-      <circle cx="150" cy="56" r="5" fill="var(--obj)" opacity="0.4"/>
-      <text x="162" y="60" class="svg-label small" fill="var(--muted)">dropped</text>
-      <circle cx="150" cy="184" r="5" fill="var(--obj)" opacity="0.4"/>
-      <text x="162" y="188" class="svg-label small" fill="var(--muted)">dropped</text>
-      <!-- kept point well inside the road -->
-      <circle cx="150" cy="135" r="5" fill="var(--obj)"/>
-      <text x="162" y="139" class="svg-label small">kept</text>
-      <text x="330" y="236" class="svg-label small" text-anchor="middle">erosion applies to the union of ALL regions - never per region</text>
-    </svg>
-</div>
+![The border margin erodes only the outer border of the union of all mapped regions: strips along the top of the walkway and the bottom of the road are excluded, while the internal road-to-walkway border keeps its points on both sides - no dead gap between adjacent regions.](figures/design/margin.svg)
 
 **Corridor filter.** `CorridorFilter` keeps only the elements inside a straight corridor ahead of
 ego: a fixed-width forward strip in the ego frame. The strip carries no length bound of its own,
@@ -353,30 +273,7 @@ because every key is range-binned anyway, so the range axis already slices the c
 distance. It needs no map and no pose, so the slice covers every scene. A detection box counts
 when any part of its footprint overlaps the strip.
 
-<div class="metrics-fig">
-<svg viewBox="0 0 660 200" width="660" height="200" role="img" aria-labelledby="fig-strip-title">
-  <title id="fig-strip-title">Bird's-eye view of the straight corridor: a fixed-width forward strip ahead of ego with no length bound. An object inside or overlapping the strip is kept, an object beside or behind it is dropped.</title>
-  <rect x="8" y="8" width="644" height="184" rx="10" fill="var(--surface)" stroke="var(--line)"/>
-  <text x="330" y="32" class="svg-label strong" text-anchor="middle">A fixed-width strip ahead of ego, no map involved</text>
-  <rect x="96" y="86" width="548" height="44" fill="var(--ego)" opacity="0.14"/>
-  <line x1="96" y1="86" x2="644" y2="86" stroke="var(--ego)" stroke-dasharray="5 4" opacity="0.7"/>
-  <line x1="96" y1="130" x2="644" y2="130" stroke="var(--ego)" stroke-dasharray="5 4" opacity="0.7"/>
-  <line x1="96" y1="86" x2="96" y2="130" stroke="var(--ego)" stroke-dasharray="5 4" opacity="0.7"/>
-  <polygon points="628,101 646,108 628,115" fill="var(--ego)" opacity="0.5"/>
-  <rect x="46" y="94" width="50" height="28" rx="4" fill="var(--ego)"/>
-  <text x="71" y="140" class="svg-label small" text-anchor="middle">ego</text>
-  <text x="330" y="166" class="svg-label small" text-anchor="middle">no length bound, distance is sliced by the range bins</text>
-  <line x1="560" y1="86" x2="560" y2="130" stroke="var(--muted)" stroke-width="1" opacity="0.6"/>
-  <text x="560" y="78" class="svg-label small" text-anchor="middle">width</text>
-  <rect x="250" y="98" width="40" height="20" rx="3" fill="var(--obj)"/>
-  <text x="270" y="80" class="svg-label small" fill="var(--obj)" text-anchor="middle">inside -&gt; kept</text>
-  <rect x="380" y="120" width="40" height="20" rx="3" fill="var(--obj)"/>
-  <text x="400" y="52" class="svg-label small" fill="var(--obj)" text-anchor="middle">overlaps -&gt; kept</text>
-  <line x1="400" y1="58" x2="400" y2="116" stroke="var(--muted)" stroke-width="1" opacity="0.5"/>
-  <rect x="250" y="44" width="40" height="20" rx="3" fill="var(--obj)" opacity="0.5"/>
-  <text x="170" y="58" class="svg-label small" fill="var(--muted)" text-anchor="middle">beside -&gt; dropped</text>
-</svg>
-</div>
+![Bird's-eye view of the straight corridor: a fixed-width forward strip ahead of ego with no length bound. An object inside or overlapping the strip is kept, an object beside or behind it is dropped.](figures/design/strip.svg)
 
 **Collision filter.** `CollisionFilter` keeps only the elements inside the ego collision area,
 everything ego could collide with within the horizon under bounded steering, clipped to the
@@ -386,35 +283,7 @@ box counts when any part of its footprint meets the area, a segmentation point w
 inside. Only ego is propagated here and every element is tested where it stands; the objects'
 own reachable sets enter through the collision metrics, not through the filter.
 
-<div class="metrics-fig">
-<svg viewBox="0 0 660 220" width="660" height="220" role="img" aria-labelledby="fig-collision-title">
-      <title id="fig-collision-title">Bird's-eye view: the collision area is everything ego could collide with within the horizon at the lane speed limit under bounded steering, hard-clipped to the road; an object inside is kept, one off the road or beyond the horizon is dropped.</title>
-      <defs><clipPath id="collision-clip"><rect x="8" y="70" width="644" height="84"/></clipPath></defs>
-      <rect x="8" y="34" width="644" height="36" fill="var(--chip-bg)" opacity="0.55"/>
-      <text x="16" y="28" class="svg-label small">sidewalk</text>
-      <rect x="8" y="70" width="644" height="84" rx="6" fill="var(--chip-bg)"/>
-      <text x="644" y="148" class="svg-label small" text-anchor="end">road (drivable)</text>
-      <!-- collision area drawn extending off-road, then hard-clipped to the road -->
-      <g clip-path="url(#collision-clip)">
-        <path d="M 86 102 C 146 102 196 62 206 6 C 306 26 358 76 358 112 C 358 148 306 198 206 218 C 196 162 146 122 86 122 Z" fill="var(--ego)" opacity="0.16"/>
-        <path d="M 86 102 C 146 102 196 62 206 6" fill="none" stroke="var(--ego)" stroke-width="1.8" opacity="0.75"/>
-        <path d="M 86 122 C 146 122 196 162 206 218" fill="none" stroke="var(--ego)" stroke-width="1.8" opacity="0.75"/>
-        <path d="M 206 6 C 306 26 358 76 358 112 C 358 148 306 198 206 218" fill="none" stroke="var(--ego)" stroke-width="1.8" stroke-dasharray="6 5" opacity="0.75"/>
-      </g>
-      <rect x="40" y="100" width="46" height="24" rx="4" fill="var(--ego)"/>
-      <text x="63" y="94" class="svg-label strong" text-anchor="middle">ego</text>
-      <!-- object inside the region -->
-      <rect x="268" y="102" width="40" height="20" rx="3" fill="var(--obj)"/>
-      <text x="288" y="96" class="svg-label strong" fill="var(--obj)" text-anchor="middle">in path -> kept</text>
-      <!-- object on the sidewalk (region is clipped there) -->
-      <rect x="268" y="42" width="40" height="20" rx="3" fill="var(--obj)" opacity="0.5"/>
-      <text x="366" y="56" class="svg-label small" fill="var(--muted)">off road -> dropped</text>
-      <!-- object beyond the horizon reach -->
-      <rect x="560" y="102" width="40" height="20" rx="3" fill="var(--obj)" opacity="0.5"/>
-      <text x="580" y="172" class="svg-label small" fill="var(--muted)" text-anchor="middle">beyond the horizon -> dropped</text>
-      <text x="150" y="206" class="svg-label small">lane speed limit + tightest feasible turn, clipped at the road edge</text>
-    </svg>
-</div>
+![Bird's-eye view: the collision area is everything ego could collide with within the horizon at the lane speed limit under bounded steering, hard-clipped to the road; an object inside is kept, one off the road or beyond the horizon is dropped.](figures/design/collision.svg)
 
 **Class catalog.** Every dataset family keeps a class catalog per task in
 `configs/metrics/<dataset>/<task>/class_catalog/`, one row per class name with its behaviour group,
@@ -455,80 +324,12 @@ clipped to the drivable area and reduced to the part still connected to the driv
 rectangle sits around the pose's reference point: a detection box is centred, ego is measured at
 its rear axle.
 
-<div class="metrics-fig">
-<svg viewBox="0 0 700 300" width="700" height="300" role="img" aria-labelledby="fig-reach-title">
-      <title id="fig-reach-title">Bird's-eye worst-case collision model: ego expands to everything its body can sweep at maximum speed under its tightest feasible left/right turn - constant-curvature arcs that keep their curvature right up to the road edge, where the drivable area hard-clips them with a sharp corner. Only the forward half is drawn, reverse travel mirrors it behind ego. A crossing pedestrian expands an isotropic disc; a stationary barrier stays put. TTC is the first time a set meets ego's region.</title>
-      <defs><clipPath id="road-clip"><rect x="0" y="92" width="700" height="150"/></clipPath></defs>
-      <rect x="0" y="46" width="700" height="46" fill="var(--chip-bg)" opacity="0.55"/>
-      <text x="34" y="40" class="svg-label small">sidewalk</text>
-      <rect x="0" y="92" width="700" height="150" fill="var(--chip-bg)" rx="4"/>
-      <text x="612" y="234" class="svg-label small" text-anchor="end">road (drivable)</text>
-      <!-- collision area + its arcs are drawn extending off-road, then hard-clipped to the road -->
-      <g clip-path="url(#road-clip)">
-        <path d="M 90 156 C 150 156 200 108 210 44 C 316 66 372 116 372 167 C 372 218 316 268 210 290 C 200 226 150 178 90 178 Z" fill="var(--ego)" opacity="0.16"/>
-        <path d="M 90 156 C 150 156 200 108 210 44" fill="none" stroke="var(--ego)" stroke-width="1.8" opacity="0.75"/>
-        <path d="M 90 178 C 150 178 200 226 210 290" fill="none" stroke="var(--ego)" stroke-width="1.8" opacity="0.75"/>
-        <path d="M 210 44 C 316 66 372 116 372 167 C 372 218 316 268 210 290" fill="none" stroke="var(--ego)" stroke-width="1.8" stroke-dasharray="6 5" opacity="0.75"/>
-        <path d="M 90 167 L 372 167" fill="none" stroke="var(--ego)" stroke-width="1" opacity="0.3" stroke-dasharray="4 4"/>
-        <path d="M 90 167 Q 235 150 322 112" fill="none" stroke="var(--ego)" stroke-width="1" opacity="0.3"/>
-        <path d="M 90 167 Q 235 184 322 222" fill="none" stroke="var(--ego)" stroke-width="1" opacity="0.3"/>
-      </g>
-      <!-- time ticks along the straight centerline -->
-      <circle cx="160" cy="167" r="2.5" fill="var(--ego)"/><text x="160" y="182" class="svg-label small" text-anchor="middle">1</text>
-      <circle cx="231" cy="167" r="2.5" fill="var(--ego)"/><text x="231" y="182" class="svg-label small" text-anchor="middle">2</text>
-      <circle cx="301" cy="167" r="2.5" fill="var(--ego)"/><text x="301" y="182" class="svg-label small" text-anchor="middle">3 s</text>
-      <rect x="44" y="154" width="46" height="26" rx="4" fill="var(--ego)"/>
-      <text x="67" y="148" class="svg-label strong" text-anchor="middle">ego</text>
-      <text x="150" y="284" class="svg-label small">worst case: max speed + tightest turn, hard-clipped at the road edge (reverse is the mirror image)</text>
-      <!-- crossing pedestrian + isotropic disc -->
-      <circle cx="235" cy="62" r="48" fill="var(--obj)" opacity="0.08"/>
-      <circle cx="235" cy="62" r="48" fill="none" stroke="var(--obj)" stroke-width="1.5" stroke-dasharray="5 5" opacity="0.6"/>
-      <circle cx="235" cy="62" r="7" fill="var(--obj)"/>
-      <text x="150" y="30" class="svg-label small">pedestrian * disc</text>
-      <circle cx="235" cy="99" r="9" fill="none" stroke="var(--danger)" stroke-width="2.5"/>
-      <circle cx="235" cy="99" r="2.5" fill="var(--danger)"/>
-      <text x="486" y="118" class="svg-label strong" text-anchor="middle">set ∩ ego region -> finite TTC</text>
-      <!-- stationary barrier inside the region -->
-      <rect x="330" y="160" width="13" height="22" rx="2" fill="var(--muted)"/>
-      <text x="336" y="155" class="svg-label small" text-anchor="middle">barrier</text>
-      <circle cx="336" cy="170" r="9" fill="none" stroke="var(--danger)" stroke-width="2.5"/>
-      <circle cx="336" cy="170" r="2.5" fill="var(--danger)"/>
-    </svg>
-</div>
+![Bird's-eye worst-case collision model: ego expands to everything its body can sweep at maximum speed under its tightest feasible left/right turn - constant-curvature arcs that keep their curvature right up to the road edge, where the drivable area hard-clips them with a sharp corner. Only the forward half is drawn, reverse travel mirrors it behind ego. A crossing pedestrian expands an isotropic disc; a stationary barrier stays put. TTC is the first time a set meets ego's region.](figures/design/reach.svg)
 
 The time to collision (TTC) of an object is the first time step at which its collision set and
 ego's overlap. An object that cannot reach ego within the horizon has an infinite TTC.
 
-<div class="metrics-fig">
-<svg viewBox="0 0 700 210" width="700" height="210" role="img" aria-labelledby="fig-lead-title">
-      <title id="fig-lead-title">A lead vehicle at the same speed: ego keeps advancing to the right while the lead may brake or reverse, so the collision sets grow towards each other and meet after about one second - matched speed gives no protection.</title>
-      <rect x="0" y="66" width="700" height="96" fill="var(--chip-bg)" rx="4"/>
-      <line x1="0" y1="114" x2="700" y2="114" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="14 12" opacity="0.4"/>
-      <!-- ego forward reach and lead reverse reach, growing towards each other -->
-      <rect x="98" y="118" width="150" height="28" rx="6" fill="var(--ego)" opacity="0.18"/>
-      <rect x="248" y="119" width="112" height="26" rx="6" fill="var(--obj)" opacity="0.18"/>
-      <!-- t=now: ego + lead -->
-      <rect x="52" y="120" width="46" height="24" rx="4" fill="var(--ego)"/>
-      <text x="75" y="160" class="svg-label small" text-anchor="middle">ego (t)</text>
-      <rect x="360" y="121" width="42" height="22" rx="4" fill="var(--obj)"/>
-      <text x="381" y="160" class="svg-label small" text-anchor="middle">lead (t)</text>
-      <!-- ego drives on -->
-      <path d="M 104 132 L 240 132" stroke="var(--ego)" stroke-width="1.6" stroke-dasharray="5 4"/>
-      <path d="M 232 127 L 242 132 L 232 137" fill="none" stroke="var(--ego)" stroke-width="1.6"/>
-      <text x="172" y="94" class="svg-label small" text-anchor="middle" opacity="0.85">ego keeps going</text>
-      <!-- lead brakes or reverses -->
-      <path d="M 354 132 L 256 132" stroke="var(--obj)" stroke-width="1.6" stroke-dasharray="5 4"/>
-      <path d="M 264 127 L 254 132 L 264 137" fill="none" stroke="var(--obj)" stroke-width="1.6"/>
-      <text x="305" y="94" class="svg-label small" text-anchor="middle" opacity="0.85">lead brakes or reverses</text>
-      <!-- meeting point -->
-      <line x1="248" y1="108" x2="248" y2="156" stroke="var(--danger)" stroke-width="2"/>
-      <text x="248" y="184" class="svg-label small" text-anchor="middle" fill="var(--danger)">sets meet: TTC ~ 1 s</text>
-      <!-- the same road, seen from above, is what a following ego actually risks -->
-      <rect x="540" y="121" width="42" height="22" rx="4" fill="var(--obj)" opacity="0.28"/>
-      <text x="561" y="94" class="svg-label small" text-anchor="middle" opacity="0.75">lead at matched speed (t+1)</text>
-      <text x="350" y="40" class="svg-label strong" text-anchor="middle">matched speed is no protection -> the gap closes at the sum of both speeds</text>
-    </svg>
-</div>
+![A lead vehicle at the same speed: ego keeps advancing to the right while the lead may brake or reverse, so the collision sets grow towards each other and meet after about one second - matched speed gives no protection.](figures/design/lead.svg)
 
 The model runs on the following constants. Values marked config are set in the bundled dataset
 configs and tunable there, the rest are code defaults.

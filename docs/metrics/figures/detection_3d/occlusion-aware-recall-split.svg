@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 240" width="660" height="240" role="img" aria-labelledby="fig-occl-title">
+  <title id="fig-occl-title">Bird's-eye scene: a ground-truth box behind an occluder receives no sensor returns and is occluded, a box outside the shadow collects hits and is visible.</title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="8" y="8" width="644" height="224" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="330" y="32" class="svg-label strong" text-anchor="middle">A box behind an occluder returns no points</text>
+  <text x="30" y="64" class="svg-label small">visible suite keeps hit boxes, the overall suite keeps all,</text>
+  <text x="30" y="80" class="svg-label small">the recall gap between them is the occlusion effect</text>
+  <polygon points="180,118 640,48 640,230 180,150" fill="var(--muted)" opacity="0.12"/>
+  <rect x="36" y="118" width="46" height="30" rx="4" fill="var(--ego)"/>
+  <text x="59" y="166" class="svg-label small" text-anchor="middle">ego</text>
+  <rect x="180" y="118" width="90" height="32" fill="var(--ink2)" opacity="0.25"/>
+  <rect x="180" y="118" width="90" height="32" fill="none" stroke="var(--ink2)"/>
+  <text x="225" y="110" class="svg-label small" text-anchor="middle">occluder</text>
+  <rect x="480" y="116" width="60" height="36" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="510" y="172" class="svg-label small" text-anchor="middle">0 points -&gt; occluded</text>
+  <rect x="300" y="178" width="60" height="36" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
+  <circle cx="300" cy="184" r="2.5" fill="var(--accent)"/>
+  <circle cx="300" cy="192" r="2.5" fill="var(--accent)"/>
+  <circle cx="300" cy="200" r="2.5" fill="var(--accent)"/>
+  <circle cx="300" cy="208" r="2.5" fill="var(--accent)"/>
+  <text x="330" y="228" class="svg-label small" text-anchor="middle">hits -&gt; visible</text>
+</svg>
