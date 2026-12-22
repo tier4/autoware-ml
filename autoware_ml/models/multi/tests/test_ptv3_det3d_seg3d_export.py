@@ -19,7 +19,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 import torch
 
@@ -28,12 +30,19 @@ from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
+from autoware_ml.deployment.evaluation.evaluator import evaluate_predictions
+from autoware_ml.deployment.evaluation.report import EvaluationBackend
 from autoware_ml.deployment.graphs import GraphTensor, run_deployment_in_torch
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
     assert_same_detection3d_predictions,
     assert_same_segmentation3d_predictions,
 )
+from autoware_ml.metrics.base import EvalStage, MetricSuite
+from autoware_ml.metrics.detection3d.mean_ap import MeanAP
+from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
+from autoware_ml.metrics.segmentation3d.iou import IoU
+from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.detection3d.tests.head_output_fixtures import (
     build_transfusion_outputs,
@@ -48,8 +57,10 @@ from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSa
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
     CLASS_NAMES,
+    build_batch,
     build_bev_neck,
     build_inputs,
+    build_preprocessor,
     build_ptv3_encoder,
     build_seg3d_head,
     build_seg3d_model,
@@ -66,7 +77,7 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
     seg3d_head_export_input_names,
 )
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
-from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor, DataPreprocessorModule
 from autoware_ml.utils.checkpoints import apply_matching_weights
 
 JOINT_EXPORT_OUTPUT_NAMES = [
@@ -280,20 +291,26 @@ def _save_detection3d_checkpoint(
 
 
 def _build_det3d_seg3d_model(
-    patch_sizes: Sequence[int] = (4, 4), bbox_head: torch.nn.Module | None = None
+    patch_sizes: Sequence[int] = (4, 4),
+    bbox_head: torch.nn.Module | None = None,
+    preprocessor_modules: Sequence[DataPreprocessorModule] = (),
+    metric_suites: Sequence[MetricSuite] = (),
 ) -> PTv3Det3DSeg3DModel:
     """Return a small joint PTv3 model over the test encoder.
 
     Args:
         patch_sizes: Attention window of every level, the input level first.
         bbox_head: Detection head of the model, ``None`` for a small TransFusion head.
+        preprocessor_modules: Runtime preprocessing of the model, none by default.
+        metric_suites: Metric suites of the model, none by default.
 
     Returns:
         The joint model on the CPU.
     """
     return PTv3Det3DSeg3DModel(
         log_dict_configs=LogDictConfigs(prog_bar=False),
-        data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
+        metric_suites=metric_suites,
+        data_preprocessor=DataPreprocessor(preprocessor_modules=preprocessor_modules),
         encoder=build_ptv3_encoder(patch_sizes=patch_sizes),
         voxel_encoder=SweepSplitVoxelFeatureEncoder(),
         seg3d_head=build_seg3d_head(patch_sizes=patch_sizes),
@@ -443,43 +460,54 @@ def test_ptv3_det3d_seg3d_seg3d_logits_invariant_to_det3d_branch_pass() -> None:
 
 
 class TestJointDeployedPredictions(unittest.TestCase):
-    """The outputs of the two deployed heads are decoded as forward()'s are."""
+    """The outputs of the two deployed heads are decoded and scored as forward()'s are."""
+
+    def setUp(self) -> None:
+        """Build the joint model with both metric suites, and random outputs for one batch.
+
+        The outputs are held typed, as ``forward()`` returns them, and under the names of the
+        two deployed head graphs. The detection head keeps every proposal.
+        """
+        torch.manual_seed(0)
+        self.model = _build_det3d_seg3d_model(
+            bbox_head=build_transfusion_head(score_threshold_configs=None),
+            preprocessor_modules=[build_preprocessor()],
+            metric_suites=[
+                Detection3DMetricSuite(components=[MeanAP()], class_names=CLASS_NAMES, ranges=()),
+                Segmentation3DConfusionMatrixMetricSuite(
+                    components=[IoU()], num_classes=3, class_names=("road", "car", "tree")
+                ),
+            ],
+        ).eval()
+        self.collated = build_batch()
+        self.batch = self.model.on_after_batch_transfer(self.collated, dataloader_idx=0)
+        det3d_outputs = build_transfusion_outputs(
+            random_transfusion_branches(len(CLASS_NAMES), self.model.bbox_head.num_proposals)
+        )
+        logits = torch.randn(self.batch.voxels_data.voxels.shape[0], 3)
+        self.outputs = ModelOutputs(
+            detection3d_head_outputs=Detection3DHeadOutputs(
+                center_head_outputs=None, transfusion_head_outputs=det3d_outputs
+            ),
+            segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits),
+        )
+        names = self.model.bbox_head.export_output_names
+        probs = logits.softmax(dim=1)
+        self.deployed_outputs = {"pred_labels": probs.argmax(dim=1), "pred_probs": probs}
+        self.deployed_outputs.update(zip(names, det3d_outputs.export_tensors(names)))
 
     def test_deployed_predictions_equal_the_predictions_of_the_typed_outputs(self) -> None:
         """Test that the named outputs of both heads give the predictions the typed ones give.
 
-        Input: random detection head outputs of a head that keeps every proposal and random
-            voxel logits, typed as forward() returns them and under the names of the two
-            deployed head graphs.
+        Input: the random outputs of both heads, typed and by name.
         Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
             gives: the same boxes, and the same labels and probabilities for the same points.
         Check: every tensor of the detection sample and of the segmentation predictions,
             exactly.
         """
-        torch.manual_seed(0)
-        model = _build_det3d_seg3d_model(
-            bbox_head=build_transfusion_head(score_threshold_configs=None)
-        ).eval()
-        batch = build_inputs()
-        det3d_outputs = build_transfusion_outputs(
-            random_transfusion_branches(len(CLASS_NAMES), model.bbox_head.num_proposals)
-        )
-        logits = torch.randn(batch.voxels_data.voxels.shape[0], 3)
-        reference = model.decode_outputs(
-            batch,
-            ModelOutputs(
-                detection3d_head_outputs=Detection3DHeadOutputs(
-                    center_head_outputs=None, transfusion_head_outputs=det3d_outputs
-                ),
-                segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits),
-            ),
-        )
-        names = model.bbox_head.export_output_names
-        probs = logits.softmax(dim=1)
-        deployed_outputs = {"pred_labels": probs.argmax(dim=1), "pred_probs": probs}
-        deployed_outputs.update(zip(names, det3d_outputs.export_tensors(names)))
+        reference = self.model.decode_outputs(self.batch, self.outputs)
 
-        deployed = model.decode_deployed_outputs(batch, deployed_outputs)
+        deployed = self.model.decode_deployed_outputs(self.batch, self.deployed_outputs)
 
         (sample,) = deployed.detection3d_predictions
         (expected,) = reference.detection3d_predictions
@@ -487,3 +515,42 @@ class TestJointDeployedPredictions(unittest.TestCase):
         assert_same_segmentation3d_predictions(
             deployed.segmentation3d_predictions, reference.segmentation3d_predictions
         )
+
+    def test_the_evaluation_of_the_deployed_outputs_gives_the_metrics_of_a_test_run(self) -> None:
+        """Test that the deployed evaluation scores both tasks as Lightning's test loop does.
+
+        Input: the evaluation of two batches over the named outputs, and a test run of the same
+            two batches over the typed outputs.
+        Expected: the evaluation scores two samples and reports every metric of both suites
+            with the value the test run logs; the headline metrics have a value above zero.
+        Check: the sample count, the names and values of the headline metrics, and the whole
+            metric mapping against the logged one.
+        """
+        (result,) = evaluate_predictions(
+            self.model,
+            {
+                EvaluationBackend.TENSORRT: lambda batch: self.model.decode_deployed_outputs(
+                    batch, self.deployed_outputs
+                )
+            },
+            self.model.deployment_reset,
+            [self.collated, self.collated],
+            EvalStage.TEST,
+            num_samples=-1,
+        )
+
+        self.model.on_test_epoch_start()
+        for index in range(2):
+            self.model.on_test_batch_end(self.outputs, self.batch, index)
+        with patch.object(self.model, "log_dict") as log_dict_mock:
+            self.model.on_test_epoch_end()
+        (logged,) = log_dict_mock.call_args.args
+
+        self.assertEqual(result.num_samples, 2)
+        self.assertEqual(
+            {(key.prefix, key.name) for key in result.headline_keys},
+            {("det3d", "mAP"), ("seg3d", "mIoU"), ("seg3d", "fwIoU")},
+        )
+        for key in result.headline_keys:
+            self.assertGreater(result.metrics.metric_value(key), 0.0)
+        np.testing.assert_equal(result.metrics.to_log_dict("test"), logged)
