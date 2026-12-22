@@ -25,14 +25,14 @@ import torch.nn.functional as F
 from jaxtyping import Bool, Float, Int64
 
 from autoware_ml.models.common.anchors import Anchors
+from autoware_ml.models.detection3d.task_modules.bbox_coders import (
+    NORMALIZED_BOX3D_DIM,
+    NormalizedBox3DChannel,
+)
 from autoware_ml.models.detection3d.task_modules.streaming import (
     StreamContinuity,
     topk_gather,
     transform_reference_points,
-)
-from autoware_ml.models.detection3d.task_modules.bbox_coders import (
-    NORMALIZED_BOX3D_DIM,
-    NormalizedBox3DChannel,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.banks.bank_state import (
     BankState,
