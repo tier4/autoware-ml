@@ -158,6 +158,8 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 
 One record per motion forecasting sample. The tracks and the map are not stored in the struct; they are read at sample time, the way point clouds are loaded. A scenario dataset such as Argoverse 2 names its tracks and map files relative to the database root, a recording dataset such as T4Dataset leaves the paths null and serves the boxes of the frame records of the window as tracks. The column is null for the records of a perception database.
 
+The agent tracks come from the `motion` dataset task (`MotionTask`) as an `AgentTracksSample`, over a window of past and future steps at a fixed period. The dataset gives the task the source of its tracks: `Argoverse2AgentTracks` reads the tracks file the struct names and takes every n-th step of it, so the task period must be a whole multiple of the 0.1 s source period. An agent observed at no step of the window is left out.
+
 | Field                  | Polars type | Description                                                                                         |
 | ---------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
 | `dataset_format`       | `String`    | `DatasetFormat` value naming the dataset family, which fixes the reader and which fields are set    |
