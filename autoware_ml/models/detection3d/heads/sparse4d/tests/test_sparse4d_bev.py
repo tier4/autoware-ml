@@ -35,9 +35,9 @@ from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state impor
     TemporalStateInputs,
 )
 from autoware_ml.models.detection3d.ptv3 import PTv3BEVEncoder
-from autoware_ml.models.sparse4d.lidar_stages import PTv3StageBEVPyramid
+from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3StageBEVPyramid
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import POINT_CLOUD_RANGE
-from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
+from autoware_ml.models.multi.sparse4d.tests.sparse4d_fixtures import (
     build_sparse4d_head,
     forward_frame,
     gt_batch,

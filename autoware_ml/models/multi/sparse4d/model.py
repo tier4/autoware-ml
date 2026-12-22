@@ -58,13 +58,13 @@ from autoware_ml.models.multi.detection3d_frames import (
     detection3d_gt_batch,
     empty_unsupervised_predictions,
 )
-from autoware_ml.models.sparse4d.export import (
+from autoware_ml.models.multi.sparse4d.export import (
     LIDAR_ENCODER_GRAPH,
     SEG3D_HEAD_GRAPH,
     SPARSE4D_EXPORT_OUTPUT_NAMES,
     Sparse4DHeadExportModule,
 )
-from autoware_ml.models.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid
+from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (

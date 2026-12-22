@@ -35,7 +35,7 @@ from autoware_ml.models.detection3d.ptv3 import (
     det3d_head_export_input_names,
     rebuild_point_chain,
 )
-from autoware_ml.models.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid, SparseStage
+from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid, SparseStage
 
 # Graph names of the Sparse4D export. The encoder and the segmentation head are the PTv3
 # graphs under these names.

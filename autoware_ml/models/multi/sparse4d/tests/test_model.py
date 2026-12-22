@@ -45,7 +45,10 @@ from autoware_ml.models.detection3d.ptv3 import (
     det3d_head_export_input_names,
     rebuild_point_chain,
 )
-from autoware_ml.models.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid, PTv3StageBEVPyramid
+from autoware_ml.models.multi.sparse4d.lidar_stages import (
+    PTv3Det3DFeaturePyramid,
+    PTv3StageBEVPyramid,
+)
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
     POINT_CLOUD_RANGE,
     build_inputs,
@@ -62,7 +65,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state impor
     TemporalStateInputs,
 )
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
-from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
+from autoware_ml.models.multi.sparse4d.tests.sparse4d_fixtures import (
     build_sparse4d_head,
     fp32_export_modules,
     gt_batch,
@@ -70,11 +73,11 @@ from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
     random_stage,
 )
 from autoware_ml.models.module_base_model import LogDictConfigs
-from autoware_ml.models.sparse4d.export import (
+from autoware_ml.models.multi.sparse4d.export import (
     SPARSE4D_EXPORT_OUTPUT_NAMES,
     Sparse4DHeadExportModule,
 )
-from autoware_ml.models.sparse4d.model import Sparse4DModel
+from autoware_ml.models.multi.sparse4d.model import Sparse4DModel
 from autoware_ml.models.segmentation3d.encoders.voxel import SweepSplitVoxelFeatureEncoder
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
