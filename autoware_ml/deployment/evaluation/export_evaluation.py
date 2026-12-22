@@ -193,8 +193,9 @@ def evaluate_export(
     """Score the deployed function of an export on a split, in PyTorch and on its engines.
 
     The split is loaded one sample per batch, as the deployed functions and the Autoware
-    nodes run. The settings and every metric of both backends are written to
-    ``evaluation.json`` in the artifacts directory.
+    nodes run, and unshuffled, so both backends score the same samples. The settings and
+    every metric of both backends are written to ``evaluation.json`` in the artifacts
+    directory.
 
     Args:
         cfg: The ``deploy.evaluation`` section.
@@ -218,7 +219,8 @@ def evaluate_export(
     datamodule.prepare_data()
     datamodule.setup("validate" if cfg.split == "val" else "test")
     dataloader = datamodule.build_dataloader(
-        SplitType(cfg.split), replace(cfg.dataloader_config(datamodule), batch_size=1)
+        SplitType(cfg.split),
+        replace(cfg.dataloader_config(datamodule), batch_size=1, shuffle=False),
     )
     results = evaluate_tensorrt_deployment(model, runner, dataloader, cfg.stage, cfg.num_samples)
     settings = {
