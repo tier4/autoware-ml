@@ -57,15 +57,15 @@ The `lidar_encoder` and `seg3d_head` graphs are the PTv3 encoder and segmentatio
 
 ## Implementation
 
-| Path                                              | Description                                               |
-| ------------------------------------------------- | --------------------------------------------------------- |
-| `autoware_ml/models/sparse4d/model.py`            | Sparse4D Lightning model wrapper                          |
-| `autoware_ml/models/sparse4d/lidar_stages.py`     | Fused PTv3 stages and BEV maps the detection head samples |
-| `autoware_ml/models/detection3d/heads/sparse4d/`  | Sparse4D temporal query detection head and its blocks     |
-| `autoware_ml/anchors/`                            | Builders of the anchors derived from the data             |
-| `autoware_ml/ops/deformable_aggregation/`         | Sparse4D keypoint sampling export operators               |
-| `autoware_ml/datamodule/streaming_data_module.py` | Datamodule streaming the frames of every scenario         |
-| `autoware_ml/configs/tasks/multi/sparse4d/`       | Sparse4D experiment configurations                        |
+| Path                                                | Description                                               |
+| --------------------------------------------------- | --------------------------------------------------------- |
+| `autoware_ml/models/multi/sparse4d/model.py`        | Sparse4D Lightning model wrapper                          |
+| `autoware_ml/models/multi/sparse4d/lidar_stages.py` | Fused PTv3 stages and BEV maps the detection head samples |
+| `autoware_ml/models/detection3d/heads/sparse4d/`    | Sparse4D temporal query detection head and its blocks     |
+| `autoware_ml/anchors/`                              | Builders of the anchors derived from the data             |
+| `autoware_ml/ops/deformable_aggregation/`           | Sparse4D keypoint sampling export operators               |
+| `autoware_ml/datamodule/streaming_data_module.py`   | Datamodule streaming the frames of every scenario         |
+| `autoware_ml/configs/tasks/multi/sparse4d/`         | Sparse4D experiment configurations                        |
 
 ## Acknowledgment
 

@@ -24,7 +24,7 @@ import numpy as np
 import torch
 from jaxtyping import Bool, Float, Int64, Integer
 
-from autoware_ml.models.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
+from autoware_ml.models.multi.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DHeadOutputs
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
@@ -39,7 +39,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
     Sparse4DHead,
     Sparse4DTrackingConfig,
 )
-from autoware_ml.models.sparse4d.lidar_stages import PTv3StageBEVPyramid, SparseStage
+from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3StageBEVPyramid, SparseStage
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import POINT_CLOUD_RANGE
 
 

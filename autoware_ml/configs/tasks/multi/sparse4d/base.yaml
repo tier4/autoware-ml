@@ -104,7 +104,7 @@ deploy:
     enabled: false
 
 model:
-  _target_: autoware_ml.models.sparse4d.model.Sparse4DModel
+  _target_: autoware_ml.models.multi.sparse4d.model.Sparse4DModel
   _convert_: all
   metric_suites: ${metric_suites}
   log_dict_configs:
@@ -121,7 +121,7 @@ model:
   partial_annotations: null
 
   det_fusion:
-    _target_: autoware_ml.models.sparse4d.lidar_stages.PTv3Det3DFeaturePyramid
+    _target_: autoware_ml.models.multi.sparse4d.lidar_stages.PTv3Det3DFeaturePyramid
     stage_channels: ???
     out_channels: 256
 
@@ -181,7 +181,7 @@ model:
     # Samples the sparse voxels and the projected stages of the BEV pyramid
     sample_voxels: true
     bev_pyramid:
-      _target_: autoware_ml.models.sparse4d.lidar_stages.PTv3StageBEVPyramid
+      _target_: autoware_ml.models.multi.sparse4d.lidar_stages.PTv3StageBEVPyramid
       point_cloud_range: ${point_cloud_range}
       grid_size: ${grid_size}
       stage_strides: ${det_feature_strides}
