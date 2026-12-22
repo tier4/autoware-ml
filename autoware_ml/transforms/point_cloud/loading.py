@@ -296,11 +296,24 @@ class LoadPointsFromFile(BaseTransform):
 
         Returns:
             Updated ModelGTSample instance with a loaded `point_cloud_data` array.
+
+        Raises:
+            ValueError: If the sample has no lidar frame, or its record is kept in another frame
+                than the one the point cloud is stored in.
         """
         if not model_gt_sample.lidar_point_cloud_samples:
             raise ValueError("No lidar point cloud samples found in the ModelGTSample.")
 
-        # The first frame of the record is the current frame
+        # The first frame of the record is the current frame, served as it is stored
+        current_frame = model_gt_sample.lidar_point_cloud_samples[0]
+        frame_to_sensor = current_frame.lidar_sensor_to_lidar_sweep_matrix
+        if not torch.equal(frame_to_sensor, torch.eye(4, dtype=frame_to_sensor.dtype)):
+            raise ValueError(
+                f"The point cloud {current_frame.point_cloud_path} is not stored in the frame of "
+                "its record, whose boxes and camera projections would not line up with the "
+                "points. Read the points of a database that keeps its records in the frame of "
+                "its lidar files."
+            )
         lidar_points = self.load_points_from_samples(0, model_gt_sample.lidar_point_cloud_samples)
         return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(
             self.far_from_origin(lidar_points)

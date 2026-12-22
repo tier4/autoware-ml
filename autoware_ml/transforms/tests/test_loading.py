@@ -344,6 +344,22 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
         assert loaded.point_cloud_data is not None
         self.assertEqual(len(loaded.point_cloud_data), NUM_POINTS)
 
+    def test_rejects_a_record_kept_in_another_frame_than_its_point_cloud(self) -> None:
+        """
+        Input: a current frame whose record is kept 2 m off the sensor frame of its point file,
+        as a database storing its boxes in the ego frame declares it.
+        Expected: the loader raises instead of serving points that would not line up with the
+        boxes of the record.
+        """
+        offset = torch.eye(4, dtype=torch.float32)
+        offset[2, 3] = -2.0
+        frames = [
+            self.write_frame(0, time_offset=0.0)._replace(lidar_sensor_to_lidar_sweep_matrix=offset)
+        ]
+
+        with self.assertRaisesRegex(ValueError, "not stored in the frame of its record"):
+            self.build_sample(frames)
+
     def test_rejects_a_column_the_frame_does_not_store(self) -> None:
         """
         Input: a frame storing four features read with a pipeline asking for five.

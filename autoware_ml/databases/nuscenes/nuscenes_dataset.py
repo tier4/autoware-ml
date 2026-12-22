@@ -37,6 +37,7 @@ from autoware_ml.databases.nuscenes.nuscenes_records_generator import (
 from autoware_ml.databases.nuscenes.nuscenes_scenarios import NuScenesScenarios
 from autoware_ml.databases.box3d_pipelines.box3d_pipeline import Box3DPipeline
 from autoware_ml.databases.taxonomy import LabelVocabulary
+from autoware_ml.types.spatial import CoordinateSystem
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +52,15 @@ class NuScenesRecordsGeneratorWorkerParams:
       database_root_path: Root path of the NuScenes database.
       scenario_data: Scenario data.
       lidar_pointcloud_num_features: Number of features in the lidar pointcloud.
+      box3d_pipelines: List of box 3D pipelines to process the box 3D annotations.
+      box3d_coordinate: Frame of the records.
     """
 
     database_root_path: str
     scenario_data: ScenarioData
     lidar_pointcloud_num_features: int
     box3d_pipelines: Sequence[Box3DPipeline]
+    box3d_coordinate: CoordinateSystem
 
 
 def _apply_nuscenes_records_generator(
@@ -76,6 +80,7 @@ def _apply_nuscenes_records_generator(
         scenario_data=worker_params.scenario_data,
         lidar_pointcloud_num_features=worker_params.lidar_pointcloud_num_features,
         box3d_pipelines=worker_params.box3d_pipelines,
+        box3d_coordinate=worker_params.box3d_coordinate,
     )
     return nuscenes_records_generator.generate_dataset_records()
 
@@ -95,6 +100,7 @@ class NuScenesDataset(BaseDatabase):
         vocabulary: LabelVocabulary,
         box3d_pipelines: Sequence[Box3DPipeline],
         lidar_intensity_scale: float,
+        box3d_coordinate: CoordinateSystem,
     ) -> None:
         """
         Initialize NuScenes dataset. Please refer to the BaseDatabase class for more details.
@@ -111,7 +117,18 @@ class NuScenesDataset(BaseDatabase):
           box3d_pipelines: List of box 3D pipelines to process the box 3D annotations.
           lidar_intensity_scale: Intensity value of the strongest return in the stored point
             clouds.
+          box3d_coordinate: Frame the records keep their boxes, camera projections and frame
+            pose in: ``LIDAR_COMMON`` for the sensor frame of LIDAR_TOP, ``EGO`` for the ego
+            frame, as the T4 databases store theirs. See ``NuScenesRecordsGenerator``.
+
+        Raises:
+          TypeError: If the frame is not a member of ``CoordinateSystem``. A plain string is
+            rejected too, so a config has to build the member.
         """
+        if not isinstance(box3d_coordinate, CoordinateSystem):
+            raise TypeError(
+                f"box3d_coordinate must be a CoordinateSystem, got {box3d_coordinate!r}."
+            )
 
         logger.info("Initializing NuScenes dataset...")
         super().__init__(
@@ -126,6 +143,7 @@ class NuScenesDataset(BaseDatabase):
             lidar_pointcloud_num_features=lidar_pointcloud_num_features,
         )
         self._scenarios = scenarios
+        self._box3d_coordinate = box3d_coordinate
 
     def __str__(self) -> str:
         """
@@ -142,6 +160,7 @@ class NuScenesDataset(BaseDatabase):
             f"cache file prefix name={self._cache_file_prefix_name}, "
             f"lidar_pointcloud_num_features={self._lidar_pointcloud_num_features}, "
             f"box3d_pipelines=[{', '.join([str(pipeline) for pipeline in self._box3d_pipelines])}], "
+            f"box3d_coordinate={self._box3d_coordinate.name}, "
             f"{self.scenarios_string_repr}"
             f")"
         )
@@ -164,7 +183,8 @@ class NuScenesDataset(BaseDatabase):
         """
         Get the explicit content fields that identify the cached records of the database.
 
-        Extends the base fields with the sweep window the records generator stores per sample.
+        Extends the base fields with the sweep window the records generator stores per sample
+        and the frame it keeps the records in.
         The root path stays out: the records store every file path relative to it and the
         datamodule joins them onto the root of the node reading them.
 
@@ -175,6 +195,7 @@ class NuScenesDataset(BaseDatabase):
         return {
             **super().hash_fields,
             "max_sweeps": str(MAX_SWEEPS),
+            "box3d_coordinate": self._box3d_coordinate.name,
         }
 
     def process_scenario_records(self) -> None:
@@ -235,6 +256,7 @@ class NuScenesDataset(BaseDatabase):
                 scenario_data=scenario,
                 lidar_pointcloud_num_features=self._lidar_pointcloud_num_features,
                 box3d_pipelines=self._box3d_pipelines,
+                box3d_coordinate=self._box3d_coordinate,
             )
             for scenario in scenario_data.values()
         ]

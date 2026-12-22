@@ -23,6 +23,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 import numpy.typing as npt
+from jaxtyping import Float64
 from PIL import Image
 from nuscenes.nuscenes import NuScenes
 from nuscenes.utils.data_classes import Box
@@ -52,6 +53,8 @@ LIDAR_CHANNEL = LidarChannel.LIDAR_TOP
 # TODO(KSeangTan): Same memory concern as MAX_SWEEPS in t4records_generator.py: the window sets
 # the size of every record and the table is collected whole before it is written.
 MAX_SWEEPS = 10
+# Frames a record can keep its boxes in: the sensor frame of the lidar or the ego frame
+RECORD_COORDINATE_SYSTEMS = (CoordinateSystem.LIDAR_COMMON, CoordinateSystem.EGO)
 
 
 class NuScenesRecordsGenerator:
@@ -60,6 +63,14 @@ class NuScenesRecordsGenerator:
 
     It reuses T4SampleRecord as the intermediate per-sample container since the unified dataset
     row model (DatasetRecord) is shared across all dataset families.
+
+    A record lives in one frame, chosen by ``box3d_coordinate``: its boxes and their velocities,
+    the lidar to camera projections and the pose of its lidar frame are all given in it.
+
+    - ``LIDAR_COMMON``: the sensor frame of LIDAR_TOP, y forward, as the lidar files are stored.
+    - ``EGO``: the ego frame of the sample, x forward from the rear axle on the ground, as the
+      T4 databases store their records. The lidar files stay in the sensor frame, so the lidar
+      frame of the record carries the transformation from the ego frame to the sensor.
     """
 
     def __init__(
@@ -68,6 +79,7 @@ class NuScenesRecordsGenerator:
         scenario_data: ScenarioData,
         lidar_pointcloud_num_features: int,
         box3d_pipelines: Sequence[Box3DPipeline],
+        box3d_coordinate: CoordinateSystem,
     ) -> None:
         """
         Initialize NuScenesRecordsGenerator.
@@ -78,8 +90,19 @@ class NuScenesRecordsGenerator:
             set the sweep window on either side of a sample and the sampling step.
           lidar_pointcloud_num_features: Number of features of the lidar pointcloud.
           box3d_pipelines: List of box3d pipelines to process the box3d annotations.
+          box3d_coordinate: Frame of the records, ``LIDAR_COMMON`` or ``EGO``.
+
+        Raises:
+          ValueError: If the records cannot be kept in the given frame.
         """
 
+        if box3d_coordinate not in RECORD_COORDINATE_SYSTEMS:
+            raise ValueError(
+                f"The nuScenes records are kept in one of "
+                f"{[coordinate.name for coordinate in RECORD_COORDINATE_SYSTEMS]}, "
+                f"got {box3d_coordinate!r}."
+            )
+        self.box3d_coordinate = box3d_coordinate
         self.database_root_path = Path(database_root_path)
         self.scenario_data = scenario_data
         self.sample_steps = scenario_data.dataset_params.sample_steps
@@ -214,11 +237,12 @@ class NuScenesRecordsGenerator:
 
         Args:
           sample: NuScenes sample record.
-          boxes_3d: Sequence of nuscenes-devkit Box objects from the sample, in sensor coordinates
-            (as returned by `NuScenes.get_sample_data`).
-          lidar_sensor_to_ego_pose_matrix: Transformation matrix (4, 4) from the lidar sensor to
-            the ego pose, used to rotate `NuScenes.box_velocity()`'s global-frame velocity vector
-            into the sensor frame (translation is irrelevant for a velocity vector).
+          boxes_3d: Sequence of nuscenes-devkit Box objects from the sample, in the frame of the
+            record.
+          lidar_sensor_to_ego_pose_matrix: Transformation matrix (4, 4) from the frame of the
+            record to the ego pose, used to rotate `NuScenes.box_velocity()`'s global-frame
+            velocity vector into the frame of the record (translation is irrelevant for a
+            velocity vector).
           lidar_frame_ego_pose_to_global_matrix: Transformation matrix (4, 4) from the ego pose to
             the global frame, used for the same purpose.
 
@@ -230,8 +254,8 @@ class NuScenesRecordsGenerator:
         if not len(boxes_3d):
             return []
 
-        # NuScenes.box_velocity() returns velocity in the **global** frame, unlike box.center
-        # from get_sample_data() which is already in the sensor frame.
+        # NuScenes.box_velocity() returns velocity in the **global** frame, unlike the boxes,
+        # which are already in the frame of the record.
         global_to_ego_rotation = lidar_frame_ego_pose_to_global_matrix[:3, :3].T
         ego_to_sensor_rotation = lidar_sensor_to_ego_pose_matrix[:3, :3].T
         global_to_sensor_rotation = ego_to_sensor_rotation @ global_to_ego_rotation
@@ -276,7 +300,7 @@ class NuScenesRecordsGenerator:
                     box3d_num_radar_points=sample_annotation_record["num_radar_pts"],
                     box3d_valid=box3d_valid,
                     box3d_attributes=box_3d_attributes,
-                    box3d_coordinate=CoordinateSystem.LIDAR_COMMON.name,
+                    box3d_coordinate=self.box3d_coordinate.name,
                 )
             )
 
@@ -320,8 +344,8 @@ class NuScenesRecordsGenerator:
         Returns:
           Tuple of:
             LidarFrameDataModel: Lidar records of the NuScenes sample.
-            Sequence[Box]: Sequence of Box3D annotations in the lidar frame, in the sensor
-              coordinate.
+            Sequence[Box]: Sequence of Box3D annotations of the lidar frame, in the frame of
+              the record.
         """
 
         calibrated_lidar_sample_data_token = sample["data"][LIDAR_CHANNEL]
@@ -334,6 +358,11 @@ class NuScenesRecordsGenerator:
         )
 
         lidar_path, box3d, _ = self.nusc.get_sample_data(calibrated_lidar_sample_data_token)
+        if self.box3d_coordinate is CoordinateSystem.EGO:
+            # The devkit returns the boxes in the sensor frame, its mounting moves them to ego
+            for box in box3d:
+                box.rotate(Quaternion(cs_record["rotation"]))
+                box.translate(np.asarray(cs_record["translation"], dtype=np.float64))
 
         ego_pose_record = self.nusc.get("ego_pose", sd_record["ego_pose_token"])
         lidar_frame_ego_pose_to_global_matrix = convert_quaternion_to_matrix(
@@ -355,12 +384,57 @@ class NuScenesRecordsGenerator:
             lidar_pointcloud_relative_path=self.relative_to_database_root(lidar_path),
             lidar_pointcloud_source_relative_path=None,
             lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-            lidar_sensor_to_ego_pose_matrix=lidar_sensor_to_ego_matrix,
+            # Both matrices start at the frame of the record: to the ego pose, and to the
+            # sensor frame the lidar file of the sample is stored in
+            lidar_sensor_to_ego_pose_matrix=self.record_frame_to_ego_pose_matrix(
+                lidar_sensor_to_ego_matrix
+            ),
             lidar_frame_ego_pose_to_global_matrix=lidar_frame_ego_pose_to_global_matrix,
-            lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
+            lidar_sensor_to_lidar_sweep_matrix=self.record_frame_to_lidar_sensor_matrix(
+                lidar_sensor_to_ego_matrix
+            ),
             lidar_pointcloud_semantic_mask_relative_path=lidar_pointcloud_semantic_mask_path,
         )
         return lidar_frame_data_model, box3d
+
+    def record_frame_to_ego_pose_matrix(
+        self, lidar_sensor_to_ego_pose_matrix: Float64[np.ndarray, "4 4"]
+    ) -> Float64[np.ndarray, "4 4"]:
+        """
+        Transformation from the frame of a record to the ego pose of its lidar frame.
+
+        Args:
+          lidar_sensor_to_ego_pose_matrix: Mounting of the lidar, from its sensor frame to the
+            ego pose.
+
+        Returns:
+          Float64[np.ndarray, "4 4"]: The mounting of the lidar for records in the sensor
+            frame, the identity for records in the ego frame.
+        """
+
+        if self.box3d_coordinate is CoordinateSystem.EGO:
+            return np.eye(4, dtype=np.float64)
+        return lidar_sensor_to_ego_pose_matrix
+
+    def record_frame_to_lidar_sensor_matrix(
+        self, lidar_sensor_to_ego_pose_matrix: Float64[np.ndarray, "4 4"]
+    ) -> Float64[np.ndarray, "4 4"]:
+        """
+        Transformation from the frame of a record to the sensor frame its lidar file is stored
+        in.
+
+        Args:
+          lidar_sensor_to_ego_pose_matrix: Mounting of the lidar, from its sensor frame to the
+            ego pose.
+
+        Returns:
+          Float64[np.ndarray, "4 4"]: The identity for records in the sensor frame, the inverse
+            of the mounting for records in the ego frame.
+        """
+
+        if self.box3d_coordinate is CoordinateSystem.EGO:
+            return np.linalg.inv(lidar_sensor_to_ego_pose_matrix)
+        return np.eye(4, dtype=np.float64)
 
     def _compute_sensor_transformation_matrices(
         self,
@@ -576,7 +650,8 @@ class NuScenesRecordsGenerator:
         Args:
           sample: NuScenes sample record.
           camera_channel_name: Camera channel name.
-          lidar_sensor_to_ego_pose_matrix: Transformation matrix from LiDAR sensor to ego pose.
+          lidar_sensor_to_ego_pose_matrix: Transformation matrix from the frame of the record
+            to the ego pose of its lidar frame.
           lidar_frame_ego_pose_to_global_matrix: Transformation matrix from LiDAR ego pose to global.
 
         Returns:
@@ -698,10 +773,14 @@ class NuScenesRecordsGenerator:
             current_lidar_cs_record = self.nusc.get(
                 "calibrated_sensor", current_lidar_sd_record["calibrated_sensor_token"]
             )
-            current_lidar_sensor_to_ego_pose_matrix = convert_quaternion_to_matrix(
-                rotation_quaternion=Quaternion(current_lidar_cs_record["rotation"]),
-                translation=np.asarray(current_lidar_cs_record["translation"], dtype=np.float64),
-                convert_to_float32=False,
+            current_lidar_sensor_to_ego_pose_matrix = self.record_frame_to_ego_pose_matrix(
+                convert_quaternion_to_matrix(
+                    rotation_quaternion=Quaternion(current_lidar_cs_record["rotation"]),
+                    translation=np.asarray(
+                        current_lidar_cs_record["translation"], dtype=np.float64
+                    ),
+                    convert_to_float32=False,
+                )
             )
             current_lidar_ego_pose_record = self.nusc.get(
                 "ego_pose", current_lidar_sd_record["ego_pose_token"]

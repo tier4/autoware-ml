@@ -21,5 +21,12 @@ lidar_pointcloud_num_features: 5
 # Intensity of the strongest return in the stored point clouds
 lidar_intensity_scale: 255.0
 
+# Frame the records keep their boxes, camera projections and frame pose in: lidar_common is the
+# sensor frame of LIDAR_TOP, the frame of the stored point clouds. ego is the ego frame, for
+# camera models training nuScenes next to T4 databases; its records cannot serve the points.
+box3d_coordinate:
+  _target_: autoware_ml.types.spatial.CoordinateSystem
+  _args_: [lidar_common]
+
 # Processor settings
 num_workers: 16

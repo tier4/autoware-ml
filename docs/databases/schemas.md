@@ -91,11 +91,19 @@ sweeps:
 | `lidar_pointcloud_relative_path`               | `String`              | Point cloud file path, relative to the database root         |
 | `lidar_pointcloud_source_relative_path`        | `String`              | Per-point source index path, relative to the root (or null)  |
 | `lidar_pointcloud_num_features`                | `Int32`               | Number of features per point (configured on the database)    |
-| `lidar_sensor_to_ego_pose_matrix`              | `Array(Float32, 4x4)` | Sensor-to-ego transform                                      |
+| `lidar_sensor_to_ego_pose_matrix`              | `Array(Float32, 4x4)` | Transform from the frame of the record to the ego pose       |
 | `lidar_frame_ego_pose_to_global_matrix`        | `Array(Float32, 4x4)` | Ego-to-global transform for this frame                       |
-| `lidar_sensor_to_lidar_sweep_matrices`         | `Array(Float32, 4x4)` | Sensor-to-sweep transform                                    |
+| `lidar_sensor_to_lidar_sweep_matrices`         | `Array(Float32, 4x4)` | Transform from the frame of the record to this sweep         |
 | `lidar_pointcloud_semantic_mask_relative_path` | `String`              | LiDAR segmentation mask path, relative to the root (or null) |
 | `lidar_pointcloud_t4pack_frame`                | `Struct`              | Location in its t4pack file (or null), see below             |
+
+A record lives in one frame: its boxes, its lidar to camera projections and the two transforms
+above start from it. For the T4 databases it is the frame of the merged cloud, base_link. The
+nuScenes database keeps it in the sensor frame of `LIDAR_TOP` or, with
+`box3d_coordinate: ego`, in the ego frame, x forward from the ground as base_link, so a camera
+model trains nuScenes next to T4 databases. The nuScenes point clouds stay in the sensor frame,
+which the first lidar frame of such a record declares in its sweep transform, and the point
+loaders refuse to serve them.
 
 Every blob path of a record (point clouds, source indexes, semantic masks and the
 `image_relative_path` of the image frames) is stored relative to the root of the database that
@@ -152,7 +160,7 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 | `box3d_num_radar_points`   | `Int32`              | Number of radar points in the box                                                                                                                                                                              |
 | `box3d_valid`              | `Boolean`            | Validity flag for this annotation                                                                                                                                                                              |
 | `box3d_attributes`         | `List(String)`       | Attribute tags associated with this box                                                                                                                                                                        |
-| `box3d_coordinate`         | `String`             | Coordinate frame identifier for the box representation                                                                                                                                                         |
+| `box3d_coordinate`         | `String`             | Frame of the record the box is in: `LIDAR_COMMON` for the frame of the lidar, `EGO` for the ego frame                                                                                                          |
 
 ### `motion` struct fields
 

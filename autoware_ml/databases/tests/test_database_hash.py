@@ -32,6 +32,7 @@ from autoware_ml.databases.t4dataset.t4dataset import T4Dataset
 from autoware_ml.databases.t4dataset.t4scenarios import T4Scenarios
 from autoware_ml.databases.box3d_pipelines.box3d_label_resolver import Box3DLabelResolver
 from autoware_ml.databases.taxonomy import LabelVocabulary
+from autoware_ml.types.spatial import CoordinateSystem
 
 _SCENARIOS = {
     "train": ["db_scenario_a/0/city_a/vehicle_a/true", "db_scenario_b/1/city_a/vehicle_a/true"],
@@ -317,6 +318,7 @@ class TestNuScenesDatabaseHash(unittest.TestCase):
         root_path: str = "/data/nuscenes",
         cache_path: str | None = None,
         lidar_pointcloud_num_features: int = 5,
+        box3d_coordinate: CoordinateSystem | str = CoordinateSystem.LIDAR_COMMON,
     ) -> NuScenesDataset:
         """Build a NuScenesDataset without scenarios, which need the devkit tables."""
         return NuScenesDataset(
@@ -330,7 +332,27 @@ class TestNuScenesDatabaseHash(unittest.TestCase):
             vocabulary=_build_vocabulary(("car", "pedestrian")),
             box3d_pipelines=[],
             lidar_intensity_scale=255.0,
+            box3d_coordinate=box3d_coordinate,
         )
+
+    def test_hash_tracks_the_frame_of_the_records(self) -> None:
+        """
+        Input: two nuScenes databases alike but for the frame they keep their records in.
+        Expected: their hashes differ, so records in the ego frame are never read from the
+        cache of records in the sensor frame.
+        """
+        self.assertNotEqual(
+            self._build_database().database_hash,
+            self._build_database(box3d_coordinate=CoordinateSystem.EGO).database_hash,
+        )
+
+    def test_rejects_a_frame_that_is_not_an_enum_member(self) -> None:
+        """
+        Input: the frame of the records given as the plain string a config would hold.
+        Expected: the database raises, so a config has to build the enum member.
+        """
+        with self.assertRaisesRegex(TypeError, "must be a CoordinateSystem"):
+            self._build_database(box3d_coordinate="ego")
 
     def test_hash_tracks_the_feature_count(self) -> None:
         """
