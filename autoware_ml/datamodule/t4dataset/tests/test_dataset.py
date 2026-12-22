@@ -29,6 +29,7 @@ import torch
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 from autoware_ml.dataclasses.batch.motion import AgentTracksSample, MotionGTSample
+from autoware_ml.dataclasses.batch.online_map import OnlineMapGTSample, VectorMapSpec
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
 from autoware_ml.datamodule import base_dataset as base_dataset_module
@@ -452,6 +453,12 @@ _TRACKS = MotionGTSample(
         ignore_index=-1,
     )
 )
+_MAP = OnlineMapGTSample(
+    elements=None,
+    spec=VectorMapSpec(
+        roi=(-1.0, -1.0, 1.0, 1.0), num_points=2, min_length=0.0, crop_half_size=2.0
+    ),
+)
 
 
 class _BoxesTask(BaseDatasetTask):
@@ -480,12 +487,25 @@ class _TracksTask(BaseDatasetTask):
         return _empty_sample()._replace(motion_gt_sample=_TRACKS)
 
 
+class _MapTask(BaseDatasetTask):
+    """An online map task serving the same map sample for every record."""
+
+    def hash_repr(self) -> str:
+        return "_MapTask()"
+
+    def select_columns(self, dataset_records_dataframe: pl.DataFrame) -> pl.DataFrame:
+        return dataset_records_dataframe
+
+    def get_data_sample(self, idx: int) -> ModelGTSample:
+        return _empty_sample()._replace(online_map_gt_sample=_MAP)
+
+
 class TestMotionTaskBinding(unittest.TestCase):
     def test_the_motion_task_serves_the_tracks_next_to_the_boxes(self) -> None:
         """
-        Input: a dataset over one record with a detection and a motion task.
-        Expected: the sample of the record carries the boxes of the detection task and the
-            agent tracks of the motion task.
+        Input: a dataset over one record with a detection, a motion and an online map task.
+        Expected: the sample of the record carries the boxes of the detection task, the agent
+            tracks of the motion task and the map sample of the online map task.
         """
         records = pl.DataFrame(
             {
@@ -507,7 +527,9 @@ class TestMotionTaskBinding(unittest.TestCase):
             max_num_3d_gt_bboxes=4,
             dataset_records_dataframe=records,
             transforms=None,
-            dataset_tasks=MappingProxyType({"detection3d": _BoxesTask, "motion": _TracksTask}),
+            dataset_tasks=MappingProxyType(
+                {"detection3d": _BoxesTask, "motion": _TracksTask, "online_map": _MapTask}
+            ),
             det3d_supervised=True,
             seg3d_supervised=True,
         )
@@ -516,3 +538,4 @@ class TestMotionTaskBinding(unittest.TestCase):
 
         self.assertIs(sample.detection3d_gt_bboxes_3d, _BOXES)
         self.assertIs(sample.motion_gt_sample, _TRACKS)
+        self.assertIs(sample.online_map_gt_sample, _MAP)
