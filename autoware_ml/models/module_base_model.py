@@ -177,6 +177,37 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
                 f"got {found}."
             )
 
+    def reset_streams(self) -> None:
+        """Forget the memory a streaming model carries across batches.
+
+        The next frame of every lane then starts a new stream. A streaming model overrides it,
+        the epoch-start hooks call it. Lightning restores the training mode after validation by
+        setting ``training`` on every module rather than calling ``train()``, so the phase hooks
+        are the place to reset, not a ``train()`` override. After a validation inside a training
+        epoch, the training lanes find another scene in the memory and so start new streams as
+        well.
+        """
+
+    def on_train_epoch_start(self) -> None:
+        """Start new streams for the shuffled scenes of the epoch."""
+        super().on_train_epoch_start()
+        self.reset_streams()
+
+    def on_validation_epoch_start(self) -> None:
+        """Start new streams for the validation scenes, after the metrics are reset."""
+        super().on_validation_epoch_start()
+        self.reset_streams()
+
+    def on_test_epoch_start(self) -> None:
+        """Start new streams for the test scenes, after the metrics are reset."""
+        super().on_test_epoch_start()
+        self.reset_streams()
+
+    def on_predict_epoch_start(self) -> None:
+        """Start new streams for the predict scenes."""
+        super().on_predict_epoch_start()
+        self.reset_streams()
+
     def transfer_batch_to_device(
         self, batch: ModelGTBatch, device: torch.device, dataloader_idx: int
     ) -> ModelGTBatch:

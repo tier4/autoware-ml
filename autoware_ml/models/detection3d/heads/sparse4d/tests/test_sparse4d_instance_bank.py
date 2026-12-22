@@ -24,7 +24,7 @@ import torch
 
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 from autoware_ml.models.detection3d.heads.sparse4d.banks.instance_bank import InstanceBank
-from autoware_ml.models.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
+from autoware_ml.models.multi.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
 
 
 NUM_TEMP = 4
