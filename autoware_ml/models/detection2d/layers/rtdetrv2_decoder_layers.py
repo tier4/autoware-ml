@@ -254,7 +254,7 @@ class RTDETRv2RefinementDecoder(nn.Module):
         Float[Tensor, "num_output_layers batch_size num_decoder_queries num_classes"],
         Float[Tensor, "num_output_layers batch_size num_decoder_queries 4"],
     ]:
-        """Run :meth:`forward_training` in training and :meth:`forward_inference` otherwise.
+        """Run :meth:`_forward_training` in training and :meth:`_forward_inference` otherwise.
 
         Args:
             content: Initial query content.
@@ -272,20 +272,20 @@ class RTDETRv2RefinementDecoder(nn.Module):
             ValueError: If ``attn_mask`` is given at inference.
         """
         if self.training:
-            return self.forward_training(
+            return self._forward_training(
                 content, ref_points_unact, memory, memory_spatial_shapes, attn_mask
             )
         if attn_mask is not None:
             raise ValueError("attn_mask is for the denoising queries of training only.")
-        return self.forward_inference(content, ref_points_unact, memory, memory_spatial_shapes)
+        return self._forward_inference(content, ref_points_unact, memory, memory_spatial_shapes)
 
-    def forward_training(
+    def _forward_training(
         self,
         content: Float[Tensor, "batch_size num_decoder_queries d_model"],
         ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"],
         memory: Float[Tensor, "batch_size num_tokens d_model"],
         memory_spatial_shapes: Sequence[Sequence[int]],
-        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
+        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None,
     ) -> tuple[
         Float[Tensor, "num_output_layers batch_size num_decoder_queries num_classes"],
         Float[Tensor, "num_output_layers batch_size num_decoder_queries 4"],
@@ -327,7 +327,7 @@ class RTDETRv2RefinementDecoder(nn.Module):
 
         return torch.stack(dec_out_logits), torch.stack(dec_out_bboxes)
 
-    def forward_inference(
+    def _forward_inference(
         self,
         content: Float[Tensor, "batch_size num_decoder_queries d_model"],
         ref_points_unact: Float[Tensor, "batch_size num_decoder_queries 4"],
@@ -351,7 +351,7 @@ class RTDETRv2RefinementDecoder(nn.Module):
         ref_points_detach = F.sigmoid(ref_points_unact)
         for i in range(self.eval_idx + 1):
             content, _, inter_ref_bbox = self._refine(
-                i, content, ref_points_detach, memory, memory_spatial_shapes
+                i, content, ref_points_detach, memory, memory_spatial_shapes, None
             )
             ref_points_detach = inter_ref_bbox.detach()
 
@@ -364,7 +364,7 @@ class RTDETRv2RefinementDecoder(nn.Module):
         ref_points_detach: Float[Tensor, "batch_size num_decoder_queries 4"],
         memory: Float[Tensor, "batch_size num_tokens d_model"],
         memory_spatial_shapes: Sequence[Sequence[int]],
-        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
+        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None,
     ) -> tuple[
         Float[Tensor, "batch_size num_decoder_queries d_model"],
         Float[Tensor, "batch_size num_decoder_queries 4"],

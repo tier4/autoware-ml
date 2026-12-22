@@ -452,7 +452,7 @@ class RTDETRv2Decoder(nn.Module):
         gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"] | None = None,
         num_valid_boxes: Int[Tensor, " batch_size"] | None = None,
     ) -> RTDETRv2HeadOutputs:
-        """Run :meth:`forward_training` in training and :meth:`forward_inference` otherwise.
+        """Run :meth:`_forward_training` in training and :meth:`_forward_inference` otherwise.
 
         Args:
             feats: Encoder output of every level of ``feat_channels``, exactly one per level,
@@ -474,15 +474,15 @@ class RTDETRv2Decoder(nn.Module):
                 missing in training with denoising.
         """
         if self.training:
-            return self.forward_training(feats, gt_labels, gt_boxes, num_valid_boxes)
-        return self.forward_inference(feats)
+            return self._forward_training(feats, gt_labels, gt_boxes, num_valid_boxes)
+        return self._forward_inference(feats)
 
-    def forward_training(
+    def _forward_training(
         self,
         feats: Sequence[Float[Tensor, "batch_size channels height width"]],
-        gt_labels: Int[Tensor, "batch_size max_num_boxes"] | None = None,
-        gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"] | None = None,
-        num_valid_boxes: Int[Tensor, " batch_size"] | None = None,
+        gt_labels: Int[Tensor, "batch_size max_num_boxes"] | None,
+        gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"] | None,
+        num_valid_boxes: Int[Tensor, " batch_size"] | None,
     ) -> RTDETRv2HeadOutputs:
         """Predict with every decoder layer, the query selection and the denoising queries.
 
@@ -521,7 +521,7 @@ class RTDETRv2Decoder(nn.Module):
             denoising=denoising_outputs,
         )
 
-    def forward_inference(
+    def _forward_inference(
         self, feats: Sequence[Float[Tensor, "batch_size channels height width"]]
     ) -> RTDETRv2HeadOutputs:
         """Predict with the ``eval_idx`` decoder layer.
