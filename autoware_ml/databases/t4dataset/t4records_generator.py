@@ -1060,9 +1060,9 @@ class T4RecordsGenerator:
 
         Each camera walks its own ``sample_data.prev`` chain back from its frame at the sample
         time, for ``camera_history_frames`` steps, up to the start of the scene or up to the first
-        frame the dataset marks invalid, whose image may be missing. Every earlier
-        frame is calibrated against the lidar frame of the sample, with the ego pose at its own
-        capture time, so a test can serve it in place of the frame at the sample time.
+        frame the dataset marks invalid, whose image may be missing. Every earlier frame is
+        calibrated against the lidar frame of the sample, with the ego pose at its own capture
+        time, so a test can serve it in place of the frame at the sample time.
 
         Args:
           image_channel_frame_data_models: Frame of every camera at the sample time.
