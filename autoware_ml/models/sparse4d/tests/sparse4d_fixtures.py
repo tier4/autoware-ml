@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
+from unittest import mock
 
 import numpy as np
 import torch
@@ -39,6 +41,15 @@ from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
 )
 from autoware_ml.models.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import POINT_CLOUD_RANGE
+
+
+def fp32_export_modules() -> mock._patch:
+    """Switch autocast off, so the export modules run in fp32 and match the fp32 head exactly.
+
+    Returns:
+        A patch usable as a decorator or a context manager.
+    """
+    return mock.patch.object(torch, "autocast", lambda *args, **kwargs: contextlib.nullcontext())
 
 
 def make_anchor(num_anchor: int = 8, low: float = 0.0, high: float = 8.0) -> FixedAnchor:
