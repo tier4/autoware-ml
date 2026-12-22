@@ -425,7 +425,7 @@ model decodes the outputs of both passes with `decode_deployed_outputs()`, pairs
 the predictions with the ground truth in `build_eval_output()` as a test run
 does, and copies of its own metric suites score them, so the two results differ
 only by what ran the graphs. The split is loaded one sample per batch, as the
-deployed functions and the Autoware nodes run, and unshuffled, whatever the
+deployed functions and the Autoware nodes run, and in order, whatever the
 batch size and `shuffle` of its dataloader settings. The engines are loaded with
 the plugin libraries the build loaded, `deploy.tensorrt.plugin_libraries`.
 `num_samples` counts the scored samples: key frames that pad no lane.
