@@ -315,9 +315,9 @@ class RTDETRv2Decoder(nn.Module):
             The selected queries and the query selection outputs.
         """
         anchors, valid_mask = self._anchors(spatial_shapes, memory.device)
-        memory = valid_mask.to(memory.dtype) * memory
+        masked_memory = valid_mask.to(memory.dtype) * memory
 
-        output_memory = self.enc_output(memory)
+        output_memory = self.enc_output(masked_memory)
         enc_outputs_logits = self.enc_score_head(output_memory)
         enc_outputs_coord_unact = self.enc_bbox_head(output_memory) + anchors
 
