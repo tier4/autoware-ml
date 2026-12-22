@@ -193,7 +193,7 @@ def evaluate_export(
     """Score the deployed function of an export on a split, in PyTorch and on its engines.
 
     The split is loaded one sample per batch, as the deployed functions and the Autoware
-    nodes run, and unshuffled, so both backends score the same samples. The settings and
+    nodes run, and in order, so both backends score the same samples. The settings and
     every metric of both backends are written to ``evaluation.json`` in the artifacts
     directory.
 
