@@ -24,7 +24,11 @@ from scipy.optimize import linear_sum_assignment
 from autoware_ml.metrics.base import EvalStage, Metric
 from autoware_ml.metrics.report import MetricReport
 from autoware_ml.metrics.tracking3d.structures import IdentityCounts, TrackingState
-from autoware_ml.metrics.tracking3d.tracking_matcher import ClearMotMatch, ClearMotStreamMatcher
+from autoware_ml.metrics.tracking3d.tracking_matcher import (
+    ClearMotMatch,
+    ClearMotStreamMatcher,
+    stream_positions,
+)
 
 
 class Idf1(Metric[TrackingState]):
@@ -67,14 +71,10 @@ class Idf1(Metric[TrackingState]):
         counts: dict[int, IdentityCounts] = defaultdict(IdentityCounts)
         for stream in state.streams:
             # A class takes part in the frames that hold a box of it, the others add no count
-            class_matches: dict[int, list[ClearMotMatch]] = defaultdict(list)
-            for matches in ClearMotStreamMatcher.match_stream(
+            for label, matches in ClearMotStreamMatcher.match_classes(
                 stream, state.match_distance, state.score_threshold
-            ):
-                for label, match in matches.items():
-                    class_matches[label].append(match)
-            for label, label_matches in class_matches.items():
-                counts[label] += self._identity_counts(label_matches)
+            ).items():
+                counts[label] += self._identity_counts(matches)
         report = MetricReport()
         for label, label_counts in counts.items():
             if label_counts.num_gt > 0:
@@ -102,17 +102,14 @@ class Idf1(Metric[TrackingState]):
             Identity counts of the class in the stream.
         """
         matchers = [match.matcher for match in matches]
-        gt_ids = np.unique(np.concatenate([matcher.gt_ids for matcher in matchers]))
-        pred_ids = np.unique(np.concatenate([matcher.pred_ids for matcher in matchers]))
         # Position of the boxes of every frame among the objects and the tracks of the stream
+        num_gt_ids, gt_positions = stream_positions([matcher.gt_ids for matcher in matchers])
+        num_pred_ids, pred_positions = stream_positions([matcher.pred_ids for matcher in matchers])
         positions = [
-            np.ix_(
-                np.searchsorted(gt_ids, matcher.gt_ids),
-                np.searchsorted(pred_ids, matcher.pred_ids),
-            )
-            for matcher in matchers
+            np.ix_(gt_position, pred_position)
+            for gt_position, pred_position in zip(gt_positions, pred_positions, strict=True)
         ]
-        overlap = np.zeros((gt_ids.shape[0], pred_ids.shape[0]), dtype=np.int64)
+        overlap = np.zeros((num_gt_ids, num_pred_ids), dtype=np.int64)
         for matcher, position in zip(matchers, positions, strict=True):
             overlap[position] += matcher.reachable
         # The ground truth boxes are fixed, so the largest overlap is the fewest misses. The left
