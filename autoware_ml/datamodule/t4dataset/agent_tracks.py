@@ -426,6 +426,12 @@ class T4AgentTracks(AgentTracksSource):
             found = torch.from_numpy(found)
             positions[found, step], headings[found, step], velocities[found, step] = states
             valid[found, step] = True
+        # A box with a non-finite center, heading or size is corrupt, so its step is unknown, and
+        # a track whose current box is corrupt is unknown as a whole
+        sizes = current.sizes.clone()
+        valid &= torch.isfinite(positions).all(dim=-1) & torch.isfinite(headings)
+        valid &= valid[:, :1] & torch.isfinite(sizes).all(dim=-1, keepdim=True)
+        positions[~valid] = 0.0
         valid[:, 1:] &= self._plausible_steps(
             positions[:, 0],
             positions[:, 1:],
@@ -434,6 +440,7 @@ class T4AgentTracks(AgentTracksSource):
         )
         # An unobserved step carries zeros
         positions[~valid], headings[~valid], velocities[~valid] = 0.0, 0.0, 0.0
+        sizes[~valid[:, 0]] = 0.0
         return AgentTracksSample(
             positions=positions,
             headings=headings,
@@ -448,7 +455,7 @@ class T4AgentTracks(AgentTracksSource):
             current_step_index=0,
             step_seconds=self.window.step_seconds,
             ignore_index=self.taxonomy.ignore_index,
-            sizes=current.sizes.clone(),
+            sizes=sizes,
         )
 
     @staticmethod

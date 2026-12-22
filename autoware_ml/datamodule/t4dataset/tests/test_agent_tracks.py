@@ -353,6 +353,32 @@ class TestT4AgentTracks(unittest.TestCase):
         agents = tracks(records(), 0)
         np.testing.assert_array_equal(agents.velocities[1], np.zeros((3, 2)))
 
+    def test_a_box_with_a_non_finite_center_or_heading_is_an_unknown_step(self) -> None:
+        """
+        Input: the walker box of frame 5 with a non-finite x, the car box of frame 0 with a
+          non-finite heading, the tracks of frame 0.
+        Expected: the walker loses its 0.5 s step only, the car its whole track. The unknown
+          steps and the size of the car are zero, so no value is non-finite.
+        """
+        params = Box3DDatasetSchema.BOX3D_PARAMS.name
+        rows = []
+        for frame in range(FRAMES):
+            ego = pose(MAP_X + 1.0 * frame)
+            boxes = [box(agent, ego) for agent in scene_agents(frame, None, "walker")]
+            if frame == 5:
+                boxes[0][params][Box3DFieldIndex.X] = np.nan
+            if frame == 0:
+                boxes[1][params][Box3DFieldIndex.YAW] = np.nan
+            rows.append(record(frame, ego, np.eye(4), boxes, True))
+
+        agents = tracks(assemble(rows), 0)
+
+        self.assertEqual(agents.valid.tolist(), [[True, False, True], [False, False, False]])
+        for values in (agents.positions, agents.headings, agents.velocities, agents.sizes):
+            self.assertTrue(bool(torch.isfinite(values).all()))
+        self.assertTrue(bool((agents.positions[0, 1] == 0).all()))
+        self.assertTrue(bool((agents.sizes[1] == 0).all()))
+
     def test_types_roles_and_sizes_follow_the_boxes(self) -> None:
         """
         Input: a trained walker and a car the taxonomy drops.
