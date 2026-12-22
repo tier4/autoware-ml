@@ -186,12 +186,14 @@ class TestStreamPETRConfigs(unittest.TestCase):
                     self.assertIs(pipeline[index].use_bbox_num_lidar_points, True)
 
     def test_only_the_t4_training_pipelines_shuffle_the_loaded_cameras(self) -> None:
-        """Test that only the T4 training pipelines shuffle the cameras, right after loading.
+        """Test that only the T4 training pipelines shuffle the cameras, after augmenting them.
 
         Input: the training and test pipelines of every stage.
         Expected: the T4 reference recipe shuffles the camera order of every training frame,
         and never at evaluation, while the nuScenes reference recipe does not shuffle at all.
-        Check: ShuffleCameraOrder directly follows LoadImagesFromFile in the T4 training
+        The image augmentation draws per position in the camera order, so the shuffle follows
+        it and a camera keeps one draw over its scene.
+        Check: ShuffleCameraOrder directly follows ResizeCropFlipRotImage in the T4 training
         pipelines and appears in no other pipeline.
         """
         for stage, cfg in self.configs.items():
@@ -199,19 +201,34 @@ class TestStreamPETRConfigs(unittest.TestCase):
                 with self.subTest(stage=stage, split=split):
                     steps = self._step_names(cfg.datasets[split].transforms.pipeline)
                     shuffles = split == "train" and "/t4dataset/" in stage
-                    loading = steps.index("LoadImagesFromFile")
-                    self.assertEqual(steps[loading + 1] == "ShuffleCameraOrder", shuffles)
+                    augmentation = steps.index("ResizeCropFlipRotImage")
+                    self.assertEqual(steps[augmentation + 1] == "ShuffleCameraOrder", shuffles)
                     self.assertEqual("ShuffleCameraOrder" in steps, shuffles)
+
+    def test_only_the_t4_training_dataloaders_augment_a_scene_alike(self) -> None:
+        """Test that only the T4 training dataloaders augment every frame of a scene alike.
+
+        Input: the datamodule of every stage.
+        Expected: the T4 stages train with one augmentation per scene, and the nuScenes
+        pretrain keeps one per frame, as its reference recipe does.
+        Check: ``stream_consistent_augmentation`` of the training dataloader of every stage.
+        """
+        for stage, cfg in self.configs.items():
+            with self.subTest(stage=stage):
+                # A dataloader that leaves the flag out takes the default of the datamodule, False.
+                self.assertEqual(
+                    cfg.datamodule.train_dataloader.get("stream_consistent_augmentation", False),
+                    "/t4dataset/" in stage,
+                )
 
     def test_t4_pipelines_mask_the_ego_vehicle_before_any_augmentation(self) -> None:
         """Test that the T4 pipelines mask the ego vehicle before any augmentation.
 
         Input: the training and test pipelines of every stage.
         Expected: the ego vehicle polygons are drawn on the raw images, so in the T4 training
-        pipelines MaskEgoVehicle and BBoxesEgoVehicleFilter follow the loaded images with only the
-        camera shuffle between them, which keeps the pixels as they are: a padding or an
-        undistortion there would leave or change the augmentation matrix and paint the wrong
-        pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
+        pipelines MaskEgoVehicle and BBoxesEgoVehicleFilter directly follow the loaded images: a
+        padding or an undistortion between them would leave or change the augmentation matrix
+        and paint the wrong pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
         boxes either, and both read the polygons the experiment sets, a non-empty stand-in in the
         test config. The T4 test pipelines paint the same regions, as the deployed node does,
         and keep every box for the metrics; the nuScenes stage has no ego vehicle in view.
@@ -232,7 +249,7 @@ class TestStreamPETRConfigs(unittest.TestCase):
                     load = steps.index("LoadImagesFromFile")
                     paint = steps.index("MaskEgoVehicle")
                     self.assertLess(load, paint)
-                    self.assertLessEqual(set(steps[load + 1 : paint]), {"ShuffleCameraOrder"})
+                    self.assertEqual(paint, load + 1)
                     self.assertLess(paint, steps.index("ResizeCropFlipRotImage"))
                     self.assertEqual(pipeline[paint].polygons, cfg.ego_vehicle_polygons)
                     if not drops:
