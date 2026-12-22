@@ -171,8 +171,8 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                 torch.testing.assert_close(inferred.all_cls_scores[0], trained.all_cls_scores[1])
                 torch.testing.assert_close(inferred.all_bbox_preds[0], trained.all_bbox_preds[1])
 
-    def test_layers_are_called_as_a_module_and_take_a_mask_in_training_only(self) -> None:
-        """Test that the decoder layers are called as a module, with a mask in training only.
+    def test_refinement_decoder_is_called_as_a_module_with_a_mask_in_training_only(self) -> None:
+        """Test that the refinement decoder is called as a module, with a mask in training only.
 
         Input: a forward hook on the refinement decoder, a run in training with denoising and
             one at inference; then the refinement decoder at inference given a mask.
@@ -514,8 +514,8 @@ class TestRTDETRv2Decoder(unittest.TestCase):
                 ):
                     decoder(maps)
 
-    def test_initial_scores_are_1_percent_and_boxes_start_at_their_reference(self) -> None:
-        """Test that the initial scores are 1% and the boxes start at their reference.
+    def test_score_biases_start_at_1_percent_and_box_heads_at_zero(self) -> None:
+        """Test that the score biases start at a 1% score and the box heads at zero.
 
         Input: a fresh decoder.
         Expected: every score head starts at a 1% probability and every box head at a zero
