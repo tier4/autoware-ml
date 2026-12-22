@@ -278,23 +278,20 @@ class EgoVehicleRegions:
         if not cameras:
             return None
 
-        matrices = camera_image_data.image_augmentation_matrices[[index for index, _ in cameras]]
-        # A resize of the whole image: a positive scale of each axis, nothing off the diagonal.
-        # A crop anchored at the image origin has the same form and is not detected, as the
-        # size of the raw image is not known here.
-        scales = matrices.diagonal(dim1=-2, dim2=-1)[:, :2]
-        resizes = torch.diag_embed(torch.cat([scales, torch.ones_like(scales)], dim=-1))
-        is_resize = (scales > 0).all(dim=-1) & torch.isclose(matrices, resizes).flatten(1).all(
-            dim=-1
-        )
-        if not bool(is_resize.all()):
-            _, name = cameras[int(is_resize.int().argmin())]
-            raise ValueError(
-                f"{user} must run before any image-space transform but a resize of the whole "
-                f"image, and camera {name!r} already carries another image augmentation. Its "
-                f"ego vehicle polygon is drawn on the whole raw image, so move {user} ahead "
-                "of the undistortion, crop, flip, rotation and padding in the pipeline."
-            )
+        for index, name in cameras:
+            matrix = camera_image_data.image_augmentation_matrices[index]
+            scales = matrix.diagonal()
+            # A resize of the whole image only scales the axes. A crop anchored at the image
+            # origin has the same form and is not detected, as the size of the raw image is
+            # not known here.
+            if not (bool((scales > 0).all()) and torch.allclose(matrix, torch.diag(scales))):
+                raise ValueError(
+                    f"{user} must run before any image-space transform but a resize of the "
+                    f"whole image, and camera {name!r} already carries another image "
+                    f"augmentation. Its ego vehicle polygon is drawn on the whole raw image, so "
+                    f"move {user} ahead of the undistortion, crop, flip, rotation and padding in "
+                    "the pipeline."
+                )
         return group, cameras
 
     def mask(
