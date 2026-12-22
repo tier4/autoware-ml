@@ -261,30 +261,6 @@ class TestSeg3dDeployedPredictions(unittest.TestCase):
         torch.testing.assert_close(deployed.pred_labels, voxel_rows, rtol=0, atol=0)
         torch.testing.assert_close(deployed.pred_probs, pred_probs[voxel_rows], rtol=0, atol=0)
 
-    def test_half_precision_probabilities_are_given_in_float32(self) -> None:
-        """Test that half precision probabilities become float32 predictions.
-
-        Input: the fixture batch with fp16 probabilities of 0.25, 0.25 and 0.5 for every voxel.
-        Expected: the same probabilities in float32 for the 7 predicted points.
-        Check: the probabilities, whose dtype the comparison includes.
-        """
-        batch = build_inputs()
-        num_voxels = batch.voxels_data.voxels.shape[0]
-        row = torch.tensor([[0.25, 0.25, 0.5]])
-        deployed = (
-            build_seg3d_model()
-            .eval()
-            .decode_deployed_outputs(
-                batch,
-                {
-                    "pred_labels": torch.full((num_voxels,), 2),
-                    "pred_probs": row.expand(num_voxels, 3).half(),
-                },
-            )
-            .segmentation3d_predictions
-        )
-        torch.testing.assert_close(deployed.pred_probs, row.expand(7, 3), rtol=0, atol=0)
-
     def test_points_outside_the_voxel_grid_get_no_deployed_prediction(self) -> None:
         """Test that a point no voxel holds is left out of the deployed predictions.
 

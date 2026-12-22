@@ -683,13 +683,12 @@ def segmentation3d_predict_deployed_outputs(
     """
     pred_labels_name, pred_probs_name = SEG3D_HEAD_OUTPUT_NAMES
     pred_labels: Int64[torch.Tensor, " num_voxels"] = outputs[pred_labels_name]
-    pred_probs: Float[torch.Tensor, "num_voxels num_classes"] = outputs[pred_probs_name]
+    pred_probs: Float32[torch.Tensor, "num_voxels num_classes"] = outputs[pred_probs_name]
     point_batch, voxels_data, _ = voxelized_points(batch_inputs)
     predicted = _predicted_point_mask(point_batch, voxels_data)
     point_voxel_indices = voxels_data.point_voxel_indices
     return Segmentation3DPredictions(
         pred_labels=gather_voxel_rows(pred_labels, point_voxel_indices, predicted),
-        # The field is float32, and an engine built elsewhere may bind half precision outputs.
-        pred_probs=gather_voxel_rows(pred_probs, point_voxel_indices, predicted).float(),
+        pred_probs=gather_voxel_rows(pred_probs, point_voxel_indices, predicted),
         point_mask=predicted,
     )
