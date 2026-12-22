@@ -527,7 +527,8 @@ class TestStreamPETRModel(unittest.TestCase):
         )
 
         with torch.no_grad():
-            eval_out = model.build_eval_output(batch_inputs, model(batch_inputs))
+            predictions = model.decode_outputs(batch_inputs, model(batch_inputs))
+            eval_out = model.build_eval_output(batch_inputs, predictions)
 
         self.assertIsNotNone(eval_out.detection3d)
         (frame,) = eval_out.detection3d.frames
@@ -1581,8 +1582,8 @@ class TestStreamPETRPadding(unittest.TestCase):
 
         with torch.no_grad():
             outputs = model(batch_inputs)
-            eval_out = model.build_eval_output(batch_inputs, outputs)
             predictions = model.decode_outputs(batch_inputs, outputs)
+            eval_out = model.build_eval_output(batch_inputs, predictions)
 
         self.assertEqual(len(predictions.detection3d_predictions), 3)
         self.assertIsNotNone(eval_out.detection3d)

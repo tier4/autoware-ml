@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import unittest
 
 import torch
 import torch.nn as nn
@@ -239,7 +240,8 @@ def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_fr
     outputs = _make_outputs(batch_size=2)
     batch = _make_inputs([False, True])
 
-    eval_out = model.build_eval_output(batch, outputs)
+    predictions = model.decode_outputs(batch, outputs)
+    eval_out = model.build_eval_output(batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 2
@@ -264,12 +266,78 @@ def test_build_eval_output_without_flagged_frames_keeps_neutral_entries() -> Non
     outputs = _make_outputs(batch_size=1)
     batch = _make_inputs([False])
 
-    eval_out = model.build_eval_output(batch, outputs)
+    predictions = model.decode_outputs(batch, outputs)
+    eval_out = model.build_eval_output(batch, predictions)
 
     assert eval_out.segmentation3d is not None and eval_out.detection3d is not None
     assert len(eval_out.segmentation3d.frames) == 1
     (frame,) = eval_out.detection3d.frames
     assert frame.predictions.bboxes_3d.shape == (0, 9)
+
+
+class TestBuildEvalOutputRequiresBothTasks(unittest.TestCase):
+    """The eval output of the joint model needs the predictions of both of its tasks."""
+
+    def test_refuses_predictions_that_miss_a_task(self) -> None:
+        """Test that predictions of one task only are refused, whichever task is missing.
+
+        Input: a two-frame batch and the decoded predictions with the segmentation removed,
+            then with the detection removed.
+        Expected: ValueError naming the two tasks, both times.
+        Check: the error message.
+        """
+        model = _make_eval_model()
+        batch = _make_inputs([False, True])
+        predictions = model.decode_outputs(batch, _make_outputs(batch_size=2))
+
+        for incomplete in (
+            ModelPredictions(detection3d_predictions=predictions.detection3d_predictions),
+            ModelPredictions(segmentation3d_predictions=predictions.segmentation3d_predictions),
+        ):
+            with self.assertRaisesRegex(
+                ValueError, "requires the 3D detection and 3D segmentation predictions"
+            ):
+                model.build_eval_output(batch, incomplete)
+
+    def test_refuses_another_number_of_detection_samples_than_the_batch(self) -> None:
+        """Test that detection predictions of another number of samples are not cut short.
+
+        Input: a two-frame batch and predictions that hold the boxes of three samples, then
+            of one sample.
+        Expected: ValueError, instead of an eval output of the samples both have.
+        Check: that both calls raise.
+        """
+        model = _make_eval_model()
+        batch = _make_inputs([False, True])
+        predictions = model.decode_outputs(batch, _make_outputs(batch_size=2))
+        detection3d = list(predictions.detection3d_predictions)
+
+        for samples in ([*detection3d, detection3d[0]], detection3d[:1]):
+            misaligned = predictions.model_copy(update={"detection3d_predictions": samples})
+            with self.subTest(num_samples=len(samples)), self.assertRaises(ValueError):
+                model.build_eval_output(batch, misaligned)
+
+
+class TestBuildEvalOutputKeepsThePredictions(unittest.TestCase):
+    """The eval output of the joint model is built beside the predictions, not in them."""
+
+    def test_the_boxes_of_an_unannotated_frame_stay_in_the_predictions(self) -> None:
+        """Test that emptying the boxes of a frame for the metrics leaves the predictions alone.
+
+        Input: the decoded predictions of two frames with two boxes each, the first frame
+            without detection annotation.
+        Expected: the metrics read no box of the first frame, the predictions still hold two.
+        Check: the number of boxes per frame in the eval output and in the predictions.
+        """
+        model = _make_eval_model()
+        batch = _make_inputs([False, True])
+        predictions = model.decode_outputs(batch, _make_outputs(batch_size=2))
+
+        frames = model.build_eval_output(batch, predictions).detection3d.frames
+
+        self.assertEqual([len(frame.predictions.scores_3d) for frame in frames], [0, 2])
+        samples = predictions.detection3d_predictions
+        self.assertEqual([len(sample.scores_3d) for sample in samples], [2, 2])
 
 
 def test_seg3d_head_loss_returns_connected_zero_when_all_targets_ignored() -> None:

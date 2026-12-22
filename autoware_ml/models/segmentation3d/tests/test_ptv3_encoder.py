@@ -671,7 +671,10 @@ class TestPTv3SegmentationEvalOutput(unittest.TestCase):
         )
         outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
 
-        (frame,) = build_seg3d_model().build_eval_output(batch, outputs).segmentation3d.frames
+        model = build_seg3d_model()
+        predictions = model.decode_outputs(batch, outputs)
+
+        (frame,) = model.build_eval_output(batch, predictions).segmentation3d.frames
 
         self.assertEqual(frame.scores.dtype, torch.float32)
         torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)

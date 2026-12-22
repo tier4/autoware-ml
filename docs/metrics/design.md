@@ -74,7 +74,8 @@ sequenceDiagram
     participant Me as Metric
     loop each val batch
         L->>M: on_validation_batch_end(outputs, batch)
-        M->>M: build_eval_output(batch, outputs)
+        M->>M: decode_outputs(batch, outputs)
+        M->>M: build_eval_output(batch, predictions)
         M->>S: update(eval_output)
     end
     L->>M: on_validation_epoch_end()
@@ -425,15 +426,24 @@ The same component listed once more with a filter is one more reported slice.
 
 ## What a model provides
 
-Its predictions. At validation and test `build_eval_output()` decodes the forward outputs with
-the model's `decode_outputs()`, the method the predict step uses, and pairs the predictions with
-the ground truth of the batch into the `EvalOutput` the suites read. The default pairs the 3D
-detection and the 3D segmentation predictions, each with the ground truth of its task, and the
-shared builders pass through the per-frame metadata the dataset supplies (ego pose, scene token,
-lanelet map path). A model that decodes its outputs needs nothing else.
+Its predictions. At validation and test the mixin decodes the forward outputs with the model's
+`decode_outputs()`, the method the predict step uses, and `build_eval_output()` pairs the
+predictions with the ground truth of the batch into the `EvalOutput` the suites read. The
+default pairs the 3D detection and the 3D segmentation predictions, each with the ground truth
+of its task, and the shared builders pass through the per-frame metadata the dataset supplies
+(ego pose, scene token, lanelet map path). A model that decodes its outputs needs nothing else.
 
 A model overrides `build_eval_output()` only when its evaluation differs from its predictions.
-`PTv3Det3DSeg3DModel` does, to score the boxes on the frames with detection annotations only.
+`PTv3Det3DSeg3DModel` does, to score the boxes on the frames with detection annotations only:
+
+```python
+class ModelA(ModuleBaseModel):
+    def build_eval_output(self, batch, predictions):
+        scored = ...  # the boxes the detection suite should read
+        return super().build_eval_output(
+            batch, predictions.model_copy(update={"detection3d_predictions": scored})
+        )
+```
 
 The mixin feeds this output into every attached suite. The model never calls `update`, `compute`,
 or `result`.

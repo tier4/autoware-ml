@@ -41,9 +41,7 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.models.common.anchors import empty_anchors
 from autoware_ml.models.detection3d.heads.sparse4d.criterion import Sparse4DLosses
@@ -345,7 +343,9 @@ class Sparse4DModel(PTv3BaseModel):
             batch_size=self.get_log_batch_size(multi_task_batch_inputs),
         )
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
         """Produce the detection and the current frame segmentation eval data.
 
         Frames without detection supervision contribute empty predictions. The frames carry
@@ -353,22 +353,17 @@ class Sparse4DModel(PTv3BaseModel):
 
         Args:
             batch: Model inputs of the evaluation step.
-            outputs: Raw head outputs returned by :meth:`forward`.
+            predictions: Predictions :meth:`decode_outputs` gave for the batch.
 
         Returns:
             The eval output of the detection and the segmentation suites.
         """
-        predictions = self.decode_outputs(batch, outputs)
         det3d_mask = detection3d_frame_mask(detection3d_gt_batch(batch))
         scored_detection3d = empty_unsupervised_predictions(
             predictions.detection3d_predictions, det3d_mask
         )
-        detection = detection3d_eval_output(
-            ModelPredictions(detection3d_predictions=scored_detection3d), batch
-        )
-        return EvalOutput(
-            detection3d=detection,
-            segmentation3d=segmentation3d_eval_output(predictions, batch),
+        return super().build_eval_output(
+            batch, predictions.model_copy(update={"detection3d_predictions": scored_detection3d})
         )
 
     def decode_outputs(
