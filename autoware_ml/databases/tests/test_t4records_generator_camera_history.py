@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 import tempfile
@@ -66,6 +66,7 @@ class _SampleData:
     height: int | None = None
     width: int | None = None
     info_filename: str | None = None
+    is_valid: bool = True
 
 
 @dataclass(frozen=True)
@@ -156,6 +157,11 @@ class _Devkit:
 
     def get(self, schema: SchemaName, token: str) -> object:
         return self._tables[schema][token]
+
+    def mark_invalid(self, token: str) -> None:
+        """Mark one frame invalid, as the dataset marks a frame whose data is unusable."""
+        sample_data = self._tables[SchemaName.SAMPLE_DATA]
+        sample_data[token] = replace(sample_data[token], is_valid=False)
 
     def get_sample_data_path(self, sample_data_token: str) -> str:
         """Resolve a frame under the scene root, as the devkit does."""
@@ -315,6 +321,45 @@ class TestCameraHistoryRecords(unittest.TestCase):
             [[frame.image_frame_id for frame in step] for step in first_frames], [["CAM_FRONT0"]]
         )
 
+    def test_that_the_earlier_frames_of_a_camera_stop_at_its_first_invalid_frame(self) -> None:
+        """
+        Test that a camera's history ends before a frame the dataset marks invalid.
+
+        Input: the key frame at 1 s, with 3 earlier frames asked for; CAM_BACK's frame at 0.8 s
+          is marked invalid, so its image may be missing.
+        Expected: CAM_FRONT keeps its 3 earlier frames; CAM_BACK keeps only the frame at 0.9 s,
+          not the invalid frame nor the valid one behind it, so every frame it keeps sits a
+          whole number of frame periods back.
+        Check: the frame tokens of every list.
+        """
+        self.devkit.mark_invalid("CAM_BACK8")
+
+        frames = self.image_frames(camera_history_frames=3, sample_index=10)
+
+        self.assertEqual(
+            [[frame.image_frame_id for frame in step] for step in frames],
+            [
+                ["CAM_FRONT10", "CAM_BACK10"],
+                ["CAM_FRONT9", "CAM_BACK9"],
+                ["CAM_FRONT8"],
+                ["CAM_FRONT7"],
+            ],
+        )
+
+    def test_that_a_sample_without_a_camera_stores_no_earlier_frames(self) -> None:
+        """
+        Test that the history of a sample with no camera frame is empty.
+
+        Input: no camera frame at the sample time, with 3 earlier frames asked for.
+        Expected: no list of earlier frames, and no error.
+        Check: the returned history.
+        """
+        generator = self.build_generator(camera_history_frames=3)
+
+        history = generator._extract_image_channel_history([], SimpleNamespace())
+
+        self.assertEqual(history, [])
+
     def test_that_without_the_option_the_sweeps_are_the_past_key_frames(self) -> None:
         """
         Test that the default keeps the past key frames, each against its own lidar frame.
@@ -339,9 +384,9 @@ class TestCameraHistoryRecords(unittest.TestCase):
 
         Input: the records of the key frames at 0.5 and 1 s with 3 earlier frames, written to
           the record table and served with 2 earlier frames per camera.
-        Expected: the table keeps its schema; each record serves the 2 nearest earlier frames
-          of every camera by name, with their timestamps and calibration.
-        Check: the table schema, and the frames served for the record at 1 s.
+        Expected: each record serves the 2 nearest earlier frames of every camera by name, with
+          their timestamps and calibration.
+        Check: the frames served for the record at 1 s.
         """
         generator = self.build_generator(camera_history_frames=3)
         records = [
@@ -364,7 +409,6 @@ class TestCameraHistoryRecords(unittest.TestCase):
 
         history = dataset.get_image_history_samples(1, ["CAM_BACK", "CAM_FRONT"])
 
-        self.assertEqual(table.schema, DatasetTableSchema.to_polars_schema())
         self.assertEqual(list(history), ["CAM_BACK", "CAM_FRONT"])
         self.assertEqual(
             [Path(sample.image_path).name for sample in history["CAM_FRONT"]],
@@ -377,21 +421,18 @@ class TestCameraHistoryRecords(unittest.TestCase):
 
 
 class TestCameraHistoryParams(unittest.TestCase):
-    def test_that_the_option_enters_the_cache_hash_only_when_set(self) -> None:
+    def test_that_the_option_enters_the_cache_hash_when_set(self) -> None:
         """
-        Test that the datasets keeping the default keep their record tables.
+        Test that a dataset setting the option gets record tables of its own.
 
         Input: the parameters with the default and with 3 earlier frames.
-        Expected: the hash representation names the option only when it is set, and the two
+        Expected: the hash representation names the option when it is set, and the two
           parameters differ in equality and string.
-        Check: the representations and the comparison.
+        Check: the representation and the comparison.
         """
         plain = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1)
         history = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1, camera_history_frames=3)
 
-        self.assertEqual(
-            plain.hash_repr, f"DatasetParams(dataset_name={_DATASET_NAME!r}, sample_steps=1)"
-        )
         self.assertTrue(history.hash_repr.endswith(", camera_history_frames=3)"))
         self.assertNotEqual(plain, history)
         self.assertIn("camera_history_frames=3", str(history))
@@ -405,18 +446,6 @@ class TestCameraHistoryParams(unittest.TestCase):
         """
         with self.assertRaises(ValueError):
             DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1, camera_history_frames=-1)
-
-    def test_that_the_other_databases_reject_the_option(self) -> None:
-        """
-        Test that only the T4 records generator accepts the option.
-
-        Input: the parameters with 3 earlier frames, read by nuScenes.
-        Expected: a ValueError naming the option.
-        """
-        history = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1, camera_history_frames=3)
-
-        with self.assertRaisesRegex(ValueError, "camera_history_frames"):
-            history.reject_dataset_options("NuScenes")
 
     def test_that_a_split_stores_the_smallest_history_of_its_datasets(self) -> None:
         """

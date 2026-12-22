@@ -163,7 +163,7 @@ corpora. A dataset that sets `camera_history_frames: N`, which only T4Dataset re
 frame of the record with the ego pose at its own capture time. A `T4Dataset` with
 `camera_history_frames: N` then serves them in `ModelGTSample.image_history_samples`, nearest
 first and by camera name, and leaves out the records with fewer earlier frames of a served camera
-(the first frames of a scene), so every delay of a sweep is scored on the same frames. The
+(the first frames of a scene), so every delay up to that number is scored on the same records. The
 datamodule refuses a dataset that asks for more earlier frames than its database stores for the
 split.
 

@@ -265,9 +265,9 @@ class TestCameraHistory(unittest.TestCase):
         """
         Test that a record whose served camera has fewer earlier frames than asked is dropped.
 
-        Input: records with (CAM_FRONT, CAM_BACK) earlier frames (2, 2), (2, 1), (1, 2) and a
-          record without any, served with 2 earlier frames of every camera, then of CAM_FRONT
-          only.
+        Input: records with (CAM_FRONT, CAM_BACK) earlier frames (2, 2), (2, 1), (1, 2), a
+          record without any and a record without camera frames, as a frame between key frames
+          stores, served with 2 earlier frames of every camera, then of CAM_FRONT only.
         Expected: every camera: the first record only; CAM_FRONT only: the first two.
         Check: the number of served records.
         """
@@ -276,12 +276,28 @@ class TestCameraHistory(unittest.TestCase):
             history_record({"CAM_FRONT": 2, "CAM_BACK": 1}),
             history_record({"CAM_FRONT": 1, "CAM_BACK": 2}),
             history_record({"CAM_FRONT": 0, "CAM_BACK": 0}),
+            [],
         ]
 
         self.assertEqual(len(build_dataset(records, camera_history_frames=2)), 1)
         self.assertEqual(
             len(build_dataset(records, camera_names=["CAM_FRONT"], camera_history_frames=2)), 2
         )
+
+    def test_that_a_dataset_serving_earlier_frames_serves_cameras(self) -> None:
+        """
+        Test that asking for earlier camera frames counts as serving cameras.
+
+        Input: a dataset over every camera of its records, without image-loading transforms,
+          with 1 earlier frame and with none.
+        Expected: it serves cameras with the earlier frame only, so the datamodule refuses it
+          on a database of frames between key frames, which hold no camera frames.
+        Check: serves_cameras of both datasets.
+        """
+        record = history_record({"CAM_FRONT": 1})
+
+        self.assertTrue(build_dataset([record], camera_history_frames=1).serves_cameras)
+        self.assertFalse(build_dataset([record]).serves_cameras)
 
     def test_that_a_corpus_without_enough_history_is_refused(self) -> None:
         """
