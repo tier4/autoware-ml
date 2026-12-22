@@ -248,9 +248,7 @@ class MetricEvalMixin:
         )
         eval_output = self.build_eval_output(batch, self.decode_outputs(batch, raw_outputs))
         if batch_idx == 0:
-            raise_on_missing_requirements(
-                suites, eval_output, producer=f"{type(self).__name__}.build_eval_output"
-            )
+            raise_on_missing_requirements(suites, eval_output, model_name=type(self).__name__)
         for suite in suites:
             suite.update(eval_output)
 
