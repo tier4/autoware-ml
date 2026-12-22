@@ -26,10 +26,10 @@ import itertools
 import operator
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 import torch
-from jaxtyping import Float
+from jaxtyping import Bool, Float
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
@@ -44,6 +44,7 @@ from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentat
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.metrics.base import MetricSuite
 from autoware_ml.models.common.anchors import empty_anchors
+from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DTargets
 from autoware_ml.models.detection3d.heads.sparse4d.criterion import Sparse4DLosses
 from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import Sparse4DHead
 from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state import (
@@ -79,6 +80,32 @@ from autoware_ml.models.segmentation3d.ptv3_base import (
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 
 
+class Detection3DLosses(NamedTuple):
+    """Detection losses of one step with the supervision they came from.
+
+    Attributes:
+        losses: Losses of every decoder layer.
+        targets: Targets of every decoder layer over the supervised frames.
+        supervised_mask: Whether every frame takes part in the detection loss.
+    """
+
+    losses: Sparse4DLosses
+    targets: list[Sparse4DTargets]
+    supervised_mask: Bool[torch.Tensor, " batch_size"]
+
+
+class AttachedHeadLosses(NamedTuple):
+    """Losses of a head attached to the Sparse4D branches.
+
+    Attributes:
+        weight: Weight of the head loss in the step loss.
+        losses: Loss terms of the head by name, the head loss under ``loss``.
+    """
+
+    weight: float
+    losses: dict[str, Float[torch.Tensor, ""]]
+
+
 class Sparse4DModel(PTv3BaseModel):
     """Sparse4D model with the temporal Sparse4D detection head and the segmentation head."""
 
@@ -86,8 +113,6 @@ class Sparse4DModel(PTv3BaseModel):
     requires_streaming: ClassVar[bool] = True
     skips_unsupervised_frames: ClassVar[bool] = True
     encoder_graph: ClassVar[str] = LIDAR_ENCODER_GRAPH
-    # Frame outputs of the detection graph, in order
-    det3d_export_output_names: ClassVar[tuple[str, ...]] = SPARSE4D_EXPORT_OUTPUT_NAMES
 
     def __init__(
         self,
@@ -251,31 +276,53 @@ class Sparse4DModel(PTv3BaseModel):
         seg3d_losses = segmentation3d_point_loss(
             self.seg3d_head, multi_task_outputs.segmentation3d().logits, multi_task_batch_inputs
         )
-        det3d_losses = self.detection3d_losses(multi_task_batch_inputs, multi_task_outputs)
+        detection = self.detection3d_losses(multi_task_batch_inputs, multi_task_outputs)
+        attached = self.attached_head_losses(multi_task_batch_inputs, multi_task_outputs, detection)
         self.log_step_metrics(
-            self.combine_losses(seg3d_losses, det3d_losses.named(last_layer_only=True)),
+            self.combine_losses(
+                seg3d_losses, detection.losses.named(last_layer_only=True), attached
+            ),
             multi_task_batch_inputs,
         )
-        return self.combine_losses(seg3d_losses, det3d_losses.named())
+        return self.combine_losses(seg3d_losses, detection.losses.named(), attached)
+
+    def attached_head_losses(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        multi_task_outputs: ModelOutputs,
+        detection: Detection3DLosses,
+    ) -> dict[str, AttachedHeadLosses]:
+        """Losses of the heads a subclass attaches to the Sparse4D branches, none here.
+
+        Args:
+            multi_task_batch_inputs: Model inputs with the ground truth.
+            multi_task_outputs: Raw outputs from :meth:`forward`.
+            detection: Detection losses with the targets the attached heads follow.
+
+        Returns:
+            The losses of every attached head by its name.
+        """
+        return {}
 
     def combine_losses(
         self,
         seg3d_losses: Mapping[str, Float[torch.Tensor, ""]],
         det3d_losses: Mapping[str, Float[torch.Tensor, ""]],
+        attached: Mapping[str, AttachedHeadLosses],
     ) -> dict[str, Float[torch.Tensor, ""]]:
-        """Weight and sum the segmentation and the detection losses by logged name.
+        """Weight and sum the losses of every head by logged name.
 
         Args:
-            seg3d_losses: Segmentation losses, ``loss`` with its ``loss_ce`` and ``loss_lovasz``.
-            det3d_losses: Detection losses by name, ``loss`` among them.
+            seg3d_losses: Segmentation losses.
+            det3d_losses: Detection losses by name.
+            attached: Losses of the attached heads by head name.
 
         Returns:
-            The segmentation terms, the weighted losses, their sum as ``loss`` and the detection
-            losses prefixed with ``det3d_``.
+            The terms of every head, the weighted losses and their sum under ``loss``.
         """
         weighted_seg3d_loss = self.segmentation3d_loss_weight * seg3d_losses["loss"]
         weighted_det3d_loss = self.detection3d_loss_weight * det3d_losses["loss"]
-        return {
+        metrics = {
             "seg3d_loss_ce": seg3d_losses["loss_ce"],
             "seg3d_loss_lovasz": seg3d_losses["loss_lovasz"],
             "seg3d_loss": seg3d_losses["loss"],
@@ -284,12 +331,18 @@ class Sparse4DModel(PTv3BaseModel):
             "loss": weighted_det3d_loss + weighted_seg3d_loss,
             **{f"det3d_{name}": value for name, value in det3d_losses.items()},
         }
+        for name, head in attached.items():
+            weighted = head.weight * head.losses["loss"]
+            metrics[f"weighted_{name}_loss"] = weighted
+            metrics["loss"] = metrics["loss"] + weighted
+            metrics.update({f"{name}_{term}": value for term, value in head.losses.items()})
+        return metrics
 
     def detection3d_losses(
         self,
         multi_task_batch_inputs: ModelBatchInputs,
         multi_task_outputs: ModelOutputs,
-    ) -> Sparse4DLosses:
+    ) -> Detection3DLosses:
         """Compute the detection losses of the supervised frames.
 
         A batch without a supervised frame runs the same losses over no frame, so every step
@@ -300,7 +353,7 @@ class Sparse4DModel(PTv3BaseModel):
             multi_task_outputs: Raw outputs from :meth:`forward`.
 
         Returns:
-            The detection losses of every decoder layer.
+            The detection losses and targets of every decoder layer and the supervised frames.
         """
         gt_detections = detection3d_gt_batch(multi_task_batch_inputs)
         # Samples that pad a streaming lane take no part in the loss
@@ -316,14 +369,15 @@ class Sparse4DModel(PTv3BaseModel):
             annotated_class_masks = self.partial_annotations.build_annotated_class_masks(
                 None if status is None else status[supervised_mask]
             )
-        return self.bbox_head.loss(
+        head_losses = self.bbox_head.loss(
             multi_task_outputs.detection3d().sparse4d_head().select_samples(supervised_mask),
             [gt_detections.valid_bboxes_3d()[lane] for lane in lanes],
             [gt_detections.valid_labels_3d()[lane] for lane in lanes],
             [gt_detections.valid_bboxes_instance_ids()[lane] for lane in lanes],
             lanes,
             annotated_class_masks,
-        ).losses
+        )
+        return Detection3DLosses(head_losses.losses, head_losses.targets, supervised_mask)
 
     def log_step_metrics(
         self, metrics: dict[str, Float[torch.Tensor, ""]], multi_task_batch_inputs: ModelBatchInputs
@@ -428,7 +482,7 @@ class Sparse4DModel(PTv3BaseModel):
             Sparse4DHeadExportModule(
                 self.det_fusion,
                 self.bbox_head,
-                self.det3d_export_output_names,
+                self.det3d_export_output_names(),
                 len(self.encoder.stride) + 1,
             ).build_deployment_graph(),
         )
@@ -448,3 +502,8 @@ class Sparse4DModel(PTv3BaseModel):
         state = self.bbox_head.temporal_state_export_inputs(tensors["voxels"].device)
         tensors.update(zip(TEMPORAL_STATE_INPUT_NAMES, state, strict=True))
         return tensors
+
+    def det3d_export_output_names(self) -> tuple[str, ...]:
+        """Frame outputs of the detection graph, in order, a model with attached heads adds the
+        outputs they read."""
+        return SPARSE4D_EXPORT_OUTPUT_NAMES
