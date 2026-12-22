@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 210" width="660" height="210" role="img" aria-labelledby="fig-d3-title">
+  <title id="fig-d3-title">
+    Left: the saturating credit curve - zero correct points score zero, the first point earns about half, and credit saturates toward one at all points correct. Right: two instances, one with no
+    correct point scoring zero and one with a single correct point scoring about half.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <!-- curve panel -->
+  <rect x="8" y="8" width="310" height="160" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="24" y="32" class="svg-label strong">saturating credit - h = 1</text>
+  <line x1="40" y1="40" x2="300" y2="40" stroke="var(--line)" stroke-width="1" opacity="0.6"/>
+  <line x1="40" y1="90" x2="300" y2="90" stroke="var(--line)" stroke-width="1" opacity="0.6"/>
+  <text x="34" y="44" class="svg-label small" text-anchor="end">1.0</text>
+  <text x="34" y="94" class="svg-label small" text-anchor="end">0.5</text>
+  <line x1="40" y1="40" x2="40" y2="140" stroke="var(--line)" stroke-width="1.5"/>
+  <line x1="40" y1="140" x2="300" y2="140" stroke="var(--line)" stroke-width="1.5"/>
+  <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="40,140 53,87.5 66,70 79,61.3 92,56 105,52.5 118,50 144,46.7 170,44.6 196,43.1 222,42 248,41.2 274,40.5 300,40"/>
+  <circle cx="40" cy="140" r="4.5" fill="var(--ink2)"/>
+  <circle cx="53" cy="87.5" r="5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>
+  <circle cx="300" cy="40" r="5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>
+  <text x="52" y="134" class="svg-label small">0 -> 0</text>
+  <text x="66" y="82" class="svg-label strong">1 pt -> 0.5</text>
+  <text x="300" y="28" class="svg-label small" text-anchor="end">20/20 -> 1.0</text>
+  <text x="170" y="158" class="svg-label small" text-anchor="middle">correct points k inside the GT box (n = 20)</text>
+  <!-- instance panel -->
+  <rect x="342" y="8" width="310" height="160" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="358" y="32" class="svg-label strong">existence is the big step</text>
+  <rect x="370" y="52" width="60" height="60" rx="4" fill="none" stroke="var(--ink2)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <g fill="var(--muted)" opacity="0.55">
+    <circle cx="382" cy="62" r="4"/>
+    <circle cx="400" cy="58" r="4"/>
+    <circle cx="418" cy="64" r="4"/>
+    <circle cx="378" cy="80" r="4"/>
+    <circle cx="398" cy="78" r="4"/>
+    <circle cx="420" cy="82" r="4"/>
+    <circle cx="384" cy="100" r="4"/>
+    <circle cx="404" cy="96" r="4"/>
+    <circle cx="422" cy="102" r="4"/>
+  </g>
+  <text x="400" y="132" class="svg-label small" text-anchor="middle">0 / 9 -> credit 0.00</text>
+  <rect x="500" y="52" width="60" height="60" rx="4" fill="none" stroke="var(--ink2)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <circle cx="512" cy="64" r="4" fill="var(--accent)"/>
+  <g fill="var(--muted)" opacity="0.55">
+    <circle cx="530" cy="60" r="4"/>
+    <circle cx="548" cy="66" r="4"/>
+    <circle cx="508" cy="82" r="4"/>
+    <circle cx="528" cy="78" r="4"/>
+    <circle cx="550" cy="84" r="4"/>
+    <circle cx="514" cy="100" r="4"/>
+    <circle cx="534" cy="96" r="4"/>
+    <circle cx="552" cy="102" r="4"/>
+  </g>
+  <text x="530" y="132" class="svg-label small" text-anchor="middle">1 / 9 -> credit ~ 0.56</text>
+  <!-- legend -->
+  <circle cx="24" cy="192" r="5" fill="var(--accent)"/>
+  <text x="36" y="196" class="svg-label small">point classified correctly</text>
+  <circle cx="204" cy="192" r="5" fill="var(--muted)" opacity="0.55"/>
+  <text x="216" y="196" class="svg-label small">point misclassified</text>
+  <text x="644" y="196" class="svg-label small" text-anchor="end">dashed = small-object GT box</text>
+</svg>

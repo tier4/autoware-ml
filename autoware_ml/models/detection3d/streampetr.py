@@ -438,36 +438,9 @@ class StreamPETRDetection3DModel(ModuleBaseModel):
         # The frame the deployed inference continues from, None before the first.
         self._deployed_frame: DeployedFrame | None = None
 
-    def _start_streams(self) -> None:
-        """Reset the temporal memory: the lanes of a new phase or epoch start new streams.
-
-        Lightning restores the training mode after validation by setting ``training``
-        on every module rather than calling ``train()``, so the phase hooks are the
-        place to reset, not a ``train()`` override. After a validation inside a training
-        epoch, the training lanes find another scene in the memory and so start new
-        streams as well.
-        """
+    def reset_streams(self) -> None:
+        """Reset the temporal memory: the lanes of a new phase or epoch start new streams."""
         self.bbox_head.reset_memory()
-
-    def on_train_epoch_start(self) -> None:
-        """Start new streams for the shuffled scenes of the epoch."""
-        super().on_train_epoch_start()
-        self._start_streams()
-
-    def on_validation_epoch_start(self) -> None:
-        """Start new streams for the validation scenes, after the metrics are reset."""
-        super().on_validation_epoch_start()
-        self._start_streams()
-
-    def on_test_epoch_start(self) -> None:
-        """Start new streams for the test scenes, after the metrics are reset."""
-        super().on_test_epoch_start()
-        self._start_streams()
-
-    def on_predict_epoch_start(self) -> None:
-        """Start new streams for the predict scenes."""
-        super().on_predict_epoch_start()
-        self._start_streams()
 
     def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
         """Run the camera backbone and StreamPETR head on the images of the batch.
