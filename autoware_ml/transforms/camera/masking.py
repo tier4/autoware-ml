@@ -55,6 +55,23 @@ def database_name(scene_token: str) -> str:
     return scene_token.split("/", 1)[0]
 
 
+def scene_name(scene_token: str) -> str:
+    """Name of a scene without its version.
+
+    The versions of a T4 scene, the last component of its token
+    ``<database>/<scene_uuid>/<version>``, are releases of one recording, so they share the
+    vehicle that recorded it. A nuScenes token (``scene-0061``) has no version, so the whole token
+    is returned and it never matches a configured scene.
+
+    Args:
+        scene_token: Scene token of the frame.
+
+    Returns:
+        The token without its last component, e.g. ``db_j6gen2_v3/<scene_uuid>``.
+    """
+    return scene_token.rsplit("/", 1)[0]
+
+
 def database_group(database: str) -> str:
     """Name of a database without its version.
 
@@ -233,22 +250,39 @@ class EgoVehicleRegions:
     cameras without a polygon are not masked, as the vehicle behind a database can change between
     versions.
 
+    The vehicles of one platform differ too, in their camera mounting and in the image geometry
+    their calibration gives, and a database version can mix them. So a scene can be mapped, in
+    ``scene_polygons``, onto a key of ``polygons`` of its own, e.g. one per vehicle: the scene is
+    named by its token without the version, see :func:`scene_name`. A mapped scene takes the
+    polygons of its key as a whole. Once ``scene_polygons`` is set, every scene needs an entry:
+    a scene without one raises instead of falling back to its database.
+
     The database of a frame is read from its scene token. A frame of a database without polygons
     and a camera without a polygon have no region, so a dataset that mixes vehicle platforms only
     covers the platforms that are configured. A misspelled database or camera name therefore looks
     the same as one left out: nothing is masked and nothing is reported.
     """
 
-    def __init__(self, polygons: Mapping[str, Mapping[str, Region]]) -> None:
+    def __init__(
+        self,
+        polygons: Mapping[str, Mapping[str, Region]],
+        scene_polygons: Mapping[str, str] | None = None,
+    ) -> None:
         """Validate the polygons.
 
         Args:
-            polygons: For every database, with or without its version, the region of every
-                camera, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized raw-image
-                coordinates or a list of them, see :func:`normalize_region`.
+            polygons: For every database, with or without its version, or any other key that
+                ``scene_polygons`` names, the region of every camera, a ``[[x0, y0], [x1, y1],
+                ...]`` list of vertices in normalized raw-image coordinates or a list of them,
+                see :func:`normalize_region`.
+            scene_polygons: For a scene, ``<database>/<scene_uuid>``, the key of ``polygons`` it
+                takes. When set, every scene of the data needs an entry. None or empty, the
+                default, looks every frame up by its database.
 
         Raises:
-            ValueError: If a region is malformed, see :func:`normalize_region`.
+            ValueError: If a region is malformed, see :func:`normalize_region`, a scene is not
+                named ``<database>/<scene_uuid>``, or a scene takes a key ``polygons`` does
+                not have.
         """
         self.polygons = {
             str(group): {
@@ -256,6 +290,19 @@ class EgoVehicleRegions:
             }
             for group, cameras in polygons.items()
         }
+        self.scene_polygons = {
+            str(scene): str(key) for scene, key in (scene_polygons or {}).items()
+        }
+        # A scene named with its version, or by its uuid alone, would never match a frame.
+        for scene in self.scene_polygons:
+            if scene.count("/") != 1:
+                raise ValueError(
+                    "A scene is named <database>/<scene_uuid>, its scene token without the "
+                    f"trailing /<version>, got {scene!r}."
+                )
+        missing = sorted(set(self.scene_polygons.values()) - set(self.polygons))
+        if missing:
+            raise ValueError(f"scene_polygons maps onto keys polygons does not have: {missing}.")
         # The polygons and the raw image size are fixed for a camera, so every mask and outline
         # is built once, keyed by database, camera and image size.
         self._masks: dict[tuple[str, str, int, int], Bool[torch.Tensor, "height width"]] = {}
@@ -272,15 +319,16 @@ class EgoVehicleRegions:
             user: Name of the calling transform, for the error message.
 
         Returns:
-            The key of the polygons of the frame, its versioned database name or its database
-            group, and the index and name of every camera of the sample with a polygon, or None
-            when the frame has no region at all.
+            The key of the polygons of the frame, see :meth:`polygons_key`, and the index and
+            name of every camera of the sample with a region, or None when the frame has no
+            region at all.
 
         Raises:
-            ValueError: If a camera with a polygon already carries an image augmentation. The
-                polygon is drawn on the raw image, so it would cover the wrong pixels. A padding
-                leaves the augmentation matrix as it is, so a padded image is not detected: the
-                transform must run before the padding too.
+            ValueError: If the scene of the frame has no entry in a set ``scene_polygons``, see
+                :meth:`polygons_key`, or a camera with a polygon already carries an image
+                augmentation. The polygon is drawn on the raw image, so it would cover the wrong
+                pixels. A padding leaves the augmentation matrix as it is, so a padded image is
+                not detected: the transform must run before the padding too.
         """
         # Both are checked in the _validate_required_keys() of the calling transform
         scene_token = (
@@ -289,8 +337,7 @@ class EgoVehicleRegions:
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
-        database = database_name(scene_token)
-        group = database if database in self.polygons else database_group(database)
+        group = self.polygons_key(scene_token)
         camera_polygons = self.polygons.get(group)
         if not camera_polygons:
             return None
@@ -313,6 +360,31 @@ class EgoVehicleRegions:
                     "rotation and padding in the pipeline."
                 )
         return group, cameras
+
+    def polygons_key(self, scene_token: str) -> str:
+        """Key of the polygons of a scene.
+
+        Args:
+            scene_token: Scene token of the frame.
+
+        Returns:
+            The key ``scene_polygons`` maps the scene onto when it is set, else the versioned
+            database name of the scene if it has polygons, else its database group.
+
+        Raises:
+            ValueError: If ``scene_polygons`` is set and has no entry for the scene.
+        """
+        scene = scene_name(scene_token)
+        if self.scene_polygons:
+            if scene not in self.scene_polygons:
+                raise ValueError(
+                    f"Scene {scene!r} has no entry in scene_polygons. Once scene_polygons is "
+                    "set, every scene takes the polygons of its own vehicle: map the scene onto "
+                    "the key of its vehicle."
+                )
+            return self.scene_polygons[scene]
+        database = database_name(scene_token)
+        return database if database in self.polygons else database_group(database)
 
     def mask(
         self, group: str, camera: str, height: int, width: int
@@ -385,22 +457,28 @@ class MaskEgoVehicle(BaseTransform):
         self,
         polygons: Mapping[str, Mapping[str, Region]],
         fill_value: float | Sequence[float] = 0.0,
+        scene_polygons: Mapping[str, str] | None = None,
     ) -> None:
         """Initialize the MaskEgoVehicle transform.
 
         Args:
-            polygons: For every database, with or without its version, the region of every
-                camera to mask, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized
-                raw-image coordinates or a list of them, see :class:`EgoVehicleRegions`.
+            polygons: For every database, with or without its version, or any other key that
+                ``scene_polygons`` names, the region of every camera to mask, a ``[[x0, y0],
+                [x1, y1], ...]`` list of vertices in normalized raw-image coordinates or a list
+                of them, see :class:`EgoVehicleRegions`.
             fill_value: Value of the masked pixels, one for every channel or one per channel,
                 in the range the images are loaded in. Zero, the default, paints them black.
+            scene_polygons: For a scene, ``<database>/<scene_uuid>``, the key of ``polygons`` it
+                takes, see :class:`EgoVehicleRegions`. When set, every scene of the data needs an
+                entry. None or empty, the default, looks every frame up by its database.
 
         Raises:
-            ValueError: If a region is malformed, see :func:`normalize_region`, or
-                ``fill_value`` is neither one value nor a flat, non-empty list of values.
+            ValueError: If the polygons or ``scene_polygons`` are malformed, see
+                :class:`EgoVehicleRegions`, or ``fill_value`` is neither one value nor a flat,
+                non-empty list of values.
         """
         super().__init__(probability=None)
-        self.regions = EgoVehicleRegions(polygons)
+        self.regions = EgoVehicleRegions(polygons, scene_polygons)
         self.fill_value = torch.as_tensor(fill_value, dtype=torch.float32)
         if self.fill_value.ndim > 1:
             raise ValueError(
@@ -420,8 +498,9 @@ class MaskEgoVehicle(BaseTransform):
             The sample with the ego vehicle regions painted with ``fill_value``.
 
         Raises:
-            ValueError: If a camera to mask already carries an image augmentation, or
-                ``fill_value`` has neither one value nor one per channel of the images.
+            ValueError: If the scene of the frame has no entry in a set ``scene_polygons``, a
+                camera to mask already carries an image augmentation, or ``fill_value`` has
+                neither one value nor one per channel of the images.
         """
         found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
         if found is None:
@@ -482,19 +561,27 @@ class BBoxesEgoVehicleFilter(BaseTransform):
 
     _required_keys = ["camera_image_data", "detection3d_gt_bboxes_3d", "frame_meta"]
 
-    def __init__(self, polygons: Mapping[str, Mapping[str, Region]]) -> None:
+    def __init__(
+        self,
+        polygons: Mapping[str, Mapping[str, Region]],
+        scene_polygons: Mapping[str, str] | None = None,
+    ) -> None:
         """Initialize the BBoxesEgoVehicleFilter transform.
 
         Args:
-            polygons: For every database, with or without its version, the region of every
-                camera, see :class:`EgoVehicleRegions`. Pass the polygons
-                :class:`MaskEgoVehicle` paints.
+            polygons: For every database, with or without its version, or any other key that
+                ``scene_polygons`` names, the region of every camera, see
+                :class:`EgoVehicleRegions`. Pass the polygons :class:`MaskEgoVehicle` paints.
+            scene_polygons: For a scene, ``<database>/<scene_uuid>``, the key of ``polygons`` it
+                takes, see :class:`EgoVehicleRegions`. Pass the map :class:`MaskEgoVehicle` uses.
+                None or empty, the default, looks every frame up by its database.
 
         Raises:
-            ValueError: If a region is malformed, see :func:`normalize_region`.
+            ValueError: If the polygons or ``scene_polygons`` are malformed, see
+                :class:`EgoVehicleRegions`.
         """
         super().__init__(probability=None)
-        self.regions = EgoVehicleRegions(polygons)
+        self.regions = EgoVehicleRegions(polygons, scene_polygons)
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Drop the boxes hidden by the ego vehicle in every camera that sees them.
@@ -506,7 +593,8 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             The sample with the hidden boxes removed, in place.
 
         Raises:
-            ValueError: If a camera with a region already carries an image augmentation.
+            ValueError: If the scene of the frame has no entry in a set ``scene_polygons``, or a
+                camera with a region already carries an image augmentation.
         """
         # Checked first, so a misplaced transform raises on a frame without boxes too
         found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
