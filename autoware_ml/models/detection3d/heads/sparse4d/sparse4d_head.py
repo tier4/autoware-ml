@@ -532,6 +532,7 @@ class Sparse4DHead(nn.Module):
             device,
         )
         slot_owners = self.follower.slot_owners(lanes)
+        # TODO(amadeuszsz): Match on the GPU, so the slot owners stay on the device.
         # Every layer matches against the same slots, so they go to the host once
         host_owners = slot_owners.cpu().numpy()
         targets = [
