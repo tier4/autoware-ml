@@ -50,7 +50,6 @@ from autoware_ml.models.multi.detection3d_frames import (
     detection3d_gt_batch,
     empty_unsupervised_predictions,
 )
-from autoware_ml.models.multi.losses import combine_seg3d_det3d_losses
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
@@ -230,12 +229,19 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
             zero_loss = sum(tensor.float().sum() for tensor in graph_tensors) * 0.0
             det3d_metrics = {"loss": zero_loss}
 
-        return combine_seg3d_det3d_losses(
-            seg3d_metrics,
-            det3d_metrics,
-            self.segmentation3d_loss_weight,
-            self.detection3d_loss_weight,
-        )
+        seg3d_loss = seg3d_metrics["loss"]
+        weighted_seg3d_loss = self.segmentation3d_loss_weight * seg3d_loss
+        weighted_det3d_loss = self.detection3d_loss_weight * det3d_metrics["loss"]
+        metrics: dict[str, torch.Tensor] = {
+            "seg3d_loss_ce": seg3d_metrics["loss_ce"],
+            "seg3d_loss_lovasz": seg3d_metrics["loss_lovasz"],
+            "seg3d_loss": seg3d_loss,
+            "weighted_seg3d_loss": weighted_seg3d_loss,
+            "weighted_det3d_loss": weighted_det3d_loss,
+            "loss": weighted_det3d_loss + weighted_seg3d_loss,
+        }
+        metrics.update({f"det3d_{name}": value for name, value in det3d_metrics.items()})
+        return metrics
 
     def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
         """Produce the detection and the current frame segmentation eval data.

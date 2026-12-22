@@ -57,7 +57,6 @@ from autoware_ml.models.multi.detection3d_frames import (
     detection3d_gt_batch,
     empty_unsupervised_predictions,
 )
-from autoware_ml.models.multi.losses import combine_seg3d_det3d_losses
 from autoware_ml.models.sparse4d.export import (
     LIDAR_ENCODER_GRAPH,
     SEG3D_HEAD_GRAPH,
@@ -266,13 +265,27 @@ class Sparse4DModel(PTv3BaseModel):
         seg3d_losses: Mapping[str, Float[torch.Tensor, ""]],
         det3d_losses: Mapping[str, Float[torch.Tensor, ""]],
     ) -> dict[str, Float[torch.Tensor, ""]]:
-        """Weight and sum the segmentation and the detection losses by logged name."""
-        return combine_seg3d_det3d_losses(
-            seg3d_losses,
-            det3d_losses,
-            self.segmentation3d_loss_weight,
-            self.detection3d_loss_weight,
-        )
+        """Weight and sum the segmentation and the detection losses by logged name.
+
+        Args:
+            seg3d_losses: Segmentation losses, ``loss`` with its ``loss_ce`` and ``loss_lovasz``.
+            det3d_losses: Detection losses by name, ``loss`` among them.
+
+        Returns:
+            The segmentation terms, the weighted losses, their sum as ``loss`` and the detection
+            losses prefixed with ``det3d_``.
+        """
+        weighted_seg3d_loss = self.segmentation3d_loss_weight * seg3d_losses["loss"]
+        weighted_det3d_loss = self.detection3d_loss_weight * det3d_losses["loss"]
+        return {
+            "seg3d_loss_ce": seg3d_losses["loss_ce"],
+            "seg3d_loss_lovasz": seg3d_losses["loss_lovasz"],
+            "seg3d_loss": seg3d_losses["loss"],
+            "weighted_seg3d_loss": weighted_seg3d_loss,
+            "weighted_det3d_loss": weighted_det3d_loss,
+            "loss": weighted_det3d_loss + weighted_seg3d_loss,
+            **{f"det3d_{name}": value for name, value in det3d_losses.items()},
+        }
 
     def detection3d_losses(
         self,
