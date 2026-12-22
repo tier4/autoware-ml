@@ -118,10 +118,10 @@ class T4Dataset(BaseDataset):
                 raise ValueError(
                     f"lidar_sources must name distinct lidars, got {list(lidar_sources)}."
                 )
-            if TaskType.DETECTION3D in task_builders:
+            if TaskType.DETECTION3D in task_builders or TaskType.MOTION in task_builders:
                 raise ValueError(
-                    "Boxes are annotated in the frame of the merged cloud, so 3D detection "
-                    "cannot run on single lidar sources."
+                    "Boxes and agent tracks are annotated in the frame of the merged cloud, so "
+                    "3D detection and motion cannot run on single lidar sources."
                 )
         if camera_sources is not None and camera_names is not None:
             raise ValueError("Set camera_names or camera_sources, not both.")

@@ -251,7 +251,8 @@ def test_a_record_without_lidar_sources_cannot_serve_one() -> None:
         dataset.get_lidar_source_view(0, "LIDAR_FRONT_LOWER")
 
 
-def test_lidar_sources_reject_detection3d() -> None:
+@pytest.mark.parametrize("task", ["detection3d", "motion"])
+def test_lidar_sources_reject_the_tasks_annotated_in_the_merged_cloud(task: str) -> None:
     with pytest.raises(ValueError, match="cannot run on single lidar sources"):
         T4Dataset(
             lidar_intensity_scale=255.0,
@@ -259,7 +260,7 @@ def test_lidar_sources_reject_detection3d() -> None:
             max_num_3d_gt_bboxes=0,
             dataset_records_dataframe=pl.DataFrame(),
             transforms=None,
-            dataset_tasks=MappingProxyType({"detection3d": lambda **kwargs: None}),
+            dataset_tasks=MappingProxyType({task: lambda **kwargs: None}),
             det3d_supervised=True,
             seg3d_supervised=True,
             lidar_sources=["LIDAR_FRONT_LOWER"],
