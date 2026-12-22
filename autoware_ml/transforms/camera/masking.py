@@ -103,7 +103,7 @@ def normalize_polygon(
     """
     try:
         vertices = np.asarray(polygon, dtype=np.float32)
-    except ValueError:
+    except (TypeError, ValueError):
         vertices = None
     if vertices is None or vertices.ndim != 2 or vertices.shape[1] != 2:
         raise ValueError(f"A polygon is a list of [x, y] vertices, got {polygon!r}.")

@@ -120,14 +120,15 @@ class TestPolygons(unittest.TestCase):
     def test_rejects_malformed_polygons(self) -> None:
         """Test that malformed polygons are rejected when the transform is built.
 
-        Input: None, an empty list, empty vertices, a flat list instead of [x, y] vertices, a
-        vertex with one coordinate, a vertex with three, two vertices, a coordinate outside
-        [0, 1], and a NaN coordinate.
+        Input: None, a mapping, an empty list, empty vertices, a flat list instead of [x, y]
+        vertices, a vertex with one coordinate, a vertex with three, two vertices, a coordinate
+        outside [0, 1], and a NaN coordinate.
         Expected: each is rejected at configuration time instead of painting a wrong region.
         Check: building MaskEgoVehicle raises ValueError.
         """
         for polygon in (
             None,
+            {"x": 0.1, "y": 0.2},
             [],
             [[], [], []],
             [0.0, 0.0, 0.5, 0.0, 0.0, 1.0],
@@ -310,7 +311,7 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
                 self.assertTrue(torch.all(images[1 - painted] == 0.5))
 
     def test_paints_every_part_of_a_region(self) -> None:
-        """Test that every part of a region in several parts is painted.
+        """Test that every part of a region given as a list of parts is painted.
 
         Input: a region of one part, columns 0 to 2, one of two separate parts, columns 0 and 1
         and columns 3 and 4, and one of two overlapping parts, columns 0 to 3 and columns 1 to 4.
