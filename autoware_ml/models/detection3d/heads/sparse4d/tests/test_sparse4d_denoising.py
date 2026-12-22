@@ -22,7 +22,9 @@ import torch
 
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DDenoisingOutputs
-from autoware_ml.models.detection3d.heads.sparse4d.denoising import DenoisingQueryGenerator
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
+    DenoisingQueryGenerator,
+)
 from autoware_ml.models.sparse4d.lidar_stages import SparseStage
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,

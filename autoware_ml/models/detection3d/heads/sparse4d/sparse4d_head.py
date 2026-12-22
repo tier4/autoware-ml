@@ -47,22 +47,22 @@ from autoware_ml.models.detection3d.heads.sparse4d.criterion import (
     Sparse4DCriterion,
     Sparse4DLosses,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.decoder import (
+from autoware_ml.models.detection3d.heads.sparse4d.decoders.decoder import (
     Sparse4DDecoderBlock,
     Sparse4DDecoderConfig,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.deformable_aggregation import (
     SparseDeformableAggregation,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.denoising import (
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
     DenoisingQueryGenerator,
     Sparse4DDenoisingQueries,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import (
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.ground_truth_encoder import (
     encode_ground_truth,
     pad_ground_truth,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.instance_tracker import (
+from autoware_ml.models.detection3d.heads.sparse4d.trackers.instance_tracker import (
     SlotLayout,
     TargetFollower,
     TrackIdAssigner,
@@ -72,7 +72,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.refinement import (
     QualityChannel,
     SparseBox3DRefinementModule,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.temporal_state import (
+from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state import (
     Sparse4DFrameOutputs,
     TemporalStateInputs,
 )

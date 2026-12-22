@@ -29,18 +29,22 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
 )
 from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssigner
 from autoware_ml.models.detection3d.heads.sparse4d.criterion import Sparse4DCriterion
-from autoware_ml.models.detection3d.heads.sparse4d.denoising import DenoisingQueryGenerator
-from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import (
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
+    DenoisingQueryGenerator,
+)
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.ground_truth_encoder import (
     EncodedGroundTruth,
     encode_ground_truth,
     pad_ground_truth,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.decoder import Sparse4DDecoderConfig
+from autoware_ml.models.detection3d.heads.sparse4d.decoders.decoder import Sparse4DDecoderConfig
 from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
     Sparse4DHead,
     Sparse4DTrackingConfig,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.temporal_state import TemporalStateInputs
+from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state import (
+    TemporalStateInputs,
+)
 from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
     denormalize_boxes3d,

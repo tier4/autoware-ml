@@ -23,12 +23,12 @@ import numpy as np
 import torch
 
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
-from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import (
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.ground_truth_encoder import (
     encode_ground_truth,
     pad_ground_truth,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssigner
-from autoware_ml.models.detection3d.heads.sparse4d.instance_tracker import (
+from autoware_ml.models.detection3d.heads.sparse4d.trackers.instance_tracker import (
     SlotLayout,
     TargetFollower,
     TrackIdAssigner,

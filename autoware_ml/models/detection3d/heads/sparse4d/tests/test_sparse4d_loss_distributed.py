@@ -32,7 +32,9 @@ from jaxtyping import Float
 
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DHeadOutputs
-from autoware_ml.models.detection3d.heads.sparse4d.denoising import DenoisingQueryGenerator
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
+    DenoisingQueryGenerator,
+)
 from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import Sparse4DHead
 from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
     build_sparse4d_head,

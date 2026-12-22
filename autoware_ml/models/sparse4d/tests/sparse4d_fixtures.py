@@ -29,8 +29,10 @@ from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_B
 from autoware_ml.models.detection3d.heads.sparse4d.assigner import Sparse4DAssigner
 from autoware_ml.models.detection3d.heads.sparse4d.banks.instance_bank import InstanceBank
 from autoware_ml.models.detection3d.heads.sparse4d.criterion import Sparse4DCriterion
-from autoware_ml.models.detection3d.heads.sparse4d.decoder import Sparse4DDecoderConfig
-from autoware_ml.models.detection3d.heads.sparse4d.denoising import DenoisingQueryGenerator
+from autoware_ml.models.detection3d.heads.sparse4d.decoders.decoder import Sparse4DDecoderConfig
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoising import (
+    DenoisingQueryGenerator,
+)
 from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
     Sparse4DHead,
     Sparse4DTrackingConfig,

@@ -28,7 +28,9 @@ from jaxtyping import Bool, Float, Float32, Int64
 from autoware_ml.models.detection3d.task_modules.assigners import hungarian_match_host
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
 from autoware_ml.models.detection3d.task_modules.match_costs import ClassificationCost
-from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import MatchingGroundTruth
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.ground_truth_encoder import (
+    MatchingGroundTruth,
+)
 
 
 class Sparse4DTargets(NamedTuple):

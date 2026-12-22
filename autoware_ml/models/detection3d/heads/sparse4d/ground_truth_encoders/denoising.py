@@ -28,7 +28,9 @@ from autoware_ml.models.detection3d.task_modules.bbox_coders import (
     NORMALIZED_BOX3D_DIM,
     NormalizedBox3DChannel,
 )
-from autoware_ml.models.detection3d.heads.sparse4d.ground_truth import encode_ground_truth
+from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.ground_truth_encoder import (
+    encode_ground_truth,
+)
 
 
 class Sparse4DDenoisingQueries(NamedTuple):
