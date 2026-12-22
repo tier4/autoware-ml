@@ -1,0 +1,5 @@
+_target_: autoware_ml.datamodule.common.detection2d.Detection2DTask
+_convert_: all
+_partial_: true
+
+taxonomy: ${taxonomy.detection2d}
