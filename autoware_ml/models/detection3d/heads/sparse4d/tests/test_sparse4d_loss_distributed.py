@@ -36,7 +36,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.ground_truth_encoders.denoisi
     DenoisingQueryGenerator,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import Sparse4DHead
-from autoware_ml.models.sparse4d.tests.sparse4d_fixtures import (
+from autoware_ml.models.multi.sparse4d.tests.sparse4d_fixtures import (
     build_sparse4d_head,
     forward_frame,
     gt_batch,

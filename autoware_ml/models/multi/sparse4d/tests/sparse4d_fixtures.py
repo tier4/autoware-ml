@@ -16,13 +16,15 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
+from unittest import mock
 
 import numpy as np
 import torch
 from jaxtyping import Bool, Float, Int64, Integer
 
-from autoware_ml.models.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
+from autoware_ml.models.multi.sparse4d.tests.anchor_fixtures import FixedAnchor, fill_anchors
 from autoware_ml.dataclasses.batch.detection3d import Detection3DGTBatch
 from autoware_ml.dataclasses.models.detection3d.head_outputs import Sparse4DHeadOutputs
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NORMALIZED_BOX3D_DIM
@@ -37,8 +39,17 @@ from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import (
     Sparse4DHead,
     Sparse4DTrackingConfig,
 )
-from autoware_ml.models.sparse4d.lidar_stages import SparseStage
+from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3StageBEVPyramid, SparseStage
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import POINT_CLOUD_RANGE
+
+
+def fp32_export_modules() -> mock._patch:
+    """Switch autocast off, so the export modules run in fp32 and match the fp32 head exactly.
+
+    Returns:
+        A patch usable as a decorator or a context manager.
+    """
+    return mock.patch.object(torch, "autocast", lambda *args, **kwargs: contextlib.nullcontext())
 
 
 def make_anchor(num_anchor: int = 8, low: float = 0.0, high: float = 8.0) -> FixedAnchor:
@@ -64,6 +75,8 @@ def build_sparse4d_head(
     dropout: float = 0.1,
     attn_drop: float = 0.15,
     denoising: DenoisingQueryGenerator | None = None,
+    bev_pyramid: PTv3StageBEVPyramid | None = None,
+    sample_voxels: bool = True,
 ) -> Sparse4DHead:
     """Return a small temporal Sparse4D head matching the 8 m test geometry, its anchors filled."""
     return fill_anchors(
@@ -93,6 +106,8 @@ def build_sparse4d_head(
             ),
             num_output=8,
             denoising=denoising,
+            bev_pyramid=bev_pyramid,
+            sample_voxels=sample_voxels,
         )
     )
 

@@ -22,7 +22,7 @@ import torch
 
 from autoware_ml.models.detection3d.ptv3 import rebuild_point_chain
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import build_point_chain
-from autoware_ml.models.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid
+from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid
 
 
 class TestPTv3Det3DFeaturePyramid(unittest.TestCase):
