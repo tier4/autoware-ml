@@ -228,12 +228,13 @@ class TestStreamPETRConfigs(unittest.TestCase):
         Expected: the ego vehicle polygons are drawn on the raw images, so in the T4 training
         pipelines MaskEgoVehicle and BBoxesEgoVehicleFilter directly follow the loaded images: a
         padding or an undistortion between them would leave or change the augmentation matrix
-        and paint the wrong pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
-        boxes either, and both read the polygons the experiment sets, a non-empty stand-in in the
-        test config. The T4 test pipelines paint the same regions, as the deployed node does,
-        and keep every box for the metrics; the nuScenes stage has no ego vehicle in view.
-        Check: the steps between the loading and the masking, the order of the rest, the
-        polygons of both, and their absence everywhere else.
+        and paint the wrong pixels. The filter runs before the 2D projection so the 2D head does
+        not learn the hidden boxes either, and both read the polygons the experiment sets, a
+        non-empty stand-in in the test config. The T4 test pipelines paint the same regions, as the
+        deployed node does, and keep every box for the metrics; the nuScenes stage has no ego
+        vehicle in view.
+        Check: the masking directly after the loading, the order of the rest, the polygons of
+        both, and their absence everywhere else.
         """
         for stage, cfg in self.configs.items():
             for split in ("train", "test"):
@@ -248,7 +249,6 @@ class TestStreamPETRConfigs(unittest.TestCase):
                         continue
                     load = steps.index("LoadImagesFromFile")
                     paint = steps.index("MaskEgoVehicle")
-                    self.assertLess(load, paint)
                     self.assertEqual(paint, load + 1)
                     self.assertLess(paint, steps.index("ResizeCropFlipRotImage"))
                     self.assertEqual(pipeline[paint].polygons, cfg.ego_vehicle_polygons)
