@@ -244,7 +244,19 @@ class CenterPointDetection3DModel(ModuleBaseModel):
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
-        """Decode predictions for inference."""
+        """Decode predictions for inference.
+
+        Args:
+            multi_task_batch_inputs: Model inputs of the prediction step, unused.
+            outputs: Raw head outputs returned by :meth:`forward`.
+
+        Returns:
+            Decoded detector predictions for the current batch.
+
+        Raises:
+            ValueError: If ``outputs`` holds no detection head outputs.
+        """
+        del multi_task_batch_inputs
         if outputs.detection3d_head_outputs is None:
             raise ValueError(
                 "ModelOutputs must contain detection3d_head_outputs for CenterPoint decode_outputs pass."
