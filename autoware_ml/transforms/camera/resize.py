@@ -71,7 +71,9 @@ class ImageSpaceTransform(BaseTransform):
     It holds the image-space affine builders and the composition of an image-space affine into
     the camera image data and the 2D boxes of the sample, so every subclass only has to build
     the affine matching the pixel remapping it applies and pass it, with the remapped images,
-    to :meth:`apply_image_transform_to_sample`, which moves both.
+    to :meth:`apply_image_transform_to_sample`, which moves both. A subclass that zero-fills
+    pixels in one step and moves pixels into the image in a later one, as
+    :class:`ResizeCropFlipRotImage` crops then rotates, clips the boxes after each step itself.
     """
 
     @staticmethod
@@ -707,8 +709,36 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
         )
         parameters = self.sample_camera_parameters(camera_image_data, random_state)
         images, image_transforms = self._augment_images(camera_image_data, parameters)
-        return self.apply_image_transform_to_sample(
-            model_gt_sample, camera_image_data, images=images, image_transforms=image_transforms
+        # TODO: with a rotation, the 3D boxes and points projected after this transform still
+        # land in the zero-filled corners, since only the composed affine is kept. Keep a mask
+        # of the valid pixels in the camera image data and filter the projections with it.
+        detection2d_gt_sample = model_gt_sample.detection2d_gt_sample
+        if detection2d_gt_sample is not None:
+            # The crop zero-fills what it drops before the rotation turns it back into the
+            # image, so the boxes are clipped after the crop and flip, then again after the
+            # rotation, while the camera keeps the single composed affine.
+            source_height, source_width = camera_image_data.images.shape[-2:]
+            target_height, target_width = self.target_size
+            crop_and_flip_transforms = torch.stack(
+                [
+                    self._crop_and_flip_transform(source_height, source_width, camera_parameters)
+                    for camera_parameters in parameters
+                ]
+            )
+            rotation_transforms = torch.stack(
+                [self._rotation_transform(camera_parameters) for camera_parameters in parameters]
+            )
+            detection2d_gt_sample = self.apply_image_transform_to_bboxes_2d(
+                detection2d_gt_sample, crop_and_flip_transforms, target_height, target_width
+            )
+            detection2d_gt_sample = self.apply_image_transform_to_bboxes_2d(
+                detection2d_gt_sample, rotation_transforms, target_height, target_width
+            )
+        camera_image_data = self._apply_image_transform_to_camera_data(
+            camera_image_data, images, image_transforms
+        )
+        return model_gt_sample._replace(
+            camera_image_data=camera_image_data, detection2d_gt_sample=detection2d_gt_sample
         )
 
     def sample_camera_parameters(
@@ -849,7 +879,31 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
         augmented = v2.functional.crop(
             resized, parameters.crop_top, parameters.crop_left, target_height, target_width
         )
+        if parameters.horizontal_flip:
+            augmented = v2.functional.horizontal_flip(augmented)
+        if abs(parameters.rotation) > 1e-6:
+            augmented = v2.functional.rotate(
+                augmented, parameters.rotation, interpolation=v2.InterpolationMode.BILINEAR
+            )
 
+        image_transform = self._rotation_transform(parameters) @ self._crop_and_flip_transform(
+            source_height, source_width, parameters
+        )
+        return augmented.to(image.dtype), image_transform
+
+    def _crop_and_flip_transform(
+        self, source_height: int, source_width: int, parameters: ImageAugmentationParameters
+    ) -> Float32[Tensor, "3 3"]:
+        """Build the affine of the resize, the crop and the flip of a camera image.
+
+        Args:
+            source_height: Height of the image before the augmentation.
+            source_width: Width of the image before the augmentation.
+            parameters: Augmentation sampled for this image.
+
+        Returns:
+            3x3 affine mapping a pixel of the input image onto the cropped and flipped image.
+        """
         # Scale the source image onto the resized one, then shift the crop box onto the
         # image origin. The scale is the one of the whole-pixel resized size.
         image_transform = self.image_scale_and_translation_matrix(
@@ -858,21 +912,28 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             translation_x=-parameters.crop_left,
             translation_y=-parameters.crop_top,
         )
-
         if parameters.horizontal_flip:
-            augmented = v2.functional.horizontal_flip(augmented)
-            image_transform = self.image_horizontal_flip_matrix(target_width) @ image_transform
-
-        if abs(parameters.rotation) > 1e-6:
-            augmented = v2.functional.rotate(
-                augmented, parameters.rotation, interpolation=v2.InterpolationMode.BILINEAR
-            )
             image_transform = (
-                self.image_rotation_matrix(parameters.rotation, target_height, target_width)
-                @ image_transform
+                self.image_horizontal_flip_matrix(self.target_size[1]) @ image_transform
             )
+        return image_transform
 
-        return augmented.to(image.dtype), image_transform
+    def _rotation_transform(
+        self, parameters: ImageAugmentationParameters
+    ) -> Float32[Tensor, "3 3"]:
+        """Build the affine of the rotation of a cropped and flipped camera image.
+
+        Args:
+            parameters: Augmentation sampled for this image.
+
+        Returns:
+            3x3 affine of the rotation about the center of the target image, the identity
+            when the image is not rotated.
+        """
+        if abs(parameters.rotation) <= 1e-6:
+            return torch.eye(3, dtype=torch.float32)
+        target_height, target_width = self.target_size
+        return self.image_rotation_matrix(parameters.rotation, target_height, target_width)
 
 
 class ValidationVerticalCropPosition(StrEnum):

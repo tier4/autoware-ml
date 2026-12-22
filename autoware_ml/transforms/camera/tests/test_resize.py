@@ -16,6 +16,7 @@
 
 from collections.abc import Sequence
 import unittest
+from unittest import mock
 
 from jaxtyping import Float32
 import numpy as np
@@ -30,6 +31,7 @@ from autoware_ml.transforms.camera.annotations2d import LoadAnnotations2DFromBox
 from autoware_ml.transforms.camera.resize import (
     CoverResizeCropFlipRotImage,
     CropAndScale,
+    ImageAugmentationParameters,
     ImageSpaceTransform,
     PadMultiViewImage,
     ResizeCropFlipRotImage,
@@ -1627,6 +1629,55 @@ class TestImageSpaceBoxes2D(PinholeCameraTestCase):
         for field, value in expected.items():
             with self.subTest(field=field.name):
                 torch.testing.assert_close(moved.gt_bboxes_2d[0][0, field], value)
+
+    def test_a_box_the_crop_removes_is_not_rotated_back_into_the_image(self) -> None:
+        """Test that a box the crop removes stays dropped when the rotation turns its place back.
+
+        Input: a 140 x 100 image cropped 20 pixels from the left to 100 x 100, then rotated by
+        10 degrees, with a box left of the crop and one inside it.
+        Expected: the box left of the crop is dropped with its label, although its moved corners
+        land in the zero-filled corner the rotation brings in; the box inside the crop becomes
+        the box enclosing its rotated corners.
+        Check: the boxes and labels.
+        """
+        images = self.build_pinhole_images((self.LIDAR2CAM_FORWARD,), 140, 100)
+        boxes = torch.tensor(
+            [[10.0, 75.0, 18.0, 85.0, 14.0, 80.0], [60.0, 40.0, 80.0, 60.0, 70.0, 50.0]]
+        )
+        sample = self.build_sample(images)._replace(
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[boxes], gt_labels_2d=[torch.tensor([1, 2], dtype=torch.int32)]
+            )
+        )
+        transform = ResizeCropFlipRotImage(
+            target_size=[100, 100],
+            resize_range=[1.0, 1.0],
+            bottom_crop_ratio_range=[0.0, 0.0],
+            training=True,
+        )
+        parameters = ImageAugmentationParameters(
+            resized_height=100,
+            resized_width=140,
+            crop_top=0,
+            crop_left=20,
+            horizontal_flip=False,
+            rotation=10.0,
+        )
+
+        with mock.patch.object(transform, "sample_augmentation", return_value=parameters):
+            augmented = transform(sample).detection2d_gt_sample
+
+        inside_box = Detection2DGTSample(
+            gt_bboxes_2d=[boxes[1:]], gt_labels_2d=[torch.tensor([2], dtype=torch.int32)]
+        )
+        shift_and_rotation = ImageSpaceTransform.image_rotation_matrix(
+            10.0, 100, 100
+        ) @ ImageSpaceTransform.image_scale_and_translation_matrix(1.0, 1.0, -20.0, 0.0)
+        expected = ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
+            inside_box, shift_and_rotation.unsqueeze(0), 100, 100
+        )
+        torch.testing.assert_close(augmented.gt_bboxes_2d[0], expected.gt_bboxes_2d[0])
+        self.assertEqual(augmented.gt_labels_2d[0].tolist(), [2])
 
     def test_a_camera_without_boxes_keeps_its_place(self) -> None:
         """Test that a camera without 2D boxes keeps its place next to one with boxes.
