@@ -238,6 +238,9 @@ class EgoVehicleRegions:
     ) -> tuple[str, list[tuple[int, str]]] | None:
         """Find the cameras of a sample to mask, and check that none is augmented yet.
 
+        A resize of the whole image is accepted: the polygons are normalized to the image size,
+        so they stay on the same part of the image.
+
         Args:
             model_gt_sample: Sample holding the loaded camera images and the frame metadata,
                 which the calling transform requires.
@@ -249,10 +252,10 @@ class EgoVehicleRegions:
             when the frame has no region at all.
 
         Raises:
-            ValueError: If a camera with a polygon already carries an image augmentation. The
-                polygon is drawn on the raw image, so it would cover the wrong pixels. A padding
-                leaves the augmentation matrix as it is, so a padded image is not detected: the
-                transform must run before the padding too.
+            ValueError: If a camera with a polygon already carries an image augmentation other
+                than a resize of the whole image. The polygon is drawn on the raw image, so it
+                would cover the wrong pixels. A padding leaves the augmentation matrix as it is,
+                so a padded image is not detected: the transform must run before the padding too.
         """
         # Both are checked in the _validate_required_keys() of the calling transform
         scene_token = (
@@ -275,14 +278,19 @@ class EgoVehicleRegions:
         if not cameras:
             return None
 
-        is_augmented = camera_image_data.is_camera_augmented()
         for index, name in cameras:
-            if is_augmented[index]:
+            matrix = camera_image_data.image_augmentation_matrices[index]
+            scales = matrix.diagonal()
+            # A resize of the whole image only scales the axes. A crop anchored at the image
+            # origin has the same form and is not detected, as the size of the raw image is
+            # not known here.
+            if not (bool((scales > 0).all()) and torch.allclose(matrix, torch.diag(scales))):
                 raise ValueError(
-                    f"{user} must run before any image-space transform, but camera {name!r} "
-                    "already carries an image augmentation. Its ego vehicle polygon is drawn on "
-                    f"the raw image, so move {user} ahead of the undistortion, resize, crop, flip, "
-                    "rotation and padding in the pipeline."
+                    f"{user} must run before any image-space transform but a resize of the "
+                    f"whole image, and camera {name!r} already carries another image "
+                    f"augmentation. Its ego vehicle polygon is drawn on the whole raw image, so "
+                    f"move {user} ahead of the undistortion, crop, flip, rotation and padding in "
+                    "the pipeline."
                 )
         return group, cameras
 
@@ -332,10 +340,12 @@ class MaskEgoVehicle(BaseTransform):
 
     Every pixel inside the polygon of a camera, see :class:`EgoVehicleRegions`, is set to
     ``fill_value``. The polygons are drawn on the raw images, so the transform must run before
-    any image-space transform, the undistortion and the padding included. It raises when a camera
-    it masks already carries an image augmentation, but a padding, which leaves the augmentation
-    matrix as it is, goes undetected. The region then follows the pixels through the later resize,
-    crop, flip and rotation.
+    any image-space transform, the undistortion and the padding included, except a resize of the
+    whole image, such as a loader that decodes at a reduced size: the polygons are normalized, so
+    they stay on the same part of the image. It raises when a camera it masks already carries
+    another image augmentation, but a padding, which leaves the augmentation matrix as it is, goes
+    undetected. The region then follows the pixels through the later resize, crop, flip and
+    rotation.
 
     Required keys:
         - camera_image_data: the loaded images of every camera.
@@ -383,7 +393,8 @@ class MaskEgoVehicle(BaseTransform):
             The sample with the ego vehicle regions painted with ``fill_value``.
 
         Raises:
-            ValueError: If a camera to mask already carries an image augmentation, or
+            ValueError: If a camera to mask already carries an image augmentation other than a
+                resize of the whole image, or
                 ``fill_value`` has neither one value nor one per channel of the images.
         """
         found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
@@ -434,8 +445,8 @@ class BBoxesEgoVehicleFilter(BaseTransform):
     that transform keeps them out of the 2D targets too.
 
     The regions are drawn on the raw images, so the transform must run before any image-space
-    transform, like :class:`MaskEgoVehicle`, and it raises when a camera with a region already
-    carries an image augmentation.
+    transform but a resize of the whole image, like :class:`MaskEgoVehicle`, and it raises when a
+    camera with a region already carries another image augmentation.
 
     Required keys:
         - camera_image_data: the loaded images of every camera and their calibration.
@@ -469,7 +480,8 @@ class BBoxesEgoVehicleFilter(BaseTransform):
             The sample with the hidden boxes removed, in place.
 
         Raises:
-            ValueError: If a camera with a region already carries an image augmentation.
+            ValueError: If a camera with a region already carries an image augmentation other
+                than a resize of the whole image.
         """
         # Checked first, so a misplaced transform raises on a frame without boxes too
         found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)

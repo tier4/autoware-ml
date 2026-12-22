@@ -156,6 +156,41 @@ class CameraImageDataTestCase(unittest.TestCase):
         return sample._replace(camera_image_data=camera_image_data)
 
 
+class TestCoveringSize(unittest.TestCase):
+    """Unit tests of the size at which an image just covers a target size."""
+
+    def test_covering_size_sets_one_side_to_the_target_and_rounds_the_other_upward(self) -> None:
+        """Test that the covering size is exact in whole numbers for the camera resolutions.
+
+        Input: 1860x2880, 1080x1440, 900x1600 and 590x1280 images and a 480x640 target.
+        Expected: 480x744, 480x640, 480x854 and 480x1042; a float factor rounded upward would
+        give 481x1042 for the last one.
+        Check: the returned ``(height, width)`` of every resolution.
+        """
+        expected_sizes = {
+            (1860, 2880): (480, 744),
+            (1080, 1440): (480, 640),
+            (900, 1600): (480, 854),
+            (590, 1280): (480, 1042),
+        }
+
+        for (source_height, source_width), expected_size in expected_sizes.items():
+            with self.subTest(source_height=source_height, source_width=source_width):
+                self.assertEqual(
+                    ImageSpaceTransform.covering_size(source_height, source_width, 480, 640),
+                    expected_size,
+                )
+
+    def test_covering_size_sets_the_width_when_it_asks_for_the_larger_resize(self) -> None:
+        """Test that the width is set to the target when the target is the wider of the two.
+
+        Input: a 1080x1440 image and a 480x800 target, the width resize 800/1440 above 480/1080.
+        Expected: the width is the target width and the height ceil(1080 * 800 / 1440) = 600.
+        Check: the returned ``(height, width)``.
+        """
+        self.assertEqual(ImageSpaceTransform.covering_size(1080, 1440, 480, 800), (600, 800))
+
+
 class TestImageSpaceTransformWithDepthMaps(CameraImageDataTestCase):
     """Unit tests of the rejection of camera image data that already holds depth maps."""
 
