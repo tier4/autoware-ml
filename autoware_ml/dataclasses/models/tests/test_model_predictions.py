@@ -47,7 +47,9 @@ class TestModelPredictions(unittest.TestCase):
     def test_single_task_model_leaves_the_other_tasks_unset(self) -> None:
         """Test that a segmentation model fills its predictions only."""
         segmentation = Segmentation3DPredictions(
-            pred_labels=torch.zeros(3, dtype=torch.int64), pred_probs=torch.ones(3, 2)
+            pred_labels=torch.zeros(3, dtype=torch.int64),
+            pred_probs=torch.ones(3, 2),
+            point_mask=torch.ones(3, dtype=torch.bool),
         )
 
         predictions = ModelPredictions(segmentation3d_predictions=segmentation)
@@ -60,8 +62,41 @@ class TestModelPredictions(unittest.TestCase):
         """Test that labels and probabilities of different point counts are rejected."""
         with self.assertRaises(ValidationError):
             Segmentation3DPredictions(
-                pred_labels=torch.zeros(3, dtype=torch.int64), pred_probs=torch.ones(4, 2)
+                pred_labels=torch.zeros(3, dtype=torch.int64),
+                pred_probs=torch.ones(4, 2),
+                point_mask=torch.ones(3, dtype=torch.bool),
             )
+
+    def test_segmentation3d_point_mask_selects_one_point_per_prediction(self) -> None:
+        """Test that a mask selecting another number of points than the predictions is rejected.
+
+        Input: three predicted points with a mask over four batch points that selects two.
+        Expected: ValidationError naming the two counts.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(ValidationError, "selects 2 points, pred_labels describe 3"):
+            Segmentation3DPredictions(
+                pred_labels=torch.zeros(3, dtype=torch.int64),
+                pred_probs=torch.ones(3, 2),
+                point_mask=torch.tensor([True, False, True, False]),
+            )
+
+    def test_segmentation3d_refuses_half_precision_probabilities(self) -> None:
+        """Test that the probabilities of a half precision softmax are refused.
+
+        Input: three predicted points with bf16 probabilities.
+        Expected: ValidationError naming ``pred_probs``.
+        Check: the fields the error is about.
+        """
+        with self.assertRaises(ValidationError) as caught:
+            Segmentation3DPredictions(
+                pred_labels=torch.zeros(3, dtype=torch.int64),
+                pred_probs=torch.full((3, 2), 0.5, dtype=torch.bfloat16),
+                point_mask=torch.ones(3, dtype=torch.bool),
+            )
+
+        fields = {error["loc"][0] for error in caught.exception.errors()}
+        self.assertEqual(fields, {"pred_probs"})
 
     def test_is_frozen(self) -> None:
         """Test that the container cannot be mutated after construction."""

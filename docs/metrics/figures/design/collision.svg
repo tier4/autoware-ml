@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 220" width="660" height="220" role="img" aria-labelledby="fig-collision-title">
+  <title id="fig-collision-title">
+    Bird's-eye view: the collision area is everything ego could collide with within the horizon at the lane speed limit under bounded steering, hard-clipped to the road; an object inside is kept, one
+    off the road or beyond the horizon is dropped.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="660" height="220" rx="10" fill="var(--surface)"/>
+  <defs>
+    <clipPath id="collision-clip">
+      <rect x="8" y="70" width="644" height="84"/>
+    </clipPath>
+  </defs>
+  <rect x="8" y="34" width="644" height="36" fill="var(--chip-bg)" opacity="0.55"/>
+  <text x="16" y="28" class="svg-label small">sidewalk</text>
+  <rect x="8" y="70" width="644" height="84" rx="6" fill="var(--chip-bg)"/>
+  <text x="644" y="148" class="svg-label small" text-anchor="end">road (drivable)</text>
+  <!-- collision area drawn extending off-road, then hard-clipped to the road -->
+  <g clip-path="url(#collision-clip)">
+    <path d="M 86 102 C 146 102 196 62 206 6 C 306 26 358 76 358 112 C 358 148 306 198 206 218 C 196 162 146 122 86 122 Z" fill="var(--ego)" opacity="0.16"/>
+    <path d="M 86 102 C 146 102 196 62 206 6" fill="none" stroke="var(--ego)" stroke-width="1.8" opacity="0.75"/>
+    <path d="M 86 122 C 146 122 196 162 206 218" fill="none" stroke="var(--ego)" stroke-width="1.8" opacity="0.75"/>
+    <path d="M 206 6 C 306 26 358 76 358 112 C 358 148 306 198 206 218" fill="none" stroke="var(--ego)" stroke-width="1.8" stroke-dasharray="6 5" opacity="0.75"/>
+  </g>
+  <rect x="40" y="100" width="46" height="24" rx="4" fill="var(--ego)"/>
+  <text x="63" y="94" class="svg-label strong" text-anchor="middle">ego</text>
+  <!-- object inside the region -->
+  <rect x="268" y="102" width="40" height="20" rx="3" fill="var(--obj)"/>
+  <text x="288" y="96" class="svg-label strong" fill="var(--obj)" text-anchor="middle">in path -> kept</text>
+  <!-- object on the sidewalk (region is clipped there) -->
+  <rect x="268" y="42" width="40" height="20" rx="3" fill="var(--obj)" opacity="0.5"/>
+  <text x="366" y="56" class="svg-label small" fill="var(--muted)">off road -> dropped</text>
+  <!-- object beyond the horizon reach -->
+  <rect x="560" y="102" width="40" height="20" rx="3" fill="var(--obj)" opacity="0.5"/>
+  <text x="652" y="172" class="svg-label small" fill="var(--muted)" text-anchor="end">beyond the horizon -> dropped</text>
+  <text x="150" y="206" class="svg-label small">lane speed limit + tightest feasible turn, clipped at the road edge</text>
+</svg>
