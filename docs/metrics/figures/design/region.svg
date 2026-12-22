@@ -21,6 +21,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="660" height="230" rx="10" fill="var(--surface)"/>
   <rect x="10" y="96" width="640" height="70" rx="6" fill="var(--ego)" opacity="0.14"/>
   <line x1="10" y1="131" x2="650" y2="131" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="14 12" opacity="0.5"/>
   <text x="24" y="120" class="svg-label small" fill="var(--ego)">road (drivable lanelet primitives)</text>

@@ -18,6 +18,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="560" height="180" rx="10" fill="var(--surface)"/>
   <g transform="translate(280 95)">
     <rect x="-150" y="-30" width="300" height="60" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
     <rect x="-150" y="-30" width="300" height="60" rx="3" fill="var(--obj)" opacity="0.13" transform="rotate(8)"/>
@@ -29,5 +30,5 @@
     <text x="176" y="-16" class="svg-label strong">δ ~ 0.5 m</text>
   </g>
   <text x="130" y="40" class="svg-label small">ground truth (dashed)</text>
-  <text x="330" y="168" class="svg-label small">prediction, 3 deg yaw error - angle exaggerated for visibility</text>
+  <text x="552" y="168" class="svg-label small" text-anchor="end">prediction, 3 deg yaw error - angle exaggerated for visibility</text>
 </svg>

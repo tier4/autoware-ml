@@ -20,6 +20,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="480" height="300" rx="10" fill="var(--surface)"/>
   <line x1="60" y1="20" x2="60" y2="250" stroke="var(--line)" stroke-width="1.5"/>
   <line x1="60" y1="250" x2="440" y2="250" stroke="var(--line)" stroke-width="1.5"/>
   <line x1="60" y1="250" x2="440" y2="20" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 5"/>

@@ -9,7 +9,7 @@ evaluation axes it shares with the other tasks are on the [design page](design.m
 
 The detection state matches predictions to ground truth greedily in score order, center distance
 by default with a corner-distance cost selectable per suite. Matching is memoized per class and
-threshold, so every component reads the same match curves.
+threshold, so every component that reads a match curve reads the same one.
 
 ## How the detection metrics match
 

@@ -8,7 +8,8 @@ icon: lucide/route
 
 `TrackingMetricSuite` scores the tracks of a temporal detector. A tracked box is a prediction with
 a track id in `instance_ids`, the ground truth boxes carry the object identity in
-`gt_instance_ids`.
+`gt_instance_ids`. The suite, the eval output and how a suite is attached are on the
+[design page](design.md).
 
 ```mermaid
 %%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
@@ -31,7 +32,10 @@ flowchart LR
   label outside the class list, range windows and a component with a filter. The suite matches
   every stream whole.
 - **Values** - Overall values sum the counts of every class and stream, they are not the mean of
-  the values per class. A value is NaN where the count it divides by is zero.
+  the values per class. A value is NaN where the count it divides by is zero, and
+  `mota_best_score_threshold` is NaN without ground truth.
+- **Keys per class** - A key per class, such as `mota_<class>`, exists for a class with ground
+  truth alone. A class without ground truth has no key, not a NaN one.
 
 ## How the tracking metrics match
 
@@ -44,7 +48,7 @@ they pair and over which frames:
 flowchart TD
     gate["Gate, per class and frame<br/>within match_distance"]
     clear["CLEAR MOT match<br/>frame by frame"]
-    ignored["Unpaired tracked boxes<br/>claim ignored boxes"]
+    ignored["Unpaired tracked boxes<br/>claim ignored boxes<br/>no false positive"]
     identity["One pairing per stream<br/>object to track"]
     alignment["One pairing per frame<br/>box to box"]
     mota["Mota"]
@@ -55,9 +59,9 @@ flowchart TD
     gate --> identity --> idf1
     gate --> alignment --> hota
     clear --> ignored
-    ignored -. left out .-> mota
-    ignored -. left out .-> idf1
-    ignored -. left out .-> hota
+    ignored -.-> mota
+    ignored -.-> idf1
+    ignored -.-> hota
 ```
 
 | Metric | Pairs            | Looks at                     | Chooses by                          |
@@ -68,8 +72,10 @@ flowchart TD
 
 - **CLEAR MOT match** - An object keeps the track of the previous frame while it stays within
   reach. The other boxes are paired one to one by the smallest total distance.
-- **Left out** - A tracked box without a pair claims an ignored box of its class, nearest first
-  and in score order as in detection. All three metrics leave these boxes out.
+- **Left out** - A tracked box the CLEAR MOT match leaves without a pair claims an ignored box
+  of its class, nearest first and in score order as in detection. Such a box is a false positive
+  in none of the three metrics. It is no match in `Mota`, and it can still be an identity match
+  in `Idf1` and a match in `Hota`.
 
 ## How the matching differs from 3D detection
 
@@ -163,8 +169,9 @@ and 1 ID switch, `mota` is 1 - (0 + 1 + 1) / 4 = 0.5 and `motp` is 2.1 / 4 = 0.5
 
 ### Idf1
 
-Identity F1: every object gets at most one track for the whole stream, the one it shares the most
-frames with. `idf1` falls with the time an object spends on another track.
+Identity F1: the objects and the tracks of a class are paired one to one for the whole stream,
+with the largest total number of shared frames. `idf1` falls with the time an object spends on
+another track.
 
 ```text
 idf1 = 2 IDTP / (2 IDTP + IDFP + IDFN)
@@ -210,8 +217,10 @@ With 3 identity matches, 2 boxes of track 5 and 1 box of object A without one, `
 | `idr`                  | identity matches over the ground truth boxes |
 
 - A track that follows one object from its first frame to its last scores 1.
-- A box on a counted object under another track than the paired one is a false positive, even
-  next to an ignored box.
+- A tracked box that is no identity match is a false positive, unless `Mota` leaves it out: the
+  CLEAR MOT match gives it no ground truth box and it claims an ignored box.
+- A box the CLEAR MOT match pairs with a counted object, under another track than the paired
+  one, therefore stays a false positive, even next to an ignored box.
 
 ### Hota
 

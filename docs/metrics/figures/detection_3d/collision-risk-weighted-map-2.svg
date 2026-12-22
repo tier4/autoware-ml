@@ -21,6 +21,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="660" height="232" rx="10" fill="var(--surface)"/>
   <text x="330" y="24" class="svg-label strong" text-anchor="middle" fill="var(--accent-text)">weight follows collision TTC - not distance</text>
   <!-- road, two lanes -->
   <rect x="16" y="70" width="628" height="104" rx="6" fill="var(--chip-bg)"/>

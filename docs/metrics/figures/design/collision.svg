@@ -21,6 +21,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="660" height="220" rx="10" fill="var(--surface)"/>
   <defs>
     <clipPath id="collision-clip">
       <rect x="8" y="70" width="644" height="84"/>
@@ -47,6 +48,6 @@
   <text x="366" y="56" class="svg-label small" fill="var(--muted)">off road -> dropped</text>
   <!-- object beyond the horizon reach -->
   <rect x="560" y="102" width="40" height="20" rx="3" fill="var(--obj)" opacity="0.5"/>
-  <text x="580" y="172" class="svg-label small" fill="var(--muted)" text-anchor="middle">beyond the horizon -> dropped</text>
+  <text x="652" y="172" class="svg-label small" fill="var(--muted)" text-anchor="end">beyond the horizon -> dropped</text>
   <text x="150" y="206" class="svg-label small">lane speed limit + tightest feasible turn, clipped at the road edge</text>
 </svg>

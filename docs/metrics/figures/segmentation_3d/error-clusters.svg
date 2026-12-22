@@ -20,6 +20,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="660" height="210" rx="10" fill="var(--surface)"/>
   <rect x="10" y="50" width="640" height="120" rx="6" fill="var(--accent)" opacity="0.12"/>
   <text x="24" y="72" class="svg-label small">drivable surface</text>
   <rect x="36" y="96" width="44" height="24" rx="4" fill="var(--ego)"/>
@@ -41,5 +42,5 @@
   <circle cx="578" cy="98" r="4" fill="var(--obj)"/>
   <circle cx="547" cy="94" r="4" fill="var(--obj)"/>
   <circle cx="562" cy="108" r="26" fill="none" stroke="var(--danger)" stroke-width="2" stroke-dasharray="6 4"/>
-  <text x="562" y="42" class="svg-label strong" text-anchor="middle">dense cluster - still 1 phantom</text>
+  <text x="652" y="42" class="svg-label strong" text-anchor="end">dense cluster - still 1 phantom</text>
 </svg>

@@ -21,6 +21,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="700" height="210" rx="10" fill="var(--surface)"/>
   <rect x="0" y="66" width="700" height="96" fill="var(--chip-bg)" rx="4"/>
   <line x1="0" y1="114" x2="700" y2="114" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="14 12" opacity="0.4"/>
   <!-- ego forward reach and lead reverse reach, growing towards each other -->

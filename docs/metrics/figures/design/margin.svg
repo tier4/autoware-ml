@@ -21,6 +21,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="660" height="250" rx="10" fill="var(--surface)"/>
   <!-- walkway band -->
   <rect x="10" y="50" width="640" height="42" fill="var(--accent)" opacity="0.16"/>
   <text x="24" y="78" class="svg-label small" fill="var(--accent-text)">walkway</text>

@@ -20,6 +20,7 @@
     .svg-label.small { font-size: 10.5px; fill: var(--muted); }
     .svg-label.strong { font-weight: 600; fill: var(--ink); }
   </style>
+  <rect x="0" y="0" width="520" height="250" rx="10" fill="var(--surface)"/>
   <line x1="60" y1="190" x2="490" y2="190" stroke="var(--line)" stroke-width="1.5"/>
   <!-- correct points: low-entropy peak (green) -->
   <polygon points="60,190 60,150 81,95 102,62 123,72 144,105 186,150 228,175 270,184 312,187 396,190 480,190" fill="var(--accent)" opacity="0.16"/>
