@@ -259,7 +259,7 @@ class Sparse4DHead(nn.Module):
         """
         instance_feature, anchor = state.instance_feature, state.anchor
         temp_feature = state.temp_feature
-        num_query = instance_feature.shape[1]
+        num_query = self.instance_bank.num_anchor
         attn_mask = None
         key_padding_mask = None
         if denoising is not None:
@@ -358,7 +358,7 @@ class Sparse4DHead(nn.Module):
             raise ValueError("Denoising training steps need the ground truth boxes.")
         batch_size = stages[0].offset.shape[0]
         state = self.instance_bank.get(batch_size, timestamps_seconds, lidar2global, scene_tokens)
-        num_query = state.anchor.shape[1]
+        num_query = self.instance_bank.num_anchor
         lane_continues = self.instance_bank.lane_continues
         query_index = self.instance_bank.carried_query_index
         self.follower.begin_frame(lane_continues, query_index, num_query)
