@@ -424,6 +424,52 @@ class TestCenterPointDetection3DModel(unittest.TestCase):
         )
         self.assertEqual(list(check.deployment_outputs), ["heatmap", "reg", "height", "dim", "rot"])
 
+    def test_deployed_predictions_equal_the_predictions_of_forward(self) -> None:
+        """Test that the deployed head maps are decoded as forward()'s outputs are.
+
+        Input: forward()'s own head maps under their deployed names, with and without the
+            velocity branch, so the two decodings start from identical tensors.
+        Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
+            gives: the same boxes, scores and labels per sample.
+        Check: the number of samples, that every sample holds boxes, and every tensor of every
+            sample, exactly.
+        """
+        multi_task_batch_inputs = self._build_multi_task_batch_inputs()
+        for use_velocity in (True, False):
+            with self.subTest(use_velocity=use_velocity):
+                centerpoint = self._build_centerpoint(self._build_bbox_head(use_velocity)).eval()
+                with torch.no_grad():
+                    forward_outputs = centerpoint(multi_task_batch_inputs)
+                    reference = centerpoint.decode_outputs(multi_task_batch_inputs, forward_outputs)
+                    deployed = centerpoint.decode_deployed_outputs(
+                        multi_task_batch_inputs, self._head_tensors(forward_outputs)
+                    )
+                samples = deployed.detection3d_predictions
+                self.assertEqual(len(samples), self.batch_size)
+                for sample, expected in zip(
+                    samples, reference.detection3d_predictions, strict=True
+                ):
+                    self.assertGreater(len(sample.scores_3d), 0)
+                    for name in ("bboxes_3d", "scores_3d", "labels_3d"):
+                        torch.testing.assert_close(
+                            getattr(sample, name), getattr(expected, name), rtol=0, atol=0
+                        )
+
+    def test_deployed_predictions_of_a_velocity_head_need_the_velocity_map(self) -> None:
+        """Test that a head with a velocity branch does not decode deployed maps without ``vel``.
+
+        Input: forward()'s head maps of a head with a velocity branch, without ``vel``.
+        Expected: KeyError naming ``vel``, instead of boxes decoded without velocity.
+        Check: the error.
+        """
+        multi_task_batch_inputs = self._build_multi_task_batch_inputs()
+        centerpoint = self._build_centerpoint(self._build_bbox_head(use_velocity=True)).eval()
+        with torch.no_grad():
+            head_tensors = self._head_tensors(centerpoint(multi_task_batch_inputs))
+        del head_tensors["vel"]
+        with self.assertRaisesRegex(KeyError, "vel"):
+            centerpoint.decode_deployed_outputs(multi_task_batch_inputs, head_tensors)
+
     def test_deployment_keeps_a_canvas_for_a_sample_without_voxels(self) -> None:
         """Test that the deployment keeps a canvas for a sample without voxels.
 
