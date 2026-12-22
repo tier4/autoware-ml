@@ -28,7 +28,6 @@ from autoware_ml.models.detection3d.heads.sparse4d.instance_attention import (
 )
 from autoware_ml.models.detection3d.heads.sparse4d.keypoint_aggregation import (
     KeypointFeatureAggregation,
-    _keypoint_dropout,
 )
 from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
 from autoware_ml.models.detection3d.heads.sparse4d.refinement import SparseBox3DRefinementModule
@@ -219,11 +218,14 @@ class TestSparse4DBlocks(unittest.TestCase):
           groups, and rescales the kept ones to twice their weight, so every value is 0 or 0.5.
         """
         weights = torch.full((1, 8, 8, 2), 0.25)
+        aggregation = VoxelKeypointAggregation(
+            embed_dims=4, channels=4, num_groups=2, num_levels=4, num_points=2, attn_drop=0.5
+        )
         torch.manual_seed(0)
 
-        dropped = _keypoint_dropout(weights, 0.5, training=True)
+        dropped = aggregation.train()._keypoint_dropout(weights)
 
-        self.assertTrue(torch.equal(_keypoint_dropout(weights, 0.5, training=False), weights))
+        self.assertTrue(torch.equal(aggregation.eval()._keypoint_dropout(weights), weights))
         self.assertTrue(torch.equal(dropped[..., 0], dropped[..., 1]))
         self.assertTrue(set(dropped.unique().tolist()) <= {0.0, 0.5})
         self.assertTrue(bool((dropped == 0).any()) and bool((dropped > 0).any()))

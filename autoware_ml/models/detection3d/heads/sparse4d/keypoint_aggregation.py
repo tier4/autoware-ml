@@ -33,26 +33,6 @@ from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DK
 LevelT = TypeVar("LevelT", SparseLevel, BEVLevel)
 
 
-def _group_softmax(
-    logits: Float[torch.Tensor, "batch_size num_queries num_weights"], num_samples: int
-) -> Float[torch.Tensor, "batch_size num_queries num_samples num_groups"]:
-    """Softmax over the samples of every feature group, ``(B, N, S * G)`` to ``(B, N, S, G)``."""
-    batch_size, num_queries = logits.shape[:2]
-    return logits.reshape(batch_size, num_queries, num_samples, -1).softmax(dim=-2)
-
-
-def _keypoint_dropout(
-    weights: Float[torch.Tensor, "batch_size num_queries num_samples num_groups"],
-    drop: float,
-    training: bool,
-) -> Float[torch.Tensor, "batch_size num_queries num_samples num_groups"]:
-    """Drop whole samples of the aggregation weights in training and rescale the rest."""
-    if not training or drop == 0.0:
-        return weights
-    mask = torch.rand_like(weights[..., :1]) > drop
-    return weights * mask / (1.0 - drop)
-
-
 class KeypointAggregation(nn.Module, ABC, Generic[LevelT]):
     """Sample one feature source at the keypoints with learned weights and project the sum.
 
@@ -117,12 +97,24 @@ class KeypointAggregation(nn.Module, ABC, Generic[LevelT]):
             raise ValueError(
                 f"{type(self).__name__} samples {self.num_levels} levels, got {len(levels)}."
             )
-        weights = _keypoint_dropout(
-            _group_softmax(self.weights_fc(query).float(), self.num_samples),
-            self.attn_drop,
-            self.training,
-        )
+        weights = self._keypoint_dropout(self._group_softmax(self.weights_fc(query).float()))
         return self.output_proj(self._aggregate(key_points, weights, levels))
+
+    def _group_softmax(
+        self, logits: Float[torch.Tensor, "batch_size num_queries num_weights"]
+    ) -> Float[torch.Tensor, "batch_size num_queries num_samples num_groups"]:
+        """Softmax over the samples of every feature group, ``(B, N, S * G)`` to ``(B, N, S, G)``."""
+        batch_size, num_queries = logits.shape[:2]
+        return logits.reshape(batch_size, num_queries, self.num_samples, -1).softmax(dim=-2)
+
+    def _keypoint_dropout(
+        self, weights: Float[torch.Tensor, "batch_size num_queries num_samples num_groups"]
+    ) -> Float[torch.Tensor, "batch_size num_queries num_samples num_groups"]:
+        """Drop whole samples of the aggregation weights in training and rescale the rest."""
+        if not self.training or self.attn_drop == 0.0:
+            return weights
+        mask = torch.rand_like(weights[..., :1]) > self.attn_drop
+        return weights * mask / (1.0 - self.attn_drop)
 
     @abstractmethod
     def _aggregate(
