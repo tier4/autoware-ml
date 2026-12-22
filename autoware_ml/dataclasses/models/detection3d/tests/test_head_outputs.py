@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import unittest
 
+from jaxtyping import Shaped
 from pydantic import ValidationError
 import torch
 
@@ -40,7 +41,7 @@ class TestTransFusionSeparateHeadOutputs(unittest.TestCase):
         """Set up the proposal layout."""
         self.batch_size, self.num_classes, self.num_proposals = 2, 3, 4
 
-    def _build_tensors(self) -> dict[str, torch.Tensor]:
+    def _build_tensors(self) -> dict[str, Shaped[torch.Tensor, "*shape"]]:
         """Build a fresh, complete set of per-proposal output tensors, velocity included."""
         return {
             "heatmap": torch.zeros(self.batch_size, self.num_classes, self.num_proposals),
@@ -150,6 +151,73 @@ class TestTransFusionHeadOutputs(unittest.TestCase):
             tuple(outputs.dense_heatmap.shape),
             (self.batch_size, self.num_classes, self.height, self.width),
         )
+
+    def _export_tensors(self) -> dict[str, Shaped[torch.Tensor, "*shape"]]:
+        """Build the tensors of an export with a velocity branch, by name.
+
+        Returns:
+            The dense, the query and the six per-proposal tensors.
+        """
+        return {
+            "dense_heatmap": self.dense_heatmap,
+            "query_heatmap_score": self.query_heatmap_score,
+            "query_labels": self.query_labels,
+            "heatmap": self.separate_head_outputs.heatmap,
+            "center": self.separate_head_outputs.center,
+            "height": self.separate_head_outputs.height,
+            "dim": self.separate_head_outputs.dim,
+            "rot": self.separate_head_outputs.rot,
+            "vel": torch.ones(self.batch_size, 2, self.num_proposals),
+        }
+
+    def test_from_export_tensors_is_the_inverse_of_export_tensors(self) -> None:
+        """Test that the exported tensors build the outputs they were exported from.
+
+        Input: the nine tensors of an export with a velocity branch, with and without ``vel``
+            among the exported names.
+        Expected: every named tensor lands in its own field; ``vel`` is unset when the names
+            leave it out, although the mapping still holds it.
+        Check: ``export_tensors()`` of the built outputs returns the very tensors, and the
+            ``vel`` field.
+        """
+        tensors = self._export_tensors()
+        names = list(tensors)
+        outputs = TransFusionHeadOutputs.from_export_tensors(tensors, names)
+        for name, exported in zip(names, outputs.export_tensors(names)):
+            self.assertIs(exported, tensors[name], name)
+        self.assertIs(outputs.separate_head_outputs.vel, tensors["vel"])
+
+        without_velocity = TransFusionHeadOutputs.from_export_tensors(
+            tensors, [name for name in names if name != "vel"]
+        )
+        self.assertIsNone(without_velocity.separate_head_outputs.vel)
+
+    def test_from_export_tensors_needs_every_named_tensor(self) -> None:
+        """Test that a named output the tensors do not hold is refused.
+
+        Input: the exported names of a velocity head, and tensors without ``vel``.
+        Expected: KeyError for ``vel``, instead of outputs without velocity.
+        Check: the key of the error.
+        """
+        tensors = self._export_tensors()
+        names = list(tensors)
+        del tensors["vel"]
+        with self.assertRaises(KeyError) as raised:
+            TransFusionHeadOutputs.from_export_tensors(tensors, names)
+        self.assertEqual(raised.exception.args, ("vel",))
+
+    def test_from_export_tensors_needs_every_branch_but_velocity_among_the_names(self) -> None:
+        """Test that only the velocity branch may be left out of the exported names.
+
+        Input: the exported tensors, and the names without ``rot``.
+        Expected: ValidationError about ``rot``, which the head outputs require.
+        Check: the error message.
+        """
+        tensors = self._export_tensors()
+        with self.assertRaisesRegex(ValidationError, "rot"):
+            TransFusionHeadOutputs.from_export_tensors(
+                tensors, [name for name in tensors if name != "rot"]
+            )
 
     def test_batch_class_and_query_counts_must_match(self) -> None:
         """Test that the dense, query and per-proposal outputs must agree on shared dims."""

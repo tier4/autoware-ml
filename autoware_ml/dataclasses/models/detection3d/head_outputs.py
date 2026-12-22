@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from jaxtyping import Bool, Float, Int64
+from jaxtyping import Bool, Float, Int64, Shaped
 from pydantic import BaseModel, ConfigDict, model_validator
 
 import torch
@@ -162,6 +162,39 @@ class TransFusionHeadOutputs(BaseModel):
             "query_labels": self.query_labels,
         } | {name: getattr(separate, name) for name in type(separate).model_fields}
         return _pick_export_tensors(tensors, names)
+
+    @classmethod
+    def from_export_tensors(
+        cls, tensors: Mapping[str, Shaped[torch.Tensor, "*shape"]], names: Sequence[str]
+    ) -> TransFusionHeadOutputs:
+        """
+        Build the outputs from the tensors :meth:`export_tensors` gave, by name.
+
+        Args:
+            tensors: The exported tensors by name. ``dense_heatmap``, ``query_heatmap_score``
+                and ``query_labels`` are always read; a per-proposal branch only when
+                ``names`` lists it.
+            names: The exported output names. ``vel`` is unset when they leave it out; every
+                other per-proposal branch is required.
+
+        Returns:
+            The outputs holding the tensors of the names.
+
+        Raises:
+            KeyError: If ``tensors`` misses ``dense_heatmap``, ``query_heatmap_score``,
+                ``query_labels`` or a per-proposal branch ``names`` lists.
+            ValidationError: If ``names`` leave out a required branch.
+        """
+        branches = {
+            name: tensors[name] if name in names else None
+            for name in TransFusionSeparateHeadOutputs.model_fields
+        }
+        return cls(
+            dense_heatmap=tensors["dense_heatmap"],
+            query_heatmap_score=tensors["query_heatmap_score"],
+            query_labels=tensors["query_labels"],
+            separate_head_outputs=TransFusionSeparateHeadOutputs.model_validate(branches),
+        )
 
 
 class CenterHeadOutputs(BaseModel):
