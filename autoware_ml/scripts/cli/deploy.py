@@ -19,11 +19,12 @@ logger and model deployment execution.
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
 import hydra
 from hydra.core.hydra_config import HydraConfig
+from lightning.pytorch.loggers import Logger
 from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
 import torch
@@ -40,6 +41,12 @@ from autoware_ml.builders.model_builder import (
 )
 from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.deployment.deployment_export import DeploymentExport
+from autoware_ml.deployment.evaluation.export_evaluation import (
+    EvaluationConfig,
+    check_export_can_be_evaluated,
+    evaluate_export,
+)
+from autoware_ml.deployment.evaluation.report import EvaluationResult, flatten_results
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.loggers.run import RunContext, resolve_deploy_lineage, write_run_records
 from autoware_ml.utils.onnx_meta import release_to_model_version
@@ -70,11 +77,13 @@ def deploy(
     output_dir: Path,
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
+    datamodule: DataModule,
+    evaluation_cfg: EvaluationConfig,
     config_name: str,
     release: str | None,
     tracker: str | None = None,
     run_id: str | None = None,
-) -> None:
+) -> list[EvaluationResult]:
     """Deploy the trained model for inference.
 
     Args:
@@ -83,11 +92,16 @@ def deploy(
         model: The trained model to be deployed.
         export_specs: The model's export specifications, resolved and checked before the
             deploy run exists.
+        datamodule: Data module the evaluation reads its split from.
+        evaluation_cfg: The ``deploy.evaluation`` section.
         config_name: User-facing config name stamped into the ONNX metadata.
         release: ``vMAJOR.MINOR.PATCH`` stamped into the ONNX metadata, or ``None``
             for an unversioned export.
         tracker: Active experiment tracker name recorded in the stamp, if any.
         run_id: Deploy run id recorded in the stamp, if any.
+
+    Returns:
+        The results of the evaluation, one per backend; empty when it is disabled.
     """
     deployment_exporter = DeploymentExport(
         deploy_cfg=deploy_cfg,
@@ -100,6 +114,11 @@ def deploy(
         run_id=run_id,
     )
     export_outputs = deployment_exporter.export()
+    results = []
+    if evaluation_cfg.enabled:
+        # Enabled only with the TensorRT export, whose plugin libraries the engines need.
+        plugin_libraries = resolve_tensorrt_plugin_libraries(deploy_cfg.tensorrt)
+        results = evaluate_export(evaluation_cfg, model, datamodule, output_dir, plugin_libraries)
     logger.info("Deployment completed successfully.")
     for path in export_outputs.onnx_exported_paths:
         if path.exists():
@@ -107,6 +126,7 @@ def deploy(
     for path in export_outputs.tensorrt_exported_paths:
         if path.exists():
             logger.info("TensorRT engine: %s", path)
+    return results
 
 
 @hydra.main(version_base=None, config_path=_CONFIG_PATH)
@@ -139,6 +159,7 @@ def run_deploy(cfg: DictConfig) -> None:
     validate_onnx_names_not_configured(cfg.deploy.onnx)  # before the run and the model exist
     if should_export_stage(cfg.deploy.get("tensorrt")):
         resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)  # checked now, loaded by the build
+    evaluation_cfg = EvaluationConfig.from_deploy_cfg(cfg.deploy)
     if release is None:
         logger.warning(
             "Deploying without --release — artifacts will be stamped 'unversioned' "
@@ -165,10 +186,14 @@ def run_deploy(cfg: DictConfig) -> None:
     # its deploy.onnx.modules entry, stops the deploy before anything is exported.
     datamodule, model, export_specs = _build(cfg, weights_path)
     validate_onnx_modules_exported(cfg.deploy.onnx, export_specs)
+    if evaluation_cfg.enabled:
+        check_export_can_be_evaluated(evaluation_cfg, model, datamodule)
 
     experiment_logger = build_experiment_logger(cfg)
     if experiment_logger is None:
-        _export(cfg, config_name, model, export_specs, release, run=None)
+        _export(
+            cfg, config_name, model, export_specs, datamodule, evaluation_cfg, release, run=None
+        )
         return
 
     run = build_run_context(
@@ -188,7 +213,9 @@ def run_deploy(cfg: DictConfig) -> None:
     )
     # Held from its creation, so a config that does not resolve also fails the run.
     with experiment_logger.hold(run):
-        with experiment_logger.record(run, OmegaConf.to_container(cfg, resolve=True)):
+        with experiment_logger.record(
+            run, OmegaConf.to_container(cfg, resolve=True)
+        ) as trainer_logger:
             write_run_records(
                 cfg,
                 run,
@@ -202,7 +229,11 @@ def run_deploy(cfg: DictConfig) -> None:
                     }
                 ),
             )
-            _export(cfg, config_name, model, export_specs, release, run=run)
+            results = _export(
+                cfg, config_name, model, export_specs, datamodule, evaluation_cfg, release, run=run
+            )
+            if results:
+                _log_evaluation(trainer_logger, results)
 
 
 def _build(
@@ -247,19 +278,26 @@ def _export(
     config_name: str,
     model: ModuleBaseModel,
     export_specs: Mapping[str, ExportSpec],
+    datamodule: DataModule,
+    evaluation_cfg: EvaluationConfig,
     release: str | None,
     run: RunContext | None,
-) -> None:
-    """Export the built model under the run's exports directory.
+) -> list[EvaluationResult]:
+    """Export the built model under the run's exports directory, and evaluate it when enabled.
 
     Args:
         cfg: Hydra configuration.
         config_name: User-facing config name.
         model: The built model.
         export_specs: The model's export specifications.
+        datamodule: Data module the evaluation reads its split from.
+        evaluation_cfg: The ``deploy.evaluation`` section.
         release: ``vMAJOR.MINOR.PATCH`` of the export, or ``None``.
         run: The deploy run, whose ``exports`` directory receives the outputs. Without one the
             outputs land in ``experiment_run_dir`` of the config.
+
+    Returns:
+        The results of the evaluation, one per backend; empty when it is disabled.
     """
     if run is not None:
         output_dir = run.exports_dir
@@ -271,16 +309,31 @@ def _export(
         )
     logger.info("Output directory for deployment: %s", output_dir)
 
-    deploy(
+    return deploy(
         deploy_cfg=cfg.deploy,
         output_dir=output_dir,
         model=model,
         export_specs=export_specs,
+        datamodule=datamodule,
+        evaluation_cfg=evaluation_cfg,
         config_name=config_name,
         release=release,
         tracker=run.logger if run is not None else None,
         run_id=run.run_id if run is not None else None,
     )
+
+
+def _log_evaluation(trainer_logger: Logger, results: Sequence[EvaluationResult]) -> None:
+    """Log every metric of the evaluated backends to the deploy run.
+
+    Args:
+        trainer_logger: The Lightning logger bound to the deploy run.
+        results: The results of the evaluation, one per backend.
+    """
+    metrics = list(flatten_results(results).items())
+    # MLflow takes at most 1000 metrics per call; a full metric config reports more.
+    for start in range(0, len(metrics), 1000):
+        trainer_logger.log_metrics(dict(metrics[start : start + 1000]), step=0)
 
 
 if __name__ == "__main__":

@@ -11,3 +11,12 @@ deploy:
     enabled: true
     workspace_size: 4294967296
     plugin_libraries: []
+  # Opt-in scoring after the export, for a model that declares its deployment graphs and
+  # decodes their outputs: the metrics of its deployed function with the graphs in PyTorch
+  # and on the TensorRT engines.
+  evaluation:
+    enabled: false
+    # test, or val.
+    split: test
+    # -1 scores the whole split.
+    num_samples: -1
