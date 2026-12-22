@@ -1,0 +1,5 @@
+# The 2D boxes resolve with the vocabulary of the 3D boxes of the database
+- _target_: autoware_ml.databases.box2d_pipelines.box2d_label_resolver.Box2DLabelResolver
+  _convert_: all
+
+  vocabulary: ${...vocabulary}
