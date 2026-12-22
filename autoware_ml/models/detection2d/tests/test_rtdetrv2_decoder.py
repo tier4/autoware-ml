@@ -42,6 +42,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         num_denoising: int = 12,
         eval_spatial_size: tuple[int, int] | None = (HEIGHT, WIDTH),
         eval_idx: int = -1,
+        num_queries: int = NUM_QUERIES,
     ) -> RTDETRv2Decoder:
         """Build a small seeded decoder of 3 layers over three 32-channel levels.
 
@@ -50,6 +51,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
             num_denoising: Target number of positive denoising queries; 0 disables them.
             eval_spatial_size: Input size whose anchors are cached, or None for no cache.
             eval_idx: Decoder layer whose prediction inference returns.
+            num_queries: Number of queries selected from the encoder tokens.
 
         Returns:
             The decoder, built after seeding the global generator with 0.
@@ -58,7 +60,7 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         return RTDETRv2Decoder(
             num_classes=NUM_CLASSES,
             hidden_dim=HIDDEN_DIM,
-            num_queries=NUM_QUERIES,
+            num_queries=num_queries,
             feat_channels=(HIDDEN_DIM,) * 3,
             feat_strides=feat_strides,
             num_heads=4,
@@ -318,6 +320,37 @@ class TestRTDETRv2Decoder(unittest.TestCase):
         torch.testing.assert_close(
             as_tuples.encoder_bbox_preds, as_lists.encoder_bbox_preds, rtol=0, atol=0
         )
+
+    def test_border_tokens_are_zeroed_and_can_still_be_selected(self) -> None:
+        """Test that the border tokens are zeroed for the query selection and can be selected.
+
+        Input: a 32 x 512 input, whose finest level of 4 x 64 tokens has 8 tokens centered
+            within the anchor margin of the left and right border, and 336 tokens in all; 320
+            queries, so the border tokens, which rank about 297 to 304, are selected. The same
+            input with the features under those tokens changed.
+        Expected: the change does not reach the query selection, since the border tokens are
+            zeroed; and 8 selected boxes per image are the all-ones box of a masked anchor,
+            since the border tokens are not excluded from the top-k, as in the official code.
+        Check: the query selection outputs of both inputs, and the count of all-ones boxes.
+        """
+        decoder = self._decoder(num_denoising=0, eval_spatial_size=None, num_queries=320).train()
+        decoder.input_proj.eval()
+        feats = self._feats(32, 512)
+        changed = [feat.clone() for feat in feats]
+        changed[0][:, :, :, [0, -1]] += 1.0
+
+        with torch.no_grad():
+            out = decoder(feats)
+            out_changed = decoder(changed)
+
+        torch.testing.assert_close(
+            out_changed.encoder_cls_scores, out.encoder_cls_scores, rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            out_changed.encoder_bbox_preds, out.encoder_bbox_preds, rtol=0, atol=0
+        )
+        border_boxes = (out.encoder_bbox_preds == 1.0).all(-1).sum(-1)
+        self.assertEqual(border_boxes.tolist(), [8, 8])
 
     def test_rejects_an_eval_spatial_size_not_a_multiple_of_every_stride(self) -> None:
         """Test that an eval_spatial_size some stride does not divide is refused.
