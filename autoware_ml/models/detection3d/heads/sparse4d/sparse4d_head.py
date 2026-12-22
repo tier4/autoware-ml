@@ -262,25 +262,27 @@ class Sparse4DHead(nn.Module):
             fix_scale=decoder.fix_scale,
             num_learnable_pts=decoder.num_learnable_pts,
         )
-        shared = {
-            "embed_dims": self.embed_dims,
-            "num_groups": decoder.num_groups,
-            "num_points": kps_generator.num_pts,
-            "attn_drop": decoder.attn_drop,
-        }
         aggregations: list[KeypointAggregation] = []
         if self.sample_voxels:
             aggregations.append(
                 VoxelKeypointAggregation(
-                    channels=self.embed_dims, num_levels=num_voxel_levels, **shared
+                    embed_dims=self.embed_dims,
+                    channels=self.embed_dims,
+                    num_groups=decoder.num_groups,
+                    num_levels=num_voxel_levels,
+                    num_points=kps_generator.num_pts,
+                    attn_drop=decoder.attn_drop,
                 )
             )
         if self.bev_pyramid is not None:
             aggregations.append(
                 BEVKeypointAggregation(
+                    embed_dims=self.embed_dims,
                     channels=self.bev_pyramid.channels,
+                    num_groups=decoder.num_groups,
                     num_levels=self.bev_pyramid.num_levels,
-                    **shared,
+                    num_points=kps_generator.num_pts,
+                    attn_drop=decoder.attn_drop,
                 )
             )
         return KeypointFeatureAggregation(
