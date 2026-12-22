@@ -102,13 +102,14 @@ class TestPolygons(unittest.TestCase):
     def test_rejects_malformed_polygons(self) -> None:
         """Test that malformed polygons are rejected when the transform is built.
 
-        Input: an empty list, empty vertices, a flat list instead of [x, y] vertices, a vertex
-        with one coordinate, a vertex with three, two vertices, a coordinate outside [0, 1], and
-        a NaN coordinate.
+        Input: None, an empty list, empty vertices, a flat list instead of [x, y] vertices, a
+        vertex with one coordinate, a vertex with three, two vertices, a coordinate outside
+        [0, 1], and a NaN coordinate.
         Expected: each is rejected at configuration time instead of painting a wrong region.
         Check: building MaskEgoVehicle raises ValueError.
         """
         for polygon in (
+            None,
             [],
             [[], [], []],
             [0.0, 0.0, 0.5, 0.0, 0.0, 1.0],
@@ -293,14 +294,15 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
     def test_paints_every_part_of_a_region(self) -> None:
         """Test that every part of a region in several parts is painted.
 
-        Input: a region of two separate parts, columns 0 and 1 and columns 3 and 4, and one of
-        two overlapping parts, columns 0 to 3 and columns 1 to 4.
+        Input: a region of one part, columns 0 to 2, one of two separate parts, columns 0 and 1
+        and columns 3 and 4, and one of two overlapping parts, columns 0 to 3 and columns 1 to 4.
         Expected: the pixels of every part are painted and the others keep their value; where
         the two parts overlap is painted too, as each part is drawn on its own, while a single
         cv2.fillPoly call with both would leave the middle of the overlap out.
         Check: the painted columns of CAM_0.
         """
         cases = (
+            ([LEFT_HALF], [0, 1, 2]),
             ([LEFT_QUARTER, RIGHT_QUARTER], [0, 1, 3, 4]),
             ([LEFT_THREE_QUARTERS, RIGHT_THREE_QUARTERS], [0, 1, 2, 3, 4]),
         )
