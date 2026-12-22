@@ -131,7 +131,7 @@ def normalize_region(region: Region) -> list[Float32[np.ndarray, "num_vertices 2
         ValueError: If the region or one of its parts is malformed, see
             :func:`normalize_polygon`.
     """
-    first = region[0] if len(region) else None
+    first = region[0] if isinstance(region, Sequence) and len(region) else None
     has_parts = isinstance(first, Sequence) and len(first) > 0 and isinstance(first[0], Sequence)
     return (
         [normalize_polygon(part) for part in region] if has_parts else [normalize_polygon(region)]
