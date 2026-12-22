@@ -165,8 +165,8 @@ frame of the record with the ego pose at its own capture time. A `T4Dataset` wit
 first and by camera name, and leaves out the records with fewer earlier frames of a served camera
 (the first frames of a scene), so every delay up to that number is scored on the same records. The
 datamodule refuses a dataset that asks for more earlier frames than its database stores for the
-split. Every record already stores up to 9 earlier LiDAR sweeps, so a `T4Dataset` with
-`lidar_history_frames: N` only leaves out the records that store fewer than `N`.
+split. Every record already stores its earlier LiDAR sweeps (up to 9 on T4, 10 on nuScenes), so a
+`T4Dataset` with `lidar_history_frames: N` only leaves out the records that store fewer than `N`.
 
 ### Dataset
 
@@ -373,7 +373,7 @@ compensates the motion of the ego, so only the motion of the objects remains.
 A LiDAR delay re-anchors the stored window of sweeps on the earlier sweep: it becomes the current
 frame, and the newer sweeps, the one at the sample time among them, become future sweeps of
 `LoadMultiSweepPointsFromFile`. With `stack_knows_delay: false` the earlier sweep stays in its own
-sensor frame and every timestamp moves by the delay, so the points are off the boxes
+sensor frame and every timestamp moves by the age of that sweep, so the points are off the boxes
 and the cameras by the motion of the ego and of every object. With `true` `LoadPointsFromFile`
 moves the earlier sweep to the LiDAR frame at the sample time with its stored transform, so only
 the motion of the objects remains. The boxes stay those of the sample time. Point labels belong to
@@ -411,7 +411,9 @@ autoware-ml test --config-name <task>/<model>/<config> --weights <path> lidar_de
 ```
 
 The run without delay is scored on the same records as the delayed runs when its dataset sets the
-same `camera_history_frames` and `lidar_history_frames`.
+same `camera_history_frames` and `lidar_history_frames`. A LiDAR delay of k sweeps leaves the past
+window of `LoadMultiSweepPointsFromFile` only the stored sweeps older than the served one, so the
+window stays full only when `lidar_history_frames` is at least k plus its number of sweeps.
 
 ### Runtime Data Preprocessing
 

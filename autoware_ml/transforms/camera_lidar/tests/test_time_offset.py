@@ -519,8 +519,8 @@ class TestSensorTimeOffsetLidar(unittest.TestCase):
 
         Input: a 200 ms LiDAR delay with stack_knows_delay false on a window of the frame at
           the sample time, 3 past sweeps and 1 future sweep at 10 Hz.
-        Expected: the sweep 2 back first, then the older sweep, then the newer ones nearest
-          first; every timestamp moved by 0.2 s, so the anchor is stamped at the sample time;
+        Expected: the sweep 2 back first, then the others in their stored order; every
+          timestamp moved by 0.2 s, so the anchor is stamped at the sample time;
           every transform maps the anchor to its sweep, M_j @ inv(M_2), the anchor's the exact
           identity.
         Check: the paths, timestamps and transforms of the window.
@@ -532,15 +532,15 @@ class TestSensorTimeOffsetLidar(unittest.TestCase):
 
         self.assertEqual(
             [Path(sample.point_cloud_path).name for sample in window],
-            ["LIDAR_2.bin", "LIDAR_3.bin", "LIDAR_1.bin", "LIDAR_0.bin", "LIDAR_-1.bin"],
+            ["LIDAR_2.bin", "LIDAR_0.bin", "LIDAR_1.bin", "LIDAR_3.bin", "LIDAR_-1.bin"],
         )
         np.testing.assert_allclose(
             [sample.timestamp for sample in window],
             [
                 _SAMPLE_TIME_S,
-                _SAMPLE_TIME_S - 0.1,
-                _SAMPLE_TIME_S + 0.1,
                 _SAMPLE_TIME_S + 0.2,
+                _SAMPLE_TIME_S + 0.1,
+                _SAMPLE_TIME_S - 0.1,
                 _SAMPLE_TIME_S + 0.3,
             ],
         )
@@ -556,10 +556,11 @@ class TestSensorTimeOffsetLidar(unittest.TestCase):
 
     def test_that_a_known_lidar_delay_keeps_timestamps_and_transforms(self) -> None:
         """
-        Test that a compensated delay re-orders the window and keeps every record.
+        Test that a compensated delay puts the earlier sweep first and keeps every record.
 
         Input: a 200 ms LiDAR delay with stack_knows_delay true.
-        Expected: the same order as without compensation, each record as stored.
+        Expected: the sweep 2 back first, then the others in their stored order, each record as
+          stored.
         Check: the records of the window against the stored ones.
         """
         samples = lidar_gt_sample().lidar_point_cloud_samples
@@ -570,9 +571,9 @@ class TestSensorTimeOffsetLidar(unittest.TestCase):
 
         self.assertEqual(
             [Path(sample.point_cloud_path).name for sample in window],
-            ["LIDAR_2.bin", "LIDAR_3.bin", "LIDAR_1.bin", "LIDAR_0.bin", "LIDAR_-1.bin"],
+            ["LIDAR_2.bin", "LIDAR_0.bin", "LIDAR_1.bin", "LIDAR_3.bin", "LIDAR_-1.bin"],
         )
-        for sample, step in zip(window, (2, 3, 1, 0, -1)):
+        for sample, step in zip(window, (2, 0, 1, 3, -1)):
             stored = samples[_STEPS.index(step)]
             self.assertEqual(sample.timestamp, stored.timestamp)
             self.assertTrue(
@@ -613,6 +614,63 @@ class TestSensorTimeOffsetLidar(unittest.TestCase):
                         points.coords.numpy(), np.stack([expected, expected]), atol=1e-4
                     )
                     np.testing.assert_allclose(points.points[:, -1].numpy(), [0.0, 0.1], atol=1e-6)
+
+    def test_that_a_delay_on_the_oldest_sweep_leaves_no_older_sweep(self) -> None:
+        """
+        Test that a delay served by the oldest stored sweep re-anchors on it.
+
+        Input: a 300 ms LiDAR delay on 3 past sweeps at 10 Hz, both stack settings.
+        Expected: the sweep 3 back first; every other stored sweep is newer, so the sweep loader
+          finds no past sweep and the frame at the sample time is 300 ms in the future.
+        Check: the anchor and the time lags of the other sweeps.
+        """
+        for stack_knows_delay in (False, True):
+            window = SensorTimeOffset(lidar_delay_ms=300.0, stack_knows_delay=stack_knows_delay)(
+                lidar_gt_sample()
+            ).lidar_point_cloud_samples
+
+            with self.subTest(stack_knows_delay=stack_knows_delay):
+                self.assertEqual(Path(window[0].point_cloud_path).name, "LIDAR_3.bin")
+                lags = [window[0].timestamp - sample.timestamp for sample in window[1:]]
+                self.assertTrue(all(lag < 0.0 for lag in lags))
+                self.assertAlmostEqual(min(lags), -0.4)
+
+    def test_that_camera_and_lidar_delays_apply_together(self) -> None:
+        """
+        Test that a camera delay and a LiDAR delay set together both take effect.
+
+        Input: a sample with 2 cameras, their earlier frames and the stored LiDAR window; a
+          100 ms camera delay and a 200 ms LiDAR delay.
+        Expected: both cameras serve the frame 1 step back, the window starts with the sweep 2
+          back.
+        Check: the served image names and the first sweep of the window.
+        """
+        model_gt_sample = sample()._replace(
+            lidar_point_cloud_samples=lidar_gt_sample().lidar_point_cloud_samples
+        )
+
+        result = SensorTimeOffset(camera_delay_ms=100.0, lidar_delay_ms=200.0)(model_gt_sample)
+
+        self.assertEqual(served(result), ["CAM_FRONT_1.png", "CAM_BACK_1.png"])
+        self.assertEqual(
+            Path(result.lidar_point_cloud_samples[0].point_cloud_path).name, "LIDAR_2.bin"
+        )
+
+    def test_that_a_stored_sweep_at_the_time_of_the_served_one_is_refused(self) -> None:
+        """
+        Test that two stored sweeps at the timestamp of the served sweep fail.
+
+        Input: the stored window with a copy of the sweep 2 back, a 200 ms LiDAR delay.
+        Expected: a ValueError naming the timestamp, as the sweep loader raises for the frame at
+          the sample time.
+        """
+        model_gt_sample = lidar_gt_sample()
+        samples = list(model_gt_sample.lidar_point_cloud_samples)
+        duplicate = samples[2]._replace(point_cloud_path="/data/LIDAR_2_copy.bin")
+        model_gt_sample = model_gt_sample._replace(lidar_point_cloud_samples=[*samples, duplicate])
+
+        with self.assertRaisesRegex(ValueError, "two sweeps"):
+            SensorTimeOffset(lidar_delay_ms=200.0)(model_gt_sample)
 
     def test_that_a_short_lidar_delay_keeps_the_frame_at_the_sample_time(self) -> None:
         """

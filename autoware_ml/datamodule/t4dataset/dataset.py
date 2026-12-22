@@ -119,6 +119,8 @@ class T4Dataset(BaseDataset):
           lidar_history_frames: Number of earlier lidar sweeps every served record must store,
             for a test that serves the lidar late. The records with fewer, at the start of a
             scene, are left out, so every delay up to that number is scored on the same records.
+            A delay of k sweeps leaves the past window only the stored sweeps older than the
+            served one, so the window stays full only with at least k plus its number of sweeps.
             0 keeps every record.
           map_provider: Resolves a scene token of this database to its lanelet map. The
             dataset resolves every frame's map path with it into the frame metadata the

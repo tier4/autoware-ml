@@ -30,11 +30,13 @@ from itertools import pairwise
 import math
 from typing import cast
 
-import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.geometry.images import ImageSample
-from autoware_ml.dataclasses.geometry.point_clouds import LiDARPointCloudSample
+from autoware_ml.dataclasses.geometry.point_clouds import (
+    LiDARPointCloudSample,
+    reanchor_lidar_frames,
+)
 from autoware_ml.transforms.base import BaseTransform
 
 _US_PER_S = 1_000_000
@@ -115,9 +117,9 @@ class SensorTimeOffset(BaseTransform):
     earlier sweeps.
 
     - ``stack_knows_delay=False``: the earlier sweep stays in its own sensor frame and every
-      timestamp moves by the delay, so the stack takes the sweep as current: the points are off
-      the boxes and the cameras by the motion of the ego and of every object in the delay. The
-      time lags between the sweeps stay true.
+      timestamp moves by the age of that sweep, so the stack takes the sweep as current: the
+      points are off the boxes and the cameras by the motion of the ego and of every object in
+      the delay. The time lags between the sweeps stay true.
     - ``stack_knows_delay=True``: the earlier sweep is moved to the LiDAR frame at the sample
       time with its stored transform and keeps its timestamp, as for a stack that compensates
       the motion of the ego: only the motion of the objects remains.
@@ -331,34 +333,21 @@ class SensorTimeOffset(BaseTransform):
         ]
         if anchor is samples[0]:
             return model_gt_sample
-
-        older = sorted(
-            (sample for sample in samples if sample.timestamp < anchor.timestamp),
-            key=lambda sample: anchor.timestamp - sample.timestamp,
-        )
-        newer = sorted(
-            (sample for sample in samples if sample.timestamp > anchor.timestamp),
-            key=lambda sample: sample.timestamp - anchor.timestamp,
-        )
-        window = [anchor, *older, *newer]
-        if not self.stack_knows_delay:
-            anchor_to_frame = torch.linalg.inv(
-                anchor.lidar_sensor_to_lidar_sweep_matrix.to(torch.float64)
+        if sum(sample.timestamp == anchor.timestamp for sample in samples) > 1:
+            raise ValueError(
+                f"The record stores two sweeps at {anchor.timestamp}, the timestamp of the sweep "
+                "served at the delay."
             )
+
+        anchor_index = next(index for index, sample in enumerate(samples) if sample is anchor)
+        if self.stack_knows_delay:
+            # LoadMultiSweepPointsFromFile splits the sweeps after the first by their time lag
+            # and sorts them, so only the anchor has to come first
+            window = [anchor, *(sample for sample in samples if sample is not anchor)]
+        else:
             shift_s = sample_time - anchor.timestamp
-            # The anchor gets the exact identity, which LoadPointsFromFile leaves alone
             window = [
-                sample._replace(
-                    timestamp=sample.timestamp + shift_s,
-                    lidar_sensor_to_lidar_sweep_matrix=(
-                        torch.eye(4, dtype=sample.lidar_sensor_to_lidar_sweep_matrix.dtype)
-                        if sample is anchor
-                        else (
-                            sample.lidar_sensor_to_lidar_sweep_matrix.to(torch.float64)
-                            @ anchor_to_frame
-                        ).to(sample.lidar_sensor_to_lidar_sweep_matrix.dtype)
-                    ),
-                )
-                for sample in window
+                sample._replace(timestamp=sample.timestamp + shift_s)
+                for sample in reanchor_lidar_frames(samples, anchor_index)
             ]
         return model_gt_sample._replace(lidar_point_cloud_samples=window)

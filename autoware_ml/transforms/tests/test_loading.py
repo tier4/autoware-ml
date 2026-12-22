@@ -477,6 +477,42 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
         self.assertEqual(kept[:, PointFieldIndex.Y].tolist(), [0.0, 5.0])
         self.assertEqual(loaded.segmentation3d_gt_sample.gt_semantic_mask.tolist(), [2, 3])
 
+    def test_that_a_current_frame_off_the_sample_frame_is_moved_after_the_near_mask(
+        self,
+    ) -> None:
+        """
+        Test that a current frame whose transform is not the identity is moved to the sample frame.
+
+        Input: a current frame, as an earlier sweep served for a known delay, whose transform
+          shifts the sample frame 2 m along x into the sweep; points 5 m, 0.5 m and 2.5 m ahead
+          of its sensor; a 1 m radius for the near points.
+        Expected: the 0.5 m point is dropped in the sensor's own frame; the other two are moved
+          2 m back, to 3 m and 0.5 m, and the 0.5 m one is kept.
+        Check: the x coordinates of the loaded points.
+        """
+        path = self.root / "earlier.bin"
+        np.array(
+            [[5.0, 0.0, 0.0, 0.0], [0.5, 0.0, 0.0, 0.0], [2.5, 0.0, 0.0, 0.0]], dtype=np.float32
+        ).tofile(path)
+        sample_to_sweep = torch.eye(4, dtype=torch.float32)
+        sample_to_sweep[0, 3] = 2.0
+        frame = LiDARPointCloudSample(
+            point_cloud_path=str(path),
+            timestamp=self.SAMPLE_TIMESTAMP,
+            num_features=4,
+            intensity_scale=255.0,
+            sensor_to_ego_pose_matrix=torch.eye(4, dtype=torch.float32),
+            lidar_to_ego_pose_to_global_matrix=torch.eye(4, dtype=torch.float32),
+            lidar_sensor_to_lidar_sweep_matrix=sample_to_sweep,
+        )
+
+        loaded = LoadPointsFromFile(use_dim=(0, 1, 2, 3), bev_remove_radius=1.0)(
+            self.build_sample([frame])
+        )
+
+        assert loaded.point_cloud_data is not None
+        self.assertEqual(loaded.point_cloud_data.points[:, PointFieldIndex.X].tolist(), [3.0, 0.5])
+
     def test_serves_one_lidar_source_in_its_own_sensor_frame(self) -> None:
         """
         Input: a merged frame whose points carry their own index, and a source view naming

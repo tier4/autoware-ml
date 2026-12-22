@@ -30,7 +30,7 @@ import torch
 from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch, ModelGTSample
 from autoware_ml.dataclasses.geometry.images import ImageSample
-from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch
+from autoware_ml.dataclasses.geometry.point_clouds import PointCloudGTBatch, reanchor_lidar_frames
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.datamodule.base_dataset import BaseDataset, ConcatDataset
@@ -371,31 +371,16 @@ def _same_scene(sample: ModelGTSample, other: ModelGTSample) -> bool:
 def _reanchor_on_frame(metadata: ModelGTSample, frame_index: int) -> ModelGTSample:
     """Make one stored lidar frame of a record the current frame of an unlabeled sample.
 
-    The stored frames carry their transform from the record's own frame, so every one is
-    re-expressed from the new current frame: a point maps to frame ``X`` through
-    ``M_X @ inv(M_F)`` when ``M`` maps the record's frame to each stored one. The sweep
-    loader then splits the frames into past and future around the new current frame, and the
-    frame metadata takes the pose and the time of the new current frame. Annotations belong
-    to the record's frame, so the boxes are emptied and the semantic mask is dropped, and the
-    cameras, which the record lists for its own frame only, are left out.
+    The stored frames are re-expressed from the new current frame by
+    ``reanchor_lidar_frames``. The sweep loader then splits the frames into past and future
+    around the new current frame, and the frame metadata takes the pose and the time of the new
+    current frame. Annotations belong to the record's frame, so the boxes are emptied and the
+    semantic mask is dropped, and the cameras, which the record lists for its own frame only,
+    are left out.
     """
     frames = metadata.lidar_point_cloud_samples
     anchor = frames[frame_index]
-    from_anchor = torch.linalg.inv(anchor.lidar_sensor_to_lidar_sweep_matrix)
-    reanchored = [
-        anchor._replace(
-            lidar_sensor_to_lidar_sweep_matrix=torch.eye(
-                4, dtype=anchor.lidar_sensor_to_lidar_sweep_matrix.dtype
-            )
-        )
-    ] + [
-        frame._replace(
-            lidar_sensor_to_lidar_sweep_matrix=frame.lidar_sensor_to_lidar_sweep_matrix
-            @ from_anchor
-        )
-        for index, frame in enumerate(frames)
-        if index != frame_index
-    ]
+    reanchored = reanchor_lidar_frames(frames, frame_index)
     boxes = metadata.detection3d_gt_bboxes_3d
     if boxes is not None:
         boxes = copy.deepcopy(boxes)
