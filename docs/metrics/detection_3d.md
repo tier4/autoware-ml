@@ -56,6 +56,47 @@ flowchart TD
   box the same way and leaves the evaluation, see
   [Boxes below the point filter](#boxes-below-the-point-filter).
 
+### Two predictions on one ground truth box
+
+Where two predictions lie within the threshold of one ground truth box, the score decides and
+not the distance. The prediction with the higher score claims first and takes the box, the other
+finds it claimed:
+
+<div class="metrics-fig">
+<svg viewBox="0 0 660 268" width="660" height="268" role="img" aria-labelledby="fig-claim-title">
+  <title id="fig-claim-title">Bird's-eye view of one ground truth box with two predictions inside its distance threshold of 2 m. The prediction with a score of 0.90 lies 1.5 m away, claims the box first and is a true positive. The prediction with a score of 0.60 lies 0.8 m away, finds the box claimed and is a false positive.</title>
+  <rect x="8" y="8" width="644" height="252" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="330" y="30" class="svg-label strong" text-anchor="middle">The higher score claims the box, the nearer box does not</text>
+  <text x="180" y="54" class="svg-label small" text-anchor="middle">distance threshold 2 m</text>
+  <circle cx="180" cy="140" r="80" fill="none" stroke="var(--accent)" stroke-dasharray="4 4"/>
+  <rect x="150" y="125" width="60" height="30" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
+  <rect x="202" y="95" width="60" height="30" rx="3" fill="var(--obj)" opacity="0.13"/>
+  <rect x="202" y="95" width="60" height="30" rx="3" fill="none" stroke="var(--obj)" stroke-width="2"/>
+  <rect x="124" y="144" width="60" height="30" rx="3" fill="var(--obj)" opacity="0.13"/>
+  <rect x="124" y="144" width="60" height="30" rx="3" fill="none" stroke="var(--obj)" stroke-width="2"/>
+  <line x1="180" y1="140" x2="232" y2="110" stroke="var(--accent)" stroke-width="2.5"/>
+  <line x1="180" y1="140" x2="154" y2="159" stroke="var(--danger)" stroke-width="2" stroke-dasharray="2 3"/>
+  <circle cx="180" cy="140" r="3" fill="var(--ink2)"/>
+  <circle cx="232" cy="110" r="3" fill="var(--obj)"/>
+  <circle cx="154" cy="159" r="3" fill="var(--obj)"/>
+  <text x="272" y="106" class="svg-label small" fill="var(--obj)">score 0.90, 1.5 m</text>
+  <text x="154" y="190" class="svg-label small" fill="var(--obj)" text-anchor="middle">score 0.60, 0.8 m</text>
+  <text x="110" y="120" class="svg-label small" text-anchor="middle">ground truth</text>
+  <text x="410" y="104" class="svg-label strong">1. Score 0.90 claims first</text>
+  <text x="426" y="122" class="svg-label small" fill="var(--accent-text)">box unclaimed, within 2 m -&gt; TP</text>
+  <text x="410" y="158" class="svg-label strong">2. Score 0.60 claims next</text>
+  <text x="426" y="176" class="svg-label small" fill="var(--danger)">box claimed, no other near -&gt; FP</text>
+  <text x="330" y="244" class="svg-label small" text-anchor="middle">A prediction claims the nearest unclaimed box, so the distance decides between boxes, not between predictions.</text>
+</svg>
+</div>
+
+- **Second prediction** - It claims the next nearest unclaimed box within the threshold, if there
+  is one. Without one it is a false positive, or leaves the evaluation when it claims an ignored
+  box.
+- **Other thresholds** - Every threshold is matched on its own. At a threshold of 1 m the
+  prediction at 1.5 m is out of reach, so it is the false positive and the prediction at 0.8 m
+  takes the box.
+
 The tracking metrics pair the boxes otherwise, see
 [How the tracking metrics match](tracking_3d.md#how-the-tracking-metrics-match).
 
