@@ -61,19 +61,26 @@ def _boxes(*xs: float) -> torch.Tensor:
     return boxes
 
 
-def _report(
+def _band_suite(
+    min_num_points: int, max_num_points: int | None, thresholds: tuple[float, ...] = (2.0,)
+) -> Detection3DMetricSuite:
+    """A car suite that counts the boxes inside one band of lidar point counts."""
+    return Detection3DMetricSuite(
+        components=[BoxCounts(), MeanAP(stages=("val",), thresholds=thresholds)],
+        class_names=_CLASS_NAMES,
+        min_num_points=min_num_points,
+        max_num_points=max_num_points,
+        ranges=(MetricRange("0-100m", 0.0, 100.0),),
+    )
+
+
+def _band_report(
+    suite: Detection3DMetricSuite,
     pred_xs: tuple[float, ...],
     gt_xs: tuple[float, ...],
     gt_points: list[int],
-    thresholds: tuple[float, ...] = (2.0,),
 ) -> MetricReport:
-    """Score one frame of cars on the x axis with a point filter of 2."""
-    suite = Detection3DMetricSuite(
-        components=[BoxCounts(), MeanAP(stages=("val",), thresholds=thresholds)],
-        class_names=_CLASS_NAMES,
-        min_num_points=2,
-        ranges=(MetricRange("0-100m", 0.0, 100.0),),
-    )
+    """Score one frame of cars on the x axis, the predictions scored in falling order."""
     suite.update(
         detection_eval_output(
             [
@@ -91,6 +98,16 @@ def _report(
         )
     )
     return suite.result(EvalStage.VAL)
+
+
+def _report(
+    pred_xs: tuple[float, ...],
+    gt_xs: tuple[float, ...],
+    gt_points: list[int],
+    thresholds: tuple[float, ...] = (2.0,),
+) -> MetricReport:
+    """Score one frame of cars on the x axis with a point filter of 2."""
+    return _band_report(_band_suite(2, None, thresholds), pred_xs, gt_xs, gt_points)
 
 
 def _grouped_report(
@@ -233,43 +250,6 @@ class TestIgnoredBoxes(unittest.TestCase):
         self.assertEqual(report.metric_value(MetricKey(name="num_gts_car")), 2.0)
 
 
-def _band_suite(min_num_points: int, max_num_points: int | None) -> Detection3DMetricSuite:
-    """A car suite that counts the boxes inside one band of lidar point counts."""
-    return Detection3DMetricSuite(
-        components=[BoxCounts(), MeanAP(stages=("val",), thresholds=(2.0,))],
-        class_names=_CLASS_NAMES,
-        min_num_points=min_num_points,
-        max_num_points=max_num_points,
-        ranges=(MetricRange("0-100m", 0.0, 100.0),),
-    )
-
-
-def _band_report(
-    suite: Detection3DMetricSuite,
-    pred_xs: tuple[float, ...],
-    gt_xs: tuple[float, ...],
-    gt_points: list[int],
-) -> MetricReport:
-    """Score one frame of cars on the x axis, the predictions scored in falling order."""
-    suite.update(
-        detection_eval_output(
-            [
-                detection_frame(
-                    prediction(
-                        _boxes(*pred_xs),
-                        torch.linspace(0.9, 0.5, len(pred_xs)),
-                        torch.zeros(len(pred_xs), dtype=torch.long),
-                    ),
-                    _boxes(*gt_xs),
-                    torch.zeros(len(gt_xs), dtype=torch.long),
-                    torch.tensor(gt_points),
-                )
-            ]
-        )
-    )
-    return suite.result(EvalStage.VAL)
-
-
 class TestPointCountBand(unittest.TestCase):
     """A suite with both point bounds scores one band of point counts."""
 
@@ -311,6 +291,20 @@ class TestPointCountBand(unittest.TestCase):
             with self.subTest(band=(low, high)):
                 report = _band_report(_band_suite(low, high), (), gt_xs, gt_points)
                 self.assertEqual(report.metric_value(MetricKey(name="num_gts_car")), 2.0)
+
+    def test_a_counted_box_claims_the_prediction_on_a_nearer_box_outside_the_band(self) -> None:
+        """Test that a missed box in the band takes the prediction on a dense box next to it.
+
+        Input: a car with 200 points at 10 m, a car with 5 points at 13 m and one prediction
+          exactly on the first, scored by the band of 2 to 9 points at 2 m and at 4 m.
+        Expected: the car in the band is 3 m away, so it claims the prediction at 4 m only.
+        Check: an AP of 0 at 2 m and of 1 at 4 m.
+        """
+        for threshold, expected in ((2.0, 0.0), (4.0, 1.0)):
+            with self.subTest(threshold=threshold):
+                suite = _band_suite(2, 9, (threshold,))
+                report = _band_report(suite, (10.0,), (10.0, 13.0), [200, 5])
+                self.assertAlmostEqual(_ap(report), expected)
 
     def test_an_upper_bound_below_the_lower_bound_is_refused(self) -> None:
         """Test that a band whose upper bound lies below its lower bound fails at build.

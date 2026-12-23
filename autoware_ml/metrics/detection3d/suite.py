@@ -296,9 +296,9 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             )
         if self._filters_by_points and not output.check_all_gt_num_points:
             raise ValueError(
-                f"min_num_points={self.min_num_points} and max_num_points="
-                f"{self.max_num_points} are configured but the eval output carries no "
-                "gt_num_points, the GT filter cannot be applied."
+                f"The point filter (min_num_points={self.min_num_points}, max_num_points="
+                f"{self.max_num_points}) cannot be applied, the eval output carries no "
+                "gt_num_points."
             )
 
         for i, frame in enumerate(output.frames):
