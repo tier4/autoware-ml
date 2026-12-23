@@ -124,7 +124,7 @@ def flatten_results(results: Sequence[EvaluationResult]) -> dict[str, float]:
 
 
 def log_comparison(results: Sequence[EvaluationResult]) -> None:
-    """Log the headline metrics of the backends side by side.
+    """Log the headline metrics of the backends side by side, in report order.
 
     A metric without a value on any backend, as a filter or a range without ground truth
     reports, is left out.
@@ -134,23 +134,18 @@ def log_comparison(results: Sequence[EvaluationResult]) -> None:
 
     Raises:
         ValueError: When there is no result.
-        KeyError: When a headline key of every result is not a metric of one of them.
+        KeyError: When a headline key of one result is not a metric of another one.
     """
     if not results:
         raise ValueError("A comparison needs at least one result, got none.")
-    shared = set(results[0].headline_keys)
-    for result in results[1:]:
-        shared &= set(result.headline_keys)
-    rows = [
-        (key, [result.metrics.metric_value(key) for result in results])
-        for key in sorted(shared, key=str)
-    ]
-    logger.info(
-        "    %-40s%s", "metric", "".join(f"{result.backend.value:>16}" for result in results)
-    )
-    for key, values in rows:
+    rows = [("metric", "".join(f"{result.backend.value:>16}" for result in results))]
+    for key in dict.fromkeys(key for result in results for key in result.headline_keys):
+        values = [result.metrics.metric_value(key) for result in results]
         if any(math.isfinite(value) for value in values):
-            logger.info("    %-40s%s", key, "".join(f"{value:>16.4f}" for value in values))
+            rows.append((str(key), "".join(f"{value:>16.4f}" for value in values)))
+    width = max(len(name) for name, _ in rows)
+    for name, columns in rows:
+        logger.info("    %-*s%s", width, name, columns)
 
 
 def write_results_json(
