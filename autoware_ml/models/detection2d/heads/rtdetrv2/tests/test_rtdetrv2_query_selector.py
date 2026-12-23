@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import unittest
 
+from jaxtyping import Float
 import torch
+from torch import Tensor
 
 from autoware_ml.models.detection2d.heads.rtdetrv2.query_selector import RTDETRv2QuerySelector
 
@@ -36,11 +38,13 @@ class TestRTDETRv2QuerySelector(unittest.TestCase):
     @staticmethod
     def _query_selector(
         eval_spatial_size: tuple[int, int] | None = (HEIGHT, WIDTH),
+        num_queries: int = NUM_QUERIES,
     ) -> RTDETRv2QuerySelector:
         """Build a small seeded query selection over three levels.
 
         Args:
             eval_spatial_size: Input size whose anchors are cached, or None for no cache.
+            num_queries: Number of queries selected from the memory tokens.
 
         Returns:
             The query selection, built after seeding the global generator with 0.
@@ -49,10 +53,29 @@ class TestRTDETRv2QuerySelector(unittest.TestCase):
         return RTDETRv2QuerySelector(
             num_classes=NUM_CLASSES,
             hidden_dim=HIDDEN_DIM,
-            num_queries=NUM_QUERIES,
+            num_queries=num_queries,
             feat_strides=STRIDES,
             eval_spatial_size=eval_spatial_size,
+            anchor_border_margin=0.01,
         )
+
+    @staticmethod
+    def _memory(
+        height: int = HEIGHT, width: int = WIDTH
+    ) -> tuple[Float[Tensor, "batch_size num_tokens hidden_dim"], list[list[int]]]:
+        """Build the random memory of two images of an input of the given size.
+
+        Args:
+            height: Input height.
+            width: Input width.
+
+        Returns:
+            The seeded memory tokens of every level of ``STRIDES``, and the level sizes.
+        """
+        spatial_shapes = [[height // s, width // s] for s in STRIDES]
+        num_tokens = sum(level_height * level_width for level_height, level_width in spatial_shapes)
+        generator = torch.Generator().manual_seed(1)
+        return torch.randn(2, num_tokens, HIDDEN_DIM, generator=generator), spatial_shapes
 
     def test_cached_anchors_are_used_for_level_sizes_of_any_sequence_type(self) -> None:
         """Test that the cache is used whether the level sizes come as lists or tuples.
@@ -64,9 +87,7 @@ class TestRTDETRv2QuerySelector(unittest.TestCase):
         Check: the query selection boxes of both calls.
         """
         query_selector = self._query_selector().eval()
-        spatial_shapes = [[HEIGHT // s, WIDTH // s] for s in STRIDES]
-        num_tokens = sum(height * width for height, width in spatial_shapes)
-        memory = torch.randn(2, num_tokens, HIDDEN_DIM, generator=torch.Generator().manual_seed(1))
+        memory, spatial_shapes = self._memory()
         with torch.no_grad():
             query_selector.anchors.fill_(0.0)
 
@@ -79,6 +100,66 @@ class TestRTDETRv2QuerySelector(unittest.TestCase):
         torch.testing.assert_close(
             as_lists.encoder_bbox_preds, torch.full_like(as_lists.encoder_bbox_preds, 0.5)
         )
+
+    def test_cached_anchors_are_used_at_their_size_only(self) -> None:
+        """Test that the cached anchors are used at their size only.
+
+        Input: a query selection cached for 64 x 96 whose cached anchors are replaced by a
+        marker, next to one without cache, both run at inference on the memory of a 64 x 96
+        and of a 96 x 64 input.
+        Expected: at 64 x 96 the marker changes the boxes; at 96 x 64 the anchors are
+        generated, so both query selections agree.
+        Check: the query selection boxes of both at both sizes.
+        """
+        cached = self._query_selector().eval()
+        uncached = self._query_selector(eval_spatial_size=None).eval()
+        uncached.load_state_dict(cached.state_dict())
+        with torch.no_grad():
+            cached.anchors.fill_(0.0)
+            for height, width, expect_equal in ((HEIGHT, WIDTH, False), (WIDTH, HEIGHT, True)):
+                with self.subTest(size=(height, width)):
+                    memory, spatial_shapes = self._memory(height, width)
+
+                    cached_boxes = cached(memory, spatial_shapes).encoder_bbox_preds
+                    uncached_boxes = uncached(memory, spatial_shapes).encoder_bbox_preds
+
+                    self.assertEqual(torch.allclose(cached_boxes, uncached_boxes), expect_equal)
+
+    def test_border_tokens_are_zeroed_and_can_still_be_selected(self) -> None:
+        """Test that the border tokens are zeroed for the query selection and can be selected.
+
+        Input: the memory of a 32 x 512 input, whose finest level of 4 x 64 tokens has 8
+            tokens centered within the anchor margin of the left and right border, and 336
+            tokens in all; 320 queries, so the border tokens are selected. The same memory with
+            those tokens changed.
+        Expected: the change does not reach the query selection, since the border tokens are
+            zeroed; and 8 selected boxes per image are the all-ones box of a masked anchor,
+            since the border tokens are not excluded from the top-k, as in the official code.
+        Check: the query selection outputs of both memories, and the count of all-ones boxes.
+        """
+        query_selector = self._query_selector(eval_spatial_size=None, num_queries=320).train()
+        memory, spatial_shapes = self._memory(32, 512)
+        finest_width = spatial_shapes[0][1]
+        border_tokens = [
+            row * finest_width + column
+            for row in range(spatial_shapes[0][0])
+            for column in (0, finest_width - 1)
+        ]
+        changed = memory.clone()
+        changed[:, border_tokens] += 1.0
+
+        with torch.no_grad():
+            selection = query_selector(memory, spatial_shapes)
+            selection_changed = query_selector(changed, spatial_shapes)
+
+        torch.testing.assert_close(
+            selection_changed.encoder_cls_scores, selection.encoder_cls_scores, rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            selection_changed.encoder_bbox_preds, selection.encoder_bbox_preds, rtol=0, atol=0
+        )
+        border_boxes = (selection.encoder_bbox_preds == 1.0).all(-1).sum(-1)
+        self.assertEqual(border_boxes.tolist(), [8, 8])
 
     def test_rejects_an_eval_spatial_size_not_a_multiple_of_every_stride(self) -> None:
         """Test that an eval_spatial_size some stride does not divide is refused.

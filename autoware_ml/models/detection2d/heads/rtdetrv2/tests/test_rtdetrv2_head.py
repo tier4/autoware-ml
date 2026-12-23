@@ -114,15 +114,15 @@ class TestRTDETRv2Head(unittest.TestCase):
             The padded labels and boxes, and the valid box count of every image.
         """
         generator = torch.Generator().manual_seed(2)
-        width = max(box_counts) + 2
-        labels = torch.full((len(box_counts), width), -1, dtype=torch.int32)
-        boxes = torch.zeros(len(box_counts), width, 4)
+        max_num_boxes = max(box_counts) + 2
+        gt_labels = torch.full((len(box_counts), max_num_boxes), -1, dtype=torch.int32)
+        gt_boxes = torch.zeros(len(box_counts), max_num_boxes, 4)
         for image, count in enumerate(box_counts):
-            labels[image, :count] = torch.randint(0, NUM_CLASSES, (count,), generator=generator)
-            boxes[image, :count] = torch.rand(count, 4, generator=generator) * torch.tensor(
+            gt_labels[image, :count] = torch.randint(0, NUM_CLASSES, (count,), generator=generator)
+            gt_boxes[image, :count] = torch.rand(count, 4, generator=generator) * torch.tensor(
                 [0.5, 0.5, 0.2, 0.2]
             ) + torch.tensor([0.25, 0.25, 0.05, 0.05])
-        return labels, boxes, torch.tensor(box_counts, dtype=torch.int32)
+        return gt_labels, gt_boxes, torch.tensor(box_counts, dtype=torch.int32)
 
     def test_training_returns_every_layer_the_query_selection_and_the_denoising(self) -> None:
         """Test that training returns every layer, the query selection and the denoising outputs.
@@ -186,8 +186,8 @@ class TestRTDETRv2Head(unittest.TestCase):
         Check: the dropout calls, the two training runs, and the inference predictions.
         """
         head = self._head(num_denoising=0, dropout=0.5)
-        plain = self._head(num_denoising=0)
-        plain.load_state_dict(head.state_dict())
+        head_without_dropout = self._head(num_denoising=0)
+        head_without_dropout.load_state_dict(head.state_dict())
         called = set()
         for name, module in head.decoder.layers.named_modules():
             if isinstance(module, torch.nn.Dropout):
@@ -201,14 +201,14 @@ class TestRTDETRv2Head(unittest.TestCase):
             first = head(feats).all_cls_scores
             second = head(feats).all_cls_scores
             inferred = head.eval()(feats)
-            inferred_plain = plain.eval()(feats)
+            inferred_without_dropout = head_without_dropout.eval()(feats)
 
         self.assertEqual(
             called, {f"{layer}.dropout{index}" for layer in range(3) for index in range(1, 5)}
         )
         self.assertFalse(torch.equal(first, second))
         torch.testing.assert_close(
-            inferred.all_cls_scores, inferred_plain.all_cls_scores, rtol=0, atol=0
+            inferred.all_cls_scores, inferred_without_dropout.all_cls_scores, rtol=0, atol=0
         )
 
     def test_refinement_decoder_is_called_as_a_module_with_a_mask_in_training_only(self) -> None:
@@ -231,7 +231,8 @@ class TestRTDETRv2Head(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         queries = torch.zeros(2, NUM_QUERIES, HIDDEN_DIM)
         boxes = torch.zeros(2, NUM_QUERIES, 4)
-        memory, spatial_shapes = head._build_memory(feats)
+        spatial_shapes = [[HEIGHT // s, WIDTH // s] for s in STRIDES]
+        memory = torch.zeros(2, sum(h * w for h, w in spatial_shapes), HIDDEN_DIM)
         mask = torch.zeros(NUM_QUERIES, NUM_QUERIES, dtype=torch.bool)
         with self.assertRaisesRegex(ValueError, "attn_mask"):
             head.decoder(queries, boxes, memory, spatial_shapes, attn_mask=mask)
@@ -335,60 +336,6 @@ class TestRTDETRv2Head(unittest.TestCase):
             [[0, 1, 2, 6, 7, 8, 12, 13, 14, 18, 19, 20], [0, 6, 12, 18]],
         )
 
-    def test_cached_anchors_are_used_at_their_size_only(self) -> None:
-        """Test that the cached anchors are used at their size only.
-
-        Input: a head cached for 64 x 96 whose cached anchors are replaced by a marker,
-        next to a head without cache, both run at 64 x 96 and at 96 x 64.
-        Expected: at 64 x 96 the marker changes the prediction; at 96 x 64 the anchors are
-        generated, so both heads agree.
-        Check: the predictions of both heads at both sizes.
-        """
-        cached = self._head().eval()
-        plain = self._head(eval_spatial_size=None).eval()
-        plain.load_state_dict(cached.state_dict())
-        with torch.no_grad():
-            cached.query_selector.anchors.fill_(0.0)
-            for height, width, same in ((HEIGHT, WIDTH, False), (WIDTH, HEIGHT, True)):
-                with self.subTest(size=(height, width)):
-                    feats = self._feats(height, width)
-
-                    a = cached(feats).all_bbox_preds
-                    b = plain(feats).all_bbox_preds
-
-                    self.assertEqual(torch.allclose(a, b), same)
-
-    def test_border_tokens_are_zeroed_and_can_still_be_selected(self) -> None:
-        """Test that the border tokens are zeroed for the query selection and can be selected.
-
-        Input: a 32 x 512 input, whose finest level of 4 x 64 tokens has 8 tokens centered
-            within the anchor margin of the left and right border, and 336 tokens in all; 320
-            queries, so the border tokens, which rank about 297 to 304, are selected. The same
-            input with the features under those tokens changed.
-        Expected: the change does not reach the query selection, since the border tokens are
-            zeroed; and 8 selected boxes per image are the all-ones box of a masked anchor,
-            since the border tokens are not excluded from the top-k, as in the official code.
-        Check: the query selection outputs of both inputs, and the count of all-ones boxes.
-        """
-        head = self._head(num_denoising=0, eval_spatial_size=None, num_queries=320).train()
-        head.input_proj.eval()
-        feats = self._feats(32, 512)
-        changed = [feat.clone() for feat in feats]
-        changed[0][:, :, :, [0, -1]] += 1.0
-
-        with torch.no_grad():
-            out = head(feats)
-            out_changed = head(changed)
-
-        torch.testing.assert_close(
-            out_changed.encoder_cls_scores, out.encoder_cls_scores, rtol=0, atol=0
-        )
-        torch.testing.assert_close(
-            out_changed.encoder_bbox_preds, out.encoder_bbox_preds, rtol=0, atol=0
-        )
-        border_boxes = (out.encoder_bbox_preds == 1.0).all(-1).sum(-1)
-        self.assertEqual(border_boxes.tolist(), [8, 8])
-
     def test_runs_in_bfloat16_with_and_without_the_cached_anchors(self) -> None:
         """Test that a bfloat16 head runs wherever its anchors come from.
 
@@ -401,7 +348,7 @@ class TestRTDETRv2Head(unittest.TestCase):
         Check: the dtype of the predictions.
         """
         head = self._head().to(torch.bfloat16)
-        labels, boxes, counts = self._ground_truth()
+        gt_labels, gt_boxes, num_valid_boxes = self._ground_truth()
         for training, height, width in (
             (True, HEIGHT, WIDTH),
             (False, HEIGHT, WIDTH),
@@ -413,7 +360,7 @@ class TestRTDETRv2Head(unittest.TestCase):
 
                 with torch.no_grad():
                     if training:
-                        outputs = head(feats, labels, boxes, counts)
+                        outputs = head(feats, gt_labels, gt_boxes, num_valid_boxes)
                     else:
                         outputs = head(feats)
 
@@ -435,16 +382,30 @@ class TestRTDETRv2Head(unittest.TestCase):
         out = head(self._feats())
         (out.all_bbox_preds[-1].sum() + out.all_cls_scores[-1].sum()).backward()
 
-        reached = [
-            any(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
-            for module in (
-                *head.decoder.dec_bbox_head,
-                head.input_proj,
-                head.query_selector.enc_output,
-                head.query_selector.enc_bbox_head,
-            )
-        ]
-        self.assertEqual(reached, [False, True, True, True, False, False])
+        modules = {
+            **{
+                f"dec_bbox_head.{index}": module
+                for index, module in enumerate(head.decoder.dec_bbox_head)
+            },
+            "input_proj": head.input_proj,
+            "enc_output": head.query_selector.enc_output,
+            "enc_bbox_head": head.query_selector.enc_bbox_head,
+        }
+        reached = {
+            name: any(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
+            for name, module in modules.items()
+        }
+        self.assertEqual(
+            reached,
+            {
+                "dec_bbox_head.0": False,
+                "dec_bbox_head.1": True,
+                "dec_bbox_head.2": True,
+                "input_proj": True,
+                "enc_output": False,
+                "enc_bbox_head": False,
+            },
+        )
 
     def test_gradients_reach_every_parameter_even_without_boxes(self) -> None:
         """Test that gradients reach every parameter, even without boxes.

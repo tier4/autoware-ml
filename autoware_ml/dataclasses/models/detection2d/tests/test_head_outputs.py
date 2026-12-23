@@ -90,7 +90,7 @@ class TestFocalHead2DOutputs(unittest.TestCase):
 
 
 class TestRTDETRv2HeadOutputs(unittest.TestCase):
-    """Unit tests for the outputs of the RT-DETRv2 decoder."""
+    """Unit tests for the outputs of the RT-DETRv2 head."""
 
     def build(
         self,
