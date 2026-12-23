@@ -27,20 +27,37 @@ a release gate.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
 from autoware_ml.geometry.utils import points_in_rotated_box
-from autoware_ml.metrics.base import EvalStage, Metric
 from autoware_ml.metrics.detection3d.matching import mean_valid
 from autoware_ml.metrics.report import MetricReport
 from autoware_ml.metrics.segmentation3d.point_cloud import (
-    PointCloudSeg3DState,
+    FramePoints,
+    FrameStatisticsMetric,
+    PointClassView,
     valid_point_mask,
 )
 
 
-class PartialDetection3DScore(Metric[PointCloudSeg3DState]):
+@dataclass
+class PartialDetectionStatistics:
+    """Per-box credits of one bucket, collected over its frames.
+
+    Attributes:
+        credits: Per scored detection label, the credit of every scored box in the order
+            the boxes were seen. One value per box, so the mean over boxes stays the mean
+            of the same values in the same order.
+        skipped: Boxes of a scored class with fewer own points than ``min_points``.
+    """
+
+    credits: dict[int, list[float]]
+    skipped: int = 0
+
+
+class PartialDetection3DScore(FrameStatisticsMetric[PartialDetectionStatistics]):
     """Saturating credit for partial segmentation of small-object detection boxes.
 
     A box is scored on its own interior points: how many of them the model segmented as
@@ -125,73 +142,95 @@ class PartialDetection3DScore(Metric[PointCloudSeg3DState]):
 
         return saturate(k) / saturate(n)
 
-    def evaluate(self, state: PointCloudSeg3DState, stage: EvalStage) -> MetricReport:
+    def new_statistics(self, view: PointClassView) -> PartialDetectionStatistics:
+        """Build the credits of a bucket no frame was added to.
+
+        Args:
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            One empty credit list per scored detection label.
+
+        Raises:
+            ValueError: If the view is not the segmentation taxonomy the metric was
+                configured for.
+        """
+        if view.class_names != self.seg3d_class_names:
+            raise ValueError(
+                "PartialDetection3DScore was configured for segmentation classes "
+                f"{self.seg3d_class_names} but the suite provides {view.class_names}, "
+                "the shared class index would score the wrong index space."
+            )
+        return PartialDetectionStatistics(credits={label: [] for label in self.scored_labels})
+
+    def add_frame(
+        self, statistics: PartialDetectionStatistics, frame: FramePoints, view: PointClassView
+    ) -> None:
+        """Add the credit of every scored box of one frame.
+
+        Args:
+            statistics: Credits of the bucket so far.
+            frame: Points and boxes of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+        """
+        scored_labels = np.array(list(statistics.credits), dtype=np.int64)
+        box_labels = np.asarray(frame.gt_box_labels)
+        scored_boxes = np.isin(box_labels, scored_labels)
+        if not scored_boxes.any():
+            return
+        valid = valid_point_mask(frame, view.num_classes, view.ignore_index)
+        if not valid.any():
+            statistics.skipped += int(scored_boxes.sum())
+            return
+        for label in np.unique(box_labels[scored_boxes]).tolist():
+            # Only the object's own returns are scored. A box reaches the ground,
+            # so counting every interior point would let ground returns dilute the
+            # credit, and counting every interior point predicted as the box class
+            # would let ground returns mispredicted as the object inflate it.
+            # The detection class and its segmentation class share the index, so
+            # the points carrying the class as target are picked once per frame and
+            # every box of the class is tested against those alone, a small part
+            # of the frame.
+            own = np.flatnonzero(valid & (frame.target == label))
+            coord = frame.coord[own][:, :3].astype(np.float64)
+            correct_point = frame.pred[own] == label
+            for box in frame.gt_boxes[box_labels == label]:
+                # Rectangular prefilter at the footprint's circumradius, then the
+                # exact yaw-aware test on the candidates only. Tiny epsilon: box is
+                # float32, the coordinates float64, so a corner point can otherwise
+                # land about 1e-7 outside the circumradius (the exact test still
+                # gates).
+                radius = float(np.linalg.norm(box[3:5])) / 2.0 * (1.0 + 1e-9)
+                center = box[:2].astype(np.float64)
+                in_bounding_square = (np.abs(coord[:, 0] - center[0]) <= radius) & (
+                    np.abs(coord[:, 1] - center[1]) <= radius
+                )
+                candidates = np.flatnonzero(in_bounding_square)
+                if candidates.shape[0]:
+                    inside = candidates[points_in_rotated_box(coord[candidates], box)]
+                else:
+                    inside = candidates
+                n = int(inside.shape[0])
+                if n < self.min_points:
+                    statistics.skipped += 1
+                    continue
+                correct = int(np.sum(correct_point[inside]))
+                statistics.credits[label].append(self._credit(correct, n))
+
+    def report(self, statistics: PartialDetectionStatistics, view: PointClassView) -> MetricReport:
         """Mean per-instance credit per detection class, over small-object boxes.
 
         Args:
-            state: Point-cache state for one (filter, range) bucket.
-            stage: Evaluation stage being reported.
+            statistics: Credits of every frame of the bucket.
+            view: Class taxonomy of the bucket.
 
         Returns:
             This metric's report.
         """
-        if state.class_names != self.seg3d_class_names:
-            raise ValueError(
-                "PartialDetection3DScore was configured for segmentation classes "
-                f"{self.seg3d_class_names} but the suite provides {state.class_names}, "
-                "the shared class index would score the wrong index space."
-            )
-        credits: dict[int, list[float]] = {label: [] for label in self.scored_labels}
-        skipped = 0
-        scored_labels = np.array(list(credits), dtype=np.int64)
-        for frame in state.frames:
-            box_labels = np.asarray(frame.gt_box_labels)
-            scored_boxes = np.isin(box_labels, scored_labels)
-            if not scored_boxes.any():
-                continue
-            valid = valid_point_mask(frame, state.num_classes, state.ignore_index)
-            if not valid.any():
-                skipped += int(scored_boxes.sum())
-                continue
-            for label in np.unique(box_labels[scored_boxes]).tolist():
-                # Only the object's own returns are scored. A box reaches the ground,
-                # so counting every interior point would let ground returns dilute the
-                # credit, and counting every interior point predicted as the box class
-                # would let ground returns mispredicted as the object inflate it.
-                # The detection class and its segmentation class share the index, so
-                # the points carrying the class as target are picked once per frame and
-                # every box of the class is tested against those alone, a small part
-                # of the frame.
-                own = np.flatnonzero(valid & (frame.target == label))
-                coord = frame.coord[own][:, :3].astype(np.float64)
-                correct_point = frame.pred[own] == label
-                for box in frame.gt_boxes[box_labels == label]:
-                    # Rectangular prefilter at the footprint's circumradius, then the
-                    # exact yaw-aware test on the candidates only. Tiny epsilon: box is
-                    # float32, the coordinates float64, so a corner point can otherwise
-                    # land about 1e-7 outside the circumradius (the exact test still
-                    # gates).
-                    radius = float(np.linalg.norm(box[3:5])) / 2.0 * (1.0 + 1e-9)
-                    center = box[:2].astype(np.float64)
-                    in_bounding_square = (np.abs(coord[:, 0] - center[0]) <= radius) & (
-                        np.abs(coord[:, 1] - center[1]) <= radius
-                    )
-                    candidates = np.flatnonzero(in_bounding_square)
-                    if candidates.shape[0]:
-                        inside = candidates[points_in_rotated_box(coord[candidates], box)]
-                    else:
-                        inside = candidates
-                    n = int(inside.shape[0])
-                    if n < self.min_points:
-                        skipped += 1
-                        continue
-                    correct = int(np.sum(correct_point[inside]))
-                    credits[label].append(self._credit(correct, n))
-
         report = MetricReport()
-        report.record("pd_skipped_low_point_boxes", float(skipped))
+        report.record("pd_skipped_low_point_boxes", float(statistics.skipped))
         per_class_means: list[float] = []
-        for label, values in credits.items():
+        for label, values in statistics.credits.items():
             name = self.scored_labels[label]
             if not values:
                 report.record(f"pd_score_{name}", float("nan"))

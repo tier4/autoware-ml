@@ -51,6 +51,8 @@ from autoware_ml.metrics.report import MetricKey
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
 from autoware_ml.metrics.eval_output import Detection3DEvalFrame, Segmentation3DEvalFrame
 from autoware_ml.metrics.tests.eval_output_fixtures import (
+    AddedFrameCounter,
+    RawPointsReader,
     detection_eval_output,
     detection_frame,
     empty_prediction,
@@ -555,11 +557,16 @@ def test_confusion_suite_frame_count_follows_filter_coverage() -> None:
 
 
 def test_point_cloud_suite_frame_count_follows_filter_coverage() -> None:
-    # The point cache keeps every frame, but a filtered slice omits the frames
-    # its filter could not cover, so its count matches the confusion suite's.
+    # The point cache, kept for the raw points reader, holds every frame, but a filtered
+    # slice omits the frames its filter could not cover, so its count matches the
+    # confusion suite's.
     region = _region_filter(["road"], _road_map())
     suite = Segmentation3DPointCloudMetricSuite(
-        components=[FrameCount(stages=["test"]), FrameCount(stages=["test"], filter=region)],
+        components=[
+            FrameCount(stages=["test"]),
+            FrameCount(stages=["test"], filter=region),
+            RawPointsReader(stages=["test"]),
+        ],
         num_classes=2,
         ranges=(),
     )
@@ -655,12 +662,14 @@ def test_point_cloud_suite_excludes_scene_without_lanelet_map() -> None:
 
 def test_point_cloud_suite_region_filter_clips_boxes() -> None:
     # A GT box off the road region is omitted from the filtered state, box
-    # membership is resolved through the same filter as the points.
+    # membership is resolved through the same filter as the points. The raw points
+    # reader makes the suite cache the frame the states are read for.
     region = _region_filter(["road"], _road_map())
     suite = Segmentation3DPointCloudMetricSuite(
         components=[
             ErrorClusters(stages=["test"]),
             ErrorClusters(stages=["test"], filter=region),
+            RawPointsReader(stages=["test"]),
         ],
         num_classes=2,
         ranges=(),
@@ -822,3 +831,34 @@ class TestRegionSliceOfAStream(unittest.TestCase):
             report.metric_value(MetricKey(name="gt_count_car", filter_name="region_road")), 1.0
         )
         self.assertEqual(len(suite.state_for(None, region).samples), 1)
+
+
+class TestRegionStatisticsOfAnUncoveredFrame(unittest.TestCase):
+    """Tests which frames reach the statistics of a region slice of the point cloud suite."""
+
+    def test_frame_without_a_map_is_not_added_to_the_region_statistics(self) -> None:
+        """Test that a frame its region filter cannot cover is not handed to the slice's metric.
+
+        Input: two one-point frames on the road, the second in a scene without a lanelet
+            map, given to a point cloud suite of a metric that counts the frames it is
+            handed, once for the whole scene and once for the road region.
+        Expected: the whole-scene metric is handed both frames, the road one only the frame
+            with a map: an uncovered frame is left out of the slice, not added to it as a
+            frame without points.
+        Check: added_frames is 2 for the whole scene and 1 for the road region.
+        """
+        region = _region_filter(["road"], _road_map())
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[
+                AddedFrameCounter(stages=["test"]),
+                AddedFrameCounter(stages=["test"], filter=region),
+            ],
+            num_classes=2,
+            ranges=(),
+        )
+        suite.update(segmentation_eval_output(_mapped_and_unmapped_points()))
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 2.0)
+        self.assertEqual(
+            report.metric_value(MetricKey(name="added_frames", filter_name="region_road")), 1.0
+        )

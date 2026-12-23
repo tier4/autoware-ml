@@ -22,12 +22,20 @@ import torch
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
+from autoware_ml.metrics.base import EvalStage, Metric
 from autoware_ml.metrics.eval_output import (
     Detection3DEvalFrame,
     Detection3DEvalOutput,
     EvalOutput,
     Segmentation3DEvalFrame,
     Segmentation3DEvalOutput,
+)
+from autoware_ml.metrics.report import MetricReport
+from autoware_ml.metrics.segmentation3d.point_cloud import (
+    FramePoints,
+    FrameStatisticsMetric,
+    PointClassView,
+    PointCloudSeg3DState,
 )
 
 
@@ -183,3 +191,68 @@ def segmentation_eval_output(frames: Sequence[Segmentation3DEvalFrame]) -> EvalO
         The eval output.
     """
     return EvalOutput(segmentation3d=Segmentation3DEvalOutput(frames=frames))
+
+
+class RawPointsReader(Metric[PointCloudSeg3DState]):
+    """A point metric that implements ``evaluate`` alone and reads the frames of its state.
+
+    The point cloud suite caches the raw points of every frame only for such a metric, so
+    a test that reads the cache or the cached frames of a bucket adds one.
+    """
+
+    def evaluate(self, state: PointCloudSeg3DState, stage: EvalStage) -> MetricReport:
+        """Count the points of the bucket's frames.
+
+        Args:
+            state: State for one (filter, range) bucket.
+            stage: Evaluation stage being reported.
+
+        Returns:
+            The number of points under ``raw_points``.
+        """
+        report = MetricReport()
+        report.record("raw_points", float(sum(frame.coord.shape[0] for frame in state.frames)))
+        return report
+
+
+class AddedFrameCounter(FrameStatisticsMetric[list[int]]):
+    """A frame-statistics metric that reports how many frames it was handed.
+
+    Its statistics are the point counts of the frames added to a bucket, so a frame
+    handed over without points still counts as one.
+    """
+
+    def new_statistics(self, view: PointClassView) -> list[int]:
+        """Build the statistics of a bucket no frame was added to.
+
+        Args:
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            An empty list.
+        """
+        return []
+
+    def add_frame(self, statistics: list[int], frame: FramePoints, view: PointClassView) -> None:
+        """Note the number of points of one frame.
+
+        Args:
+            statistics: Point counts of the frames added so far.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+        """
+        statistics.append(int(frame.coord.shape[0]))
+
+    def report(self, statistics: list[int], view: PointClassView) -> MetricReport:
+        """Report the number of frames added to the bucket.
+
+        Args:
+            statistics: Point counts of every frame of the bucket.
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            The number of frames under ``added_frames``.
+        """
+        report = MetricReport()
+        report.record("added_frames", float(len(statistics)))
+        return report
