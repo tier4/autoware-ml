@@ -44,12 +44,11 @@ from torch import Tensor
 
 from autoware_ml.dataclasses.models.detection2d.head_outputs import RTDETRv2HeadOutputs
 from autoware_ml.models.common.layers.conv import build_conv_norm
-from autoware_ml.models.detection2d.heads.rtdetrv2.decoder import (
-    RTDETRv2DecoderLayer,
-    RTDETRv2RefinementDecoder,
-)
+from autoware_ml.models.detection2d.heads.rtdetrv2.decoder import RTDETRv2RefinementDecoder
 from autoware_ml.models.detection2d.heads.rtdetrv2.denoising import (
     RTDETRv2DenoisingQueryGenerator,
+    prepend_denoising_queries,
+    split_denoising_outputs,
 )
 from autoware_ml.models.detection2d.heads.rtdetrv2.query_selector import RTDETRv2QuerySelector
 from autoware_ml.models.detection2d.task_modules.denoising import ContrastiveDenoisingQueries
@@ -128,11 +127,16 @@ class RTDETRv2Head(nn.Module):
             build_conv_norm(channels, hidden_dim, 1) for channels in feat_channels
         )
 
-        decoder_layer = RTDETRv2DecoderLayer(
-            hidden_dim, num_heads, dim_feedforward, dropout, len(feat_channels), num_points
-        )
         self.decoder = RTDETRv2RefinementDecoder(
-            decoder_layer, num_layers, num_classes, hidden_dim, eval_idx
+            num_layers,
+            num_classes,
+            hidden_dim,
+            num_heads,
+            dim_feedforward,
+            dropout,
+            len(feat_channels),
+            num_points,
+            eval_idx,
         )
 
         self.denoising: RTDETRv2DenoisingQueryGenerator | None = None
@@ -184,9 +188,9 @@ class RTDETRv2Head(nn.Module):
         feat_flatten = []
         spatial_shapes = []
         for proj, feat in zip(self.input_proj, feats, strict=True):
-            feat = proj(feat)
-            spatial_shapes.append(list(feat.shape[2:]))
-            feat_flatten.append(feat.flatten(2).permute(0, 2, 1))
+            projected = proj(feat)
+            spatial_shapes.append(list(projected.shape[2:]))
+            feat_flatten.append(projected.flatten(2).permute(0, 2, 1))
         return torch.concat(feat_flatten, 1), spatial_shapes
 
     def _generate_denoising(
@@ -274,23 +278,15 @@ class RTDETRv2Head(nn.Module):
                 missing with denoising.
         """
         memory, spatial_shapes = self._build_memory(feats)
-        denoising = self._generate_denoising(gt_labels, gt_boxes, num_valid_boxes)
+        denoising_queries = self._generate_denoising(gt_labels, gt_boxes, num_valid_boxes)
         selection = self.query_selector(memory, spatial_shapes)
-        if denoising is None:
-            out_logits, out_bboxes = self.decoder(
-                selection.content, selection.boxes_unact, memory, spatial_shapes, None
-            )
-            denoising_outputs = None
-        else:
-            content, ref_points_unact, attn_mask = RTDETRv2DenoisingQueryGenerator.prepend(
-                selection, denoising
-            )
-            out_logits, out_bboxes = self.decoder(
-                content, ref_points_unact, memory, spatial_shapes, attn_mask
-            )
-            out_logits, out_bboxes, denoising_outputs = RTDETRv2DenoisingQueryGenerator.split(
-                out_logits, out_bboxes, denoising
-            )
+        content, boxes_unact, attn_mask = prepend_denoising_queries(selection, denoising_queries)
+        all_logits, all_bboxes = self.decoder(
+            content, boxes_unact, memory, spatial_shapes, attn_mask
+        )
+        out_logits, out_bboxes, denoising_outputs = split_denoising_outputs(
+            all_logits, all_bboxes, denoising_queries
+        )
         return RTDETRv2HeadOutputs(
             all_cls_scores=out_logits,
             all_bbox_preds=out_bboxes,

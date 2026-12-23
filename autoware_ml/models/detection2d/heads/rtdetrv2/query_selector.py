@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 
-from jaxtyping import Bool, Float, Float32
+from jaxtyping import Bool, Float, Float32, Int64
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -77,8 +77,8 @@ class RTDETRv2QuerySelector(nn.Module):
         hidden_dim: int,
         num_queries: int,
         feat_strides: Sequence[int],
-        eval_spatial_size: Sequence[int] | None = None,
-        anchor_border_margin: float = 1e-2,
+        eval_spatial_size: Sequence[int] | None,
+        anchor_border_margin: float,
     ) -> None:
         """Initialize the query selection.
 
@@ -88,9 +88,9 @@ class RTDETRv2QuerySelector(nn.Module):
             num_queries: Number of queries selected from the memory tokens.
             feat_strides: Stride of each memory level.
             eval_spatial_size: Input ``(height, width)`` whose anchors are cached for
-                inference, a multiple of every stride: the cache is used when the levels are
-                ``eval_spatial_size / stride`` large, so other sizes, and training, generate
-                the anchors on the fly instead.
+                inference, a multiple of every stride, or None for no cache: the cache is used
+                when the levels are ``eval_spatial_size / stride`` large, so other sizes, and
+                training, generate the anchors on the fly instead.
             anchor_border_margin: Anchors whose center is closer than this to the image border,
                 in normalized coordinates, are masked out (``eps`` in the official code). Their
                 width and height are checked against the same bounds, which every anchor
@@ -198,6 +198,23 @@ class RTDETRv2QuerySelector(nn.Module):
         # anchors, while under autocast they stay float32 as in the official code.
         return anchors.to(device, self.enc_score_head.weight.dtype), valid_mask.to(device)
 
+    @staticmethod
+    def _gather_tokens(
+        tokens: Float[Tensor, "batch_size num_tokens channels"],
+        topk_ind: Int64[Tensor, "batch_size num_queries"],
+    ) -> Float[Tensor, "batch_size num_queries channels"]:
+        """Take the selected tokens of every image.
+
+        Args:
+            tokens: A value of every memory token.
+            topk_ind: Index of every selected token.
+
+        Returns:
+            The values of the selected tokens, in the order of ``topk_ind``.
+        """
+        index = topk_ind.unsqueeze(-1).repeat(1, 1, tokens.shape[-1])
+        return tokens.gather(dim=1, index=index)
+
     def forward(
         self,
         memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
@@ -223,16 +240,9 @@ class RTDETRv2QuerySelector(nn.Module):
         # official code, the zeroed border tokens all share one score and are not excluded, so
         # they are selected when fewer than num_queries other tokens score higher.
         _, topk_ind = torch.topk(enc_outputs_logits.max(-1).values, self.num_queries, dim=-1)
-        topk_ind = topk_ind.unsqueeze(-1)
-        enc_topk_bbox_unact = enc_outputs_coord_unact.gather(
-            dim=1, index=topk_ind.repeat(1, 1, enc_outputs_coord_unact.shape[-1])
-        )
-        enc_topk_logits = enc_outputs_logits.gather(
-            dim=1, index=topk_ind.repeat(1, 1, enc_outputs_logits.shape[-1])
-        )
-        enc_topk_memory = output_memory.gather(
-            dim=1, index=topk_ind.repeat(1, 1, output_memory.shape[-1])
-        )
+        enc_topk_bbox_unact = self._gather_tokens(enc_outputs_coord_unact, topk_ind)
+        enc_topk_logits = self._gather_tokens(enc_outputs_logits, topk_ind)
+        enc_topk_memory = self._gather_tokens(output_memory, topk_ind)
         enc_topk_bboxes = F.sigmoid(enc_topk_bbox_unact)
 
         return RTDETRv2QuerySelection(

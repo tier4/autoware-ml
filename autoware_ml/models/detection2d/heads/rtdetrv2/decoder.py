@@ -46,17 +46,17 @@ class RTDETRv2DecoderLayer(nn.Module):
 
     def __init__(
         self,
-        d_model: int = 256,
-        num_heads: int = 8,
-        dim_feedforward: int = 1024,
-        dropout: float = 0.0,
-        num_levels: int = 4,
-        num_points: int | Sequence[int] = 4,
+        hidden_dim: int,
+        num_heads: int,
+        dim_feedforward: int,
+        dropout: float,
+        num_levels: int,
+        num_points: int | Sequence[int],
     ) -> None:
         """Initialize the layer.
 
         Args:
-            d_model: Query dimension.
+            hidden_dim: Query dimension.
             num_heads: Number of attention heads.
             dim_feedforward: Hidden dimension of the feed-forward network.
             dropout: Dropout probability.
@@ -65,21 +65,21 @@ class RTDETRv2DecoderLayer(nn.Module):
         """
         super().__init__()
         self.self_attn = nn.MultiheadAttention(
-            d_model, num_heads, dropout=dropout, batch_first=True
+            hidden_dim, num_heads, dropout=dropout, batch_first=True
         )
         self.dropout1 = nn.Dropout(dropout)
-        self.norm1 = nn.LayerNorm(d_model)
+        self.norm1 = nn.LayerNorm(hidden_dim)
 
-        self.cross_attn = MSDeformableAttention(d_model, num_heads, num_levels, num_points)
+        self.cross_attn = MSDeformableAttention(hidden_dim, num_heads, num_levels, num_points)
         self.dropout2 = nn.Dropout(dropout)
-        self.norm2 = nn.LayerNorm(d_model)
+        self.norm2 = nn.LayerNorm(hidden_dim)
 
-        self.linear1 = nn.Linear(d_model, dim_feedforward)
+        self.linear1 = nn.Linear(hidden_dim, dim_feedforward)
         self.activation = nn.ReLU(inplace=True)
         self.dropout3 = nn.Dropout(dropout)
-        self.linear2 = nn.Linear(dim_feedforward, d_model)
+        self.linear2 = nn.Linear(dim_feedforward, hidden_dim)
         self.dropout4 = nn.Dropout(dropout)
-        self.norm3 = nn.LayerNorm(d_model)
+        self.norm3 = nn.LayerNorm(hidden_dim)
         self._reset_parameters()
 
     def _reset_parameters(self) -> None:
@@ -89,13 +89,13 @@ class RTDETRv2DecoderLayer(nn.Module):
 
     def forward(
         self,
-        content: Float[Tensor, "batch_size num_decoder_queries d_model"],
+        content: Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
         reference_points: Float[Tensor, "batch_size num_decoder_queries 1 4"],
-        memory: Float[Tensor, "batch_size num_tokens d_model"],
+        memory: Float[Tensor, "batch_size num_tokens hidden_dim"],
         memory_spatial_shapes: Sequence[Sequence[int]],
-        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None = None,
-        query_pos_embed: Float[Tensor, "batch_size num_decoder_queries d_model"] | None = None,
-    ) -> Float[Tensor, "batch_size num_decoder_queries d_model"]:
+        attn_mask: Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None,
+        query_pos_embed: Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
+    ) -> Float[Tensor, "batch_size num_decoder_queries hidden_dim"]:
         """Update the queries.
 
         Args:
@@ -105,18 +105,18 @@ class RTDETRv2DecoderLayer(nn.Module):
             memory: Encoder tokens of every level, flattened row by row and concatenated
                 level by level.
             memory_spatial_shapes: ``(height, width)`` of each memory level.
-            attn_mask: Self-attention mask, True where attention is blocked.
+            attn_mask: Self-attention mask, True where attention is blocked, or None.
             query_pos_embed: Query position embedding, added to the self-attention queries and
                 keys and to the cross-attention queries.
 
         Returns:
             Updated query content.
         """
-        q = k = content if query_pos_embed is None else content + query_pos_embed
+        q = k = content + query_pos_embed
         attended, _ = self.self_attn(q, k, value=content, attn_mask=attn_mask, need_weights=False)
         content = self.norm1(content + self.dropout1(attended))
 
-        query = content if query_pos_embed is None else content + query_pos_embed
+        query = content + query_pos_embed
         attended = self.cross_attn(query, reference_points, memory, memory_spatial_shapes)
         content = self.norm2(content + self.dropout2(attended))
 
@@ -139,19 +139,28 @@ class RTDETRv2RefinementDecoder(nn.Module):
 
     def __init__(
         self,
-        decoder_layer: RTDETRv2DecoderLayer,
         num_layers: int,
         num_classes: int,
         hidden_dim: int,
-        eval_idx: int = -1,
+        num_heads: int,
+        dim_feedforward: int,
+        dropout: float,
+        num_levels: int,
+        num_points: int | Sequence[int],
+        eval_idx: int,
     ) -> None:
         """Initialize the decoder.
 
         Args:
-            decoder_layer: Layer to replicate.
             num_layers: Number of layers.
             num_classes: Number of object classes.
             hidden_dim: Query dimension.
+            num_heads: Number of attention heads.
+            dim_feedforward: Hidden dimension of the feed-forward networks.
+            dropout: Dropout probability of the layers.
+            num_levels: Number of memory levels.
+            num_points: Deformable-attention sampling points per head and level, or one
+                count per level.
             eval_idx: Index of the layer whose prediction inference returns; negative
                 values count from the end.
 
@@ -163,7 +172,11 @@ class RTDETRv2RefinementDecoder(nn.Module):
             raise ValueError(
                 f"eval_idx must select one of the {num_layers} layers, got {eval_idx}."
             )
-        self.layers = nn.ModuleList([copy.deepcopy(decoder_layer) for _ in range(num_layers)])
+        # Every layer starts from the same weights, as in the official code.
+        layer = RTDETRv2DecoderLayer(
+            hidden_dim, num_heads, dim_feedforward, dropout, num_levels, num_points
+        )
+        self.layers = nn.ModuleList([copy.deepcopy(layer) for _ in range(num_layers)])
         self.eval_idx = eval_idx if eval_idx >= 0 else num_layers + eval_idx
 
         self.query_pos_head = RTDETRv2MLP(4, 2 * hidden_dim, hidden_dim, 2)
@@ -182,8 +195,8 @@ class RTDETRv2RefinementDecoder(nn.Module):
             nn.init.constant_(score_head.bias, bias)
             nn.init.constant_(bbox_head.layers[-1].weight, 0)
             nn.init.constant_(bbox_head.layers[-1].bias, 0)
-        nn.init.xavier_uniform_(self.query_pos_head.layers[0].weight)
-        nn.init.xavier_uniform_(self.query_pos_head.layers[1].weight)
+        for layer in self.query_pos_head.layers:
+            nn.init.xavier_uniform_(layer.weight)
 
     def forward(
         self,
@@ -250,12 +263,12 @@ class RTDETRv2RefinementDecoder(nn.Module):
         ref_points_detach = F.sigmoid(ref_points_unact)
         ref_points = ref_points_detach
 
-        for i in range(len(self.layers)):
+        for layer_idx in range(len(self.layers)):
             content, bbox_delta, inter_ref_bbox = self._refine(
-                i, content, ref_points_detach, memory, memory_spatial_shapes, attn_mask
+                layer_idx, content, ref_points_detach, memory, memory_spatial_shapes, attn_mask
             )
-            dec_out_logits.append(self.dec_score_head[i](content))
-            if i == 0:
+            dec_out_logits.append(self.dec_score_head[layer_idx](content))
+            if layer_idx == 0:
                 # The initial boxes are already detached.
                 dec_out_bboxes.append(inter_ref_bbox)
             else:
@@ -291,9 +304,9 @@ class RTDETRv2RefinementDecoder(nn.Module):
             Logits and boxes of the ``eval_idx`` layer.
         """
         ref_points_detach = F.sigmoid(ref_points_unact)
-        for i in range(self.eval_idx + 1):
+        for layer_idx in range(self.eval_idx + 1):
             content, _, inter_ref_bbox = self._refine(
-                i, content, ref_points_detach, memory, memory_spatial_shapes, None
+                layer_idx, content, ref_points_detach, memory, memory_spatial_shapes, None
             )
             ref_points_detach = inter_ref_bbox.detach()
 

@@ -17,8 +17,10 @@
 (lyuwenyu/RT-DETR@df2a96c): rtdetrv2_pytorch/src/zoo/rtdetr/rtdetrv2_decoder.py.
 
 :class:`RTDETRv2DenoisingQueryGenerator` builds the contrastive denoising queries of a training
-step with :func:`build_contrastive_denoising_queries`, puts them in front of the selected
-queries, and splits their predictions from the decoder output.
+step with :func:`build_contrastive_denoising_queries`; :func:`prepend_denoising_queries` puts
+them in front of the matching queries of the decoder, and :func:`split_denoising_outputs` takes
+their predictions back out of the decoder output. Both pass the decoder input and output through
+when there are no denoising queries.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from autoware_ml.models.detection2d.task_modules.denoising import (
 
 
 class RTDETRv2DenoisingQueryGenerator:
-    """Build the denoising queries of a training step and route them through the decoder.
+    """Build the denoising queries of a training step.
 
     It holds no parameters: the label embedding of the queries belongs to the head and is
     given to :meth:`generate`.
@@ -55,7 +57,7 @@ class RTDETRv2DenoisingQueryGenerator:
 
         Args:
             num_classes: Number of object classes.
-            num_queries: Number of selected queries the denoising queries run next to.
+            num_queries: Number of matching queries the denoising queries run next to.
             num_denoising: Target number of positive denoising queries per image. Each has a
                 negative twin, so the decoder gets about twice as many, and twice the largest
                 box count of the batch when that count exceeds this value.
@@ -108,62 +110,67 @@ class RTDETRv2DenoisingQueryGenerator:
             box_noise_scale=self.box_noise_scale,
         )
 
-    @staticmethod
-    def prepend(
-        selection: RTDETRv2QuerySelection, denoising: ContrastiveDenoisingQueries
-    ) -> tuple[
-        Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
-        Float[Tensor, "batch_size num_decoder_queries 4"],
-        Bool[Tensor, "num_decoder_queries num_decoder_queries"],
-    ]:
-        """Put the denoising queries in front of the selected ones.
 
-        Args:
-            selection: Result of the query selection.
-            denoising: Denoising queries of the step.
+def prepend_denoising_queries(
+    selection: RTDETRv2QuerySelection, denoising_queries: ContrastiveDenoisingQueries | None
+) -> tuple[
+    Float[Tensor, "batch_size num_decoder_queries hidden_dim"],
+    Float[Tensor, "batch_size num_decoder_queries 4"],
+    Bool[Tensor, "num_decoder_queries num_decoder_queries"] | None,
+]:
+    """Put the denoising queries, if any, in front of the matching ones.
 
-        Returns:
-            The content and the inverse sigmoid boxes of every decoder query, and the
-            self-attention mask that keeps the denoising queries from the others.
-        """
-        # The denoising boxes come from the float32 ground truth: follow the parameters, like
-        # the anchors, so the concatenation keeps the official dtypes under autocast. The
-        # content comes from the label embedding, so it is in the dtype of the parameters.
-        boxes_unact = denoising.boxes_unact.to(denoising.content.dtype)
-        content = torch.concat([denoising.content, selection.content], dim=1)
-        ref_points_unact = torch.concat([boxes_unact, selection.boxes_unact], dim=1)
-        return content, ref_points_unact, denoising.attn_mask
+    Args:
+        selection: Result of the query selection, which gives the matching queries.
+        denoising_queries: Denoising queries of the step, or None.
 
-    @staticmethod
-    def split(
-        out_logits: Float[Tensor, "num_output_layers batch_size num_decoder_queries num_classes"],
-        out_bboxes: Float[Tensor, "num_output_layers batch_size num_decoder_queries 4"],
-        denoising: ContrastiveDenoisingQueries,
-    ) -> tuple[
-        Float[Tensor, "num_output_layers batch_size num_queries num_classes"],
-        Float[Tensor, "num_output_layers batch_size num_queries 4"],
-        RTDETRv2DenoisingOutputs,
-    ]:
-        """Split the predictions of the denoising queries from the selected ones.
+    Returns:
+        The content and the inverse sigmoid boxes of every decoder query, and the
+        self-attention mask that keeps the denoising queries from the others, or None.
+    """
+    if denoising_queries is None:
+        return selection.content, selection.boxes_unact, None
+    # The denoising boxes come from the float32 ground truth: follow the parameters, like the
+    # anchors, so the concatenation keeps the official dtypes under autocast. The content comes
+    # from the label embedding, so it is in the dtype of the parameters.
+    denoising_boxes_unact = denoising_queries.boxes_unact.to(denoising_queries.content.dtype)
+    content = torch.concat([denoising_queries.content, selection.content], dim=1)
+    boxes_unact = torch.concat([denoising_boxes_unact, selection.boxes_unact], dim=1)
+    return content, boxes_unact, denoising_queries.attn_mask
 
-        Args:
-            out_logits: Logits of every layer and decoder query.
-            out_bboxes: Boxes of every layer and decoder query.
-            denoising: Denoising queries of the step.
 
-        Returns:
-            The logits and boxes of the selected queries, and the denoising outputs.
-        """
-        split = [denoising.num_queries, out_logits.shape[2] - denoising.num_queries]
-        dn_out_logits, out_logits = torch.split(out_logits, split, dim=2)
-        dn_out_bboxes, out_bboxes = torch.split(out_bboxes, split, dim=2)
-        return (
-            out_logits,
-            out_bboxes,
-            RTDETRv2DenoisingOutputs(
-                cls_scores=dn_out_logits,
-                bbox_preds=dn_out_bboxes,
-                positive_indices=denoising.positive_indices,
-                num_groups=denoising.num_groups,
-            ),
-        )
+def split_denoising_outputs(
+    all_logits: Float[Tensor, "num_output_layers batch_size num_decoder_queries num_classes"],
+    all_bboxes: Float[Tensor, "num_output_layers batch_size num_decoder_queries 4"],
+    denoising_queries: ContrastiveDenoisingQueries | None,
+) -> tuple[
+    Float[Tensor, "num_output_layers batch_size num_queries num_classes"],
+    Float[Tensor, "num_output_layers batch_size num_queries 4"],
+    RTDETRv2DenoisingOutputs | None,
+]:
+    """Split the predictions of the denoising queries, if any, from the matching ones.
+
+    Args:
+        all_logits: Logits of every layer and decoder query.
+        all_bboxes: Boxes of every layer and decoder query.
+        denoising_queries: Denoising queries of the step, or None.
+
+    Returns:
+        The logits and boxes of the matching queries, and the denoising outputs or None.
+    """
+    if denoising_queries is None:
+        return all_logits, all_bboxes, None
+    num_denoising_queries = denoising_queries.num_queries
+    sizes = [num_denoising_queries, all_logits.shape[2] - num_denoising_queries]
+    denoising_logits, matching_logits = torch.split(all_logits, sizes, dim=2)
+    denoising_bboxes, matching_bboxes = torch.split(all_bboxes, sizes, dim=2)
+    return (
+        matching_logits,
+        matching_bboxes,
+        RTDETRv2DenoisingOutputs(
+            cls_scores=denoising_logits,
+            bbox_preds=denoising_bboxes,
+            positive_indices=denoising_queries.positive_indices,
+            num_groups=denoising_queries.num_groups,
+        ),
+    )
