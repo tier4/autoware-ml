@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# cspell:ignore unsync
 """Test-only point segmentation suite for spatial metrics.
 
 The confusion matrix is enough for IoU, accuracy and precision-recall, but not for the
@@ -32,13 +33,16 @@ A grouped view folds the labels onto the behaviour taxonomy when a frame is slic
 reads its own uncertainty scalars, reduced at update from the group-marginalized
 distribution, under a ``grouped/`` key prefix.
 
-Test only and single process, statistics and cache are CPU held. Validation uses the
-confusion suite.
+Test only, statistics and cache are CPU held. The statistics of every rank are merged once at
+epoch end. The raw point cache is not synced, so a metric that reads it needs a single device.
+Validation uses the confusion suite.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from abc import abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -46,6 +50,7 @@ import numpy as np
 import torch
 from jaxtyping import Bool, Float, Int
 from pydantic import BaseModel, ConfigDict, model_validator
+from torchmetrics.utilities.distributed import gather_all_tensors
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.metrics.base import (
@@ -60,6 +65,7 @@ from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
 from autoware_ml.metrics.class_groups import fold_labels, fold_labels_tensor
 from autoware_ml.metrics.eval_output import MIN_BOX_PARAMS, EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
+from autoware_ml.utils.distributed import gather_from_ranks
 
 StatisticsT = TypeVar("StatisticsT")
 
@@ -205,6 +211,10 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
     ``add_frame`` changes the statistics in place and sees the frames in the order
     they were evaluated, so a floating-point sum comes out the same whether the
     frames arrive one by one at update or as the frames of a state.
+
+    With several ranks each adds up its own frames, and ``merge_statistics`` adds the
+    statistics of the ranks in rank order. For the report of one process, a sum has to be
+    exact whatever its order, see :mod:`autoware_ml.metrics.segmentation3d.fixed_point`.
     """
 
     reads_frames = False
@@ -229,6 +239,21 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
             frame: Points and boxes of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """
+
+    def merge_statistics(self, statistics: StatisticsT, part: StatisticsT) -> StatisticsT:
+        """Add the statistics of the frames that follow to the statistics of a bucket.
+
+        The default adds the two field by field with :func:`add_statistics`. Override it
+        when the statistics are not a sum over frames.
+
+        Args:
+            statistics: Statistics of the bucket so far, changed in place where possible.
+            part: Statistics of the frames that follow, as another rank added them up.
+
+        Returns:
+            The statistics of all these frames.
+        """
+        return add_statistics(statistics, part)
 
     @abstractmethod
     def report(self, statistics: StatisticsT, view: PointClassView) -> MetricReport:
@@ -265,6 +290,55 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
         for frame in state.frames:
             self.add_frame(statistics, frame, view)
         return self.report(statistics, view)
+
+
+def add_statistics(total: Any, part: Any) -> Any:
+    """Add the statistics ``part`` to ``total``, field by field.
+
+    Arrays add element-wise in place, numbers add, lists are extended and dictionaries
+    and dataclasses add value by value. Both sides must have the same structure.
+
+    Args:
+        total: Statistics so far, changed in place where the type allows.
+        part: Statistics of the same structure to add.
+
+    Returns:
+        ``total`` with ``part`` added, the same object unless it is a number.
+
+    Raises:
+        TypeError: If the two sides differ in type or hold a type that has no sum.
+        ValueError: If two arrays have different shapes or two dictionaries different keys.
+    """
+    if type(total) is not type(part) and not (
+        isinstance(total, (int, float, np.number)) and isinstance(part, (int, float, np.number))
+    ):
+        raise TypeError(
+            f"Cannot add statistics of type {type(part).__name__} to {type(total).__name__}."
+        )
+    if dataclasses.is_dataclass(total):
+        for field in dataclasses.fields(total):
+            value = add_statistics(getattr(total, field.name), getattr(part, field.name))
+            setattr(total, field.name, value)
+        return total
+    if isinstance(total, np.ndarray):
+        if total.shape != part.shape:
+            raise ValueError(
+                f"Cannot add statistics arrays of shapes {total.shape} and {part.shape}."
+            )
+        total += part
+        return total
+    if isinstance(total, list):
+        total.extend(part)
+        return total
+    if isinstance(total, dict):
+        if total.keys() != part.keys():
+            raise ValueError("Cannot add statistics dictionaries with different keys.")
+        for key in total:
+            total[key] = add_statistics(total[key], part[key])
+        return total
+    if isinstance(total, (int, float, np.number)) and not isinstance(total, bool):
+        return total + part
+    raise TypeError(f"Statistics of type {type(total).__name__} have no sum.")
 
 
 _PER_CLASS_VIEW = "per_class"
@@ -362,8 +436,10 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             self.add_state(name, default=[], dist_reduce_fx=None)
         # What the frame-statistics components added up so far, per view, position of
         # the component in its view and range window. Host held and not a registered
-        # state: the suite is single process, see _require_single_process.
+        # state, which would have to be tensors: _sync_dist merges them across ranks.
         self._statistics: dict[tuple[str, int, MetricRange | None], Any] = {}
+        # The statistics of this rank alone while _statistics holds those of every rank.
+        self._rank_statistics: dict[tuple[str, int, MetricRange | None], Any] | None = None
 
         # Filters, resolved to per-point keep-masks at update time (see the
         # detection suite for the same DDP-safe pattern).
@@ -440,6 +516,44 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         """Drop the statistics together with the registered states."""
         super().reset()
         self._statistics = {}
+        self._rank_statistics = None
+
+    def _sync_dist(
+        self,
+        dist_sync_fn: Callable[..., list[torch.Tensor]] = gather_all_tensors,
+        process_group: Any | None = None,
+    ) -> None:
+        """Merge the statistics of every rank, next to the registered states.
+
+        Args:
+            dist_sync_fn: Gathers one tensor state from every rank.
+            process_group: Process group to sync over, the group of the metric when ``None``.
+        """
+        super()._sync_dist(dist_sync_fn, process_group)
+        views = {name: (components, view) for name, components, view, _ in self._statistics_views()}
+        merged: dict[tuple[str, int, MetricRange | None], Any] = {}
+        for rank_statistics in gather_from_ranks(
+            self._statistics, process_group or self.process_group
+        ):
+            for key, statistics in rank_statistics.items():
+                components, view = views[key[0]]
+                component = components[key[1]]
+                if key not in merged:
+                    merged[key] = component.new_statistics(view)
+                merged[key] = component.merge_statistics(merged[key], statistics)
+        self._rank_statistics = self._statistics
+        self._statistics = merged
+
+    def unsync(self, should_unsync: bool = True) -> None:
+        """Go back to the statistics of this rank, with the registered states.
+
+        Args:
+            should_unsync: Whether to go back at all.
+        """
+        super().unsync(should_unsync)
+        if should_unsync and self._rank_statistics is not None:
+            self._statistics = self._rank_statistics
+            self._rank_statistics = None
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
         """Refuse a call of the suite itself, which would drop the statistics.
@@ -486,34 +600,33 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             gt_boxes=self._needs_boxes(),
         )
 
-    @staticmethod
-    def _require_single_process() -> None:
-        """The statistics and the raw point cache are CPU-held and single-process.
+    def _require_synced_metrics(self) -> None:
+        """Refuse to cache raw points on several ranks.
 
-        The statistics are not synced across ranks, and the cache's list states would
-        need one collective per frame and would replicate the full multi-gigabyte
-        cache onto every rank. Run the test stage on one device instead of silently
-        reporting one rank's share (or paying or crashing on that sync).
+        Syncing the cache would replicate the points of the whole split, many gigabytes, onto
+        every rank. A metric that adds the frames up instead runs on any number of ranks.
+
+        Raises:
+            RuntimeError: If a component reads the raw points and there are several ranks.
         """
         if (
-            torch.distributed.is_available()
+            self._keeps_raw_points()
+            and torch.distributed.is_available()
             and torch.distributed.is_initialized()
             and torch.distributed.get_world_size() > 1
         ):
             raise RuntimeError(
-                "Segmentation3DPointCloudMetricSuite holds its statistics and raw "
-                "per-point data on one process, run the test stage on a single device."
+                "A component of Segmentation3DPointCloudMetricSuite reads the raw points, which "
+                "are not synced across devices. Test on a single device, or make the component "
+                "a FrameStatisticsMetric."
             )
 
     def compute(self) -> MetricReport:
         """Per-class components on the trained view, grouped ones under ``grouped/``.
 
-        Also guards the sync path: a rank that saw no batches never ran update.
-
         Returns:
             The suite's report, the grouped view's keys under the ``grouped`` view.
         """
-        self._require_single_process()
         report = super().compute()
         grouped_active = self._active_grouped_components()
         if grouped_active:
@@ -531,7 +644,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         Args:
             eval_output: The typed eval output the model built for one batch.
         """
-        self._require_single_process()
+        self._require_synced_metrics()
         output = eval_output.segmentation3d
         if output is None:
             raise ValueError(

@@ -251,9 +251,7 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
 
         Frames without detection supervision contribute empty predictions and
         their (already empty) ground truth instead of being dropped: the
-        detection metric state must grow by exactly one entry per frame on
-        every rank, or torchmetrics' per-element list-state ``all_gather``
-        deadlocks under DDP when ranks see different seg/det frame mixes.
+        eval output holds one detection frame per sample of the batch.
         Empty prediction + empty ground truth is metric-neutral.
 
         Args:

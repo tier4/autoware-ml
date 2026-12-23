@@ -157,8 +157,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         self.add_state("gt_labels", default=[], dist_reduce_fx=None)
         self.add_state("ignored_gt_boxes", default=[], dist_reduce_fx=None)
         self.add_state("ignored_gt_labels", default=[], dist_reduce_fx=None)
-        # Per-frame flag of the frames the metrics skip, gathered like every other frame so the
-        # ranks hold as many entries
+        # Per-frame flag of the frames the metrics skip. Every list state holds one entry per frame
         self.add_state("unscored", default=[], dist_reduce_fx=None)
         if self.collision is not None:
             self.add_state("gt_ttc", default=[], dist_reduce_fx=None)
@@ -381,7 +380,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         frame_boxes: Float[torch.Tensor, "num_gts box_dim"],
         pred_boxes: Float[torch.Tensor, "num_preds box_dim"],
     ) -> None:
-        """Give an unscored frame empty entries in every per-frame list, so the ranks gather alike.
+        """Give an unscored frame empty entries in every per-frame list, so the lists stay aligned.
 
         Args:
             frame_boxes: Ground truth boxes of the frame, for their layout and device.

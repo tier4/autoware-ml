@@ -156,7 +156,7 @@ class TrackingMetricSuite(MetricSuite[TrackingState]):
                 torch.tensor([frame.frame_meta.timestamp], dtype=torch.float64, device=device)
             )
             if not frame.scored:
-                # An unscored frame keeps empty entries so every rank gathers as many
+                # An unscored frame keeps empty entries, so every list state holds one per frame
                 self.stream_ids.append(torch.tensor([-1], dtype=torch.long, device=device))
                 self._append_empty_frame(boxes, prediction.bboxes_3d)
                 continue

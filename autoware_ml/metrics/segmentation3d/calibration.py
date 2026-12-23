@@ -26,9 +26,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from jaxtyping import Float
+from jaxtyping import Float, Shaped
 
 from autoware_ml.metrics.report import MetricReport
+from autoware_ml.metrics.segmentation3d.fixed_point import FIXED_POINT_ONE, to_fixed_point
 from autoware_ml.metrics.segmentation3d.point_cloud import (
     FramePoints,
     FrameStatisticsMetric,
@@ -42,12 +43,13 @@ class CalibrationStatistics:
     """Confidence bins of one bucket per predicted class, added up over its frames.
 
     Attributes:
-        conf_sum: Confidence summed per class and bin.
+        conf_sum: Confidence summed per class and bin, as Python integers in fixed point, so the
+            sum does not depend on the order of the frames.
         correct_sum: Correct predictions per class and bin.
         count: Points per class and bin.
     """
 
-    conf_sum: Float[np.ndarray, "num_classes num_bins"]
+    conf_sum: Shaped[np.ndarray, "num_classes num_bins"]
     correct_sum: Float[np.ndarray, "num_classes num_bins"]
     count: Float[np.ndarray, "num_classes num_bins"]
 
@@ -113,7 +115,7 @@ class CalibrationError(FrameStatisticsMetric[CalibrationStatistics]):
         """
         shape = (view.num_classes, self.num_bins)
         return CalibrationStatistics(
-            conf_sum=np.zeros(shape, dtype=np.float64),
+            conf_sum=np.zeros(shape, dtype=object),
             correct_sum=np.zeros(shape, dtype=np.float64),
             count=np.zeros(shape, dtype=np.float64),
         )
@@ -136,7 +138,9 @@ class CalibrationError(FrameStatisticsMetric[CalibrationStatistics]):
         conf = frame.confidence[valid]
         correct = (pred == target).astype(np.float64)
         bin_index = np.clip((conf * self.num_bins).astype(np.int64), 0, self.num_bins - 1)
-        np.add.at(statistics.conf_sum, (pred, bin_index), conf)
+        frame_conf_sum = np.zeros(statistics.conf_sum.shape, dtype=np.int64)
+        np.add.at(frame_conf_sum, (pred, bin_index), to_fixed_point(conf))
+        statistics.conf_sum += frame_conf_sum
         np.add.at(statistics.correct_sum, (pred, bin_index), correct)
         np.add.at(statistics.count, (pred, bin_index), 1.0)
 
@@ -151,7 +155,7 @@ class CalibrationError(FrameStatisticsMetric[CalibrationStatistics]):
             This metric's report.
         """
         conf_sum, correct_sum, count = (
-            statistics.conf_sum,
+            (statistics.conf_sum / FIXED_POINT_ONE).astype(np.float64),
             statistics.correct_sum,
             statistics.count,
         )

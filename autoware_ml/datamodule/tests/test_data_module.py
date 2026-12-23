@@ -40,6 +40,7 @@ from autoware_ml.datamodule.samplers import (
     DistributedWeightedRandomSampler,
     FrameSamplingConfig,
     GroupStreamingSampler,
+    WholeSceneStreamingSampler,
 )
 from autoware_ml.datamodule.sources import DatasetSource
 from autoware_ml.datamodule.streaming_data_module import (
@@ -1038,6 +1039,7 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
         sources: Mapping[str, DatasetSource] | None = None,
         train_dataloader: StreamingDataLoaderConfig | None = None,
         validation_dataloader: StreamingDataLoaderConfig | None = None,
+        test_dataloader: StreamingDataLoaderConfig | None = None,
         predict_dataloader: StreamingDataLoaderConfig | None = None,
         train_frame_sampling: FrameSamplingConfig | None = None,
         seed: int = 0,
@@ -1048,7 +1050,7 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
             sources={"main": build_source(self.streamed_database)} if sources is None else sources,
             train_dataloader=train_dataloader,
             validation_dataloader=validation_dataloader,
-            test_dataloader=None,
+            test_dataloader=test_dataloader,
             predict_dataloader=predict_dataloader,
             train_frame_sampling=train_frame_sampling,
             seed=seed,
@@ -1093,6 +1095,34 @@ class TestStreamingDataModule(StreamedCorpusTestCase):
         data_module.setup("fit")
 
         self.assertEqual(data_module.val_dataloader().sampler.scene_groups, [[4, 2], [0], [1], [3]])
+
+    def test_the_test_split_streams_whole_scenes(self) -> None:
+        """
+        Input: a streaming datamodule with a two-lane test loader over scenes of three and two
+        frames, and one whose test loader splits every scene in two.
+        Expected: every lane holds one whole scene, the shorter one padded. Splitting the scenes
+        would bring back the cuts, so it is refused.
+        Check: the sampler type, the indices and their padding slot, and the ValueError.
+        """
+        source = DatasetSource(
+            database=self.streamed_database, test_dataset=build_dataset(self.streamed_database)
+        )
+        for scene_split_num in (1, 2):
+            data_module = self.build_streaming_data_module(
+                sources={"main": source},
+                test_dataloader=StreamingDataLoaderConfig(
+                    batch_size=2, scene_split_num=scene_split_num
+                ),
+            )
+            data_module.setup("test")
+            if scene_split_num == 2:
+                with self.assertRaisesRegex(ValueError, "whole scenes"):
+                    data_module.test_dataloader()
+                continue
+            sampler = data_module.test_dataloader().sampler
+            self.assertIsInstance(sampler, WholeSceneStreamingSampler)
+            self.assertEqual(list(sampler), [4, 1, 2, 3, 0, 3])
+            self.assertIsInstance(list(sampler)[-1], PaddingSlot)
 
     def test_rejects_a_shuffling_loader(self) -> None:
         """

@@ -20,11 +20,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import lightning as L
+import torch.distributed as dist
 from torch.utils.data import DataLoader
 
 from autoware_ml.databases.base_database import BaseDatabase
 from autoware_ml.datamodule.base_dataset import BaseDataset, ConcatDataset
 from autoware_ml.datamodule.samplers import (
+    BatchShardSampler,
     DistributedWeightedRandomSampler,
     FrameSamplingConfig,
     compute_frame_sampling_weights,
@@ -310,6 +312,9 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
         """
         Build the dataloader of one split.
 
+        With several ranks the test split is split over them by a :class:`BatchShardSampler`,
+        which repeats no frame, where Lightning would repeat some to give every rank as many.
+
         Args:
           split: Split the dataloader serves.
           config: Dataloader settings of the split.
@@ -318,8 +323,9 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
           DataLoader: Dataloader over the concatenated sources of the split.
 
         Raises:
-          ValueError: If the split has no dataset or no dataloader settings, or if frame
-            sampling is on while the training dataloader shuffles.
+          ValueError: If the split has no dataset or no dataloader settings, if frame
+            sampling is on while the training dataloader shuffles, or if the test dataloader
+            shuffles with several ranks.
         """
         dataset = self.datasets.get(split)
         if dataset is None:
@@ -345,6 +351,13 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
                 seed=self.train_frame_sampling.seed,
                 drop_last=config.drop_last,
             )
+        if split == SplitType.TEST and dist.is_initialized() and dist.get_world_size() > 1:
+            if config.shuffle:
+                raise ValueError(
+                    "The test dataloader cannot shuffle on several devices, every rank serves "
+                    "its part of the split in order. Set shuffle to false."
+                )
+            kwargs["sampler"] = BatchShardSampler(dataset, config.batch_size)
         return DataLoader(dataset=dataset, collate_fn=dataset.collate_fn, **kwargs)
 
     def _build_resumable_train_dataloader(

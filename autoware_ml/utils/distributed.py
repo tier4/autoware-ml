@@ -16,8 +16,12 @@
 
 from __future__ import annotations
 
+from typing import TypeVar
+
 from jaxtyping import Float, Num
 import torch
+
+ValueT = TypeVar("ValueT")
 
 
 def reduce_mean_count(
@@ -54,3 +58,24 @@ def reduce_mean_count(
         torch.distributed.all_reduce(total)
         return total.clamp_(min=min_total).div_(torch.distributed.get_world_size())
     return total.clamp(min=min_total)
+
+
+def gather_from_ranks(
+    value: ValueT, group: torch.distributed.ProcessGroup | None = None
+) -> list[ValueT]:
+    """Collect a value of every rank on every rank, in one collective.
+
+    Unlike a tensor collective, the values of the ranks may differ in size. They are pickled, so
+    tensors should be handed over as NumPy arrays: a pickled tensor carries its whole storage and
+    is restored on the device of the rank it came from.
+
+    Args:
+        value: Value of this rank.
+        group: Process group to collect from, the default group when ``None``.
+
+    Returns:
+        The values in the order of the ranks.
+    """
+    values: list[ValueT | None] = [None] * torch.distributed.get_world_size(group)
+    torch.distributed.all_gather_object(values, value, group=group)
+    return values

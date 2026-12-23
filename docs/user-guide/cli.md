@@ -127,7 +127,15 @@ autoware-ml test --config-name <config_path> --weights <path> [--weights <path> 
 
 - `--config-name`: Path to config (same as used for training)
 - `--weights`: One or more `.ckpt` paths whose parameters are merged into the model for evaluation (repeatable; later checkpoints overwrite earlier ones). Every parameter must be covered by at least one checkpoint.
-- `--use-config-devices`: Evaluate on `trainer.devices` from the config. Without it, test runs on a single device for deterministic evaluation without distributed-sampler padding, and a `trainer.devices` override is ignored.
+- `--use-config-devices`: Evaluate on `trainer.devices` from the config. Without it, test runs on a single device unless a `trainer.devices` override is given.
+
+**Several GPUs:**
+
+```bash
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> trainer.devices=4
+```
+
+The test split is divided over the GPUs without repeating a frame, and the metrics are those of one GPU, see [Test on several GPUs](../metrics/design.md#test-on-several-gpus). `trainer.limit_test_batches` counts the batches of each GPU, so a limited run evaluates other frames on another number of GPUs. To compare runs on a subset, restrict the scenario list instead.
 
 **Single-task example:**
 

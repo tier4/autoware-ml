@@ -221,8 +221,7 @@ class TestTypedDetection3DEvalOutput(unittest.TestCase):
     def test_flags_the_padding_samples(self) -> None:
         """
         Input: the two-sample batch with its second sample flagged as padding.
-        Expected: the padding sample keeps its frame, which every GPU has to hold for the
-        gather, and the frame is flagged for the metric to leave out.
+        Expected: the padding sample keeps its frame, one per sample of the batch, and the frame is flagged for the metric to leave out.
         Check: the frame count and the per-frame padding flags.
         """
         gt_batch = self.multi_task_batch_inputs.multi_task_gt_batch._replace(

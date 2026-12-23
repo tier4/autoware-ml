@@ -19,14 +19,15 @@ often as one that does not. Repeat factor sampling gives every frame a weight fr
 rarest category it carries, so frames with rare objects come up more often within an epoch
 of the same length. The weights come straight from the record table, before any transform.
 The scene streaming sampler feeds temporal models scenes frame by frame, one stream per batch
-position.
+position. The test samplers split the test split over the ranks without repeating a frame.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from itertools import accumulate
 from dataclasses import dataclass
 from typing import Any
 
@@ -311,6 +312,54 @@ class DistributedWeightedRandomSampler(DistributedSampler):
         return iter(indices)
 
 
+class BatchShardSampler(DistributedSampler):
+    """Split the batches of the test split over the ranks, every frame served exactly once.
+
+    The split is cut into the batches one rank would serve, and every rank takes a consecutive
+    run of them. The batches keep their frames, so the model sees the same batches on any number
+    of ranks, and joining the ranks in order gives the frames in the order of one rank. The
+    numbers of batches of the ranks differ by at most one: a test step runs no collective, so no
+    rank waits for another before the epoch ends.
+
+    As a ``DistributedSampler`` it is never replaced by Lightning, whose own sampler repeats
+    frames until every rank serves as many.
+    """
+
+    def __init__(self, dataset: Dataset, batch_size: int) -> None:
+        """Take the batches of this rank.
+
+        Args:
+            dataset: Test split sampled by the dataloader.
+            batch_size: Batch size of the dataloader.
+
+        Raises:
+            ValueError: If the split has fewer batches than there are ranks, since a rank without
+                a batch never reaches the metric sync the others wait in.
+        """
+        num_replicas, rank = _world_size_and_rank()
+        # The parent's num_samples and total_size count repeated frames; __len__ and __iter__
+        # below replace them.
+        super().__init__(dataset, num_replicas=num_replicas, rank=rank, shuffle=False)
+        num_batches = math.ceil(len(dataset) / batch_size)
+        if num_batches < num_replicas:
+            raise ValueError(
+                f"The test split holds {num_batches} batch(es) of {batch_size} for "
+                f"{num_replicas} ranks, every rank needs one. Test on fewer devices."
+            )
+        first_batch, end_batch = (
+            position * num_batches // num_replicas for position in (rank, rank + 1)
+        )
+        self.indices = range(first_batch * batch_size, min(end_batch * batch_size, len(dataset)))
+
+    def __iter__(self) -> Iterator[int]:
+        """Yield the indices of this rank in the order of the split."""
+        return iter(self.indices)
+
+    def __len__(self) -> int:
+        """Return the number of frames of this rank."""
+        return len(self.indices)
+
+
 class GroupStreamingSampler(DistributedSampler):
     """Feed every batch position the frames of one scene after another, in time order.
 
@@ -331,7 +380,7 @@ class GroupStreamingSampler(DistributedSampler):
     starts a new stream there.
 
     Every lane is padded to ``rounds_per_epoch``, ``ceil(total_frames / num_lanes)`` rounds,
-    in every split. Every rank then serves the same number of batches, so none waits forever
+    in every split it serves. Every rank then serves the same number of batches, so none waits forever
     in a DDP collective (the gradient sync of every training step, or an ``all_reduce`` a
     model may run in its validation loss), and the epoch length never changes (Lightning
     derives the validation interval and the total step count once, from the first epoch). A
@@ -508,3 +557,89 @@ class GroupStreamingSampler(DistributedSampler):
     def __len__(self) -> int:
         """Return the per-rank sample count, the same in every epoch and every split."""
         return self.rounds_per_epoch * self.batch_size
+
+
+class WholeSceneStreamingSampler(GroupStreamingSampler):
+    """Stream the test split with every scene whole in one lane, whatever the number of lanes.
+
+    A lane cut inside a scene restarts the memory of the model there, so the predictions would
+    depend on the number of ranks. This sampler moves every cut to the nearest scene boundary.
+    The lanes hold consecutive scenes in the order of the split. With one lane per rank, joining
+    the ranks in order gives the frames in the order of a single lane.
+
+    The lanes of one rank are padded to the longest of them with a ``PaddingSlot``, the lanes of
+    different ranks are not: a test step runs no collective, so the ranks may serve different
+    numbers of batches.
+    """
+
+    def __init__(
+        self, dataset: Dataset, batch_size: int, *, seed: int, consistent_augmentation: bool
+    ) -> None:
+        """Cut the scenes of the split into lanes.
+
+        Args:
+            dataset: Dataset exposing ``scene_index_groups()``.
+            batch_size: Number of dataloader lanes of every rank.
+            seed: Base seed of the stream seeds, the experiment seed.
+            consistent_augmentation: Whether every frame of a scene carries the seed of its scene.
+
+        Raises:
+            ValueError: If the split has fewer scenes than there are lanes.
+        """
+        super().__init__(
+            dataset,
+            batch_size,
+            shuffle=False,
+            seed=seed,
+            consistent_augmentation=consistent_augmentation,
+        )
+        self.lane_scenes = self._cut_scenes()
+
+    def _validate_lanes(self) -> None:
+        """Reject a split with fewer scenes than lanes, which would leave a lane empty."""
+        if len(self.scene_groups) < self.num_lanes:
+            raise ValueError(
+                f"{type(self).__name__} cannot fill {self.num_replicas} rank(s) x "
+                f"{self.batch_size} lane(s) from {len(self.scene_groups)} whole scene(s); "
+                "reduce the batch size or the number of devices."
+            )
+
+    def _cut_scenes(self) -> list[range]:
+        """Give every lane consecutive scenes, cutting at the boundary nearest to an even share."""
+        scene_ends = [0, *accumulate(len(group) for group in self.scene_groups)]
+        cuts = [0]
+        for lane in range(1, self.num_lanes):
+            even_share = lane * self.total_frames / self.num_lanes
+            # Every lane keeps at least one scene, the lanes after this cut included
+            candidates = range(cuts[-1] + 1, len(self.scene_groups) - self.num_lanes + lane + 1)
+            cuts.append(min(candidates, key=lambda scene: abs(scene_ends[scene] - even_share)))
+        cuts.append(len(self.scene_groups))
+        return [range(start, end) for start, end in zip(cuts[:-1], cuts[1:])]
+
+    @property
+    def rounds_per_epoch(self) -> int:
+        """Rounds this rank serves, the length of the longest of its lanes."""
+        first_lane = self.rank * self.batch_size
+        return max(
+            sum(len(self.scene_groups[scene]) for scene in scenes)
+            for scenes in self.lane_scenes[first_lane : first_lane + self.batch_size]
+        )
+
+    def _cut_lanes(self, scene_order: Sequence[int], epoch: int) -> Sequence[Sequence[int]]:
+        """Join the frames of the scenes of every lane. The scenes are never reordered."""
+        return [
+            [index for scene in scenes for index in self._scene_frames(scene, epoch)]
+            for scenes in self.lane_scenes
+        ]
+
+    def _log_epoch(self, epoch: int) -> None:
+        """Log the share of this rank."""
+        logger.info(
+            "%s: rank %d of %d serves %d lane(s) of %d rounds, %d whole scene(s) in the split.",
+            type(self).__name__,
+            self.rank,
+            self.num_replicas,
+            self.batch_size,
+            self.rounds_per_epoch,
+            len(self.scene_groups),
+        )

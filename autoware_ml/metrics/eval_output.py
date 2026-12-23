@@ -51,8 +51,8 @@ class Detection3DEvalFrame(BaseModel):
       gt_num_points: Lidar points inside every ground truth box, when the dataset counts them.
       gt_instance_ids: Object identity of every ground truth box, equal across the frames of a
         scene, when the dataset carries it. The tracking metrics follow the objects by it.
-      is_padding: Whether the frame only pads a streaming lane. It is kept so every rank holds
-        as many frames as the others for the gather, and the metrics leave it out.
+      is_padding: Whether the frame only pads a streaming lane. It is kept, so
+        the output holds one frame per sample of the batch, and the metrics leave it out.
       key_frame: Whether the frame is a key frame of its scene. A frame between key frames feeds
         the temporal state of the model only, carries no annotations, and the metrics leave it
         out.

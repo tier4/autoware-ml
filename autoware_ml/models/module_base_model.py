@@ -67,7 +67,7 @@ class LogDictConfigs(NamedTuple):
             step.
         on_epoch: Whether to log on each epoch.
         reduce_fx: Reduction function to apply to the logged metric.
-        sync_dist: Whether to synchronize across distributed processes.
+        sync_dist: Whether to synchronize across distributed processes. Test always does.
         rank_zero_only: Whether to log only on rank zero in a distributed environment.
     """
 
@@ -352,6 +352,9 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         # val/test would make Lightning suffix the keys (``val/loss_step``/``val/loss_epoch``)
         # and break callbacks that monitor ``val/loss``.
         on_step = self.log_dict_configs.on_step if step_prefix == SplitType.TRAIN else False
+        # A test run logs its losses over every rank, or they would describe the share of rank
+        # zero. It logs per epoch only, so this costs one reduction per key at epoch end.
+        sync_dist = self.log_dict_configs.sync_dist or step_prefix == SplitType.TEST
         logged_values: dict[str, Any] = {f"{step_prefix}/{k}": v for k, v in metrics.items()}
         self.log_dict(
             logged_values,
@@ -360,8 +363,10 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
             on_step=on_step,
             on_epoch=self.log_dict_configs.on_epoch,
             reduce_fx=self.log_dict_configs.reduce_fx,
-            sync_dist=self.log_dict_configs.sync_dist,
-            batch_size=batch_size,
+            sync_dist=sync_dist,
+            # Lightning averages the summed batch sizes over the ranks, and rounds the average of
+            # integers down, which skews the mean of ranks with different numbers of samples.
+            batch_size=None if batch_size is None else float(batch_size),
             rank_zero_only=self.log_dict_configs.rank_zero_only,
         )
         return metrics, outputs
