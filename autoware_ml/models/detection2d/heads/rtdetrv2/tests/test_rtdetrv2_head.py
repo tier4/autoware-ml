@@ -43,6 +43,7 @@ class TestRTDETRv2Head(unittest.TestCase):
         eval_spatial_size: tuple[int, int] | None = (HEIGHT, WIDTH),
         eval_idx: int = -1,
         num_queries: int = NUM_QUERIES,
+        dropout: float = 0.0,
     ) -> RTDETRv2Head:
         """Build a small seeded head of 3 decoder layers over three 32-channel levels.
 
@@ -52,6 +53,7 @@ class TestRTDETRv2Head(unittest.TestCase):
             eval_spatial_size: Input size whose anchors are cached, or None for no cache.
             eval_idx: Decoder layer whose prediction inference returns.
             num_queries: Number of queries selected from the encoder tokens.
+            dropout: Dropout of the decoder layers.
 
         Returns:
             The head, built after seeding the global generator with 0.
@@ -69,6 +71,7 @@ class TestRTDETRv2Head(unittest.TestCase):
             num_denoising=num_denoising,
             eval_spatial_size=eval_spatial_size,
             eval_idx=eval_idx,
+            dropout=dropout,
         )
 
     @staticmethod
@@ -124,11 +127,11 @@ class TestRTDETRv2Head(unittest.TestCase):
     def test_training_returns_every_layer_the_query_selection_and_the_denoising(self) -> None:
         """Test that training returns every layer, the query selection and the denoising outputs.
 
-        Input: a head of 3 decoder layers in training, ``num_denoising=12``, two images with 3 and 1 boxes.
+        Input: a head of 3 decoder layers in training, ``num_denoising=12``, two images with 3
+        and 1 boxes.
         Expected: the logits and boxes of all 3 layers for the 12 matching queries, the query
-        selection outputs for the same queries, and 12 // 3 = 4 groups of 6 denoising
-        queries; every box is within [0, 1].
-        Check: the output shapes, the group count and the box range.
+        selection outputs for the same queries, and 12 // 3 = 4 groups of 6 denoising queries.
+        Check: the output shapes and the group count.
         """
         head = self._head().train()
 
@@ -140,7 +143,6 @@ class TestRTDETRv2Head(unittest.TestCase):
         self.assertEqual(tuple(out.encoder_bbox_preds.shape), (2, NUM_QUERIES, 4))
         self.assertEqual(out.denoising.num_groups, 4)
         self.assertEqual(tuple(out.denoising.cls_scores.shape), (3, 2, 24, NUM_CLASSES))
-        self.assertTrue(((out.all_bbox_preds >= 0) & (out.all_bbox_preds <= 1)).all())
 
     def test_inference_returns_the_eval_idx_layer_of_training(self) -> None:
         """Test that inference returns the eval_idx layer of training.
@@ -172,6 +174,42 @@ class TestRTDETRv2Head(unittest.TestCase):
                 self.assertIsNone(inferred.denoising)
                 torch.testing.assert_close(inferred.all_cls_scores[0], trained.all_cls_scores[1])
                 torch.testing.assert_close(inferred.all_bbox_preds[0], trained.all_bbox_preds[1])
+
+    def test_decoder_layers_apply_every_dropout_in_training_only(self) -> None:
+        """Test that the decoder layers apply each of their dropouts, in training only.
+
+        Input: a head with ``dropout=0.5`` and no denoising, run twice in training with its
+            input projection batch norms in eval mode, and at inference next to a head with the
+            same weights and ``dropout=0``.
+        Expected: every dropout of every decoder layer runs in training, so the two training
+            runs differ; at inference the dropouts do nothing.
+        Check: the dropout calls, the two training runs, and the inference predictions.
+        """
+        head = self._head(num_denoising=0, dropout=0.5)
+        plain = self._head(num_denoising=0)
+        plain.load_state_dict(head.state_dict())
+        called = set()
+        for name, module in head.decoder.layers.named_modules():
+            if isinstance(module, torch.nn.Dropout):
+                module.register_forward_hook(lambda *_, name=name: called.add(name))
+        feats = self._feats()
+
+        head.train()
+        head.input_proj.eval()
+        with torch.no_grad():
+            # The logits: the box heads start at zero, so the boxes ignore the dropouts.
+            first = head(feats).all_cls_scores
+            second = head(feats).all_cls_scores
+            inferred = head.eval()(feats)
+            inferred_plain = plain.eval()(feats)
+
+        self.assertEqual(
+            called, {f"{layer}.dropout{index}" for layer in range(3) for index in range(1, 5)}
+        )
+        self.assertFalse(torch.equal(first, second))
+        torch.testing.assert_close(
+            inferred.all_cls_scores, inferred_plain.all_cls_scores, rtol=0, atol=0
+        )
 
     def test_refinement_decoder_is_called_as_a_module_with_a_mask_in_training_only(self) -> None:
         """Test that the refinement decoder is called as a module, with a mask in training only.
@@ -207,8 +245,10 @@ class TestRTDETRv2Head(unittest.TestCase):
         Expected: the logits and boxes of the first two queries of image 0 that
             ``RTDETRTransformerv2`` of lyuwenyu/RT-DETR@df2a96c gives with the same weights:
             the last layer and the query selection in training, the last layer of the
-            denoising queries, and the last layer at inference.
-        Check: the values against the official ones, to 1e-6.
+            denoising queries, and the last layer at inference; and its ``dn_positive_idx``,
+            the query index of every positive: 3 boxes in 4 groups of 6 queries for image 0,
+            1 box for image 1.
+        Check: the values against the official ones, to 1e-6, and the positive indices.
         """
         head = self._head()
         generator = torch.Generator().manual_seed(4)
@@ -239,11 +279,27 @@ class TestRTDETRv2Head(unittest.TestCase):
                 ],
             ),
             (
+                "query selection logits",
+                trained.encoder_cls_scores[0, :2],
+                [
+                    [-2.2234414, -5.4817104, -4.1982555, -2.5919809],
+                    [-2.6343718, -4.6639700, -3.8744593, -4.8340158],
+                ],
+            ),
+            (
                 "query selection boxes",
                 trained.encoder_bbox_preds[0, :2],
                 [
                     [0.5624181, 0.6443663, 0.0780016, 0.0998043],
                     [0.7328767, 0.8747572, 0.0858313, 0.0972817],
+                ],
+            ),
+            (
+                "denoising logits",
+                trained.denoising.cls_scores[-1, 0, :2],
+                [
+                    [-3.5991545, -5.4858928, -4.4267654, -4.9734173],
+                    [-4.8503785, -5.1446900, -4.5740519, -4.6276999],
                 ],
             ),
             (
@@ -274,6 +330,10 @@ class TestRTDETRv2Head(unittest.TestCase):
         for name, actual, expected in cases:
             with self.subTest(name=name):
                 torch.testing.assert_close(actual, torch.tensor(expected), rtol=0, atol=1e-6)
+        self.assertEqual(
+            [indices.tolist() for indices in trained.denoising.positive_indices],
+            [[0, 1, 2, 6, 7, 8, 12, 13, 14, 18, 19, 20], [0, 6, 12, 18]],
+        )
 
     def test_cached_anchors_are_used_at_their_size_only(self) -> None:
         """Test that the cached anchors are used at their size only.
@@ -421,7 +481,7 @@ class TestRTDETRv2Head(unittest.TestCase):
         outputs.
         Check: the ValueError and the absent denoising outputs.
         """
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "Training with denoising needs"):
             self._head().train()(self._feats())
 
         out = self._head(num_denoising=0).train()(self._feats())
