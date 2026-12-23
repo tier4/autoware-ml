@@ -110,8 +110,9 @@ function torchmetrics uses to combine that state across GPUs.
   processes only compute the statistics of single frames for that rank. The raw points of
   the split are cached, as per-frame list states, only when a metric reads them at epoch end.
 - **Filter keep-masks are tensors.** Evaluation filters need the ego pose and the scene's lanelet
-  map, which are not tensors, so their keep-masks are computed per frame at `update` and stored
-  as boolean states. DDP gathers only tensors.
+  map, which are not tensors, so their keep-masks are computed per frame at `update`. The
+  detection suite stores them as boolean states, since DDP gathers only tensors. The segmentation
+  suites apply them at once.
 
 The eval output is the typed `EvalOutput` of `autoware_ml/metrics/eval_output.py`. Its parts are
 optional, so a model fills the one(s) its task produces.
@@ -218,7 +219,8 @@ A point-level metric of the point cloud suite subclasses `FrameStatisticsMetric`
 of a bucket once, in the order the frames were evaluated, and the metric adds the frame to its
 statistics in place. A point metric that implements `evaluate` alone still works and reads
 every frame of its bucket at epoch end; the suite then caches the raw points of the whole split
-for it, 24 bytes per point and 32 bytes with the grouped view.
+for it, 24 bytes per point and 32 bytes with the grouped view. A metric that reads no frame of
+its state, such as the frame count, sets `reads_frames` to False and causes no cache.
 
 The suite computes the statistics of each frame on its own and adds them to the totals of the
 bucket in frame order with the metric's `merge_statistics`, which by default adds two statistics
@@ -315,15 +317,16 @@ whole-scene metrics are not touched: a component with a filter is one more slice
 %%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
 flowchart LR
     masks["update()<br/>one keep mask per filter<br/>and frame"]
-    select["compute()<br/>keep the elements<br/>of the filter"]
+    select["Selection<br/>keep the elements<br/>of the filter"]
     window["Range window<br/>clip by distance"]
     metric["Metric<br/>matches and counts"]
     masks --> select --> window --> metric
 ```
 
 - **At update** - The suite asks every filter of its components for a keep mask of the frame,
-  from the frame metadata (ego pose, lanelet map), and stores the masks with the state. A filter
-  is asked only at the stages one of its components runs in.
+  from the frame metadata (ego pose, lanelet map). A filter is asked only at the stages one of
+  its components runs in. The detection suite stores the masks with the state and applies them at
+  compute, the segmentation suites apply them to the frame at once.
 - **At compute** - The suite builds one state per filter and range window with `state_for()`,
   and every component evaluates the state of its filter.
 - **Detection** - The mask selects the ground truth boxes, the ignored boxes and the predictions
@@ -334,9 +337,10 @@ flowchart LR
   slice whose ground truth box lies outside is a false positive there, and a ground truth box
   inside whose prediction lies outside is a miss, though the two match in the whole scene.
 - **Segmentation** - The mask selects points, and a point keeps its prediction and its label
-  together. The confusion suite adds the kept points of a frame to the bucket of the filter, the
-  point cloud suite keeps a mask over the points and one over the detection ground truth boxes
-  of the frame.
+  together. The confusion suite adds the kept points of a frame to the bucket of the filter. The
+  point cloud suite also masks the detection ground truth boxes, and hands the kept points and
+  boxes of the frame to its point-level metrics. It stores the masks only next to cached raw
+  points.
 - **Frames** - A frame the filter cannot evaluate, such as one of a scene without a lanelet map,
   leaves the slice whole, see Coverage below.
 - **Keys** - The name of the filter is a level of the key, as in

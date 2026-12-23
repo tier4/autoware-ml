@@ -33,7 +33,7 @@ class FrameCount(Metric[_CountsFrames]):
     """Number of frames the other metrics scored.
 
     Reads ``num_frames`` off the state, so it runs on both the confusion-matrix
-    suite and the point-cache suite. A region-filtered component reports only
+    suite and the point cloud suite. A region-filtered component reports only
     the frames its filter covered (a scene without a lanelet map is omitted from
     that slice). Range clipping removes points, never frames, so the count is
     range-invariant and reported once per slice: a frame with no points in a
@@ -41,6 +41,7 @@ class FrameCount(Metric[_CountsFrames]):
     """
 
     range_invariant = True
+    reads_frames = False
 
     def evaluate(self, state: _CountsFrames, stage: EvalStage) -> MetricReport:
         """Count the accumulated frames.

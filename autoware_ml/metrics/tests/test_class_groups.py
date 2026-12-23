@@ -111,7 +111,7 @@ def test_confusion_per_class_still_penalizes_confusion() -> None:
     assert MetricKey(name="iou_grouped_vehicle") not in report.metric_names()
 
 
-def test_point_suite_serves_both_taxonomies_from_one_cache() -> None:
+def test_point_suite_serves_both_taxonomies_from_one_update() -> None:
     # One suite, one accumulation: per-class components see the trained space,
     # grouped_components the folded view under the grouped/ key prefix.
     suite = Segmentation3DPointCloudMetricSuite(
@@ -196,14 +196,14 @@ def test_point_suite_grouped_confidence_is_the_predicted_groups_mass() -> None:
 class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
     """Unit tests for the one validation of a frame the point cloud suite runs at update."""
 
-    def test_frame_is_validated_at_update_before_caching(self) -> None:
+    def test_frame_is_validated_at_update_before_anything_is_kept(self) -> None:
         """
         Input: a frame whose coordinates carry two columns, built unchecked because the typed
         eval output already rejects it.
-        Expected: update validates the frame once and raises before anything is cached, every
-        bucket then slices that cache unchecked.
-        Check: ValueError naming coord, and no cached array, no counted frame and no frame
-        afterwards.
+        Expected: update validates the frame once and raises before anything is kept, since every
+        bucket slices the frame unchecked.
+        Check: ValueError naming coord, and no statistics, no cached array, no counted frame and
+        no frame afterwards.
         """
         suite = Segmentation3DPointCloudMetricSuite(
             components=[ErrorClusters(stages=["test"])],
@@ -231,17 +231,18 @@ class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
 
         self.assertEqual(len(suite.coord), 0)
         self.assertEqual(len(suite.gt_boxes), 0)
+        self.assertEqual(suite._statistics, {})
         self.assertEqual(suite.frame_count(IDENTITY), 0)
         self.assertEqual(len(suite.state_for(None).frames), 0)
 
-    def test_grouped_view_is_validated_at_update_before_caching(self) -> None:
+    def test_grouped_view_is_validated_at_update_before_anything_is_kept(self) -> None:
         """
         Input: a grouped suite and one valid frame of two points, with the score reduction
         patched to return the grouped confidence and entropy of one point only.
         Expected: update validates the grouped view next to the per-class one, so the frame
-        raises before either view is cached.
-        Check: ValueError naming confidence, and no cached array of either view and no counted
-        frame afterwards.
+        raises before either view is kept.
+        Check: ValueError naming confidence, and no statistics, no cached array of either view
+        and no counted frame afterwards.
         """
         suite = Segmentation3DPointCloudMetricSuite(
             components=[ErrorClusters(stages=["test"])],
@@ -274,6 +275,7 @@ class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
         self.assertEqual(len(suite.coord), 0)
         self.assertEqual(len(suite.confidence), 0)
         self.assertEqual(len(suite.grouped_confidence), 0)
+        self.assertEqual(suite._statistics, {})
         self.assertEqual(suite.frame_count(IDENTITY), 0)
 
 

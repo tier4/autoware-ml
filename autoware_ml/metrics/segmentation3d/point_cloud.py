@@ -71,7 +71,6 @@ from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
 from autoware_ml.metrics.class_groups import fold_labels, fold_labels_tensor
 from autoware_ml.metrics.eval_output import MIN_BOX_PARAMS, EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
-from autoware_ml.metrics.segmentation3d.frame_count import FrameCount
 
 StatisticsT = TypeVar("StatisticsT")
 
@@ -101,7 +100,7 @@ def _reduce_scores(
 
 class FramePoints(BaseModel):
     """
-    The cached points of one frame, with the detection ground truth boxes of that frame.
+    The points of one frame, with the detection ground truth boxes of that frame.
 
     Attributes:
       coord: Point coordinates in the frame of the points, ``x``, ``y``, ``z`` first.
@@ -224,6 +223,8 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
     ``merge_statistics`` adds the statistics field by field.
     """
 
+    reads_frames = False
+
     @abstractmethod
     def new_statistics(self, view: PointClassView) -> StatisticsT:
         """Build the statistics of a bucket no frame was added to.
@@ -275,7 +276,10 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
         """
 
     def evaluate(self, state: PointCloudSeg3DState, stage: EvalStage) -> MetricReport:
-        """Report from the statistics of the state, adding up its frames if it has none.
+        """Report from the statistics of the state, or add up the frames of one without.
+
+        The suite hands out statistics with every state, a state built by hand may hold
+        frames alone.
 
         Args:
             state: State for one (filter, range) bucket.
@@ -283,15 +287,18 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
 
         Returns:
             This metric's report.
+
+        Raises:
+            KeyError: If the state holds statistics, but none of this metric.
         """
         view = state.class_view
-        statistics = None if state.statistics is None else state.statistics.get(id(self))
-        if statistics is None:
-            statistics = self.new_statistics(view)
-            for frame in state.frames:
-                frame_statistics = self.new_statistics(view)
-                self.add_frame(frame_statistics, frame, view)
-                statistics = self.merge_statistics(statistics, frame_statistics)
+        if state.statistics is not None:
+            return self.report(state.statistics[id(self)], view)
+        statistics = self.new_statistics(view)
+        for frame in state.frames:
+            frame_statistics = self.new_statistics(view)
+            self.add_frame(frame_statistics, frame, view)
+            statistics = self.merge_statistics(statistics, frame_statistics)
         return self.report(statistics, view)
 
 
@@ -522,15 +529,6 @@ def _frame_statistics_in_worker(
     return plan.frame_statistics(*frame)
 
 
-def _reads_raw_points(component: Metric[Any]) -> bool:
-    """Whether a component needs the points of every frame at epoch end.
-
-    A frame-statistics metric adds each frame up at update, and the frame count reads
-    the number of frames alone.
-    """
-    return not isinstance(component, (FrameStatisticsMetric, FrameCount))
-
-
 _PER_CLASS_VIEW = "per_class"
 _GROUPED_VIEW = "grouped"
 
@@ -572,7 +570,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         frame_workers: int = 0,
         **kwargs: Any,
     ) -> None:
-        """Validate the taxonomy setup and register the point-cache states.
+        """Validate the taxonomy setup and register the states of the raw point cache.
 
         Args:
             components: Injected point-level metrics, as in :class:`MetricSuite`.
@@ -606,7 +604,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
                 f"{self.num_classes}."
             )
         # The behaviour-group view is served from the same accumulation: labels
-        # are folded at state build, and only the grouped uncertainty scalars
+        # are folded when a frame is sliced, and only the grouped uncertainty scalars
         # (which need the full softmax) are reduced at update alongside the
         # per-class ones. grouped_components read that view under grouped/.
         self._grouped_components = list(grouped_components) if grouped_components else []
@@ -675,7 +673,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
     def _keeps_raw_points(self) -> bool:
         """Whether a component reporting at this stage reads the points at epoch end."""
         return any(
-            _reads_raw_points(component)
+            component.reads_frames
             for component in (*self.active_components(), *self._active_grouped_components())
         )
 
@@ -957,9 +955,8 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         """Add one frame to the statistics of every bucket a frame-statistics metric reports.
 
         The frame is sliced once for every (view, filter, range window) that such a
-        metric of this stage reports, as ``_build_frames`` slices a cached frame, and each
-        metric of the bucket adds the slice to its own statistics. A frame a filter could
-        not cover is left out of that filter's buckets.
+        metric of this stage reports, and each metric of the bucket adds the slice to its
+        own statistics. A frame a filter could not cover is left out of that filter's buckets.
 
         Args:
             coord: Point coordinates of the frame, on the CPU as every other argument.
@@ -1008,15 +1005,10 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             views = []
             for name, components, view, fold_lut in self._statistics_views():
                 members = [
-                    (
-                        index,
-                        component,
-                        self._filter_index(component.filter),
-                        (None,) if component.range_invariant else (None, *self.ranges),
-                    )
+                    (index, component, self._filter_index(component.filter), windows)
                     for index, component in enumerate(components)
                     if isinstance(component, FrameStatisticsMetric)
-                    and self._stage in component.stages
+                    and (windows := self._range_windows(component))
                 ]
                 views.append(_ViewPlan(name, view, fold_lut, members))
             plan = FrameStatisticsPlan(views)
@@ -1201,7 +1193,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         box_region_mask: np.ndarray | None,
         fold_lut: np.ndarray | None = None,
     ) -> FramePoints:
-        """Slice the cached frame. ``fold_lut`` maps labels onto the grouped view."""
+        """Slice one frame for a bucket. ``fold_lut`` maps labels onto the grouped view."""
         return slice_frame(
             coord.numpy(),
             pred.numpy(),
@@ -1348,7 +1340,7 @@ def slice_frame(
 
     # Nothing sliced away (e.g. the whole-scene, no-range state) shares the given
     # arrays instead of copying them, so those are frozen below: an accidental
-    # in-place edit in a component must not corrupt the epoch's cache.
+    # in-place edit in a component must not reach the other buckets or the cache.
     whole = bool(keep.all())
     if not whole:
         coord_np = coord_np[keep]
@@ -1390,7 +1382,7 @@ def valid_point_mask(
     """Mask of points with an in-range target and prediction (ignore excluded).
 
     Args:
-        frame: Cached frame points.
+        frame: Points of one frame.
         num_classes: Number of trained classes.
         ignore_index: Target value excluded from evaluation.
 
@@ -1443,8 +1435,8 @@ def confidence(
 ) -> Float[np.ndarray, " num_points"]:
     """Per-point max softmax probability.
 
-    Matches the cached :attr:`FramePoints.confidence` for an argmax prediction,
-    which is what a reference implementation of the cache reduction needs.
+    Matches :attr:`FramePoints.confidence` for an argmax prediction, which is what a
+    reference implementation of the reduction at update needs.
 
     Args:
         scores: Softmax scores ``(N, C)``.

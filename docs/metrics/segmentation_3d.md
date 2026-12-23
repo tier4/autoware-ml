@@ -5,8 +5,8 @@ icon: lucide/layers
 # Segmentation Metrics
 
 `Segmentation3DConfusionMatrixMetricSuite` accumulates one confusion matrix, and
-`Segmentation3DPointCloudMetricSuite` keeps the points of every frame for the metrics that read
-them. The suites, the eval output and the evaluation axes they share with the other tasks are on
+`Segmentation3DPointCloudMetricSuite` adds every frame to the statistics of its point-level
+metrics. The suites, the eval output and the evaluation axes they share with the other tasks are on
 the [design page](design.md).
 
 ## IoU, accuracy, precision / recall / F1
