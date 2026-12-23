@@ -152,7 +152,7 @@ def log_comparison(results: Sequence[EvaluationResult]) -> None:
 def write_results_json(
     results: Sequence[EvaluationResult], settings: Mapping[str, str | int], directory: Path
 ) -> Path:
-    """Write the settings and every metric of every backend as JSON.
+    """Write the settings and every metric of every backend as JSON, a non-finite value as null.
 
     Args:
         results: The results of the evaluated backends.
@@ -170,7 +170,7 @@ def write_results_json(
             "backend": result.backend.value,
             "split": result.split.value,
             "num_samples": result.num_samples,
-            # NaN (a class without ground truth) is not JSON; null is.
+            # NaN (a class without ground truth) and infinity are not JSON; null is.
             "metrics": {
                 name: value if math.isfinite(value) else None
                 for name, value in sorted(result.log_dict().items())
