@@ -226,11 +226,11 @@ cache.
 The suite computes the statistics of each frame on its own and adds them to the totals of the
 bucket in frame order with the metric's `merge_statistics`, which by default adds two statistics
 field by field (arrays, numbers, lists, dictionaries and dataclasses of these). Two arrays must
-have the same shape. Override it for statistics that are not a sum over frames. With
-`frame_workers: N` on the suite, `N` worker processes slice the frames and compute their statistics
-while the model runs on the next batch; the report is the same for every `N`, and `0`, the default,
-computes in the calling process. The metrics are pickled for the workers, so a metric used with
-`frame_workers` has to pickle.
+have the same shape. Override `merge_statistics` for statistics that are not a sum over frames.
+With `frame_workers: N` on the suite, `N` worker processes slice the frames and compute their
+statistics while the model runs on the next batch; the report is the same for every `N`, and `0`,
+the default, computes in the calling process. The metrics are pickled for the workers, so a metric
+used with `frame_workers` has to pickle.
 
 A filter implements `keep_points` and `keep_boxes`, one mask over the points and one over the
 detection boxes of a frame, and reads what it needs off the frame's `FrameMetaSample`. A filter

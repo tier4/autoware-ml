@@ -169,7 +169,7 @@ class PartialDetection3DScore(FrameStatisticsMetric[PartialDetectionStatistics])
         """Add the credit of every scored box of one frame.
 
         Args:
-            statistics: Credits of the bucket so far.
+            statistics: Empty credits, as ``new_statistics`` built them.
             frame: Points and boxes of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """

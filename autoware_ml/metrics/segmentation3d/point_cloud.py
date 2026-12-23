@@ -49,10 +49,8 @@ import multiprocessing
 import pickle
 from abc import abstractmethod
 from collections import deque
-from collections.abc import Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -521,23 +519,6 @@ def frame_pool(workers: int) -> ProcessPoolExecutor:
     return pool
 
 
-@contextmanager
-def _dropping_a_broken_pool(workers: int) -> Iterator[None]:
-    """Forget the pool of ``workers`` processes when the enclosed call finds it broken.
-
-    A pool breaks for good when one of its processes is killed. The error still reaches
-    the caller, the next suite starts a new pool.
-
-    Args:
-        workers: Number of worker processes of the pool.
-    """
-    try:
-        yield
-    except BrokenProcessPool:
-        _FRAME_POOLS.pop(workers, None)
-        raise
-
-
 def _frame_statistics_in_worker(
     digest: str, plan_pickle: bytes, frame: tuple[Any, ...]
 ) -> dict[_StatisticsKey, Any]:
@@ -660,7 +641,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             self.add_state(name, default=[], dist_reduce_fx=None)
         # What the frame-statistics components added up so far, per view, position of
         # the component in its view and range window. Host held and not a registered
-        # state: the suite is single process, see _require_single_process.
+        # state: the suite runs on a single rank, see _require_single_process.
         self._statistics: dict[_StatisticsKey, Any] = {}
         # Frames handed to the worker pool whose statistics are not added yet, oldest
         # first, and the plan of the stage.
@@ -793,7 +774,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
 
     @staticmethod
     def _require_single_process() -> None:
-        """The statistics and the raw point cache are CPU-held and single-process.
+        """The statistics and the raw point cache are CPU-held on a single rank.
 
         The statistics are not synced across ranks, and the cache's list states would
         need one collective per frame and would replicate the full multi-gigabyte
@@ -1018,12 +999,15 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         if not self._frame_workers:
             self._merge_frame_statistics(stage_plan.plan.frame_statistics(*frame))
             return
-        with _dropping_a_broken_pool(self._frame_workers):
-            self._pending.append(
-                frame_pool(self._frame_workers).submit(
-                    _frame_statistics_in_worker, stage_plan.digest, stage_plan.plan_pickle, frame
-                )
-            )
+        call = (_frame_statistics_in_worker, stage_plan.digest, stage_plan.plan_pickle, frame)
+        try:
+            future = frame_pool(self._frame_workers).submit(*call)
+        except BrokenProcessPool:
+            # A pool breaks for good when one of its processes is killed, possibly while it
+            # served another suite. This frame never started, so it goes to a new pool.
+            del _FRAME_POOLS[self._frame_workers]
+            future = frame_pool(self._frame_workers).submit(*call)
+        self._pending.append(future)
         self._add_pending_statistics(wait_for_all=False)
 
     def _statistics_plan(self) -> _StagePlan:
@@ -1084,9 +1068,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         """
         limit = 0 if wait_for_all else _PENDING_FRAMES_PER_WORKER * self._frame_workers
         while self._pending and (len(self._pending) > limit or self._pending[0].done()):
-            with _dropping_a_broken_pool(self._frame_workers):
-                frame_statistics = self._pending[0].result()
-            self._merge_frame_statistics(frame_statistics)
+            self._merge_frame_statistics(self._pending[0].result())
             # Taken out last: a frame that failed stays, so every later report fails too
             # instead of leaving it out, until the suite is reset.
             self._pending.popleft()

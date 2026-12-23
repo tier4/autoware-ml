@@ -124,7 +124,7 @@ class CalibrationError(FrameStatisticsMetric[CalibrationStatistics]):
         """Bin the confidence and the correctness of one frame's points.
 
         Args:
-            statistics: Bins of the bucket so far.
+            statistics: Empty bins, as ``new_statistics`` built them.
             frame: Points of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """

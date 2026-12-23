@@ -22,6 +22,7 @@ pinned without a model or GPU.
 from __future__ import annotations
 
 import dataclasses
+import os
 import threading
 import unittest
 from concurrent.futures import Future
@@ -1379,27 +1380,13 @@ class TestFrameStatistics(unittest.TestCase):
             asked for, so a run cannot report without the frame.
         Check: result raises ValueError with the metric's message, twice in a row.
         """
-        suite = Segmentation3DPointCloudMetricSuite(
-            components=[FailingFrameMetric(stages=["test"])],
-            num_classes=2,
-            ranges=(),
-            frame_workers=2,
-        )
-        suite.update(
-            segmentation_eval_output(
-                [
-                    segmentation_frame(
-                        coord=torch.zeros((2, 3)),
-                        pred=torch.tensor([0, 0]),
-                        target=torch.tensor([0, 1]),
-                        scores=torch.tensor([[0.9, 0.1], [0.8, 0.2]]),
-                    )
-                ]
-            )
-        )
-        for _ in range(2):
-            with self.assertRaisesRegex(ValueError, "this metric fails on every frame"):
-                suite.result(EvalStage.TEST)
+        suite = self._suite_of(FailingFrameMetric(stages=["test"]), frame_workers=2)
+        # update raises the failure itself when the worker is already done.
+        with self.assertRaisesRegex(ValueError, "this metric fails on every frame"):
+            self._add_frame_of(suite, 2)
+            suite.result(EvalStage.TEST)
+        with self.assertRaisesRegex(ValueError, "this metric fails on every frame"):
+            suite.result(EvalStage.TEST)
 
     def _suite_of(self, metric, frame_workers: int) -> Segmentation3DPointCloudMetricSuite:
         """A suite of one metric over the whole scene."""
@@ -1516,13 +1503,50 @@ class TestFrameStatistics(unittest.TestCase):
         Check: BrokenProcessPool from the first suite; one frame reported by the second.
         """
         suite = self._suite_of(WorkerKillingMetric(stages=["test"]), frame_workers=1)
-        self._add_frame_of(suite, 1)
         with self.assertRaises(BrokenProcessPool):
+            self._add_frame_of(suite, 1)
             suite.result(EvalStage.TEST)
         suite = self._suite_of(AddedFrameCounter(stages=["test"]), frame_workers=1)
         self._add_frame_of(suite, 1)
         report = suite.result(EvalStage.TEST)
         self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 1.0)
+
+    def test_a_pool_broken_before_the_first_frame_is_replaced(self) -> None:
+        """Test that a suite replaces a pool that broke before its first frame.
+
+        Input: a pool of one worker process that was killed without any suite reading the
+            error, then a suite with one worker process given one frame.
+        Expected: the update succeeds on a new pool.
+        Check: one frame reported, and a pool other than the broken one.
+        """
+        broken = point_cloud.frame_pool(1)
+        with self.assertRaises(BrokenProcessPool):
+            broken.submit(os._exit, 1).result()
+        suite = self._suite_of(AddedFrameCounter(stages=["test"]), frame_workers=1)
+        self._add_frame_of(suite, 1)
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 1.0)
+        self.assertIsNot(point_cloud.frame_pool(1), broken)
+
+    def test_a_failed_suite_leaves_the_new_pool_alone(self) -> None:
+        """Test that asking a failed suite again does not drop the pool of the next suite.
+
+        Input: a suite whose worker process was killed, then a second suite that reported
+            from a new pool, then the first suite asked for its report again.
+        Expected: the first suite fails again and the new pool stays.
+        Check: BrokenProcessPool, and the same pool before and after.
+        """
+        failed = self._suite_of(WorkerKillingMetric(stages=["test"]), frame_workers=1)
+        with self.assertRaises(BrokenProcessPool):
+            self._add_frame_of(failed, 1)
+            failed.result(EvalStage.TEST)
+        suite = self._suite_of(AddedFrameCounter(stages=["test"]), frame_workers=1)
+        self._add_frame_of(suite, 1)
+        suite.result(EvalStage.TEST)
+        pool = point_cloud.frame_pool(1)
+        with self.assertRaises(BrokenProcessPool):
+            failed.result(EvalStage.TEST)
+        self.assertIs(point_cloud.frame_pool(1), pool)
 
     def test_a_negative_number_of_workers_is_rejected(self) -> None:
         """Test that the suite refuses a negative number of worker processes.

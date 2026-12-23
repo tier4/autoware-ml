@@ -241,7 +241,7 @@ class AddedFrameCounter(FrameStatisticsMetric[list[int]]):
         """Note the number of points of one frame.
 
         Args:
-            statistics: Point counts of the frames added so far.
+            statistics: Empty point counts, as ``new_statistics`` built them.
             frame: Points of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """
@@ -275,7 +275,7 @@ class SlowFrameOrderRecorder(AddedFrameCounter):
         """Wait in proportion to the frame's points, then note their number.
 
         Args:
-            statistics: Point counts of the frames added so far.
+            statistics: Empty point counts, as ``new_statistics`` built them.
             frame: Points of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """
@@ -305,7 +305,7 @@ class FailingFrameMetric(AddedFrameCounter):
         """Fail.
 
         Args:
-            statistics: Point counts of the frames added so far.
+            statistics: Empty point counts, as ``new_statistics`` built them.
             frame: Points of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
 
@@ -352,7 +352,7 @@ class WorkerKillingMetric(AddedFrameCounter):
         """Kill this process, as the system does when memory runs out.
 
         Args:
-            statistics: Point counts of the frames added so far.
+            statistics: Empty point counts, as ``new_statistics`` built them.
             frame: Points of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
 
