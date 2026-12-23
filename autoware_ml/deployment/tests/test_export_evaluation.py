@@ -33,13 +33,14 @@ from autoware_ml.deployment.evaluation.export_evaluation import (
     check_export_can_be_evaluated,
     evaluate_export,
 )
-from autoware_ml.deployment.graphs import DeploymentDeclaration
+from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.deployment.evaluation.report import EvaluationBackend
 from autoware_ml.deployment.tests.evaluation_fixtures import (
     ScaleWithDropout,
     ToyEvalBatch,
     ToyEvalModel,
     UnscoredModel,
+    ValidationModel,
     build_scale_engine,
 )
 from autoware_ml.metrics.base import EvalStage
@@ -131,7 +132,7 @@ class _DataModule:
 class _NoGraphsModel(ToyEvalModel):
     """A model that declares no deployment graphs."""
 
-    def deployment_declaration(self) -> DeploymentDeclaration | None:
+    def deployment_graphs(self) -> Sequence[DeploymentGraph] | None:
         """Declare nothing.
 
         Returns:
@@ -240,14 +241,14 @@ class TestCheckExportCanBeEvaluated(unittest.TestCase):
 
         Input: the validation split with a data module that configures only the test split,
             one that configures it but has no source serving it, one whose source holds no
-            record, and one that has all three.
+            record, and one that has all three. The suite of the model reports at the
+            validation stage only.
         Expected: ValueError naming the missing settings, the missing source, then the
-            missing records; the fourth passes. The model is asked for its validation suites.
-        Check: the error messages, that the fourth call returns, and the stages the model was
-            asked for.
+            missing records; the fourth passes.
+        Check: the error messages, and that the fourth call returns.
         """
         cfg = EvaluationConfig(enabled=True, split="val")
-        model = ToyEvalModel(self.module, _CPU)
+        model = ValidationModel(self.module, _CPU)
         with self.assertRaisesRegex(ValueError, "no dataloader settings for it"):
             check_export_can_be_evaluated(cfg, model, _DataModule())
         unserved = _DataModule(DataLoaderConfig(), served_splits=(SplitType.TEST,))
@@ -257,7 +258,6 @@ class TestCheckExportCanBeEvaluated(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Split val holds no record"):
             check_export_can_be_evaluated(cfg, model, empty)
         check_export_can_be_evaluated(cfg, model, _DataModule(DataLoaderConfig()))
-        self.assertEqual(set(model.cloned_stages), {EvalStage.VAL})
 
 
 @REQUIRES_CUDA

@@ -41,6 +41,7 @@ from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
 from autoware_ml.metrics.report import MetricKey, MetricReport
 from autoware_ml.metrics.reporting import collect_suite_results
 from autoware_ml.metrics.segmentation3d.iou import IoU
+from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCloudMetricSuite
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.metrics.tests.eval_output_fixtures import (
     detection_eval_output,
@@ -118,7 +119,7 @@ class _Suite:
 
 
 class TestHeadlineKeys(unittest.TestCase):
-    """The metric keys a report leads with are the names the suites declare."""
+    """The metric keys the comparison shows are those of the names the suites declare."""
 
     def test_a_headline_name_selects_its_suites_values_in_every_window_slice_and_view(
         self,
@@ -201,6 +202,19 @@ class TestHeadlineKeys(unittest.TestCase):
                 names = {key.name for key in headline_keys(report, [suite])}
                 self.assertEqual(names, set(expected))
 
+    def test_a_suite_that_declares_no_headline_metrics_adds_no_key(self) -> None:
+        """Test that a suite without a declaration keeps the empty default.
+
+        Input: the point cloud suite, which declares no headline names, and a report with one
+            value under its prefix.
+        Expected: no headline key.
+        Check: the selected keys.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(components=[], num_classes=2)
+        report = MetricReport()
+        report.add(MetricKey(name="mIoU", prefix=suite.prefix), 0.5)
+        self.assertEqual(headline_keys(report, [suite]), ())
+
 
 class TestReports(unittest.TestCase):
     """The log lines, the flat mapping and the file of the evaluated backends."""
@@ -242,16 +256,17 @@ class TestReports(unittest.TestCase):
     def test_the_results_file_holds_the_settings_and_every_metric_as_strict_json(self) -> None:
         """Test that the file keeps the settings and every metric, a non-finite one as null.
 
-        Input: one TensorRT result with a finite and a NaN metric, a PyTorch result on one
-            sample with the finite metric only, and two settings.
-        Expected: a JSON file without NaN constants holding the settings and, per result in
-            order, the backend, the split, the sample count and the metrics under their log
-            names (the NaN as null).
+        Input: one TensorRT result with a finite, a NaN and an infinite metric, a PyTorch
+            result on one sample with the finite metric only, and two settings.
+        Expected: a JSON file without NaN or Infinity constants holding the settings and, per
+            result in order, the backend, the split, the sample count and the metrics under
+            their log names (the NaN and the infinite one as null).
         Check: the parsed file.
         """
         report = MetricReport()
         report.add(MetricKey(name="mAP_car", prefix="det3d"), 0.5)
-        report.add(MetricKey(name="mAP_bus", prefix="det3d"), float("nan"))
+        report.add(MetricKey(name="mAP_bus", prefix="det3d"), math.nan)
+        report.add(MetricKey(name="tp_error_velocity_car", prefix="det3d"), math.inf)
         result = EvaluationResult(
             backend=EvaluationBackend.TENSORRT,
             split=EvalStage.TEST,
@@ -285,6 +300,7 @@ class TestReports(unittest.TestCase):
                         "metrics": {
                             "test/tensorrt/det3d/mAP_bus": None,
                             "test/tensorrt/det3d/mAP_car": 0.5,
+                            "test/tensorrt/det3d/tp_error_velocity_car": None,
                         },
                     },
                     {

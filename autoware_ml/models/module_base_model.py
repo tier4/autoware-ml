@@ -499,8 +499,8 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
 
         * Every ``DeploymentGraph.module`` is export-ready when returned: the live submodule
           where tracing it is fine, otherwise the copy its ``prepare_for_export()`` makes.
-          The framework switches the module to eval mode for the export, runs and traces it,
-          and changes nothing else.
+          The framework switches the module to eval mode for the export and the evaluation,
+          runs and traces it, and changes nothing else.
         * The method is pure and cheap enough to call again: callers declare the graphs again
           after replacing modules (e.g. with quantized ones) instead of reusing earlier ones,
           so a copy made here never goes stale.

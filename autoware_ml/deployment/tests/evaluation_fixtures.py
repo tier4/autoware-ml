@@ -24,15 +24,14 @@ from jaxtyping import Float32
 import torch
 from torch import nn
 
-from autoware_ml.deployment.graphs import (
-    DeploymentDeclaration,
-    DeploymentGraph,
-    GraphExecutor,
-    GraphTensor,
-)
+from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
 from autoware_ml.deployment.tests.tensorrt_fixtures import export_and_build_engine
-from autoware_ml.metrics.base import EvalStage
+from autoware_ml.metrics.base import EvalStage, Metric, MetricFilter, MetricRange, MetricSuite
 from autoware_ml.metrics.report import MetricReport
+from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
+from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
+
+_Outputs = Mapping[str, Float32[torch.Tensor, " n"]]
 
 
 class ScaleWithDropout(nn.Module):
@@ -143,15 +142,53 @@ class ErrorRequirements:
         return [] if eval_output.prediction is not None else ["prediction"]
 
 
-class ErrorSuite:
+@dataclass(frozen=True)
+class ErrorState:
+    """The absolute errors the toy suite accumulated.
+
+    Attributes:
+        total: Their sum.
+        count: How many elements they come from.
+    """
+
+    total: float
+    count: int
+
+
+class MeanError(Metric[ErrorState]):
+    """The mean absolute error, and the number of elements it comes from."""
+
+    def evaluate(self, state: ErrorState, stage: EvalStage) -> MetricReport:
+        """Report the error of the whole split.
+
+        Args:
+            state: The accumulated errors.
+            stage: The reporting stage, unused.
+
+        Returns:
+            ``error`` and ``count``.
+        """
+        report = MetricReport()
+        report.record("error", state.total / state.count)
+        report.record("count", state.count)
+        return report
+
+
+class ErrorSuite(MetricSuite[ErrorState]):
     """The toy metric suite: the mean absolute error of the predictions, under ``toy``."""
 
     prefix = "toy"
     headline_metrics = ("error",)
 
-    def __init__(self) -> None:
-        self.total = 0.0
-        self.count = 0
+    def __init__(self, stages: tuple[str, ...]) -> None:
+        """Start with no errors.
+
+        Args:
+            stages: The stages the suite reports at.
+        """
+        super().__init__(components=[MeanError(stages)])
+        self.add_state("total", default=torch.zeros(()), dist_reduce_fx="sum")
+        self.add_state("count", default=torch.zeros((), dtype=torch.long), dist_reduce_fx="sum")
 
     def requirements(self) -> ErrorRequirements:
         """Give what the suite reads.
@@ -167,43 +204,51 @@ class ErrorSuite:
         Args:
             eval_output: The eval output of the batch.
         """
-        self.total += float((eval_output.prediction - eval_output.target).abs().sum())
+        self.total += (eval_output.prediction - eval_output.target).abs().sum()
         self.count += eval_output.target.numel()
 
-    def result(self, stage: EvalStage) -> MetricReport:
-        """Report the mean absolute error and the number of scored elements.
+    def state_for(
+        self, metric_range: MetricRange | None, metric_filter: MetricFilter
+    ) -> ErrorState:
+        """Give the errors of the whole split, the only bucket of the suite.
 
         Args:
-            stage: The reporting stage, unused.
+            metric_range: The range window, unused.
+            metric_filter: The filter, unused.
 
         Returns:
-            ``error`` and ``count``.
+            The accumulated errors.
         """
-        report = MetricReport()
-        report.record("error", self.total / self.count)
-        report.record("count", self.count)
-        return report
+        return ErrorState(float(self.total), int(self.count))
 
 
-class ToyEvalModel:
-    """What the evaluator reads of a model, around the toy ``scale`` graph.
+class ToyEvalModel(ModuleBaseModel):
+    """A model around the toy ``scale`` graph, with the toy suite.
 
     It records the resets of its deployment, and the decoding of the deployed outputs records
     whether it ran in inference mode.
     """
 
+    #: The stages the metric suite of the model reports at.
+    suite_stages: tuple[str, ...] = ("val", "test")
+
     def __init__(self, module: ScaleWithDropout, device: torch.device) -> None:
-        """Hold the graph module and start the records.
+        """Hold the graph module in a model in eval mode, and start the records.
 
         Args:
-            module: The ``scale`` graph's module, on ``device``.
+            module: The ``scale`` graph's module.
             device: The device the model runs on.
         """
+        super().__init__(
+            log_dict_configs=LogDictConfigs(prog_bar=False),
+            data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
+            metric_suites=[ErrorSuite(self.suite_stages)],
+        )
         self.module = module
-        self.device = device
-        self.cloned_stages: list[EvalStage] = []
         self.inference_modes: list[bool] = []
         self.num_resets = 0
+        self.to(device)
+        self.eval()
 
     def on_after_batch_transfer(self, batch: ToyEvalBatch, dataloader_idx: int) -> ToyEvalBatch:
         """Preprocess a collated batch, which the toy split needs nothing for.
@@ -217,43 +262,84 @@ class ToyEvalModel:
         """
         return batch
 
+    def forward(self, multi_task_batch_inputs: ToyEvalBatch) -> _Outputs:
+        """Scale the input.
+
+        Args:
+            multi_task_batch_inputs: The batch.
+
+        Returns:
+            ``y``.
+        """
+        return {"y": self.module(multi_task_batch_inputs.x)}
+
+    def compute_metrics(
+        self, multi_task_batch_inputs: ToyEvalBatch, outputs: _Outputs
+    ) -> dict[str, Float32[torch.Tensor, ""]]:
+        """Give the mean absolute error as the loss.
+
+        Args:
+            multi_task_batch_inputs: The batch.
+            outputs: The outputs of ``forward()``.
+
+        Returns:
+            The loss.
+        """
+        return {"loss": (outputs["y"] - multi_task_batch_inputs.target).abs().mean()}
+
+    def decode_outputs(
+        self, multi_task_batch_inputs: ToyEvalBatch, outputs: _Outputs
+    ) -> ToyPredictions:
+        """Give ``y`` as the predictions.
+
+        Args:
+            multi_task_batch_inputs: The batch.
+            outputs: The outputs of ``forward()``.
+
+        Returns:
+            The predictions.
+        """
+        return ToyPredictions(outputs["y"])
+
+    def deployment_graphs(self) -> Sequence[DeploymentGraph] | None:
+        """Declare the module as the ``scale`` graph on ``x -> y``.
+
+        Returns:
+            The graph.
+        """
+        return (
+            DeploymentGraph("scale", module=self.module, input_names=("x",), output_names=("y",)),
+        )
+
     def deployment_forward(
-        self, batch: ToyEvalBatch, executors: Mapping[str, GraphExecutor], device: torch.device
+        self,
+        multi_task_batch_inputs: ToyEvalBatch,
+        executors: Mapping[str, GraphExecutor],
+        device: torch.device,
     ) -> Mapping[str, GraphTensor]:
         """Run the ``scale`` graph on the batch's ``x``.
 
         Args:
-            batch: The preprocessed batch.
+            multi_task_batch_inputs: The preprocessed batch.
             executors: The ``scale`` executor.
             device: The run device, unused.
 
         Returns:
             The graph's ``y``.
         """
-        return executors["scale"].run(x=batch.x)
-
-    def deployment_declaration(self) -> DeploymentDeclaration:
-        """Declare the module as the ``scale`` graph on ``x -> y``.
-
-        Returns:
-            The declaration with :meth:`deployment_forward` and :meth:`deployment_reset`.
-        """
-        graph = DeploymentGraph(
-            "scale", module=self.module, input_names=("x",), output_names=("y",)
-        )
-        return DeploymentDeclaration((graph,), self.deployment_forward, self.deployment_reset)
+        return executors["scale"].run(x=multi_task_batch_inputs.x)
 
     def deployment_reset(self) -> None:
         """Count a reset of the deployment, which keeps no state."""
         self.num_resets += 1
 
     def decode_deployed_outputs(
-        self, batch: ToyEvalBatch, outputs: Mapping[str, GraphTensor]
+        self, multi_task_batch_inputs: ToyEvalBatch, outputs: Mapping[str, GraphTensor]
     ) -> ToyPredictions:
         """Give the deployed ``y`` as the predictions.
 
         Args:
-            batch: The preprocessed batch.
+            multi_task_batch_inputs: The preprocessed batch.
             outputs: The outputs of the deployed function.
 
         Returns:
@@ -274,29 +360,14 @@ class ToyEvalModel:
         """
         return ToyEvalOutput(predictions.y, batch.target)
 
-    def clone_metric_suites(self, stage: EvalStage) -> list[ErrorSuite]:
-        """Give a fresh toy suite and record the stage it was asked for.
 
-        Args:
-            stage: The stage whose suites are copied.
+class ValidationModel(ToyEvalModel):
+    """A toy model whose metric suite reports at the validation stage only."""
 
-        Returns:
-            One empty suite.
-        """
-        self.cloned_stages.append(stage)
-        return [ErrorSuite()]
+    suite_stages = ("val",)
 
 
 class UnscoredModel(ToyEvalModel):
-    """A toy model without metric suites."""
+    """A toy model whose metric suite reports at no stage."""
 
-    def clone_metric_suites(self, stage: EvalStage) -> list[ErrorSuite]:
-        """Give no suite.
-
-        Args:
-            stage: The stage whose suites are copied.
-
-        Returns:
-            An empty list.
-        """
-        return []
+    suite_stages = ()

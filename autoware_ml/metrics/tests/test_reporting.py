@@ -80,20 +80,26 @@ class TestReporting(unittest.TestCase):
         )
 
     def test_a_missing_part_names_the_suite_the_part_and_the_model(self) -> None:
-        """Test that a suite whose part is missing is named with the model that should have predicted it.
+        """Test that every suite is checked, and the one with a missing part is named.
 
-        Input: the two suites and an eval output with detection frames only.
+        Input: the two suites in both orders and an eval output with detection frames only.
         Expected: ValueError naming the segmentation suite, its frames and the model.
-        Check: the error message.
+        Check: the error message, for the segmentation suite in the first and the last place.
         """
-        with self.assertRaisesRegex(
-            ValueError,
-            r"'Segmentation3DConfusionMatrixMetricSuite' needs \['segmentation3d frames'\], "
-            r"found neither in the predictions of Model nor in the batch\.",
+        for suites in (
+            [self.detection, self.segmentation],
+            [self.segmentation, self.detection],
         ):
-            raise_on_missing_requirements(
-                [self.detection, self.segmentation], self.detection_only, model_name="Model"
-            )
+            with (
+                self.subTest(first=type(suites[0]).__name__),
+                self.assertRaisesRegex(
+                    ValueError,
+                    r"'Segmentation3DConfusionMatrixMetricSuite' needs "
+                    r"\['segmentation3d frames'\], found neither in the predictions of Model "
+                    r"nor in the batch\.",
+                ),
+            ):
+                raise_on_missing_requirements(suites, self.detection_only, model_name="Model")
 
     def test_the_results_of_every_suite_are_reported_under_its_prefix(self) -> None:
         """Test that one report holds the values of both suites, each under its prefix.

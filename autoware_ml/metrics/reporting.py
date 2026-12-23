@@ -52,7 +52,8 @@ def collect_suite_results(suites: Iterable[MetricSuite], stage: EvalStage) -> Me
     """Compute the result of every suite into one report, each under its prefix.
 
     Args:
-        suites: The suites to compute, each holding the state of the whole evaluation.
+        suites: The suites to compute, after their last update. In a distributed run each holds
+            the batches of its rank and is synced here, so every rank has to make the call.
         stage: The stage the suites report for.
 
     Returns:
