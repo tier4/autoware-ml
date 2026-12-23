@@ -288,8 +288,32 @@ class LoadPointsFromFile(BaseTransform):
             timestamp=lidar_point_cloud_sample.timestamp,
         )
 
+    @staticmethod
+    def move_to_sample_frame(
+        points_data: BasePoints, lidar_point_cloud_sample: LiDARPointCloudSample
+    ) -> None:
+        """Move the points of a stored frame to the LiDAR frame at the sample time, in place.
+
+        Args:
+            points_data: Points of the frame, in its own sensor frame.
+            lidar_point_cloud_sample: Record of the frame, whose transform maps the LiDAR frame
+                at the sample time to the frame.
+        """
+        # Check https://github.com/open-mmlab/mmdetection3d/issues/3054
+        translation_vector = lidar_point_cloud_sample.lidar_sensor_to_lidar_sweep_matrix[:3, 3]
+        rotation_matrix = lidar_point_cloud_sample.lidar_sensor_to_lidar_sweep_matrix[:3, :3]
+        # Subtract first, sensor to lidar
+        points_data.translate(-translation_vector)
+        # Rotate: P @ R (Lidar_to_sweep) equivalent to R^T (sweep_to_lidar) @ P
+        points_data.rotate(rotation_matrix)
+
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Load point data from the current sample at the current sweep.
+
+        The current frame is stored in the LiDAR frame at the sample time, with the identity
+        as its transform, unless ``SensorTimeOffset`` served an earlier sweep in its place
+        compensated for the motion of the ego: its points are then moved by its transform,
+        after the points close to its own sensor are dropped.
 
         Args:
             model_gt_sample: ModelGTSample instance containing `lidar_point_cloud_samples`.
@@ -301,10 +325,16 @@ class LoadPointsFromFile(BaseTransform):
             raise ValueError("No lidar point cloud samples found in the ModelGTSample.")
 
         # The first frame of the record is the current frame
+        current_sample = model_gt_sample.lidar_point_cloud_samples[0]
         lidar_points = self.load_points_from_samples(0, model_gt_sample.lidar_point_cloud_samples)
-        return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(
-            self.far_from_origin(lidar_points)
-        )
+        # Measured from the sensor that took the frame, before it is moved
+        keep_mask = self.far_from_origin(lidar_points)
+        if not torch.equal(
+            current_sample.lidar_sensor_to_lidar_sweep_matrix,
+            torch.eye(4, dtype=current_sample.lidar_sensor_to_lidar_sweep_matrix.dtype),
+        ):
+            self.move_to_sample_frame(lidar_points, current_sample)
+        return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(keep_mask)
 
 
 class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
@@ -419,14 +449,9 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
 
             # Transform from the lidar sweep frame to the current lidar frame using the provided
             # transformation matrices.
-            # Check https://github.com/open-mmlab/mmdetection3d/issues/3054
-            sweep_lidar_sample = model_gt_sample.lidar_point_cloud_samples[sweep_index]
-            translation_vector = sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix[:3, 3]
-            rotation_matrix = sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix[:3, :3]
-            # Subtract first, sensor to lidar
-            sweep_points.translate(-translation_vector)
-            # Rotate: P @ R (Lidar_to_sweep) equivalent to R^T (sweep_to_lidar) @ P
-            sweep_points.rotate(rotation_matrix)
+            self.move_to_sample_frame(
+                sweep_points, model_gt_sample.lidar_point_cloud_samples[sweep_index]
+            )
             concat_points.append(sweep_points)
 
         # Concatenate all points from the current frame and the selected sweeps

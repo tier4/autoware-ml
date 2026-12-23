@@ -169,3 +169,40 @@ class LiDARPointCloudSample(NamedTuple):
     t4pack_frame: T4PackFrame | None = None
     # Lidar source to serve from a merged cloud, None to serve the whole file
     source_view: LidarSourceView | None = None
+
+
+def reanchor_lidar_frames(
+    frames: Sequence[LiDARPointCloudSample], anchor_index: int
+) -> list[LiDARPointCloudSample]:
+    """Make one stored lidar frame of a record its current frame.
+
+    Every stored frame carries its transform from the record's own frame, ``M_j``, so each is
+    re-expressed from the new current frame ``k`` as ``M_j @ inv(M_k)``, computed in float64.
+    The new current frame gets the exact identity, which ``LoadPointsFromFile`` leaves alone.
+    Timestamps are kept.
+
+    Args:
+      frames: Stored lidar frames of a record, the record's own frame first.
+      anchor_index: Position of the frame that becomes the current frame.
+
+    Returns:
+      list[LiDARPointCloudSample]: The new current frame first, then the other frames in their
+        order, each with its transform from the new current frame.
+    """
+    anchor = frames[anchor_index]
+    from_anchor = torch.linalg.inv(anchor.lidar_sensor_to_lidar_sweep_matrix.to(torch.float64))
+    return [
+        anchor._replace(
+            lidar_sensor_to_lidar_sweep_matrix=torch.eye(
+                4, dtype=anchor.lidar_sensor_to_lidar_sweep_matrix.dtype
+            )
+        )
+    ] + [
+        frame._replace(
+            lidar_sensor_to_lidar_sweep_matrix=(
+                frame.lidar_sensor_to_lidar_sweep_matrix.to(torch.float64) @ from_anchor
+            ).to(frame.lidar_sensor_to_lidar_sweep_matrix.dtype)
+        )
+        for index, frame in enumerate(frames)
+        if index != anchor_index
+    ]

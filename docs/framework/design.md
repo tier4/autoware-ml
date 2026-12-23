@@ -165,7 +165,8 @@ frame of the record with the ego pose at its own capture time. A `T4Dataset` wit
 first and by camera name, and leaves out the records with fewer earlier frames of a served camera
 (the first frames of a scene), so every delay up to that number is scored on the same records. The
 datamodule refuses a dataset that asks for more earlier frames than its database stores for the
-split.
+split. Every record already stores its earlier LiDAR sweeps (up to 9 on T4, 10 on nuScenes), so a
+`T4Dataset` with `lidar_history_frames: N` only leaves out the records that store fewer than `N`.
 
 ### Dataset
 
@@ -344,55 +345,75 @@ class MyTransform(BaseTransform):
 Every draw has to come from `random_state`, in an order and a number that do not depend on the
 sample, so every frame of a scene draws the same values.
 
-#### Serving the cameras late at test time
+#### Serving a sensor late at test time
 
-`SensorTimeOffset` (`autoware_ml/transforms/camera_lidar/time_offset.py`) evaluates a camera-LiDAR
-model with the image of every delayed camera taken a known time before its frame at the sample
-time, for a time offset sensitivity test. The earlier images come from the dataset: a `T4Dataset`
-with `camera_history_frames`, over records built with `DatasetParams.camera_history_frames`,
-serves the earlier frames of every camera (see [Data Module](#data-module)), and the transform
-picks for every delayed camera the frame whose capture time is nearest to the capture time of its
-frame at the sample time minus the delay.
+`SensorTimeOffset` (`autoware_ml/transforms/camera_lidar/time_offset.py`) evaluates a model with
+the frames of the delayed sensors, the images of the cameras or the LiDAR sweep, taken a known
+time before their frames at the sample time, for a time offset sensitivity test. The earlier
+frames come from the dataset: a `T4Dataset` with `camera_history_frames`, over records built with
+`DatasetParams.camera_history_frames`, serves the earlier frames of every camera, and every record
+stores the earlier LiDAR sweeps (see [Data Module](#data-module)). The transform picks for every
+delayed sensor the frame whose capture time is nearest to the capture time of its frame at the
+sample time minus the delay.
 
 | Argument            | Effect                                                                         |
 | ------------------- | ------------------------------------------------------------------------------ |
 | `camera_delay_ms`   | how late the images are served, in milliseconds                                |
 | `cameras`           | channel names of the delayed cameras, all of them when unset                   |
-| `stack_knows_delay` | whether the earlier frame keeps its own timestamp and calibration              |
+| `lidar_delay_ms`    | how late the LiDAR sweep is served, in milliseconds                            |
+| `stack_knows_delay` | whether the earlier frames keep their own timestamp and calibration            |
 
 With `stack_knows_delay: false`, the default, only the image is the earlier one: its timestamp and
 calibration stay those of the frame at the sample time, as for images that arrive late while the
 stack takes them as current, so the model sees the motion of the ego and of every object in the
 delay. With `true` the whole earlier frame is served, its timestamp and its calibration against
 the LiDAR frame with the ego pose at its capture time, as for a stack that stamps the images and
-compensates the motion of the ego, so only the motion of the objects remains. A delay that is no
-multiple of the frame period is served by the nearest frame (at 12 Hz, 100 ms by the frame 83 ms
-back). A delay whose nearest frame is more than half a frame period off is refused: it reaches past
-the stored frames, or a frame is missing from them. The transform works on the image records, so
-it goes before `LoadImagesFromFile`, and every later transform and the depth maps follow the
-earlier frame. With its defaults it changes nothing. Hydra replaces a list as a whole, so a config
-that adds the transform repeats the whole test pipeline it inherits:
+compensates the motion of the ego, so only the motion of the objects remains.
+
+A LiDAR delay re-anchors the stored window of sweeps on the earlier sweep: it becomes the current
+frame, and the newer sweeps, the one at the sample time among them, become future sweeps of
+`LoadMultiSweepPointsFromFile`. With `stack_knows_delay: false` the earlier sweep stays in its own
+sensor frame and every timestamp moves by the age of that sweep, so the points are off the boxes
+and the cameras by the motion of the ego and of every object. With `true` `LoadPointsFromFile`
+moves the earlier sweep to the LiDAR frame at the sample time with its stored transform, so only
+the motion of the objects remains. The boxes stay those of the sample time. Point labels belong to
+the sweep at the sample time and the stored sweeps merge every lidar source, so a LiDAR delay
+refuses a sample with point labels or a single lidar source.
+
+A delay that is no multiple of the frame period is served by the nearest frame (at 12 Hz, 100 ms
+by the frame 83 ms back). A delay whose nearest frame is more than half a frame period off is
+refused: it reaches past the stored frames, or a frame is missing from them. The transform works
+on the records, so it goes before `LoadImagesFromFile` and `LoadPointsFromFile`, and every later
+transform and the depth maps follow the earlier frames. With its defaults it changes nothing.
+Hydra replaces a list as a whole, so a config that adds the transform repeats the whole test
+pipeline it inherits:
 
 ```yaml
 camera_delay_ms: 0.0
+lidar_delay_ms: 0.0
 
 datasets:
   test:
     camera_history_frames: 3
+    lidar_history_frames: 3
     transforms:
       pipeline:
         - _target_: autoware_ml.transforms.camera_lidar.time_offset.SensorTimeOffset
           camera_delay_ms: ${camera_delay_ms}
+          lidar_delay_ms: ${lidar_delay_ms}
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
         # ... the rest of the test pipeline
 ```
 
 ```bash
 autoware-ml test --config-name <task>/<model>/<config> --weights <path> camera_delay_ms=200
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> lidar_delay_ms=200
 ```
 
 The run without delay is scored on the same records as the delayed runs when its dataset sets the
-same `camera_history_frames`.
+same `camera_history_frames` and `lidar_history_frames`. A LiDAR delay of k sweeps leaves the past
+window of `LoadMultiSweepPointsFromFile` only the stored sweeps older than the served one, so the
+window stays full only when `lidar_history_frames` is at least k plus its number of sweeps.
 
 ### Runtime Data Preprocessing
 
