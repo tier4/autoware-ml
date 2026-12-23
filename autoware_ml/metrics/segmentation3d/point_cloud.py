@@ -37,7 +37,7 @@ statistics while the model runs on the next batch. The suite adds each frame's s
 the totals in the order the frames arrived, so the report does not depend on the number of
 workers.
 
-Test only and single process, statistics and cache are CPU held. Validation uses the
+Test only and single rank, statistics and cache are CPU held. Validation uses the
 confusion suite.
 """
 
@@ -49,7 +49,10 @@ import multiprocessing
 import pickle
 from abc import abstractmethod
 from collections import deque
+from collections.abc import Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -208,19 +211,15 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
     """A point metric that reports from statistics it adds up frame by frame.
 
     The suite hands every frame of a bucket to ``add_frame`` at update and keeps the
-    statistics alone, so the points of a frame are released before the next frame
-    arrives. A metric that implements ``evaluate`` itself reads every frame at epoch
+    statistics alone, so the points of a frame are released once its statistics are
+    computed. A metric that implements ``evaluate`` itself reads every frame at epoch
     end instead, and the suite then holds the points of the whole split for it.
 
-    ``add_frame`` changes the statistics in place and sees the frames in the order
-    they were evaluated, so a floating-point sum comes out the same whether the
-    frames arrive one by one at update or as the frames of a state.
-
-    At update the suite hands every frame to ``add_frame`` on empty statistics, possibly
-    in a worker process, and adds the result to the bucket's totals with
-    ``merge_statistics`` in frame order. A metric whose ``add_frame`` adds a frame's own
-    numbers to the statistics gets the same totals either way; the default
-    ``merge_statistics`` adds the statistics field by field.
+    ``add_frame`` gets one frame on empty statistics, possibly in a worker process, so
+    it must not depend on other frames or keep anything on the metric. The suite adds
+    the result to the bucket's totals with ``merge_statistics``, in the order the frames
+    were evaluated, so a floating-point sum comes out the same for every number of
+    workers. The default ``merge_statistics`` adds the statistics field by field.
     """
 
     reads_frames = False
@@ -241,7 +240,7 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
         """Add one frame of the bucket to its statistics, in place.
 
         Args:
-            statistics: Statistics of the bucket so far.
+            statistics: Empty statistics, as ``new_statistics`` built them.
             frame: Points and boxes of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """
@@ -317,7 +316,7 @@ def add_statistics(total: Any, part: Any) -> Any:
 
     Raises:
         TypeError: If the two sides differ in type or hold a type that has no sum.
-        ValueError: If two dictionaries have different keys.
+        ValueError: If two arrays have different shapes or two dictionaries different keys.
     """
     if type(total) is not type(part) and not (
         isinstance(total, (int, float, np.number)) and isinstance(part, (int, float, np.number))
@@ -334,6 +333,10 @@ def add_statistics(total: Any, part: Any) -> Any:
             )
         return total
     if isinstance(total, np.ndarray):
+        if total.shape != part.shape:
+            raise ValueError(
+                f"Cannot add statistics arrays of shapes {total.shape} and {part.shape}."
+            )
         total += part
         return total
     if isinstance(total, list):
@@ -354,66 +357,64 @@ _StatisticsKey = tuple[str, int, "MetricRange | None"]
 
 
 @dataclass
+class _BucketPlan:
+    """One bucket of a view and the frame-statistics metrics that report it.
+
+    Attributes:
+        column: Mask column of the bucket's filter, ``None`` for the whole scene.
+        metric_range: Radial window of the bucket, ``None`` for no clipping.
+        positions: Positions of the metrics among the view's components.
+    """
+
+    column: int | None
+    metric_range: MetricRange | None
+    positions: list[int]
+
+
+@dataclass
 class _ViewPlan:
     """The frame-statistics metrics of one taxonomy view and how to slice a frame for them.
 
     Attributes:
-        name: Name of the view.
         view: Class taxonomy of the view.
         fold_lut: LUT folding the trained labels onto the view, ``None`` for the per-class
             view.
-        members: Per metric its position among the view's components, the metric, the
-            mask column of its filter (``None`` for the whole scene) and its range windows.
+        metrics: The metrics by their position among the view's components.
+        buckets: The buckets they report. Metrics that share a filter and a range window
+            share a bucket, so the frame is sliced once for them.
     """
 
-    name: str
     view: PointClassView
-    fold_lut: np.ndarray | None
-    members: list[
-        tuple[int, FrameStatisticsMetric[Any], int | None, tuple[MetricRange | None, ...]]
-    ]
+    fold_lut: Int[np.ndarray, " num_trained_classes"] | None
+    metrics: dict[int, FrameStatisticsMetric[Any]]
+    buckets: list[_BucketPlan]
 
 
 @dataclass
 class FrameStatisticsPlan:
     """What the frame-statistics metrics of one stage make of a frame.
 
-    Holds no statistics, so the suite can hand it to worker processes once and send
-    them frames.
+    Holds no statistics, so its pickle is the same for every frame and a worker process
+    unpickles it once.
 
     Attributes:
-        views: One plan per taxonomy view.
+        views: One plan per taxonomy view, by the name of the view.
     """
 
-    views: list[_ViewPlan]
-
-    def component(self, view_name: str, index: int) -> FrameStatisticsMetric[Any]:
-        """The metric at a position of a view.
-
-        Args:
-            view_name: Name of the view.
-            index: Position of the metric among the view's components.
-
-        Returns:
-            The metric.
-        """
-        for view_plan in self.views:
-            if view_plan.name == view_name:
-                for member_index, component, _, _ in view_plan.members:
-                    if member_index == index:
-                        return component
-        raise KeyError((view_name, index))
+    views: dict[str, _ViewPlan]
 
     def frame_statistics(
         self,
-        coord: np.ndarray,
-        pred: np.ndarray,
-        target: np.ndarray,
-        scalars: dict[str, tuple[np.ndarray, np.ndarray]],
-        boxes: np.ndarray,
-        labels: np.ndarray,
-        point_masks: np.ndarray | None,
-        box_masks: np.ndarray | None,
+        coord: Float[np.ndarray, "num_points num_coord"],
+        pred: Int[np.ndarray, " num_points"],
+        target: Int[np.ndarray, " num_points"],
+        scalars: dict[
+            str, tuple[Float[np.ndarray, " num_points"], Float[np.ndarray, " num_points"]]
+        ],
+        boxes: Float[np.ndarray, "num_gt_boxes num_box_params"],
+        labels: Int[np.ndarray, " num_gt_boxes"],
+        point_masks: Bool[np.ndarray, "num_points num_filters"] | None,
+        box_masks: Bool[np.ndarray, "num_gt_boxes num_filters"] | None,
         available: list[bool],
     ) -> dict[_StatisticsKey, Any]:
         """The statistics of one frame, for every bucket a frame-statistics metric reports.
@@ -438,19 +439,12 @@ class FrameStatisticsPlan:
             Per (view, position of the metric, range window), the frame's statistics.
         """
         statistics: dict[_StatisticsKey, Any] = {}
-        for view_plan in self.views:
-            confidence_values, entropy_values = scalars[view_plan.name]
-            # Metrics that share a filter and a range window share the sliced frame.
-            buckets: dict[
-                tuple[int | None, MetricRange | None],
-                list[tuple[int, FrameStatisticsMetric[Any]]],
-            ] = {}
-            for index, component, column, windows in view_plan.members:
+        for view_name, view_plan in self.views.items():
+            confidence_values, entropy_values = scalars[view_name]
+            for bucket in view_plan.buckets:
+                column = bucket.column
                 if column is not None and not (available and available[column]):
                     continue
-                for metric_range in windows:
-                    buckets.setdefault((column, metric_range), []).append((index, component))
-            for (column, metric_range), members in buckets.items():
                 sliced = slice_frame(
                     coord,
                     pred,
@@ -459,16 +453,34 @@ class FrameStatisticsPlan:
                     entropy_values,
                     boxes,
                     labels,
-                    metric_range,
+                    bucket.metric_range,
                     None if column is None or point_masks is None else point_masks[:, column],
                     None if column is None or box_masks is None else box_masks[:, column],
                     fold_lut=view_plan.fold_lut,
                 )
-                for index, component in members:
-                    frame_statistics = component.new_statistics(view_plan.view)
-                    component.add_frame(frame_statistics, sliced, view_plan.view)
-                    statistics[(view_plan.name, index, metric_range)] = frame_statistics
+                for position in bucket.positions:
+                    metric = view_plan.metrics[position]
+                    frame_statistics = metric.new_statistics(view_plan.view)
+                    metric.add_frame(frame_statistics, sliced, view_plan.view)
+                    statistics[(view_name, position, bucket.metric_range)] = frame_statistics
         return statistics
+
+
+@dataclass
+class _StagePlan:
+    """The frame-statistics plan of one stage, with its pickle for the worker processes.
+
+    Attributes:
+        stage: Stage the plan was built for.
+        plan: The plan.
+        plan_pickle: The pickled plan, empty when the suite has no worker processes.
+        digest: Digest of ``plan_pickle``.
+    """
+
+    stage: EvalStage
+    plan: FrameStatisticsPlan
+    plan_pickle: bytes
+    digest: str
 
 
 # Frames a suite leaves in the pool per worker before it waits for the oldest one. Each
@@ -507,6 +519,23 @@ def frame_pool(workers: int) -> ProcessPoolExecutor:
         )
         _FRAME_POOLS[workers] = pool
     return pool
+
+
+@contextmanager
+def _dropping_a_broken_pool(workers: int) -> Iterator[None]:
+    """Forget the pool of ``workers`` processes when the enclosed call finds it broken.
+
+    A pool breaks for good when one of its processes is killed. The error still reaches
+    the caller, the next suite starts a new pool.
+
+    Args:
+        workers: Number of worker processes of the pool.
+    """
+    try:
+        yield
+    except BrokenProcessPool:
+        _FRAME_POOLS.pop(workers, None)
+        raise
 
 
 def _frame_statistics_in_worker(
@@ -634,9 +663,9 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         # state: the suite is single process, see _require_single_process.
         self._statistics: dict[_StatisticsKey, Any] = {}
         # Frames handed to the worker pool whose statistics are not added yet, oldest
-        # first, and the plan of the stage with its pickle and digest for the workers.
+        # first, and the plan of the stage.
         self._pending: deque[Future[dict[_StatisticsKey, Any]]] = deque()
-        self._plan: tuple[EvalStage, FrameStatisticsPlan, bytes, str] | None = None
+        self._plan: _StagePlan | None = None
 
         # Filters, resolved to per-point keep-masks at update time (see the
         # detection suite for the same DDP-safe pattern).
@@ -885,7 +914,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
                 grouped_confidence_cpu = grouped_confidence.cpu()
                 grouped_entropy_cpu = grouped_entropy.to(torch.float32).cpu()
 
-            # The one validation of the frame, before anything is kept. _frame only slices
+            # The one validation of the frame, before anything is kept. slice_frame only slices
             # and folds these arrays for each bucket, so it builds its FramePoints unchecked.
             scalars = {_PER_CLASS_VIEW: (confidence_cpu, entropy_cpu)}
             if grouped_confidence_cpu is not None and grouped_entropy_cpu is not None:
@@ -954,9 +983,10 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
     ) -> None:
         """Add one frame to the statistics of every bucket a frame-statistics metric reports.
 
-        The frame is sliced once for every (view, filter, range window) that such a
-        metric of this stage reports, and each metric of the bucket adds the slice to its
-        own statistics. A frame a filter could not cover is left out of that filter's buckets.
+        :meth:`FrameStatisticsPlan.frame_statistics` computes the statistics of the frame
+        alone, here or in a worker process, and they are added to the totals of the
+        buckets in frame order. With worker processes that happens at a later frame or at
+        compute, when the frame is the oldest one in the pool.
 
         Args:
             coord: Point coordinates of the frame, on the CPU as every other argument.
@@ -970,7 +1000,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             box_masks: The same for the boxes.
             available: Per filter, whether it covered this frame.
         """
-        _, plan, plan_pickle, digest = self._statistics_plan()
+        stage_plan = self._statistics_plan()
         frame = (
             coord.numpy(),
             pred.numpy(),
@@ -986,44 +1016,44 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             available,
         )
         if not self._frame_workers:
-            self._merge_frame_statistics(plan.frame_statistics(*frame))
+            self._merge_frame_statistics(stage_plan.plan.frame_statistics(*frame))
             return
-        self._pending.append(
-            frame_pool(self._frame_workers).submit(
-                _frame_statistics_in_worker, digest, plan_pickle, frame
+        with _dropping_a_broken_pool(self._frame_workers):
+            self._pending.append(
+                frame_pool(self._frame_workers).submit(
+                    _frame_statistics_in_worker, stage_plan.digest, stage_plan.plan_pickle, frame
+                )
             )
-        )
         self._add_pending_statistics(wait_for_all=False)
 
-    def _statistics_plan(self) -> tuple[EvalStage, FrameStatisticsPlan, bytes, str]:
+    def _statistics_plan(self) -> _StagePlan:
         """The frame-statistics plan of this stage, built once per stage.
 
         Returns:
-            The stage, its plan, the pickled plan and the digest of the pickle.
+            The plan, pickled when the suite has worker processes.
         """
-        if self._plan is None or self._plan[0] != self._stage:
-            views = []
+        if self._plan is None or self._plan.stage != self._stage:
+            views = {}
             for name, components, view, fold_lut in self._statistics_views():
-                members = [
-                    (index, component, self._filter_index(component.filter), windows)
-                    for index, component in enumerate(components)
+                metrics = {
+                    position: component
+                    for position, component in enumerate(components)
                     if isinstance(component, FrameStatisticsMetric)
-                    and (windows := self._range_windows(component))
-                ]
-                views.append(_ViewPlan(name, view, fold_lut, members))
+                    and self._stage in component.stages
+                }
+                buckets: dict[tuple[int | None, MetricRange | None], _BucketPlan] = {}
+                for position, metric in metrics.items():
+                    column = self._filter_index(metric.filter)
+                    for metric_range in self._range_windows(metric):
+                        buckets.setdefault(
+                            (column, metric_range), _BucketPlan(column, metric_range, [])
+                        ).positions.append(position)
+                views[name] = _ViewPlan(view, fold_lut, metrics, list(buckets.values()))
             plan = FrameStatisticsPlan(views)
-            try:
-                plan_pickle = pickle.dumps(plan)
-            except (pickle.PicklingError, AttributeError, TypeError) as error:
-                if not self._frame_workers:
-                    plan_pickle = b""
-                else:
-                    raise TypeError(
-                        "frame_workers sends the frame-statistics metrics to worker processes, "
-                        "so each of them has to pickle. Set frame_workers to 0 or make the "
-                        "metric picklable."
-                    ) from error
-            self._plan = (self._stage, plan, plan_pickle, hashlib.sha256(plan_pickle).hexdigest())
+            plan_pickle = pickle.dumps(plan) if self._frame_workers else b""
+            self._plan = _StagePlan(
+                self._stage, plan, plan_pickle, hashlib.sha256(plan_pickle).hexdigest()
+            )
         return self._plan
 
     def _merge_frame_statistics(self, frame_statistics: dict[_StatisticsKey, Any]) -> None:
@@ -1033,14 +1063,13 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             frame_statistics: Per (view, position of the metric, range window), what the
                 metric made of the frame.
         """
-        _, plan, _, _ = self._statistics_plan()
-        views = {view_plan.name: view_plan.view for view_plan in plan.views}
+        views = self._statistics_plan().plan.views
         for key, statistics in frame_statistics.items():
-            view_name, index, _ = key
-            component = plan.component(view_name, index)
+            view_name, position, _ = key
+            metric = views[view_name].metrics[position]
             if key not in self._statistics:
-                self._statistics[key] = component.new_statistics(views[view_name])
-            self._statistics[key] = component.merge_statistics(self._statistics[key], statistics)
+                self._statistics[key] = metric.new_statistics(views[view_name].view)
+            self._statistics[key] = metric.merge_statistics(self._statistics[key], statistics)
 
     def _add_pending_statistics(self, wait_for_all: bool) -> None:
         """Add the statistics the pool has finished to the totals, in frame order.
@@ -1055,7 +1084,12 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         """
         limit = 0 if wait_for_all else _PENDING_FRAMES_PER_WORKER * self._frame_workers
         while self._pending and (len(self._pending) > limit or self._pending[0].done()):
-            self._merge_frame_statistics(self._pending.popleft().result())
+            with _dropping_a_broken_pool(self._frame_workers):
+                frame_statistics = self._pending[0].result()
+            self._merge_frame_statistics(frame_statistics)
+            # Taken out last: a frame that failed stays, so every later report fails too
+            # instead of leaving it out, until the suite is reset.
+            self._pending.popleft()
 
     def _bucket_statistics(
         self,
@@ -1304,7 +1338,7 @@ def slice_frame(
     metric_range: MetricRange | None,
     region_mask: Bool[np.ndarray, " num_points"] | None,
     box_region_mask: Bool[np.ndarray, " num_gt_boxes"] | None,
-    fold_lut: np.ndarray | None = None,
+    fold_lut: Int[np.ndarray, " num_trained_classes"] | None = None,
 ) -> FramePoints:
     """The points and boxes of a frame that one bucket's filter and range window keep.
 

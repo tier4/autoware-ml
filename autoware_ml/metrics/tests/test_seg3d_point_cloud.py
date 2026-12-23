@@ -22,8 +22,11 @@ pinned without a model or GPU.
 from __future__ import annotations
 
 import dataclasses
+import threading
 import unittest
 from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -42,6 +45,7 @@ from autoware_ml.metrics.segmentation3d.error_clusters import ErrorClusters
 from autoware_ml.metrics.segmentation3d.frame_count import FrameCount
 from autoware_ml.metrics.segmentation3d.partial_detection3d import PartialDetection3DScore
 from autoware_ml.metrics.segmentation3d.tolerant_error import NeighbourhoodTolerantErrorRate
+from autoware_ml.metrics.segmentation3d import point_cloud
 from autoware_ml.metrics.segmentation3d.point_cloud import (
     FramePoints,
     PointCloudSeg3DState,
@@ -58,9 +62,12 @@ from autoware_ml.metrics.segmentation3d.spatial import (
 )
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.metrics.tests.eval_output_fixtures import (
+    AddedFrameCounter,
     FailingFrameMetric,
+    LargestFrameMetric,
     RawPointsReader,
     SlowFrameOrderRecorder,
+    WorkerKillingMetric,
     segmentation_eval_output,
     segmentation_frame,
 )
@@ -1264,7 +1271,7 @@ class TestFrameStatistics(unittest.TestCase):
 
         Input: frames of 30, 1 and 2 points given one by one to a suite with two worker
             processes and a metric that takes 0.02 s per point, so the first frame takes
-            0.6 s, twenty times as long as both later frames together.
+            0.6 s, ten times as long as both later frames together.
         Expected: the metric's statistics hold the frames in the order they were given,
             not in the order the workers finished them.
         Check: three frames reported, with 30, 1 and 2 points at positions 0, 1 and 2.
@@ -1368,9 +1375,9 @@ class TestFrameStatistics(unittest.TestCase):
 
         Input: a suite with two worker processes and a metric that raises on every frame,
             given one frame of two points.
-        Expected: the failure is raised in the calling process when the report is asked
-            for, so a run cannot report without the frame.
-        Check: result raises ValueError with the metric's message.
+        Expected: the failure is raised in the calling process whenever the report is
+            asked for, so a run cannot report without the frame.
+        Check: result raises ValueError with the metric's message, twice in a row.
         """
         suite = Segmentation3DPointCloudMetricSuite(
             components=[FailingFrameMetric(stages=["test"])],
@@ -1390,8 +1397,132 @@ class TestFrameStatistics(unittest.TestCase):
                 ]
             )
         )
-        with self.assertRaisesRegex(ValueError, "this metric fails on every frame"):
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "this metric fails on every frame"):
+                suite.result(EvalStage.TEST)
+
+    def _suite_of(self, metric, frame_workers: int) -> Segmentation3DPointCloudMetricSuite:
+        """A suite of one metric over the whole scene."""
+        return Segmentation3DPointCloudMetricSuite(
+            components=[metric], num_classes=2, ranges=(), frame_workers=frame_workers
+        )
+
+    def _add_frame_of(self, suite: Segmentation3DPointCloudMetricSuite, points: int) -> None:
+        """Give the suite one frame of ``points`` points at the origin."""
+        suite.update(
+            segmentation_eval_output(
+                [
+                    segmentation_frame(
+                        coord=torch.zeros((points, 3)),
+                        pred=torch.zeros(points, dtype=torch.long),
+                        target=torch.zeros(points, dtype=torch.long),
+                        scores=torch.tensor([[0.9, 0.1]]).repeat(points, 1),
+                    )
+                ]
+            )
+        )
+
+    def test_the_number_of_frames_in_the_pool_is_limited(self) -> None:
+        """Test that the suite waits for the oldest frame once the pool holds enough frames.
+
+        Input: a suite with two worker processes, whose pool is replaced by one that
+            computes a frame only when its result is waited for, given ten frames.
+        Expected: at most four frames per worker stay in the pool.
+        Check: one to eight frames in the pool after the first eight updates, and eight
+            after the ninth and the tenth; ten frames in the report.
+        """
+
+        class LazyFuture(Future):
+            def __init__(self, function, *args) -> None:
+                super().__init__()
+                self.call = lambda: function(*args)
+
+            def result(self, timeout=None):
+                if not self.done():
+                    self.set_result(self.call())
+                return super().result(timeout)
+
+        pool = mock.Mock(submit=LazyFuture)
+        suite = self._suite_of(AddedFrameCounter(stages=["test"]), frame_workers=2)
+        in_pool = []
+        with mock.patch.object(point_cloud, "frame_pool", return_value=pool):
+            for _ in range(10):
+                self._add_frame_of(suite, 1)
+                in_pool.append(len(suite._pending))
+        self.assertEqual(in_pool, [1, 2, 3, 4, 5, 6, 7, 8, 8, 8])
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 10.0)
+
+    def test_an_overridden_merge_builds_the_totals(self) -> None:
+        """Test that the totals of a metric are built with its own merge.
+
+        Input: frames of 2, 5 and 3 points given to a metric that keeps the maximum of two
+            point counts, without worker processes, with two of them, and as the frames of
+            a state built by hand.
+        Expected: the report holds the largest frame, where the default merge would keep
+            all three counts.
+        Check: 5 each time, not the sum 10.
+        """
+        key = MetricKey(name="largest_frame")
+        for frame_workers in (0, 2):
+            with self.subTest(frame_workers=frame_workers):
+                suite = self._suite_of(LargestFrameMetric(stages=["test"]), frame_workers)
+                for points in (2, 5, 3):
+                    self._add_frame_of(suite, points)
+                self.assertEqual(suite.result(EvalStage.TEST).metric_value(key), 5.0)
+        frames = [_frame([0.0] * n, target=[0] * n, pred=[0] * n) for n in (2, 5, 3)]
+        report = LargestFrameMetric(stages=["test"]).evaluate(_state(frames), EvalStage.TEST)
+        self.assertEqual(report.metric_value(key), 5.0)
+
+    def test_a_metric_that_does_not_pickle_works_without_workers_alone(self) -> None:
+        """Test that only a suite with worker processes needs its metrics to pickle.
+
+        Input: a metric holding a lock, which does not pickle, in a suite without worker
+            processes and in one with two, each given one frame. A third suite with two
+            worker processes holds such a metric for the validation stage alone.
+        Expected: the first suite reports the frame, the second one refuses it at update,
+            and the third one reports it, since the test stage does not run the metric.
+        Check: one frame reported by the first and the third suite; a TypeError that names
+            the lock from the second.
+        """
+        metric = AddedFrameCounter(stages=["test"])
+        metric.lock = threading.Lock()
+        suite = self._suite_of(metric, frame_workers=0)
+        self._add_frame_of(suite, 1)
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 1.0)
+        suite = self._suite_of(metric, frame_workers=2)
+        suite.bind_stage(EvalStage.TEST)
+        with self.assertRaisesRegex(TypeError, "lock"):
+            self._add_frame_of(suite, 1)
+        metric.stages = frozenset({EvalStage.VAL})
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[AddedFrameCounter(stages=["test"]), metric],
+            num_classes=2,
+            ranges=(),
+            frame_workers=2,
+        )
+        suite.bind_stage(EvalStage.TEST)
+        self._add_frame_of(suite, 1)
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 1.0)
+
+    def test_a_new_pool_replaces_a_broken_one(self) -> None:
+        """Test that a killed worker process fails its suite but not the next one.
+
+        Input: a suite with one worker process and a metric that kills it, given one
+            frame, and then a second suite with one worker process and a counting metric.
+        Expected: the first report fails, the second suite gets a new pool.
+        Check: BrokenProcessPool from the first suite; one frame reported by the second.
+        """
+        suite = self._suite_of(WorkerKillingMetric(stages=["test"]), frame_workers=1)
+        self._add_frame_of(suite, 1)
+        with self.assertRaises(BrokenProcessPool):
             suite.result(EvalStage.TEST)
+        suite = self._suite_of(AddedFrameCounter(stages=["test"]), frame_workers=1)
+        self._add_frame_of(suite, 1)
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(report.metric_value(MetricKey(name="added_frames")), 1.0)
 
     def test_a_negative_number_of_workers_is_rejected(self) -> None:
         """Test that the suite refuses a negative number of worker processes.
@@ -1450,12 +1581,16 @@ class TestAddStatistics(unittest.TestCase):
     def test_statistics_of_another_structure_are_rejected(self) -> None:
         """Test that statistics which do not have the same structure are not added.
 
-        Input: a list added to an array, two dictionaries with the keys {1} and {2}, and
-            two strings.
-        Expected: each pair is refused instead of being added in part.
-        Check: TypeError for the list and the array, ValueError naming the keys for the
-            dictionaries, TypeError for the strings, which have no sum.
+        Input: a list added to an array, arrays of three and one and of zero and one
+            values, two dictionaries with the keys {1} and {2}, and two strings.
+        Expected: each pair is refused instead of being added in part or broadcast.
+        Check: TypeError for the list and the array, ValueError naming the shapes for the
+            arrays and the keys for the dictionaries, TypeError for the strings, which have
+            no sum.
         """
+        for size in (3, 0):
+            with self.assertRaisesRegex(ValueError, "arrays of shapes"):
+                add_statistics(np.zeros(size), np.ones(1))
         with self.assertRaisesRegex(TypeError, "Cannot add statistics"):
             add_statistics(np.zeros(2), [0.0, 0.0])
         with self.assertRaisesRegex(ValueError, "different keys"):

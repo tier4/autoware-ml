@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+import multiprocessing
+import os
+import signal
 import time
 from collections.abc import Sequence
 
@@ -310,3 +313,52 @@ class FailingFrameMetric(AddedFrameCounter):
             ValueError: Always.
         """
         raise ValueError("this metric fails on every frame")
+
+
+class LargestFrameMetric(AddedFrameCounter):
+    """A frame-statistics metric whose totals are a maximum over the frames, not a sum."""
+
+    def merge_statistics(self, statistics: list[int], frame_statistics: list[int]) -> list[int]:
+        """Keep the larger of the two point counts.
+
+        Args:
+            statistics: The largest point count so far, empty before the first frame.
+            frame_statistics: The point count of one frame.
+
+        Returns:
+            The largest point count.
+        """
+        return [max(statistics + frame_statistics)]
+
+    def report(self, statistics: list[int], view: PointClassView) -> MetricReport:
+        """Report the point counts the statistics hold, added up.
+
+        Args:
+            statistics: The largest point count of the bucket.
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            ``largest_frame``, the point count of the largest frame.
+        """
+        report = MetricReport()
+        report.record("largest_frame", float(sum(statistics)))
+        return report
+
+
+class WorkerKillingMetric(AddedFrameCounter):
+    """A frame-statistics metric that kills the worker process it runs in."""
+
+    def add_frame(self, statistics: list[int], frame: FramePoints, view: PointClassView) -> None:
+        """Kill this process, as the system does when memory runs out.
+
+        Args:
+            statistics: Point counts of the frames added so far.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+
+        Raises:
+            RuntimeError: If this is not a worker process.
+        """
+        if multiprocessing.parent_process() is None:
+            raise RuntimeError("only a worker process may be killed")
+        os.kill(os.getpid(), signal.SIGKILL)
