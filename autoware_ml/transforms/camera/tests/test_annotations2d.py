@@ -209,6 +209,24 @@ class TestLoadAnnotations2DFromBoxes3D(PinholeCameraTestCase):
         with self.assertRaises(KeyError):
             LoadAnnotations2DFromBoxes3D()(sample)
 
+    def test_refuses_a_sample_that_already_has_2d_boxes(self) -> None:
+        """Test that the projection refuses to replace 2D boxes the sample already carries.
+
+        Input: a sample with a 3D box and 2D boxes loaded before the projection.
+        Expected: refused, instead of replacing the loaded boxes by the projected ones.
+        Check: the ValueError.
+        """
+        images = self.build_pinhole_images([self.LIDAR2CAM_FORWARD], 160, 96)
+        sample = self.build_sample(images)._replace(
+            detection3d_gt_bboxes_3d=self.build_boxes([[10.0, 0.0, 0.0, 2.0, 2.0, 2.0, 0.0]], [0]),
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[torch.zeros(0, 6)], gt_labels_2d=[torch.zeros(0, dtype=torch.int32)]
+            ),
+        )
+
+        with self.assertRaises(ValueError):
+            LoadAnnotations2DFromBoxes3D()(sample)
+
 
 if __name__ == "__main__":
     unittest.main()

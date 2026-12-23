@@ -89,3 +89,19 @@ class Anchors(nn.Module):
                 "Anchors skipped for their shape would stay empty behind a ready flag, and weights "
                 "without the flag would have their anchors rebuilt."
             )
+
+
+def empty_anchors(module: nn.Module) -> list[str]:
+    """Names of the anchor modules of a module that are still empty.
+
+    Args:
+        module: Model or head holding anchor modules.
+
+    Returns:
+        The module names, in module order.
+    """
+    return [
+        name
+        for name, child in module.named_modules()
+        if isinstance(child, Anchors) and not bool(child.ready)
+    ]

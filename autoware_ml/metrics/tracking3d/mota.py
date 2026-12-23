@@ -23,8 +23,8 @@ import numpy as np
 
 from autoware_ml.metrics.base import EvalStage, Metric
 from autoware_ml.metrics.report import MetricReport
-from autoware_ml.metrics.tracking3d.tracking_matcher import TrackingMatcher
-from autoware_ml.metrics.tracking3d.structures import ClearMotCounts, TrackingFrame, TrackingState
+from autoware_ml.metrics.tracking3d.structures import ClearMotCounts, TrackingState
+from autoware_ml.metrics.tracking3d.tracking_matcher import ClearMotMatch, ClearMotStreamMatcher
 from autoware_ml.utils.arithmetic import safe_division
 
 
@@ -97,56 +97,33 @@ class Mota(Metric[TrackingState]):
         for stream in state.streams:
             last_match: dict[int, int] = {}
             tracked: dict[int, bool] = {}
-            previous_pairs: dict[int, int] = {}
-            for full_frame in stream:
-                frame = full_frame.filter(score_threshold)
-                pairs: dict[int, int] = {}
-                for label in np.union1d(frame.gt_labels, frame.pred_labels).tolist():
-                    pairs |= self._match_class(
-                        frame,
-                        int(label),
-                        state.match_distance,
-                        previous_pairs,
-                        last_match,
-                        tracked,
-                        counts[int(label)],
-                    )
-                previous_pairs = pairs
+            for matches in ClearMotStreamMatcher.match_stream(
+                stream, state.match_distance, score_threshold
+            ):
+                for label, match in matches.items():
+                    self._count_events(match, last_match, tracked, counts[label])
         return counts
 
     @staticmethod
-    def _match_class(
-        frame: TrackingFrame,
-        label: int,
-        match_distance: float,
-        previous_pairs: dict[int, int],
+    def _count_events(
+        match: ClearMotMatch,
         last_match: dict[int, int],
         tracked: dict[int, bool],
         counts: ClearMotCounts,
-    ) -> dict[int, int]:
-        """Match the boxes of one class in one frame and update the counts.
+    ) -> None:
+        """Count the CLEAR MOT events of one class in one frame.
 
-        The boxes are paired by :meth:`TrackingMatcher.clear_mot_match`. A tracked box left
-        unmatched that claims an ignored box of its class counts as neither a match nor a false
-        positive.
+        A tracked box left out of the match counts as neither a match nor a false positive.
 
         Args:
-            frame: Boxes of the frame.
-            label: Class to match.
-            match_distance: Largest BEV center distance of a match in meters.
-            previous_pairs: Track every ground truth instance was matched to in the previous frame
-                of the stream, the only pairs that carry over.
+            match: CLEAR MOT match of the class in the frame.
             last_match: Track every ground truth instance was last matched to, updated in place.
             tracked: Whether every ground truth instance was matched in its previous frame, updated
                 in place.
             counts: Event counts of the class, updated in place.
-
-        Returns:
-            The track every matched ground truth instance of the class was paired with.
         """
-        matcher = TrackingMatcher(frame, label, match_distance)
+        matcher, pairs = match.matcher, match.pairs
         gt_ids, pred_ids = matcher.gt_ids, matcher.pred_ids
-        pairs = matcher.clear_mot_match(previous_pairs)
 
         for gt_index, gt_id in enumerate(gt_ids.tolist()):
             if gt_id not in tracked:
@@ -162,14 +139,8 @@ class Mota(Metric[TrackingState]):
             tracked[gt_id] = matched
         matched_gt = np.fromiter(pairs.keys(), dtype=np.int64, count=len(pairs))
         matched_pred = np.fromiter(pairs.values(), dtype=np.int64, count=len(pairs))
-        unmatched = np.setdiff1d(np.arange(pred_ids.shape[0]), matched_pred)
-        num_claimed = int(matcher.claims_ignored(unmatched).sum())
         counts.num_gt += int(gt_ids.shape[0])
         counts.tp += len(pairs)
         counts.match_distance_sum += float(matcher.distance[matched_gt, matched_pred].sum())
         counts.fn += int(gt_ids.shape[0]) - len(pairs)
-        counts.fp += int(unmatched.size) - num_claimed
-        return {
-            int(gt_ids[gt_index]): int(pred_ids[pred_index])
-            for gt_index, pred_index in pairs.items()
-        }
+        counts.fp += int(match.unpaired.size) - int(match.left_out.size)

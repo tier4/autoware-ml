@@ -1,0 +1,2 @@
+/* Figures of the metrics pages, SVG files under docs/metrics/figures */
+.md-typeset img[src*="figures/"][src$=".svg"] { display: block; margin: 1rem auto; }
