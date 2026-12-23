@@ -67,7 +67,7 @@ def _nearest_frame(timestamps: Sequence[float], delay_ms: float, sensor: str, hi
             frame is missing between them.
     """
     if len(timestamps) < 2:
-        raise ValueError(f"{sensor} has no earlier frame to serve.")
+        raise ValueError(f"{sensor} has no earlier frame to serve. {hint}.")
     delays_us = [round((timestamps[0] - timestamp) * _US_PER_S) for timestamp in timestamps]
     delay_us = delay_ms * _US_PER_MS
     nearest = min(range(len(delays_us)), key=lambda index: abs(delays_us[index] - delay_us))

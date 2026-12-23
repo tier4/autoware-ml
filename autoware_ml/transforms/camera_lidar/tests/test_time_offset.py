@@ -396,11 +396,11 @@ class TestSensorTimeOffset(unittest.TestCase):
         Test that a delay on a sample without earlier frames fails and names the setting.
 
         Input: a 100 ms delay on a sample without history, and on one whose cameras have none.
-        Expected: a ValueError each, the first naming camera_history_frames.
+        Expected: a ValueError each, naming camera_history_frames.
         """
         with self.assertRaisesRegex(ValueError, "camera_history_frames"):
             SensorTimeOffset(camera_delay_ms=100.0)(sample(with_history=False))
-        with self.assertRaisesRegex(ValueError, "no earlier frame"):
+        with self.assertRaisesRegex(ValueError, "no earlier frame.*camera_history_frames"):
             SensorTimeOffset(camera_delay_ms=100.0)(sample(num_earlier=0))
 
     def test_that_it_refuses_to_run_after_the_images_are_loaded(self) -> None:
@@ -690,14 +690,14 @@ class TestSensorTimeOffsetLidar(unittest.TestCase):
         Input: a 360 ms delay on 3 past sweeps; a 100 ms delay on a window without past sweeps;
           a delay on a sample whose points are loaded, on a sample with point labels and on a
           sample serving a single lidar source.
-        Expected: a ValueError each.
+        Expected: a ValueError each, the first two naming lidar_history_frames.
         """
         with self.assertRaisesRegex(ValueError, "300.0 ms back.*lidar_history_frames"):
             SensorTimeOffset(lidar_delay_ms=360.0)(lidar_gt_sample())
         current_only = lidar_gt_sample()._replace(
             lidar_point_cloud_samples=[lidar_sample(0), lidar_sample(-1)]
         )
-        with self.assertRaisesRegex(ValueError, "no earlier frame"):
+        with self.assertRaisesRegex(ValueError, "no earlier frame.*lidar_history_frames"):
             SensorTimeOffset(lidar_delay_ms=100.0)(current_only)
         with tempfile.TemporaryDirectory() as root:
             write_sweeps(root)
