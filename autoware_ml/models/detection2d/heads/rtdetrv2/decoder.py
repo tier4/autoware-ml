@@ -13,12 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Layers of the RT-DETRv2 transformer decoder, ported from the official code
+"""Refinement decoder of the RT-DETRv2 head, ported from the official code
 (lyuwenyu/RT-DETR@df2a96c): rtdetrv2_pytorch/src/zoo/rtdetr/rtdetrv2_decoder.py.
 
 :class:`RTDETRv2RefinementDecoder` runs a stack of :class:`RTDETRv2DecoderLayer` with their
-prediction heads and refines the query boxes layer by layer; :class:`RTDETRv2MLP` and
-:class:`RTDETRv2MemoryProjection` are the prediction and token projection blocks of the decoders.
+prediction heads and refines the query boxes layer by layer.
 """
 
 from __future__ import annotations
@@ -34,66 +33,9 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from autoware_ml.models.common.functional import inverse_sigmoid
+from autoware_ml.models.detection2d.heads.rtdetrv2.layers import RTDETRv2MLP
 from autoware_ml.models.detection2d.layers.ms_deformable_attention import MSDeformableAttention
 from autoware_ml.models.detection2d.task_modules.denoising import INVERSE_SIGMOID_EPS
-
-
-class RTDETRv2MLP(nn.Module):
-    """Linear layers with a ReLU between each two, the official ``MLP``."""
-
-    def __init__(self, input_dim: int, hidden_dim: int, output_dim: int, num_layers: int) -> None:
-        """Initialize the MLP.
-
-        Args:
-            input_dim: Input dimension.
-            hidden_dim: Output dimension of every layer but the last.
-            output_dim: Output dimension.
-            num_layers: Number of linear layers.
-        """
-        super().__init__()
-        dims = [hidden_dim] * (num_layers - 1)
-        self.layers = nn.ModuleList(
-            nn.Linear(n, k) for n, k in zip([input_dim, *dims], [*dims, output_dim])
-        )
-        self.act = nn.ReLU(inplace=True)
-
-    def forward(self, x: Float[Tensor, "*batch input_dim"]) -> Float[Tensor, "*batch output_dim"]:
-        """Apply the layers.
-
-        Args:
-            x: Input features.
-
-        Returns:
-            Output features.
-        """
-        for layer in self.layers[:-1]:
-            x = self.act(layer(x))
-        return self.layers[-1](x)
-
-
-class RTDETRv2MemoryProjection(nn.Module):
-    """Linear projection and layer norm of the memory tokens, the official ``enc_output``."""
-
-    def __init__(self, hidden_dim: int) -> None:
-        """Initialize the projection.
-
-        Args:
-            hidden_dim: Token dimension, kept by the projection.
-        """
-        super().__init__()
-        self.proj = nn.Linear(hidden_dim, hidden_dim)
-        self.norm = nn.LayerNorm(hidden_dim)
-
-    def forward(self, x: Float[Tensor, "*batch hidden_dim"]) -> Float[Tensor, "*batch hidden_dim"]:
-        """Project and normalize the tokens.
-
-        Args:
-            x: Encoder tokens.
-
-        Returns:
-            The projected and normalized tokens.
-        """
-        return self.norm(self.proj(x))
 
 
 class RTDETRv2DecoderLayer(nn.Module):
@@ -191,8 +133,8 @@ class RTDETRv2RefinementDecoder(nn.Module):
     trained with N layers can be deployed with fewer.
 
     The official code keeps the heads in the outer ``RTDETRTransformerv2`` and passes them to
-    every call, so its ``decoder.query_pos_head``, ``decoder.dec_score_head`` and
-    ``decoder.dec_bbox_head`` entries load here under ``decoder.decoder.``.
+    every call, so its ``query_pos_head``, ``dec_score_head`` and ``dec_bbox_head`` entries
+    load here, under ``decoder.`` of :class:`RTDETRv2Head`.
     """
 
     def __init__(
