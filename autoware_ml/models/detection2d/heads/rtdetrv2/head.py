@@ -124,10 +124,6 @@ class RTDETRv2Head(nn.Module):
         if num_denoising < 0:
             raise ValueError(f"num_denoising must be 0 or positive, got {num_denoising}.")
 
-        self.feat_strides = [int(s) for s in feat_strides]
-        self.num_classes = num_classes
-        self.num_queries = num_queries
-
         self.input_proj = nn.ModuleList(
             build_conv_norm(channels, hidden_dim, 1) for channels in feat_channels
         )
