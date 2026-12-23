@@ -543,8 +543,8 @@ class TestDeployEvaluation(unittest.TestCase):
 
         Input: MLflow enabled, the evaluation enabled and a built model whose
             ``deployment_declaration()`` returns ``None``.
-        Expected: the deploy fails after the model is built but before the MLflow run is
-            created, so no FAILED run is left behind.
+        Expected: the deploy fails after the model is built, before it creates its MLflow run
+            and exports.
         Check: the raised error, the export not running and the absence of the SQLite store.
         """
         self.built[1].deployment_declaration.return_value = None
@@ -596,13 +596,16 @@ class TestDeployEvaluation(unittest.TestCase):
 
         Input: MLflow enabled, and an evaluation that gives the results of the two backends
             with 1201 metrics each, more than one MLflow request takes.
-        Expected: the run holds every metric under ``test/<backend>/`` and ends FINISHED.
-        Check: the number of metrics of the run read back from the store, four of them, and
-            the run status.
+        Expected: the engines of the run's ``exports`` directory are evaluated; the run holds
+            every metric under ``test/<backend>/`` and ends FINISHED.
+        Check: the evaluated directory, the number of metrics of the run read back from the
+            store, four of them, and the run status.
         """
-        self._run_deploy(_evaluation_results(num_class_metrics=1200))
+        evaluate_mock = self._run_deploy(_evaluation_results(num_class_metrics=1200))
 
         run = _only_run(self.cfg)
+        exports_dir = Path(run.data.tags["artifact_dir"]) / "exports"
+        self.assertEqual(evaluate_mock.call_args.args[3], exports_dir)
         self.assertEqual(len(run.data.metrics), 2 * 1201)
         expected = {
             "test/deployed_torch/det3d/mAP": 0.5,

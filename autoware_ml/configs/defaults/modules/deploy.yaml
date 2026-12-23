@@ -18,5 +18,5 @@ deploy:
     enabled: false
     # test, or val.
     split: test
-    # -1 scores the whole split.
+    # How many samples to score, the first ones of the split; -1 for all.
     num_samples: -1

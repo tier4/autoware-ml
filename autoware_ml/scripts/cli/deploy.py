@@ -45,7 +45,7 @@ from autoware_ml.deployment.evaluation.export_evaluation import (
     check_export_can_be_evaluated,
     evaluate_export,
 )
-from autoware_ml.deployment.evaluation.report import EvaluationResult, flatten_results
+from autoware_ml.deployment.evaluation.report import flatten_results
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.loggers.run import RunContext, resolve_deploy_lineage, write_run_records
 from autoware_ml.utils.onnx_meta import release_to_model_version
@@ -143,8 +143,10 @@ def run_deploy(cfg: DictConfig) -> None:
     release = cfg.get("release", None)
     release_to_model_version(release)  # a malformed release must fail before exporting
     validate_onnx_names_not_configured(cfg.deploy.onnx)  # before the run and the model exist
+    plugin_libraries: tuple[str, ...] = ()
     if should_export_stage(cfg.deploy.get("tensorrt")):
-        resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)  # checked now, loaded by the build
+        # Checked now, loaded by the build and the evaluation.
+        plugin_libraries = resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)
     evaluation_cfg = EvaluationConfig.from_deploy_cfg(cfg.deploy)
     if release is None:
         logger.warning(
@@ -179,7 +181,7 @@ def run_deploy(cfg: DictConfig) -> None:
     if experiment_logger is None:
         output_dir = _export(cfg, config_name, model, export_specs, release, run=None)
         if evaluation_cfg.enabled:
-            _evaluate(cfg, evaluation_cfg, model, datamodule, output_dir)
+            evaluate_export(evaluation_cfg, model, datamodule, output_dir, plugin_libraries)
         return
 
     run = build_run_context(
@@ -217,7 +219,9 @@ def run_deploy(cfg: DictConfig) -> None:
             )
             output_dir = _export(cfg, config_name, model, export_specs, release, run=run)
             if evaluation_cfg.enabled:
-                results = _evaluate(cfg, evaluation_cfg, model, datamodule, output_dir)
+                results = evaluate_export(
+                    evaluation_cfg, model, datamodule, output_dir, plugin_libraries
+                )
                 trainer_logger.log_metrics(flatten_results(results), step=0)
 
 
@@ -301,29 +305,6 @@ def _export(
         run_id=run.run_id if run is not None else None,
     )
     return output_dir
-
-
-def _evaluate(
-    cfg: DictConfig,
-    evaluation_cfg: EvaluationConfig,
-    model: ModuleBaseModel,
-    datamodule: DataModule,
-    output_dir: Path,
-) -> list[EvaluationResult]:
-    """Evaluate the engines of the export with the plugin libraries they were built with.
-
-    Args:
-        cfg: Hydra configuration, with the TensorRT export enabled.
-        evaluation_cfg: The ``deploy.evaluation`` section.
-        model: The exported model.
-        datamodule: Data module the evaluation reads its split from.
-        output_dir: The directory of the exported artifacts.
-
-    Returns:
-        The results of the evaluation, one per backend.
-    """
-    plugin_libraries = resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)
-    return evaluate_export(evaluation_cfg, model, datamodule, output_dir, plugin_libraries)
 
 
 if __name__ == "__main__":

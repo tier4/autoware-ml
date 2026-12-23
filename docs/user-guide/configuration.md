@@ -300,7 +300,7 @@ without an experiment logger. The bundled task and model configs set nothing abo
 
 ### `deploy`
 
-ONNX and TensorRT export settings:
+ONNX and TensorRT export settings, and the [evaluation](deployment.md#evaluating-the-export) of the export:
 
 ```yaml
 deploy:

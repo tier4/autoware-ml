@@ -182,15 +182,18 @@ class TestEvaluationConfig(unittest.TestCase):
             with self.subTest(section=section), self.assertRaises(ValidationError):
                 EvaluationConfig.model_validate(section)
 
-    def test_the_default_deploy_config_parses_as_disabled(self) -> None:
-        """Test that the keys of the bundled default config are the section's fields.
+    def test_the_default_deploy_config_lists_every_key_disabled(self) -> None:
+        """Test that the bundled default config lists every key of the section, disabled.
 
         Input: ``configs/defaults/modules/deploy.yaml``.
-        Expected: the section parses, disabled, with the model's defaults.
-        Check: the parsed section equals the default one.
+        Expected: the section holds every field of the model with its default, so each can be
+            overridden on the command line.
+        Check: the section equals the fields of the default model.
         """
         defaults = OmegaConf.load(Path(get_config_path()) / "defaults/modules/deploy.yaml")
-        self.assertEqual(EvaluationConfig.from_deploy_cfg(defaults.deploy), EvaluationConfig())
+        self.assertEqual(
+            OmegaConf.to_container(defaults.deploy.evaluation), EvaluationConfig().model_dump()
+        )
 
     def test_enabled_needs_the_tensorrt_engines(self) -> None:
         """Test that the evaluation cannot be enabled without engines to score.

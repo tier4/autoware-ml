@@ -70,7 +70,7 @@ export split produce a single module named `end_to_end`.
 Artifact files are named after the module. Every exported module has an entry
 under `deploy.onnx.modules`: `{}` exports it with the shared `deploy.onnx`
 settings, and any key in the entry overrides them. A module without an entry
-fails the deploy before the deploy run is created, so a module added to a model
+fails the deploy before anything is exported, so a module added to a model
 cannot silently export without its `metainfo` or `modify_graph`, and a
 misspelled entry shows up as the missing one. Entries of modules the model does
 not export are left alone, so a model whose modules depend on its config, as
@@ -414,7 +414,7 @@ deploy:
   evaluation:
     enabled: true
     split: test        # or val
-    num_samples: -1    # the whole split; a positive number for a quick check
+    num_samples: -1    # the whole split; for a quick check, how many of its first samples
 ```
 
 The split is run once per backend: first with every graph on its PyTorch
@@ -432,11 +432,12 @@ the plugin libraries the build loaded, `deploy.tensorrt.plugin_libraries`.
 
 `deployed_torch` is the deployed function, not the model's `forward()`: it runs
 the exported graph modules and decodes their outputs as the TensorRT pass does.
-A difference between the two backends is what the engines change. A difference
-between `deployed_torch` and a test run of the checkpoint is what the export
-wrappers change, plus what the test run does differently: it runs in the
-trainer's precision, and PTv3 shuffles its serialization orders at random in
-`forward()`, also in eval mode, so its test metrics depend on the seed.
+A difference between the two backends is what the steps from the graph modules to
+the engines change: the ONNX export, `modify_graph`, `deploy.onnx.precision` and
+TensorRT. A difference between `deployed_torch` and a test run of the checkpoint
+is what the export wrappers change, plus what the test run does differently: it
+runs in the trainer's precision, and PTv3 shuffles its serialization orders at
+random in `forward()`, also in eval mode, so its test metrics depend on the seed.
 
 The evaluation runs the engines on autoware-ml's preprocessing and scores them
 with the model's own Python post-processing. It measures how far the engines
@@ -445,7 +446,7 @@ thresholds, NMS, class remapping and label mapping. It measures no latency: a
 Python wall time on the training host matches neither `trtexec` nor the node on
 the target.
 
-The log ends with the headline metrics of the suites (`mAP` and
+The log shows the headline metrics of the suites (`mAP` and
 `map_based_nds` for detection, `mIoU` and `fwIoU` for segmentation, in every
 range window, filter and view), one column per backend; a metric without a
 value on either backend is left out. Every metric is logged to the deploy run
@@ -454,13 +455,13 @@ as `{split}/{backend}/{suite}/{metric}`, for example
 the same metric names and the settings the scores depend on: the batch size,
 the GPU and the TensorRT version.
 
-The config is checked before the deploy run exists: an unknown key under
+The evaluation is checked before anything is exported: an unknown key under
 `deploy.evaluation`, a limit of zero samples, the step enabled with
 `deploy.tensorrt` disabled, a model without `deployment_graphs()` or without
 `decode_deployed_outputs()`, a model without a metric suite for the split, and
-a split without dataloader settings or without a dataset source each stop the
-deploy. An evaluation that fails later leaves the exported artifacts in place
-and ends the deploy run as failed.
+a split without dataloader settings, a dataset source or records each stop the
+deploy. An evaluation that fails later leaves the exported artifacts in place.
+Either way the deploy run ends as `FAILED`.
 
 ## Overriding at Runtime
 

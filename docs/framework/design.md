@@ -507,6 +507,7 @@ The deployment process:
 3. **Resolve export specs** - Runs the model's `deployment_forward()` once on the sample and derives one export spec per declared graph, traced on the tensors the function passed it
 4. **Export to ONNX** - Traces each graph's module, supporting dynamic shapes for variable input sizes
 5. **Build TensorRT engine** - Optimizes the ONNX model for inference on NVIDIA GPUs with configurable optimization profile
+6. **Evaluate the export** (optional) - Scores the deployed function on a split, with its graphs in PyTorch and on the engines
 
 Configuration is done through the `deploy` section in task configs.
 

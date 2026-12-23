@@ -42,7 +42,7 @@ Training runs automatically log:
 - **Artifacts**: Resolved config snapshots, run metadata, saved checkpoints, and deploy exports
 - **System metrics**: CPU, memory and GPU usage while the stage runs
 
-Testing and deployment create separate runs in the same experiment and keep lineage to the source training run. Testing runs also log system metrics. Deployment runs also log exported ONNX and TensorRT artifacts.
+Testing and deployment create separate runs in the same experiment and keep lineage to the source training run. Testing runs also log system metrics. Deployment runs also log exported ONNX and TensorRT artifacts, and the metrics of both backends when the [evaluation](deployment.md#evaluating-the-export) is enabled.
 
 A run ends `FINISHED` when its stage returns and `FAILED` when anything after its creation raises, for training, testing and deployment alike.
 
