@@ -44,10 +44,12 @@ import numpy as np
 import torch.distributed
 from torch import Tensor
 import torchmetrics
+from torchmetrics.utilities.distributed import gather_all_tensors
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
+from autoware_ml.utils.distributed import gather_from_ranks
 
 logger = logging.getLogger(__name__)
 
@@ -336,8 +338,8 @@ class Metric(ABC, Generic[StateT]):
 class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
     """Task state-engine that composes injected metrics.
 
-    The suite owns the accumulated state and its cross-GPU sync (via
-    ``add_state``), and the per-range dispatch. It does not decide which metrics
+    The suite owns the accumulated state (via ``add_state``), its cross-GPU sync
+    (``_sync_dist``), and the per-range dispatch. It does not decide which metrics
     run: that list is injected. At ``compute`` it builds the state once overall
     and once per range, then asks each stage-applicable metric to ``evaluate``.
 
@@ -408,6 +410,46 @@ class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
         duplicates = sorted(suffix for suffix in set(suffixes) if suffixes.count(suffix) > 1)
         if duplicates:
             raise ValueError(f"Range metric suffixes must be unique: {duplicates}")
+
+    def _sync_dist(
+        self,
+        dist_sync_fn: Callable[..., list[Tensor]] = gather_all_tensors,
+        process_group: Any | None = None,
+    ) -> None:
+        """Combine the states of every rank, called by torchmetrics before ``compute``.
+
+        torchmetrics gathers a list state with one collective per element, so ranks that saw
+        different numbers of frames would wait for each other forever. Here all the list states
+        of the suite travel in one collective and are joined in the order of the ranks. The test
+        samplers give every rank a consecutive part of the split, so that is the order one
+        process accumulates the frames in.
+
+        Args:
+            dist_sync_fn: Gathers one tensor state from every rank.
+            process_group: Process group to sync over, the group of the metric when ``None``.
+        """
+        group = process_group or self.process_group
+        frame_states = {}
+        for name, reduction in self._reductions.items():
+            state = getattr(self, name)
+            if isinstance(state, list):
+                frame_states[name] = [element.cpu().numpy() for element in state]
+                continue
+            stacked = torch.stack(dist_sync_fn(state, group=group))
+            setattr(self, name, stacked if reduction is None else reduction(stacked))
+        if not frame_states:
+            return
+        rank_states = gather_from_ranks(frame_states, group)
+        for name in frame_states:
+            setattr(
+                self,
+                name,
+                [
+                    torch.from_numpy(element).to(self.device)
+                    for states in rank_states
+                    for element in states[name]
+                ],
+            )
 
     def bind_stage(self, stage: EvalStage) -> None:
         """Fix the stage this suite instance serves (the mixin clones per stage).

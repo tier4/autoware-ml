@@ -61,8 +61,8 @@ def detection3d_eval_output(
             f"The frame metadata carries {frame_meta_batch.ego2globals.shape[0]} ego2global "
             f"entries for {num_frames} samples, per-frame metadata must align one-to-one."
         )
-    # A sample padding a streaming lane or lying between key frames keeps its frame, since the
-    # metrics gather the frames across the GPUs entry by entry; the suite leaves it out.
+    # A sample padding a streaming lane or lying between key frames keeps its frame, so
+    # the output holds one per sample of the batch; the suite leaves it out.
     padding = gt_batch.padding_mask.tolist()
     gt_instance_ids = gt_detections.valid_bboxes_instance_ids()
     key_frames = gt_batch.key_frame_mask().tolist()

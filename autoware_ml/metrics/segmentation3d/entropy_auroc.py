@@ -36,6 +36,7 @@ import numpy as np
 from jaxtyping import Float
 
 from autoware_ml.metrics.report import MetricReport
+from autoware_ml.metrics.segmentation3d.fixed_point import FIXED_POINT_ONE, to_fixed_point
 from autoware_ml.metrics.segmentation3d.point_cloud import (
     FramePoints,
     FrameStatisticsMetric,
@@ -51,16 +52,17 @@ class EntropyStatistics:
     Attributes:
         wrong_hist: Entropy histogram of the misclassified points.
         correct_hist: Entropy histogram of the correctly classified points.
-        wrong_entropy: Entropy summed over the misclassified points.
-        correct_entropy: Entropy summed over the correctly classified points.
+        wrong_entropy: Entropy summed over the misclassified points, in fixed point, so the sum
+            does not depend on the order of the frames.
+        correct_entropy: Entropy summed over the correctly classified points, likewise.
         wrong_count: Misclassified points.
         correct_count: Correctly classified points.
     """
 
     wrong_hist: Float[np.ndarray, " num_bins"]
     correct_hist: Float[np.ndarray, " num_bins"]
-    wrong_entropy: float = 0.0
-    correct_entropy: float = 0.0
+    wrong_entropy: int = 0
+    correct_entropy: int = 0
     wrong_count: int = 0
     correct_count: int = 0
 
@@ -141,8 +143,9 @@ class UncertaintyUsefulness(FrameStatisticsMetric[EntropyStatistics]):
         bins = np.minimum((entropy * self.num_bins).astype(np.int64), self.num_bins - 1)
         statistics.wrong_hist += np.bincount(bins[wrong], minlength=self.num_bins)
         statistics.correct_hist += np.bincount(bins[~wrong], minlength=self.num_bins)
-        statistics.wrong_entropy += float(entropy[wrong].sum(dtype=np.float64))
-        statistics.correct_entropy += float(entropy[~wrong].sum(dtype=np.float64))
+        fixed_entropy = to_fixed_point(entropy)
+        statistics.wrong_entropy += int(fixed_entropy[wrong].sum())
+        statistics.correct_entropy += int(fixed_entropy[~wrong].sum())
         statistics.wrong_count += int(wrong.sum())
         statistics.correct_count += int((~wrong).sum())
 
@@ -162,13 +165,13 @@ class UncertaintyUsefulness(FrameStatisticsMetric[EntropyStatistics]):
         report.record("entropy_auroc", binned_auroc(statistics.wrong_hist, statistics.correct_hist))
         report.record(
             "mean_entropy_wrong",
-            statistics.wrong_entropy / statistics.wrong_count
+            statistics.wrong_entropy / FIXED_POINT_ONE / statistics.wrong_count
             if statistics.wrong_count
             else float("nan"),
         )
         report.record(
             "mean_entropy_correct",
-            statistics.correct_entropy / statistics.correct_count
+            statistics.correct_entropy / FIXED_POINT_ONE / statistics.correct_count
             if statistics.correct_count
             else float("nan"),
         )

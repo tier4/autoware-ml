@@ -123,7 +123,7 @@ def test_suite_computes_ttc_and_criticality_metrics() -> None:
 def test_a_padding_frame_takes_no_part_in_the_metrics() -> None:
     """
     Input: two identical frames, the second flagged in padding_mask as a streaming padding slot.
-    Expected: the padding frame is gathered like the other (the ranks must hold as many entries)
+    Expected: the padding frame keeps its entry in the per-frame states
     but counts nowhere: not in the frames the metrics see, not in the TTC coverage.
     Check: the per-frame state length, the samples of the state and the TTC frame counters.
     """

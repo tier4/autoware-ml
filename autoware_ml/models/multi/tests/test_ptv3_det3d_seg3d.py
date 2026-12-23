@@ -229,9 +229,6 @@ def _make_eval_model() -> PTv3Det3DSeg3DModel:
 def test_build_eval_output_neutralizes_unflagged_frames_keeping_one_entry_per_frame() -> None:
     """Test that a frame without detection annotations keeps its entry, without boxes.
 
-    Torchmetrics syncs a list state with one all_gather per entry, so every rank must contribute
-    one entry per frame whatever frames it holds.
-
     Input: two frames, the second with detection annotations, and two boxes predicted on each.
     Expected: one entry per frame and task, the first without boxes and the second with both.
     Check: the number of entries, and the boxes and scores of both detection entries.

@@ -142,7 +142,7 @@ The headline number is the `0-121m` bucket mAP, directly comparable to AWML T4Me
 1. **`gt_num_points` reaches the metric**, so the evaluation drops the boxes with fewer than `min_num_points` lidar points as T4MetricV2 does; the training pipelines drop them from the 3D targets with `BBoxesMinPointsFilter` reading the same recorded count (`use_bbox_num_lidar_points`). The filter runs after the 2D projection, so these boxes stay targets of the auxiliary 2D head.
 2. **No radial `eval_class_range` cap inside the pc_range square.** The GT is already limited to the ±51.2 m square by the pipeline `BBoxesRangeFilter`. A radial cap at 51.2 m would remove the corners of the square from the GT while the corner predictions stayed and became false positives, which T4MetricV2 (radial on both GT and predictions) cannot reproduce. The `default_dynamic` taxonomy therefore evaluates every class up to 121 m, a no-op inside the square, and the T4 distance buckets mirror those of T4MetricV2 (0-50 / 50-90 / 90-121 / 0-121 m).
 
-Evaluation runs on a single device by default so metrics are deterministic. Pass `--use-config-devices` to keep the `trainer.devices` from the config. Validation during training and `autoware-ml test` stream one lane per rank, so every frame is scored exactly once on any number of GPUs.
+Evaluation runs on a single device by default. Pass `trainer.devices=<N>` to split it over several, the metrics stay the same (see [Test on several GPUs](../metrics/design.md#test-on-several-gpus)). Validation during training and `autoware-ml test` stream one lane per rank, so every frame is scored exactly once on any number of GPUs. The test split keeps every scene whole in one lane.
 
 ## Deployment
 

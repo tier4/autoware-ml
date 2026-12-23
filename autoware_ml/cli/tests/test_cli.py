@@ -644,34 +644,30 @@ class TestCliCommands:
             config_prefix=cli.TASK_CONFIG_PREFIX,
         )
 
-    def test_test_forces_single_device_over_many_devices(self) -> None:
-        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
-            result = self.runner.invoke(
-                app,
-                [
-                    "test",
-                    "--config-name",
-                    SAMPLE_CONFIG_NAME,
-                    "--weights",
-                    "seg3d.ckpt",
-                    "trainer.devices=4",
-                ],
-            )
+    def test_test_takes_a_devices_override(self) -> None:
+        """
+        Input: the test command with a ``trainer.devices`` override, plain, with the ``++`` prefix
+        and inside one quoted argument.
+        Expected: the override decides the number of devices.
+        Check: the entrypoint gets no override that forces one device.
+        """
+        for argument in ("trainer.devices=4", "++trainer.devices=4", "seed=1 trainer.devices=4"):
+            with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+                result = self.runner.invoke(
+                    app,
+                    [
+                        "test",
+                        "--config-name",
+                        SAMPLE_CONFIG_NAME,
+                        "--weights",
+                        "seg3d.ckpt",
+                        argument,
+                    ],
+                )
 
-        assert result.exit_code == 0
-        run_lazy_script_mock.assert_called_once_with(
-            cli.CLI_RUNTIME_MODULE,
-            "run_hydra_entrypoint",
-            entrypoint_module=cli.TEST_ENTRYPOINT_MODULE,
-            config_name=SAMPLE_CONFIG_NAME,
-            stage="test",
-            extra_args=["trainer.devices=4"],
-            # The forcing override is appended after extra args, so runtime applies it last
-            # and a single device wins over the user's trainer.devices=4.
-            hydra_overrides=["+weights=[seg3d.ckpt]", "++trainer.devices=1"],
-            checkpoint="seg3d.ckpt",
-            config_prefix=cli.TASK_CONFIG_PREFIX,
-        )
+                assert result.exit_code == 0
+                overrides = run_lazy_script_mock.call_args.kwargs["hydra_overrides"]
+                assert overrides == ["+weights=[seg3d.ckpt]"]
 
     def test_test_use_config_devices_keeps_config(self) -> None:
         with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
@@ -703,13 +699,12 @@ class TestCliCommands:
         )
 
     def test_test_single_device_override_wins_in_composed_config(self) -> None:
-        # End-to-end: the override order the CLI + runtime produce (user devices first,
-        # forcing override last) resolves to a single device in the real config.
+        # End-to-end: the override the CLI appends resolves to a single device in the real
+        # config, whose own trainer.devices is meant for training.
         GlobalHydra.instance().clear()
         with initialize_config_dir(version_base=None, config_dir=str(CONFIGS_ROOT)):
             cfg = compose(
-                config_name=f"tasks/{SAMPLE_CONFIG_NAME}",
-                overrides=["trainer.devices=4", "++trainer.devices=1"],
+                config_name=f"tasks/{SAMPLE_CONFIG_NAME}", overrides=["++trainer.devices=1"]
             )
         assert cfg.trainer.devices == 1
 

@@ -188,7 +188,7 @@ class Sparse4DCriterion(nn.Module):
         """
         class_weights = self._class_weights(outputs.classification, gt_annotated_class_masks)
         # The counts of every layer in one reduction, the host reads them back once
-        avg_factors = reduce_mean_count(
+        avg_factors = self._normalizer(
             outputs.classification.new_tensor(
                 [float(layer_targets.num_pos) for layer_targets in targets], dtype=torch.float32
             )
@@ -342,6 +342,21 @@ class Sparse4DCriterion(nn.Module):
             )
         return gt_annotated_class_masks.to(device=classification.device, dtype=torch.float32)
 
+    def _normalizer(self, count: Float[torch.Tensor, "*counts"]) -> Float[torch.Tensor, "*counts"]:
+        """Positive counts the losses are divided by.
+
+        Training averages the counts over the ranks (see :func:`reduce_mean_count`). Evaluation
+        averages no gradient, so it uses the counts of the rank, and the ranks of a test run,
+        which may serve different numbers of batches, never wait for each other in a step.
+
+        Args:
+            count: Counts of this rank.
+
+        Returns:
+            The counts to divide by, at least one over the ranks they cover.
+        """
+        return reduce_mean_count(count) if self.training else count.clamp(min=1.0)
+
     def _denoising_losses(
         self,
         denoising: Sparse4DDenoisingOutputs,
@@ -357,7 +372,7 @@ class Sparse4DCriterion(nn.Module):
             The weighted losses of every layer and the positive count they were normalized by.
         """
         positive = denoising.cls_targets.sum(dim=-1) > 0
-        dn_avg_factor = float(reduce_mean_count(positive.sum().float()))
+        dn_avg_factor = float(self._normalizer(positive.sum().float()))
         # A positive is vouched for by its source box, a negative skips the unannotated classes
         cls_weights = torch.where(positive[..., None], 1.0, class_weights[:, None])
         cls_weights = (cls_weights * denoising.cls_weights[..., None]).flatten(end_dim=1)

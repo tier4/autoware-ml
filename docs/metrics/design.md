@@ -54,8 +54,8 @@ A suite runs the standard `torchmetrics` contract across an epoch.
 - `update(eval_output)` runs once per batch on each GPU. It folds the batch into the suite's state
   and never talks to other GPUs. Everything that needs per-frame context that is not a tensor,
   such as the ego pose or the scene's lanelet map, happens here.
-- sync runs once at epoch end, inside `compute`. torchmetrics combines every GPU's state using
-  the reduction declared for each state. This is the only cross-GPU step.
+- sync runs once at epoch end, inside `compute`. The suite combines every GPU's tensor states by
+  their declared reduction and joins its per-frame list states in rank order. This is the only cross-GPU step.
 - `compute()` runs after sync. Components are grouped by their filter, the suite builds one state
   per filter and range window, and every stage-applicable metric evaluates the state its filter
   selects.
@@ -91,13 +91,13 @@ sequenceDiagram
 ## Built-in suites
 
 Each piece of state is registered with `add_state(name, default, dist_reduce_fx)`, the reduce
-function torchmetrics uses to combine that state across GPUs.
+function the suite uses to combine that state across GPUs.
 
 | Suite                                      | `prefix`   | Reads                                   | State (`dist_reduce_fx`)                                  |
 | ------------------------------------------ | ---------- | --------------------------------------- | --------------------------------------------------------- |
 | `Detection3DMetricSuite`                   | `det3d`    | `EvalOutput.detection3d` frames         | per-frame box tensors as list states (`None`)             |
 | `Segmentation3DConfusionMatrixMetricSuite` | `seg3d`    | `EvalOutput.segmentation3d` frames      | one confusion tensor over (filter, range) buckets (`sum`) |
-| `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-bucket statistics of its metrics, held on one process |
+| `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-bucket statistics of its metrics, merged across ranks |
 | `TrackingMetricSuite`                      | `track`    | `EvalOutput.detection3d` with track ids | per-frame box and track id tensors (`None`)               |
 
 - **Confusion counts `sum`.** A confusion matrix is a bounded sufficient statistic, so adding the
@@ -106,8 +106,8 @@ function torchmetrics uses to combine that state across GPUs.
   those states stay per-frame list elements.
 - **Point metrics add frames up.** A point-level metric gets every frame of its buckets at
   `update` and adds it to its statistics, which are all the suite keeps of the frame. The
-  statistics are not synced across ranks, so the suite runs on one process. The raw points of
-  the split are cached, as per-frame list states, only when a metric reads them at epoch end.
+  statistics of the ranks are merged at epoch end. The raw points of the split are cached, as
+  per-frame list states, only when a metric reads them at epoch end, which needs a single GPU.
 - **Filter keep-masks are tensors.** Evaluation filters need the ego pose and the scene's lanelet
   map, which are not tensors, so their keep-masks are computed per frame at `update`. The
   detection suite stores them as boolean states, since DDP gathers only tensors. The segmentation
@@ -154,8 +154,8 @@ optional, so a model fills the one(s) its task produces.
 
 The "Required when" column is what `requirements()` encodes: each suite folds the flags of its
 active components and filters into one `MetricRequirements`, and the first batch fails loud on a
-missing part. A padding frame and a frame between key frames are kept so every rank holds as many
-frames as the others for the gather, and the metrics leave them out.
+missing part. A padding frame and a frame between key frames are kept, so
+the output holds one frame per sample of the batch, and the metrics leave them out.
 
 A metric records its values under bare names such as `mAP_car` in a `MetricReport`. Every
 value travels with a typed `MetricKey` that names the suite `prefix`, the taxonomy `view`, the
@@ -486,23 +486,35 @@ new metric family that needs new state is a new suite, which implements `update`
 
 | Quantity | How it combines across GPUs                                                       |
 | -------- | --------------------------------------------------------------------------------- |
-| Loss     | Lightning reduces the scalar with `sync_dist=True`                                |
-| Metric   | torchmetrics reduces each state by its `dist_reduce_fx`, then `compute` runs once |
+| Loss     | Lightning reduces the scalar with `sync_dist=True`, always set at test            |
+| Metric   | `MetricSuite` combines the states of the ranks once, then `compute` runs          |
 
 Losses are means, so a mean across GPUs is correct. Metrics are not always linear, so each state
-declares how it combines and torchmetrics applies it before computing. After sync the state is
+declares how it combines and the suite applies it before computing. After sync the state is
 identical on every rank, so the result is logged without `sync_dist`.
 
-!!! note "Distributed eval padding"
-    `autoware-ml test` runs on a single device by default, so there is no padding and the metrics
-    are exact. Pass `--use-config-devices` to evaluate on the config's devices. The caveat below
-    only applies when evaluation runs on more than one device, for example validation during
-    multi-GPU training or test with `--use-config-devices` on several GPUs.
+### Test on several GPUs
 
-    Under DDP the validation sampler pads the last batch with repeated frames so the dataset
-    divides evenly across ranks, which double counts at most `world_size - 1` frames. On a normal
-    validation set this is well under a tenth of a percent and is left uncorrected. A detection
-    suite could drop the duplicates by frame id, but a segmentation suite cannot, because its
-    confusion matrix has already pooled the points and a single frame can no longer be removed.
-    Bit exact multi-device eval would instead use a non padding sampler at the datamodule level,
-    which is out of scope for the metrics.
+`autoware-ml test` runs on one GPU unless `trainer.devices` is given, and reports the same metrics
+on any number of GPUs:
+
+- **Every frame is evaluated once.** `BatchShardSampler` gives every rank a consecutive part of the
+  batches one GPU would run, so the model sees the same batches. For a temporal model,
+  `WholeSceneStreamingSampler` keeps every scene whole in one lane. The ranks may run different
+  numbers of batches, so nothing in a test step may wait for another rank.
+- **The suites sync once at epoch end.** All frames of a suite travel in one gather and are joined
+  in rank order, which is the order of one GPU. The statistics of the point metrics are merged in
+  the same order.
+- **Sums do not depend on their order.** The point metrics add floating-point values up in fixed
+  point (`metrics/segmentation3d/fixed_point.py`), so the shares of the ranks add up to exactly the
+  sum of one GPU. A new `FrameStatisticsMetric` has to do the same.
+
+A metric that reads the raw points at epoch end is refused on several GPUs. The logged losses are
+`float32` means over the ranks and agree up to rounding. A temporal model tested with more than one
+lane per GPU visits the scenes in another order than one lane does, so its metrics agree up to
+rounding and the order of equal scores.
+
+!!! note "Validation padding"
+    Validation during multi-GPU training still uses the sampler of Lightning, which repeats frames
+    until every rank holds as many, so it double counts at most `world_size - 1` frames. On a
+    normal validation set this is well under a tenth of a percent and is left uncorrected.

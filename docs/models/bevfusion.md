@@ -62,7 +62,7 @@ autoware-ml test \
     --weights mlruns/bevfusion/NuScenesDataset-base-v1.0.0/nuscenes/lidar_voxel0075_second_secfpn_b16_30e_nuscenes_54m/<run_id>/artifacts/checkpoints/best.ckpt
 ```
 
-Evaluation runs on a single device by default so metrics are deterministic. Pass `--use-config-devices` to keep the `trainer.devices` from the config.
+Evaluation runs on a single device by default. Pass `trainer.devices=<N>` to split it over several, the metrics stay the same (see [Test on several GPUs](../metrics/design.md#test-on-several-gpus)).
 
 ## Deployment
 

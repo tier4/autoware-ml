@@ -16,20 +16,28 @@
 
 from __future__ import annotations
 
+import itertools
+import unittest
+from collections.abc import Callable, Sequence
 from types import MappingProxyType
+from unittest.mock import patch
 
 import numpy as np
 import polars as pl
 import pytest
+from torch.utils.data import Sampler
 from torch.utils.data.distributed import DistributedSampler
 
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
+from autoware_ml.datamodule import samplers
 from autoware_ml.datamodule.base_dataset import ConcatDataset, PaddingSlot
 from autoware_ml.datamodule.samplers import (
     LOW_PEDESTRIAN_CATEGORY,
+    BatchShardSampler,
     DistributedWeightedRandomSampler,
     FrameSamplingConfig,
     GroupStreamingSampler,
+    WholeSceneStreamingSampler,
     compute_frame_sampling_weights,
 )
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
@@ -729,3 +737,136 @@ def test_the_parts_of_a_split_scene_share_the_augmentation_seed_of_the_scene() -
     assert len(sampler.scene_groups) == 4
     assert set(seeds[:6]) == {(0, 0, 0)}
     assert set(seeds[6:]) == {(0, 0, 1)}
+
+
+def _batches(indices: Sequence[int], batch_size: int) -> list[list[int]]:
+    """Cut indices into batches as a dataloader does."""
+    return [
+        list(indices[start : start + batch_size]) for start in range(0, len(indices), batch_size)
+    ]
+
+
+def _per_rank(world_size: int, build: Callable[[], Sampler]) -> list[list[int]]:
+    """The indices every rank of a run would serve.
+
+    Args:
+        world_size: Number of ranks.
+        build: Builds the sampler of the rank the process group reports.
+
+    Returns:
+        The indices of every rank, in rank order.
+    """
+    served = []
+    for rank in range(world_size):
+        with patch.object(samplers, "_world_size_and_rank", return_value=(world_size, rank)):
+            sampler = build()
+        indices = list(sampler)
+        assert len(indices) == len(sampler)
+        served.append(indices)
+    return served
+
+
+class TestBatchShards(unittest.TestCase):
+    """The split of the test batches over the ranks."""
+
+    def test_the_ranks_join_to_the_batches_of_one_rank(self) -> None:
+        """
+        Input: splits of 1 to 13 frames in batches of 1, 2 and 4, served by 1 to 4 ranks.
+        Expected: the ranks, one after another, serve the batches one rank serves, each once.
+        Check: compare the joined batches with those of the whole split, and the number of
+        batches of the ranks, which differ by at most one.
+        """
+        for num_frames, batch_size, world_size in itertools.product(
+            range(1, 14), (1, 2, 4), (1, 2, 3, 4)
+        ):
+            whole = _batches(range(num_frames), batch_size)
+            if len(whole) < world_size:
+                continue
+            with self.subTest(frames=num_frames, batch=batch_size, ranks=world_size):
+                served = _per_rank(
+                    world_size, lambda: BatchShardSampler(range(num_frames), batch_size)
+                )
+                batches = [_batches(rank, batch_size) for rank in served]
+                self.assertEqual([batch for rank in batches for batch in rank], whole)
+                counts = [len(rank) for rank in batches]
+                self.assertLessEqual(max(counts) - min(counts), 1)
+
+    def test_a_rank_without_a_batch_is_refused(self) -> None:
+        """
+        Input: five frames in batches of two for four ranks.
+        Expected: three batches leave a rank idle, so the sampler refuses the layout.
+        Check: a ValueError naming the ranks.
+        """
+        with self.assertRaisesRegex(ValueError, "3 batch.*4 ranks"):
+            _per_rank(4, lambda: BatchShardSampler(range(5), 2))
+
+
+class TestWholeSceneStreaming(unittest.TestCase):
+    """The lanes of the test split of a temporal model."""
+
+    def lanes(self, scene_lengths: list[int], world_size: int, batch_size: int) -> list[list[int]]:
+        """Every lane of every rank, in lane order, with its padding slots.
+
+        Args:
+            scene_lengths: Number of frames of every scene.
+            world_size: Number of ranks.
+            batch_size: Lanes per rank.
+
+        Returns:
+            The indices of every lane.
+        """
+        served = _per_rank(
+            world_size,
+            lambda: WholeSceneStreamingSampler(
+                _FakeScenesDataset(scene_lengths),
+                batch_size,
+                seed=0,
+                consistent_augmentation=False,
+            ),
+        )
+        return [rank[lane::batch_size] for rank in served for lane in range(batch_size)]
+
+    def test_every_lane_holds_whole_scenes_in_the_order_of_the_split(self) -> None:
+        """
+        Input: seven scenes of uneven lengths, in 1 to 7 lanes split over ranks and batches.
+        Expected: the lanes, one after another, hold every frame once in the order of one lane,
+        and each starts at a scene.
+        Check: join the lanes without their padding slots, and look up the first frame of each.
+        """
+        lengths = [3, 9, 1, 4, 4, 12, 2]
+        scene_starts = _FakeScenesDataset(lengths).scene_starts
+        for world_size, batch_size in ((1, 1), (2, 1), (3, 1), (7, 1), (1, 3), (2, 2), (3, 2)):
+            with self.subTest(ranks=world_size, lanes=batch_size):
+                lanes = self.lanes(lengths, world_size, batch_size)
+                real = [[i for i in lane if not isinstance(i, PaddingSlot)] for lane in lanes]
+                self.assertEqual([i for lane in real for i in lane], list(range(sum(lengths))))
+                self.assertTrue(all(lane[0] in scene_starts for lane in real))
+
+    def test_the_cuts_follow_the_frames_and_not_the_number_of_scenes(self) -> None:
+        """
+        Input: one scene of twelve frames followed by four of three, for two ranks.
+        Expected: half of the 24 frames lies at the end of the first scene.
+        Check: each rank serves twelve frames.
+        """
+        lanes = self.lanes([12, 3, 3, 3, 3], world_size=2, batch_size=1)
+        self.assertEqual([len(lane) for lane in lanes], [12, 12])
+
+    def test_only_the_lanes_of_one_rank_are_padded_to_each_other(self) -> None:
+        """
+        Input: scenes of 2, 3, 5 and 5 frames, one per lane, on two ranks of two lanes.
+        Expected: the first rank pads its lane of two frames to three, not to the five of the
+        second rank.
+        Check: the lanes and the kind of the last index of the first one.
+        """
+        lanes = self.lanes([2, 3, 5, 5], world_size=2, batch_size=2)
+        self.assertEqual([len(lane) for lane in lanes], [3, 3, 5, 5])
+        self.assertIsInstance(lanes[0][-1], PaddingSlot)
+
+    def test_fewer_scenes_than_lanes_are_refused(self) -> None:
+        """
+        Input: two scenes of ten frames for three ranks.
+        Expected: a scene is never cut, so one rank would stay idle and the sampler refuses.
+        Check: a ValueError naming the whole scenes.
+        """
+        with self.assertRaisesRegex(ValueError, "2 whole scene"):
+            self.lanes([10, 10], world_size=3, batch_size=1)

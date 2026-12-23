@@ -130,10 +130,13 @@ by at most one frame, and a shorter lane ends with a padding slot that repeats i
 every rank runs the same number of batches and every split serves every frame exactly once as a real
 sample. Its dataloaders take a `StreamingDataLoaderConfig`, which the streaming config composes, and
 the `scene_split_num` of one first splits every scene into that many consecutive streams whose
-lengths differ by at most one. The batch flags the padding slots in `ModelGTBatch.padding_mask`: a
-model leaves them out of its loss, and the logged batch size (`num_supervised_samples()`) and every
-metric suite leave them out. Their frames stay in the eval output, flagged by `is_padding`, so every
-GPU gathers as many frames. A prediction writer drops them by the mask it gets with the batch.
+lengths differ by at most one. The test split is the exception: its `WholeSceneStreamingSampler`
+moves every cut to the nearest scene boundary, so the predictions do not depend on the number of
+GPUs, and pads only the lanes of one GPU to each other. It needs at least one scene per lane. The
+batch flags the padding slots in `ModelGTBatch.padding_mask`: a model leaves them out of its loss,
+and the logged batch size (`num_supervised_samples()`) and every metric suite leave them out. Their
+frames stay in the eval output, flagged by `is_padding`. A prediction writer drops them by the mask
+it gets with the batch.
 Anything that would reorder the frames is refused: frame sampling, a shuffling dataloader and
 `trainer.overfit_batches` (shorten a run with `limit_train_batches` / `limit_val_batches` instead).
 A model config switches to it by composing `/datamodule/streaming@datamodule:

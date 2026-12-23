@@ -24,6 +24,7 @@ collectives.
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 from collections.abc import Sequence
 
 import torch
@@ -130,6 +131,16 @@ def _sharding_worker(rank: int, world_size: int, rank_lanes: tuple[tuple[int, ..
         )
 
 
+def _evaluation_worker(rank: int, world_size: int) -> None:
+    head, outputs, gt = _forward_batch()
+    head.eval()
+    with mock.patch.object(dist, "all_reduce") as all_reduce:
+        loss = _lane_loss(head, outputs, gt, (rank,))
+    case = unittest.TestCase()
+    all_reduce.assert_not_called()
+    case.assertTrue(bool(torch.isfinite(loss)))
+
+
 @unittest.skipUnless(GLOO_AVAILABLE, "gloo backend unavailable")
 class TestSparse4DLossDistributed(unittest.TestCase):
     def test_the_rank_average_of_one_frame_per_rank_is_the_loss_of_the_batch(self) -> None:
@@ -149,3 +160,12 @@ class TestSparse4DLossDistributed(unittest.TestCase):
           average equals the loss of the first frame on one process.
         """
         spawn_gloo_workers(_sharding_worker, ((0,), ()))
+
+    def test_an_evaluation_loss_waits_for_no_other_rank(self) -> None:
+        """
+        Input: two ranks in evaluation mode, each computing the loss of one frame.
+        Expected: the ranks of a test run may serve different numbers of batches, so a step
+          runs no collective.
+        Check: no all_reduce is called and the loss is finite.
+        """
+        spawn_gloo_workers(_evaluation_worker)

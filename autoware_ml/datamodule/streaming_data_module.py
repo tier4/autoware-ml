@@ -22,7 +22,11 @@ from dataclasses import dataclass
 from torch.utils.data import DataLoader
 
 from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
-from autoware_ml.datamodule.samplers import FrameSamplingConfig, GroupStreamingSampler
+from autoware_ml.datamodule.samplers import (
+    FrameSamplingConfig,
+    GroupStreamingSampler,
+    WholeSceneStreamingSampler,
+)
 from autoware_ml.datamodule.sources import DatasetSource
 from autoware_ml.datamodule.splitters.splitter_interface import SplitterInterface
 from autoware_ml.types.dataset import SplitType
@@ -52,7 +56,9 @@ class StreamingDataModule(DataModule):
     A temporal model carries a memory across batches, one per batch position, so every
     dataloader draws from a ``GroupStreamingSampler``, which lays out the lanes and
     reshuffles the scenes of the training split every epoch from ``seed``. The samples it adds
-    only to pad a lane are flagged in ``ModelGTBatch.padding_mask``.
+    only to pad a lane are flagged in ``ModelGTBatch.padding_mask``. The test split keeps every
+    scene whole in one lane (``WholeSceneStreamingSampler``), so its predictions do not depend on
+    the number of ranks.
 
     Whatever else would reorder the frames is refused: frame sampling, a shuffling dataloader
     (which ``DataLoader`` itself refuses next to a sampler) and ``trainer.overfit_batches``, for
@@ -135,11 +141,13 @@ class StreamingDataModule(DataModule):
 
         Returns:
           DataLoader: Dataloader over the concatenated sources of the split, drawing from a
-            ``GroupStreamingSampler`` that reshuffles the scenes of the training split only.
+            ``GroupStreamingSampler`` that reshuffles the scenes of the training split only, or
+            from a ``WholeSceneStreamingSampler`` for the test split.
 
         Raises:
           ValueError: If the split has no dataset or no dataloader settings, if the dataloader
-            shuffles, or if Lightning would swap the sampler for ``trainer.overfit_batches``.
+            shuffles, if Lightning would swap the sampler for ``trainer.overfit_batches``, or if
+            ``scene_split_num`` splits the scenes of the test split.
         """
         dataset = self.datasets.get(split)
         if dataset is None:
@@ -150,14 +158,27 @@ class StreamingDataModule(DataModule):
             raise ValueError(f"Split {split} has no dataloader settings.")
         self._validate_frame_order(split)
 
-        sampler = GroupStreamingSampler(
-            dataset,
-            batch_size=config.batch_size,
-            shuffle=split == SplitType.TRAIN,
-            seed=self.seed,
-            consistent_augmentation=config.stream_consistent_augmentation,
-            scene_split_num=config.scene_split_num,
-        )
+        if split == SplitType.TEST:
+            if config.scene_split_num != 1:
+                raise ValueError(
+                    "The test split streams whole scenes, set scene_split_num of its dataloader "
+                    f"to 1, got {config.scene_split_num}."
+                )
+            sampler = WholeSceneStreamingSampler(
+                dataset,
+                batch_size=config.batch_size,
+                seed=self.seed,
+                consistent_augmentation=config.stream_consistent_augmentation,
+            )
+        else:
+            sampler = GroupStreamingSampler(
+                dataset,
+                batch_size=config.batch_size,
+                shuffle=split == SplitType.TRAIN,
+                seed=self.seed,
+                consistent_augmentation=config.stream_consistent_augmentation,
+                scene_split_num=config.scene_split_num,
+            )
         return DataLoader(
             dataset=dataset,
             collate_fn=dataset.collate_fn,
