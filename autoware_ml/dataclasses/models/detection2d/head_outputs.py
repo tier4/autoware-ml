@@ -83,7 +83,7 @@ class FocalHead2DOutputs(BaseModel):
 
 class RTDETRv2DenoisingOutputs(BaseModel):
     """
-    Dataclass to save the predictions of the denoising queries of an RT-DETRv2 decoder.
+    Dataclass to save the predictions of the denoising queries of an RT-DETRv2 head.
 
     The queries form ``num_groups`` groups of noised copies of the ground truth boxes, each
     group a positive per box, padded to the largest box count of the batch, then as many
@@ -125,7 +125,7 @@ class RTDETRv2DenoisingOutputs(BaseModel):
 
 class RTDETRv2HeadOutputs(BaseModel):
     """
-    Dataclass to save the outputs of an RT-DETRv2 decoder.
+    Dataclass to save the outputs of an RT-DETRv2 head.
 
     Attributes:
       all_cls_scores: Class logits of the matching queries: of every decoder layer in
@@ -149,7 +149,12 @@ class RTDETRv2HeadOutputs(BaseModel):
 
     @model_validator(mode="after")
     def _check_layers_images_and_queries(self) -> RTDETRv2HeadOutputs:
-        """Check that every prediction describes the same images, queries and classes."""
+        """Check that every prediction fits the matching queries.
+
+        The logits and boxes of the matching queries cover the same layers, images and queries;
+        the query selection gives them both, for the same images, queries and classes; the
+        denoising queries cover the same layers, images and classes.
+        """
         if self.all_cls_scores.shape[:3] != self.all_bbox_preds.shape[:3]:
             raise ValueError(
                 "all_cls_scores and all_bbox_preds must cover the same layers, images and "

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Multi-rank tests of the RT-DETRv2 decoder loss normalization.
+"""Multi-rank tests of the RT-DETRv2 head loss normalization.
 
 They spawn gloo process groups on CPU so the collectives of ``reduce_mean_count`` run, and check
 that sharding a batch over the ranks gives the DDP-averaged gradients of the whole batch on one
@@ -28,7 +28,7 @@ from jaxtyping import Float32, Int32
 import torch
 from torch.nn.parallel import DistributedDataParallel
 
-from autoware_ml.models.detection2d.heads.rtdetrv2_decoder import RTDETRv2Decoder
+from autoware_ml.models.detection2d.heads.rtdetrv2.head import RTDETRv2Head
 from autoware_ml.utils.tests.distributed_fixtures import (
     GLOO_AVAILABLE,
     spawn_gloo_workers,
@@ -68,22 +68,22 @@ def _image(
     return feats, labels, boxes
 
 
-def _decoder_loss(
+def _head_loss(
     forward: torch.nn.Module,
-    decoder: RTDETRv2Decoder,
+    head: RTDETRv2Head,
     box_counts: tuple[int, ...],
     ranks: Sequence[int],
 ) -> Float32[torch.Tensor, ""]:
-    """Sum the losses of the decoder on two images per given rank, the second without boxes.
+    """Sum the losses of the head on two images per given rank, the second without boxes.
 
     Every rank gets two images because PyTorch 2.9 on CPU gets the backward of an eval batch
     norm wrong for a batch of one (the gradients of its input, weight and bias) when the
     output gradient comes in the strides of the flattened and permuted tokens.
 
     Args:
-        forward: The module that runs the forward pass: the decoder itself, or the decoder
+        forward: The module that runs the forward pass: the head itself, or the head
             wrapped in ``DistributedDataParallel`` so that its hooks average the gradients.
-        decoder: The decoder whose ``loss`` scores the outputs.
+        head: The head whose ``loss`` scores the outputs.
         box_counts: Number of boxes in the first image of every rank.
         ranks: Ranks whose images make the batch.
 
@@ -102,21 +102,21 @@ def _decoder_loss(
     for sample, (_, image_labels, image_boxes) in enumerate(images):
         labels[sample, : image_labels.shape[0]] = image_labels
         boxes[sample, : image_boxes.shape[0]] = image_boxes
-    losses = decoder.loss(forward(feats), labels, boxes, torch.tensor(counts, dtype=torch.int32))
+    losses = head.loss(forward(feats), labels, boxes, torch.tensor(counts, dtype=torch.int32))
     return sum(losses.values())
 
 
-def _build_decoder() -> RTDETRv2Decoder:
-    """Build a seeded 2-layer decoder whose loss does not depend on how the batch is split.
+def _build_head() -> RTDETRv2Head:
+    """Build a seeded 2-layer head whose loss does not depend on how the batch is split.
 
     Without denoising queries, whose group count follows the largest box count of the batch,
     and with the input batch norms in eval mode, every image is scored on its own.
 
     Returns:
-        The decoder in training, with the same parameters on every call.
+        The head in training, with the same parameters on every call.
     """
     torch.manual_seed(0)
-    decoder = RTDETRv2Decoder(
+    head = RTDETRv2Head(
         num_classes=_NUM_CLASSES,
         hidden_dim=_HIDDEN_DIM,
         num_queries=8,
@@ -127,22 +127,22 @@ def _build_decoder() -> RTDETRv2Decoder:
         dim_feedforward=64,
         num_denoising=0,
     ).train()
-    decoder.input_proj.eval()
-    return decoder
+    head.input_proj.eval()
+    return head
 
 
 def _whole_batch_gradients(box_counts: tuple[int, ...]) -> list[Float32[torch.Tensor, "*shape"]]:
-    """Compute the gradients of the decoder over the whole batch on one process.
+    """Compute the gradients of the head over the whole batch on one process.
 
     Args:
         box_counts: Number of boxes in the first image of every rank.
 
     Returns:
-        The gradient of every parameter of the decoder, without a process group.
+        The gradient of every parameter of the head, without a process group.
     """
-    decoder = _build_decoder()
-    _decoder_loss(decoder, decoder, box_counts, range(len(box_counts))).backward()
-    return [parameter.grad for parameter in decoder.parameters()]
+    head = _build_head()
+    _head_loss(head, head, box_counts, range(len(box_counts))).backward()
+    return [parameter.grad for parameter in head.parameters()]
 
 
 def _gradient_worker(
@@ -159,27 +159,27 @@ def _gradient_worker(
         box_counts: Number of boxes in the first image of every rank.
         whole_gradients: Gradients of the whole batch on one process.
     """
-    decoder = _build_decoder()
+    head = _build_head()
     # The wrapper must outlive the backward pass, which its hooks average over the ranks.
-    ddp_decoder = DistributedDataParallel(decoder)
-    _decoder_loss(ddp_decoder, decoder, box_counts, [rank]).backward()
+    ddp_head = DistributedDataParallel(head)
+    _head_loss(ddp_head, head, box_counts, [rank]).backward()
 
     # A batch of two sums in another order than a batch of four, so the two sides differ by
     # float32 rounding, whose size depends on the CPU. A wrong normalization is off by a
     # factor of the counts.
-    for sharded, whole in zip(decoder.parameters(), whole_gradients):
+    for sharded, whole in zip(head.parameters(), whole_gradients):
         torch.testing.assert_close(sharded.grad, whole, rtol=1e-4, atol=1e-6)
 
 
 @unittest.skipUnless(GLOO_AVAILABLE, "gloo backend unavailable")
-class TestRTDETRv2DecoderLossDistributed(unittest.TestCase):
-    """Multi-rank tests of the RT-DETRv2 decoder loss normalization."""
+class TestRTDETRv2HeadLossDistributed(unittest.TestCase):
+    """Multi-rank tests of the RT-DETRv2 head loss normalization."""
 
     def test_ddp_gradients_match_the_whole_batch_on_one_process(self) -> None:
         """Test that the losses are normalized by the box count of the whole step.
 
         Input: two images per rank, the first with 3 and 1 boxes, 1 and 0, and 0 and 0 on the
-        two ranks and the second without boxes, scored by the decoder under DDP on two ranks
+        two ranks and the second without boxes, scored by the head under DDP on two ranks
         and over the whole batch on one process.
         Expected: the DDP-averaged gradients equal those of the whole batch. Dividing by the
         rank's own count, by the count summed over the ranks, or flooring the averaged
