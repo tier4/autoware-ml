@@ -60,7 +60,6 @@ from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
 from autoware_ml.metrics.class_groups import fold_labels, fold_labels_tensor
 from autoware_ml.metrics.eval_output import MIN_BOX_PARAMS, EvalOutput, MetricRequirements
 from autoware_ml.metrics.report import MetricReport
-from autoware_ml.metrics.segmentation3d.frame_count import FrameCount
 
 StatisticsT = TypeVar("StatisticsT")
 
@@ -90,7 +89,7 @@ def _reduce_scores(
 
 class FramePoints(BaseModel):
     """
-    The cached points of one frame, with the detection ground truth boxes of that frame.
+    The points of one frame, with the detection ground truth boxes of that frame.
 
     Attributes:
       coord: Point coordinates in the frame of the points, ``x``, ``y``, ``z`` first.
@@ -207,6 +206,8 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
     frames arrive one by one at update or as the frames of a state.
     """
 
+    reads_frames = False
+
     @abstractmethod
     def new_statistics(self, view: PointClassView) -> StatisticsT:
         """Build the statistics of a bucket no frame was added to.
@@ -241,7 +242,10 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
         """
 
     def evaluate(self, state: PointCloudSeg3DState, stage: EvalStage) -> MetricReport:
-        """Report from the statistics of the state, adding up its frames if it has none.
+        """Report from the statistics of the state, or add up the frames of one without.
+
+        The suite hands out statistics with every state, a state built by hand may hold
+        frames alone.
 
         Args:
             state: State for one (filter, range) bucket.
@@ -249,23 +253,17 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
 
         Returns:
             This metric's report.
+
+        Raises:
+            KeyError: If the state holds statistics, but none of this metric.
         """
         view = state.class_view
-        statistics = None if state.statistics is None else state.statistics.get(id(self))
-        if statistics is None:
-            statistics = self.new_statistics(view)
-            for frame in state.frames:
-                self.add_frame(statistics, frame, view)
+        if state.statistics is not None:
+            return self.report(state.statistics[id(self)], view)
+        statistics = self.new_statistics(view)
+        for frame in state.frames:
+            self.add_frame(statistics, frame, view)
         return self.report(statistics, view)
-
-
-def _reads_raw_points(component: Metric[Any]) -> bool:
-    """Whether a component needs the points of every frame at epoch end.
-
-    A frame-statistics metric adds each frame up at update, and the frame count reads
-    the number of frames alone.
-    """
-    return not isinstance(component, (FrameStatisticsMetric, FrameCount))
 
 
 _PER_CLASS_VIEW = "per_class"
@@ -308,7 +306,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         grouped_components: list[Metric[PointCloudSeg3DState]] | None = None,
         **kwargs: Any,
     ) -> None:
-        """Validate the taxonomy setup and register the point-cache states.
+        """Validate the taxonomy setup and register the states of the raw point cache.
 
         Args:
             components: Injected point-level metrics, as in :class:`MetricSuite`.
@@ -336,7 +334,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
                 f"{self.num_classes}."
             )
         # The behaviour-group view is served from the same accumulation: labels
-        # are folded at state build, and only the grouped uncertainty scalars
+        # are folded when a frame is sliced, and only the grouped uncertainty scalars
         # (which need the full softmax) are reduced at update alongside the
         # per-class ones. grouped_components read that view under grouped/.
         self._grouped_components = list(grouped_components) if grouped_components else []
@@ -401,7 +399,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
     def _keeps_raw_points(self) -> bool:
         """Whether a component reporting at this stage reads the points at epoch end."""
         return any(
-            _reads_raw_points(component)
+            component.reads_frames
             for component in (*self.active_components(), *self._active_grouped_components())
         )
 
@@ -679,9 +677,8 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         """Add one frame to the statistics of every bucket a frame-statistics metric reports.
 
         The frame is sliced once for every (view, filter, range window) that such a
-        metric of this stage reports, as ``_build_frames`` slices a cached frame, and each
-        metric of the bucket adds the slice to its own statistics. A frame a filter could
-        not cover is left out of that filter's buckets.
+        metric of this stage reports, and each metric of the bucket adds the slice to its
+        own statistics. A frame a filter could not cover is left out of that filter's buckets.
 
         Args:
             coord: Point coordinates of the frame, on the CPU as every other argument.
@@ -697,45 +694,43 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         """
         for view_name, components, view, fold_lut in self._statistics_views():
             confidence_values, entropy_values = scalars[view_name]
-            # Metrics that share a filter and a range window share the sliced frame.
-            buckets: dict[
-                tuple[str, MetricRange | None],
-                tuple[int | None, list[tuple[int, FrameStatisticsMetric[Any]]]],
-            ] = {}
-            for index, component in enumerate(components):
-                if not isinstance(component, FrameStatisticsMetric):
-                    continue
-                if self._stage not in component.stages:
-                    continue
-                column = self._filter_index(component.filter)
+            positions = {id(component): index for index, component in enumerate(components)}
+            for metric_filter, group in self._filter_groups(components):
+                column = self._filter_index(metric_filter)
                 if column is not None and not (available and available[column]):
                     continue
-                windows = (None,) if component.range_invariant else (None, *self.ranges)
-                for metric_range in windows:
-                    buckets.setdefault((component.filter.cache_key, metric_range), (column, []))[
-                        1
-                    ].append((index, component))
-            for (_, metric_range), (column, members) in buckets.items():
-                sliced = self._frame(
-                    coord,
-                    pred,
-                    target,
-                    confidence_values,
-                    entropy_values,
-                    boxes,
-                    labels,
-                    metric_range,
-                    None
-                    if column is None or point_masks is None
-                    else point_masks[:, column].numpy(),
-                    None if column is None or box_masks is None else box_masks[:, column].numpy(),
-                    fold_lut=fold_lut,
-                )
-                for index, component in members:
-                    key = (view_name, index, metric_range)
-                    if key not in self._statistics:
-                        self._statistics[key] = component.new_statistics(view)
-                    component.add_frame(self._statistics[key], sliced, view)
+                for metric_range in (None, *self.ranges):
+                    # Metrics that share a filter and a range window share the sliced frame.
+                    members = [
+                        component
+                        for component in group
+                        if isinstance(component, FrameStatisticsMetric)
+                        and metric_range in self._range_windows(component)
+                    ]
+                    if not members:
+                        continue
+                    sliced = self._frame(
+                        coord,
+                        pred,
+                        target,
+                        confidence_values,
+                        entropy_values,
+                        boxes,
+                        labels,
+                        metric_range,
+                        None
+                        if column is None or point_masks is None
+                        else point_masks[:, column].numpy(),
+                        None
+                        if column is None or box_masks is None
+                        else box_masks[:, column].numpy(),
+                        fold_lut=fold_lut,
+                    )
+                    for component in members:
+                        key = (view_name, positions[id(component)], metric_range)
+                        if key not in self._statistics:
+                            self._statistics[key] = component.new_statistics(view)
+                        component.add_frame(self._statistics[key], sliced, view)
 
     def _bucket_statistics(
         self,
@@ -873,7 +868,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         box_region_mask: np.ndarray | None,
         fold_lut: np.ndarray | None = None,
     ) -> FramePoints:
-        """Slice the cached frame. ``fold_lut`` maps labels onto the grouped view."""
+        """Slice one frame for a bucket. ``fold_lut`` maps labels onto the grouped view."""
         coord_np = coord.numpy()
         boxes_np = boxes.numpy()
         labels_np = labels.numpy()
@@ -893,9 +888,9 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
                 box_keep = box_keep & self._range_mask(boxes_np[:, :2], metric_range)
             boxes_np, labels_np = boxes_np[box_keep], labels_np[box_keep]
 
-        # Nothing sliced away (e.g. the whole-scene, no-range state) shares the cached
+        # Nothing sliced away (e.g. the whole-scene, no-range state) shares the frame's
         # arrays instead of copying them, so those are frozen below: an accidental
-        # in-place edit in a component must not corrupt the epoch's cache.
+        # in-place edit in a component must not reach the other buckets or the cache.
         whole = bool(keep.all())
         pred_np = pred.numpy()
         target_np = target.numpy()
@@ -911,7 +906,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             pred_np = fold_labels(pred_np, fold_lut)
             target_np = fold_labels(target_np, fold_lut)
         # Validated once at update: slicing and folding keep every dtype, rank and row count,
-        # and this runs for every cached frame of every bucket.
+        # and this runs for every frame of every bucket.
         frame = FramePoints.model_construct(
             coord=coord_np,
             pred=pred_np,
@@ -1025,7 +1020,7 @@ def valid_point_mask(
     """Mask of points with an in-range target and prediction (ignore excluded).
 
     Args:
-        frame: Cached frame points.
+        frame: Points of one frame.
         num_classes: Number of trained classes.
         ignore_index: Target value excluded from evaluation.
 
@@ -1078,8 +1073,8 @@ def confidence(
 ) -> Float[np.ndarray, " num_points"]:
     """Per-point max softmax probability.
 
-    Matches the cached :attr:`FramePoints.confidence` for an argmax prediction,
-    which is what a reference implementation of the cache reduction needs.
+    Matches :attr:`FramePoints.confidence` for an argmax prediction, which is what a
+    reference implementation of the reduction at update needs.
 
     Args:
         scores: Softmax scores ``(N, C)``.

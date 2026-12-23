@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for the point-cache segmentation suite and its components.
+"""Unit tests for the point cloud segmentation suite and its components.
 
 The suite and every point-level metric are exercised on hand-built frames, so the
-spatial math (boundary detection, clustering) and the suite's cache plumbing are
+spatial math (boundary detection, clustering) and the suite's bookkeeping are
 pinned without a model or GPU.
 """
 
@@ -125,7 +125,7 @@ def test_error_clusters_clean_prediction() -> None:
     assert out.metric_value(MetricKey(name="error_cluster_count")) == pytest.approx(0.0)
 
 
-def test_suite_caches_frames_and_runs_components() -> None:
+def test_suite_adds_frames_and_runs_components() -> None:
     target = [0] * 5 + [1] * 5
     suite = Segmentation3DPointCloudMetricSuite(
         components=[
@@ -153,7 +153,7 @@ def test_suite_caches_frames_and_runs_components() -> None:
     assert report.metric_value(MetricKey(name="error_rate")) == pytest.approx(0.0)
 
 
-def test_suite_frame_count_reads_the_cache_length() -> None:
+def test_suite_frame_count_counts_every_updated_frame() -> None:
     suite = Segmentation3DPointCloudMetricSuite(
         components=[FrameCount(stages=["test"])],
         num_classes=2,
@@ -828,15 +828,19 @@ class TestFrameStatistics(unittest.TestCase):
             num_classes=4,
             class_names=self.SEG3D_NAMES,
             ranges=(self.NEAR, self.FAR),
-            class_table=Segmentation3DClassTable.from_catalog(
-                {
-                    "ped": {"group": "object"},
-                    "cone": {"group": "object"},
-                    "road": {"group": "flat"},
-                    "sidewalk": {"group": "flat"},
-                },
-                self.SEG3D_NAMES,
-            ),
+            class_table=self._class_table(),
+        )
+
+    def _class_table(self) -> Segmentation3DClassTable:
+        """Two behaviour groups over the four classes."""
+        return Segmentation3DClassTable.from_catalog(
+            {
+                "ped": {"group": "object"},
+                "cone": {"group": "object"},
+                "road": {"group": "flat"},
+                "sidewalk": {"group": "flat"},
+            },
+            self.SEG3D_NAMES,
         )
 
     def _random_frame(self, seed: int):
@@ -987,6 +991,165 @@ class TestFrameStatistics(unittest.TestCase):
                 self.assertEqual(report.metric_value(MetricKey(name="num_frames")), 1.0)
                 if raw_points_reader:
                     self.assertEqual(report.metric_value(MetricKey(name="raw_points")), 2.0)
+
+    def test_a_metric_of_another_stage_caches_no_points(self) -> None:
+        """Test that a raw points reader of another stage does not turn the cache on.
+
+        Input: a suite bound to the test stage with an error cluster metric of that stage and
+            a raw points reader of the validation stage, per class and grouped, given one
+            random frame.
+        Expected: nothing reads the points at this stage, so none are kept.
+        Check: no cached coordinates.
+        """
+        readers = {"components": [], "grouped_components": []}
+        for name in readers:
+            with self.subTest(reader_in=name):
+                components = {
+                    key: [ErrorClusters(stages=["test"])]
+                    + ([RawPointsReader(stages=["val"])] if key == name else [])
+                    for key in readers
+                }
+                suite = Segmentation3DPointCloudMetricSuite(
+                    **components,
+                    num_classes=4,
+                    class_names=self.SEG3D_NAMES,
+                    ranges=(),
+                    class_table=self._class_table(),
+                )
+                suite.bind_stage(EvalStage.TEST)
+                suite.update(segmentation_eval_output([self._random_frame(0)]))
+                self.assertEqual(len(suite.coord), 0)
+
+    def _hand_frame(self, x: float, pred: list[int], score: float):
+        """Seven points and two boxes at ``x``, the second box without a point.
+
+        Three "ped" points lie in the first box, 0.125 m apart, four "road" points follow
+        10 m to 30 m further, the first two 0.125 m apart.
+        """
+        offsets = [0.0, 0.125, 0.25, 10.0, 10.125, 20.0, 30.0]
+        return segmentation_frame(
+            coord=torch.tensor([[x + offset, 0.0, 0.0] for offset in offsets]),
+            pred=torch.tensor(pred),
+            target=torch.tensor([0, 0, 0, 1, 1, 1, 1]),
+            scores=torch.from_numpy(_scores_for(pred, score)).to(torch.float32),
+            gt_boxes=torch.tensor(
+                [[x, 0.0, 0.0, 2.0, 2.0, 2.0, 0.0], [x + 50.0, 0.0, 0.0, 2.0, 2.0, 2.0, 0.0]]
+            ),
+            gt_box_labels=torch.tensor([0, 0]),
+        )
+
+    def test_every_metric_adds_its_frames_up(self) -> None:
+        """Test that every metric reports several frames as one frame holding all their points.
+
+        Input: a frame with three wrong points at high confidence, a frame whose points all
+            carry the ignore index around one box, and a frame with five wrong points at low
+            confidence. A second suite gets the three as one frame, 1000 m apart, so that no
+            neighbourhood or cluster spans two of them.
+        Expected: every count, rate and score is the same, the clusters per frame alone
+            depend on the number of frames with a scored point.
+        Check: the reports agree on every other key; six clusters over two frames; three
+            boxes skipped, one per frame; a tolerant error count of 5.
+        """
+        frames = [
+            self._hand_frame(0.0, [1, 0, 0, 0, 1, 1, 0], 0.98),
+            segmentation_frame(
+                coord=torch.tensor([[1000.0, 0.0, 0.0], [1000.5, 0.0, 0.0]]),
+                pred=torch.tensor([0, 1]),
+                target=torch.tensor([-1, -1]),
+                scores=torch.full((2, 2), 0.5),
+                gt_boxes=torch.tensor([[1000.0, 0.0, 0.0, 2.0, 2.0, 2.0, 0.0]]),
+                gt_box_labels=torch.tensor([0]),
+            ),
+            self._hand_frame(2000.0, [0, 1, 1, 0, 0, 1, 0], 0.6),
+        ]
+        joined = segmentation_frame(
+            **{
+                name: torch.cat([getattr(frame, name) for frame in frames])
+                for name in ("coord", "pred", "target", "scores", "gt_boxes", "gt_box_labels")
+            }
+        )
+        reports = []
+        for batches in (frames, [joined]):
+            suite = Segmentation3DPointCloudMetricSuite(
+                components=[
+                    ErrorClusters(stages=["test"]),
+                    NeighbourhoodTolerantErrorRate(stages=["test"]),
+                    CalibrationError(stages=["test"]),
+                    UncertaintyUsefulness(stages=["test"]),
+                    ConfidentErrorRate(stages=["test"]),
+                    PartialDetection3DScore(
+                        det3d_class_names=DET3D_CLASS_NAMES,
+                        seg3d_class_names=SEG3D_CLASS_NAMES,
+                        class_names=("ped",),
+                        stages=["test"],
+                    ),
+                ],
+                num_classes=2,
+                class_names=SEG3D_CLASS_NAMES,
+                ranges=(),
+            )
+            for frame in batches:
+                suite.update(segmentation_eval_output([frame]))
+            reports.append(suite.result(EvalStage.TEST))
+        one_by_one, at_once = reports
+
+        per_frame = MetricKey(name="error_clusters_per_frame")
+        self.assertEqual(one_by_one.metric_value(per_frame), 6.0 / 2.0)
+        self.assertEqual(one_by_one.metric_names(), at_once.metric_names())
+        for key in at_once.metric_names():
+            if key != per_frame:
+                with self.subTest(key=key):
+                    self.assertAlmostEqual(
+                        one_by_one.metric_value(key), at_once.metric_value(key), places=6
+                    )
+        for name, value in (
+            ("error_cluster_count", 6.0),
+            ("pd_skipped_low_point_boxes", 3.0),
+            ("tolerant_error_count", 5.0),
+        ):
+            self.assertEqual(one_by_one.metric_value(MetricKey(name=name)), value, name)
+
+    def test_a_metric_without_statistics_in_the_state_is_refused(self) -> None:
+        """Test that a metric the suite does not hold fails on a state of the suite.
+
+        Input: the state of a suite that added one frame up, given to an error cluster metric
+            that is not one of its components.
+        Expected: the state holds no statistics of it, so it raises instead of reporting an
+            empty bucket.
+        Check: a KeyError.
+        """
+        suite = self._suite(raw_points_reader=False)
+        suite.bind_stage(EvalStage.TEST)
+        suite.update(segmentation_eval_output([self._random_frame(0)]))
+        with self.assertRaises(KeyError):
+            ErrorClusters(stages=["test"]).evaluate(suite.state_for(None), EvalStage.TEST)
+
+    def test_a_wrong_taxonomy_is_refused_at_the_first_frame(self) -> None:
+        """Test that the partial detection score refuses a grouped view at update.
+
+        Input: a suite with the score among its grouped components, given one frame.
+        Expected: the statistics of the bucket are built at the first frame, so the wrong
+            index space raises there and not at epoch end.
+        Check: a ValueError naming the index space from update.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"])],
+            grouped_components=[
+                PartialDetection3DScore(
+                    det3d_class_names=self.DET3D_NAMES,
+                    seg3d_class_names=self.SEG3D_NAMES,
+                    class_names=self.DET3D_NAMES,
+                    stages=["test"],
+                )
+            ],
+            num_classes=4,
+            class_names=self.SEG3D_NAMES,
+            ranges=(),
+            class_table=self._class_table(),
+        )
+        suite.bind_stage(EvalStage.TEST)
+        with self.assertRaisesRegex(ValueError, "index space"):
+            suite.update(segmentation_eval_output([self._random_frame(0)]))
 
     def test_reset_drops_the_statistics(self) -> None:
         """Test that a reset drops the statistics of the frames seen so far.
