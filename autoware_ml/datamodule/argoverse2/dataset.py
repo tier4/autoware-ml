@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Dataset of the motion task."""
+"""Dataset of the Argoverse 2 motion forecasting scenarios."""
 
 from __future__ import annotations
 
@@ -31,13 +31,14 @@ from autoware_ml.dataclasses.batch.motion import MotionSourceSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.datamodule.base_dataset import BaseDataset
 from autoware_ml.transforms.base import TransformsCompose
+from autoware_ml.types.dataset import DatasetFormat
 
 logger = logging.getLogger(__name__)
 
 
-class MotionDataset(BaseDataset):
+class Argoverse2Dataset(BaseDataset):
     """
-    Dataset serving the scenarios of a motion database, one sample per record.
+    Dataset serving the scenarios of an Argoverse 2 motion database, one sample per record.
 
     A record names the source of its scenario, its files relative to the database root; the
     dataset joins them onto its own root into a MotionSourceSample, and the loading
@@ -90,23 +91,23 @@ class MotionDataset(BaseDataset):
           dataset_records_dataframe: Records of the corpus.
 
         Raises:
-          ValueError: If a record carries no motion column, so the table was not built by
-            a motion database.
+          ValueError: If a record carries no Argoverse 2 scenario, so the table was not built
+            by an Argoverse 2 motion database.
         """
 
         records = dataset_records_dataframe.select(self._SERVED_COLUMNS)
-        motion = pl.col(DatasetTableSchema.MOTION.name)
-        # A null struct may be read back as a struct of null fields. The dataset format is the
-        # one field every motion record sets: a recording dataset leaves its paths null
-        absent = (
-            motion.is_null()
-            | motion.struct.field(MotionDatasetSchema.dataset_format.name).is_null()
+        dataset_format = pl.col(DatasetTableSchema.MOTION.name).struct.field(
+            MotionDatasetSchema.dataset_format.name
         )
-        num_absent = records.select(absent.sum()).item()
-        if num_absent:
+        # A null struct may be read back as a struct of null fields, so a null format also
+        # marks a record without a scenario
+        num_other = records.select(
+            (dataset_format.is_null() | (dataset_format != DatasetFormat.AV2.value)).sum()
+        ).item()
+        if num_other:
             raise ValueError(
-                f"{num_absent} of {len(records)} records carry no motion scenario, the "
-                "record table was not built by a motion database."
+                f"{num_other} of {len(records)} records carry no Argoverse 2 scenario, the "
+                "record table was not built by an Argoverse 2 motion database."
             )
         self.dataset_records_dataframe = records
 
@@ -126,18 +127,11 @@ class MotionDataset(BaseDataset):
         scenario_id = row[DatasetTableSchema.SCENARIO_ID.name]
         timestamp_seconds = row[DatasetTableSchema.TIMESTAMP_SECONDS.name]
         motion = MotionDataModel.load_from_dictionary(row[DatasetTableSchema.MOTION.name])
+        # The record validator sets both paths for an Argoverse 2 scenario, the only format served
         source = MotionSourceSample(
             dataset_format=motion.dataset_format,
-            tracks_path=(
-                str(self.database_root_path / motion.tracks_relative_path)
-                if motion.tracks_relative_path is not None
-                else None
-            ),
-            map_path=(
-                str(self.database_root_path / motion.map_relative_path)
-                if motion.map_relative_path is not None
-                else None
-            ),
+            tracks_path=str(self.database_root_path / motion.tracks_relative_path),
+            map_path=str(self.database_root_path / motion.map_relative_path),
             scenario_key=motion.scenario_key,
             focal_track_id=motion.focal_track_id,
             first_step_index=motion.first_step_index,
