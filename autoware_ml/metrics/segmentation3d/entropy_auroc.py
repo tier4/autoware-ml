@@ -129,7 +129,7 @@ class UncertaintyUsefulness(FrameStatisticsMetric[EntropyStatistics]):
         """Add the entropy of one frame's wrong and correct points.
 
         Args:
-            statistics: Histograms and sums of the bucket so far.
+            statistics: Empty histograms and sums, as ``new_statistics`` built them.
             frame: Points of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """

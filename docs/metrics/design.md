@@ -106,7 +106,8 @@ function torchmetrics uses to combine that state across GPUs.
   those states stay per-frame list elements.
 - **Point metrics add frames up.** A point-level metric gets every frame of its buckets at
   `update` and adds it to its statistics, which are all the suite keeps of the frame. The
-  statistics are not synced across ranks, so the suite runs on one process. The raw points of
+  statistics are not synced across ranks, so the suite runs on one rank; its `frame_workers`
+  processes only compute the statistics of single frames for that rank. The raw points of
   the split are cached, as per-frame list states, only when a metric reads them at epoch end.
 - **Filter keep-masks are tensors.** Evaluation filters need the ego pose and the scene's lanelet
   map, which are not tensors, so their keep-masks are computed per frame at `update`. The
@@ -214,12 +215,22 @@ metrics it was given and runs each one against the state its filter selects. Add
 means adding a `Metric` subclass and listing it in config, never editing the suite.
 
 A point-level metric of the point cloud suite subclasses `FrameStatisticsMetric` and implements
-`new_statistics`, `add_frame` and `report` instead of `evaluate`: the suite hands it each frame
-of a bucket once, in the order the frames were evaluated, and the metric adds the frame to its
-statistics in place. A point metric that implements `evaluate` alone still works and reads
-every frame of its bucket at epoch end; the suite then caches the raw points of the whole split
-for it, 24 bytes per point and 32 bytes with the grouped view. A metric that reads no frame of
-its state, such as the frame count, sets `reads_frames` to False and causes no cache.
+`new_statistics`, `add_frame` and `report` instead of `evaluate`: the suite hands it each frame of
+a bucket once, on empty statistics, and the metric adds the frame to them in place. It must not
+depend on other frames or keep anything on itself. A point metric that implements `evaluate` alone
+still works and reads every frame of its bucket at epoch end; the suite then caches the raw points
+of the whole split for it, 24 bytes per point and 32 bytes with the grouped view. A metric that
+reads no frame of its state, such as the frame count, sets `reads_frames` to False and causes no
+cache.
+
+The suite computes the statistics of each frame on its own and adds them to the totals of the
+bucket in frame order with the metric's `merge_statistics`, which by default adds two statistics
+field by field (arrays, numbers, lists, dictionaries and dataclasses of these). Two arrays must
+have the same shape. Override `merge_statistics` for statistics that are not a sum over frames.
+With `frame_workers: N` on the suite, `N` worker processes slice the frames and compute their
+statistics while the model runs on the next batch; the report is the same for every `N`, and `0`,
+the default, computes in the calling process. The metrics are pickled for the workers, so a metric
+used with `frame_workers` has to pickle.
 
 A filter implements `keep_points` and `keep_boxes`, one mask over the points and one over the
 detection boxes of a frame, and reads what it needs off the frame's `FrameMetaSample`. A filter

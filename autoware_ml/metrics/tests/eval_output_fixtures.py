@@ -16,6 +16,10 @@
 
 from __future__ import annotations
 
+import multiprocessing
+import os
+import signal
+import time
 from collections.abc import Sequence
 
 import torch
@@ -237,7 +241,7 @@ class AddedFrameCounter(FrameStatisticsMetric[list[int]]):
         """Note the number of points of one frame.
 
         Args:
-            statistics: Point counts of the frames added so far.
+            statistics: Empty point counts, as ``new_statistics`` built them.
             frame: Points of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """
@@ -256,3 +260,105 @@ class AddedFrameCounter(FrameStatisticsMetric[list[int]]):
         report = MetricReport()
         report.record("added_frames", float(len(statistics)))
         return report
+
+
+class SlowFrameOrderRecorder(AddedFrameCounter):
+    """A frame-statistics metric that reports the point count of every frame in the order added.
+
+    It takes longer over a frame with more points, so a large frame handed to a worker
+    process finishes after the smaller frames that follow it.
+    """
+
+    seconds_per_point = 0.02
+
+    def add_frame(self, statistics: list[int], frame: FramePoints, view: PointClassView) -> None:
+        """Wait in proportion to the frame's points, then note their number.
+
+        Args:
+            statistics: Empty point counts, as ``new_statistics`` built them.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+        """
+        time.sleep(self.seconds_per_point * frame.coord.shape[0])
+        super().add_frame(statistics, frame, view)
+
+    def report(self, statistics: list[int], view: PointClassView) -> MetricReport:
+        """Report the number of frames and the point count at every position.
+
+        Args:
+            statistics: Point counts of every frame of the bucket, in the order added.
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            ``added_frames`` and one ``points_of_frame_{position}`` per frame.
+        """
+        report = super().report(statistics, view)
+        for position, points in enumerate(statistics):
+            report.record(f"points_of_frame_{position}", float(points))
+        return report
+
+
+class FailingFrameMetric(AddedFrameCounter):
+    """A frame-statistics metric that fails on every frame."""
+
+    def add_frame(self, statistics: list[int], frame: FramePoints, view: PointClassView) -> None:
+        """Fail.
+
+        Args:
+            statistics: Empty point counts, as ``new_statistics`` built them.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+
+        Raises:
+            ValueError: Always.
+        """
+        raise ValueError("this metric fails on every frame")
+
+
+class LargestFrameMetric(AddedFrameCounter):
+    """A frame-statistics metric whose totals are a maximum over the frames, not a sum."""
+
+    def merge_statistics(self, statistics: list[int], frame_statistics: list[int]) -> list[int]:
+        """Keep the larger of the two point counts.
+
+        Args:
+            statistics: The largest point count so far, empty before the first frame.
+            frame_statistics: The point count of one frame.
+
+        Returns:
+            The largest point count.
+        """
+        return [max(statistics + frame_statistics)]
+
+    def report(self, statistics: list[int], view: PointClassView) -> MetricReport:
+        """Report the point counts the statistics hold, added up.
+
+        Args:
+            statistics: The largest point count of the bucket.
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            ``largest_frame``, the point count of the largest frame.
+        """
+        report = MetricReport()
+        report.record("largest_frame", float(sum(statistics)))
+        return report
+
+
+class WorkerKillingMetric(AddedFrameCounter):
+    """A frame-statistics metric that kills the worker process it runs in."""
+
+    def add_frame(self, statistics: list[int], frame: FramePoints, view: PointClassView) -> None:
+        """Kill this process, as the system does when memory runs out.
+
+        Args:
+            statistics: Empty point counts, as ``new_statistics`` built them.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+
+        Raises:
+            RuntimeError: If this is not a worker process.
+        """
+        if multiprocessing.parent_process() is None:
+            raise RuntimeError("only a worker process may be killed")
+        os.kill(os.getpid(), signal.SIGKILL)

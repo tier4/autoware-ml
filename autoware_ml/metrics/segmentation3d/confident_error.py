@@ -87,7 +87,7 @@ class ConfidentErrorRate(FrameStatisticsMetric[ConfidentErrorStatistics]):
         """Add the errors of one frame, split by confidence.
 
         Args:
-            statistics: Counts of the bucket so far.
+            statistics: Empty counts, as ``new_statistics`` built them.
             frame: Points of the frame the bucket's filter and range kept.
             view: Class taxonomy of the bucket.
         """
