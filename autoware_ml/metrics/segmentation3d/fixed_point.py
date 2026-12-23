@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# cspell:ignore rint
 """Sums of per-point values that do not depend on the order of the points.
 
 A floating-point sum rounds after every addition, so adding the frames of a split rank by rank

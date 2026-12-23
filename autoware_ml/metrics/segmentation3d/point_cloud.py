@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# cspell:ignore unsync
 """Test-only point segmentation suite for spatial metrics.
 
 The confusion matrix is enough for IoU, accuracy and precision-recall, but not for the
@@ -599,7 +600,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             gt_boxes=self._needs_boxes(),
         )
 
-    def _require_syncable(self) -> None:
+    def _require_synced_metrics(self) -> None:
         """Refuse to cache raw points on several ranks.
 
         Syncing the cache would replicate the points of the whole split, many gigabytes, onto
@@ -643,7 +644,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
         Args:
             eval_output: The typed eval output the model built for one batch.
         """
-        self._require_syncable()
+        self._require_synced_metrics()
         output = eval_output.segmentation3d
         if output is None:
             raise ValueError(
