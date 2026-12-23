@@ -135,7 +135,9 @@ class RTDETRv2Decoder(nn.Module):
             eval_idx: Decoder layer whose prediction inference returns; negative values count
                 from the end.
             anchor_border_margin: Anchors whose center is closer than this to the image border,
-                in normalized coordinates, are masked out (``eps`` in the official code).
+                in normalized coordinates, are masked out (``eps`` in the official code). Their
+                width and height are checked against the same bounds, which every anchor
+                passes while the margin is below ``BASE_ANCHOR_SIZE``.
 
         Raises:
             ValueError: If ``feat_channels`` and ``feat_strides`` differ in length,
@@ -252,7 +254,9 @@ class RTDETRv2Decoder(nn.Module):
         Args:
             spatial_shapes: ``(height, width)`` of each memory level.
             border_margin: Anchors whose center is closer than this to the image border, in
-                normalized coordinates, are masked out.
+                normalized coordinates, are masked out. Their width and height are checked
+                against the same bounds, which every anchor passes while the margin is below
+                ``BASE_ANCHOR_SIZE``.
 
         Returns:
             The inverse sigmoid of every anchor, +inf for the masked ones, and the mask of the
