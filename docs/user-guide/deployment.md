@@ -310,8 +310,8 @@ run enforces:
   order, or a mapping with the keys in that order.
 - A `DeploymentGraph` module is export-ready as declared (the live submodule or
   the copy its `prepare_for_export()` makes); the framework switches it to eval
-  mode for the export and changes nothing else, and declares the graphs again
-  after replacing a module.
+  mode for the export and the evaluation and changes nothing else, and declares
+  the graphs again after replacing a module.
 
 Each model keeps a graph in an export module, a subclass of `ExportModule`
 (`PTv3EncoderExportModule`, `CenterPointVoxelEncoderExportModule`,

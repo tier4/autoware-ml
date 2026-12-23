@@ -20,7 +20,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 import logging
 from pathlib import Path
-from typing import Literal
 
 from omegaconf import DictConfig, OmegaConf
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -56,7 +55,7 @@ class EvaluationConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     enabled: bool = False
-    split: Literal["test", "val"] = "test"
+    split: EvalStage = EvalStage.TEST
     num_samples: int = Field(default=-1, ge=-1)
 
     @field_validator("num_samples")
@@ -103,11 +102,6 @@ class EvaluationConfig(BaseModel):
             )
         return cfg
 
-    @property
-    def stage(self) -> EvalStage:
-        """The stage whose metric suites score the split."""
-        return EvalStage(self.split)
-
     def dataloader_config(self, datamodule: DataModule) -> DataLoaderConfig | None:
         """Give the dataloader settings the data module has for the split.
 
@@ -117,7 +111,7 @@ class EvaluationConfig(BaseModel):
         Returns:
             The settings, None when the data module configures no dataloader for the split.
         """
-        if self.split == "val":
+        if self.split is EvalStage.VAL:
             return datamodule.validation_dataloader_config
         return datamodule.test_dataloader_config
 
@@ -162,24 +156,25 @@ def check_export_can_be_evaluated(
     """
     declared_deployment(model)
     model_name = type(model).__name__
+    split = cfg.split.value
     if type(model).decode_deployed_outputs is ModuleBaseModel.decode_deployed_outputs:
         raise ValueError(
             f"{_SECTION} scores the deployed outputs of {model_name}, which does not "
             f"implement decode_deployed_outputs(). Implement it, or disable {_SECTION}."
         )
-    if not model.clone_metric_suites(cfg.stage):
+    if not model.clone_metric_suites(cfg.split):
         raise ValueError(
-            f"{_SECTION} scores the {cfg.split} split, but {model_name} has no metric suite "
-            f"that reports at {cfg.split}. Configure one, or disable {_SECTION}."
+            f"{_SECTION} scores the {split} split, but {model_name} has no metric suite "
+            f"that reports at {split}. Configure one, or disable {_SECTION}."
         )
     if cfg.dataloader_config(datamodule) is None:
         raise ValueError(
-            f"{_SECTION} scores the {cfg.split} split, but the data module has no dataloader "
+            f"{_SECTION} scores the {split} split, but the data module has no dataloader "
             f"settings for it. Configure them, or set {_SECTION}.split."
         )
-    if not datamodule.split_datasets(SplitType(cfg.split)):
+    if not datamodule.split_datasets(SplitType(split)):
         raise ValueError(
-            f"{_SECTION} scores the {cfg.split} split, but no dataset source of the data module "
+            f"{_SECTION} scores the {split} split, but no dataset source of the data module "
             f"serves it. Configure one, or set {_SECTION}.split."
         )
 
@@ -199,9 +194,10 @@ def evaluate_export(
     directory.
 
     Args:
-        cfg: The ``deploy.evaluation`` section.
+        cfg: The ``deploy.evaluation`` section, accepted by
+            :func:`check_export_can_be_evaluated` for this model and data module.
         model: The exported model, in eval mode on a CUDA device.
-        datamodule: Data module the split comes from.
+        datamodule: Data module the split comes from, with its record tables prepared.
         artifacts_dir: Directory of the ``<graph name>.engine`` artifacts.
         plugin_libraries: The TensorRT plugin libraries the engines were built with
             (``deploy.tensorrt.plugin_libraries``).
@@ -217,13 +213,12 @@ def evaluate_export(
     runner = TensorRTDeploymentRunner(
         declared_deployment(model), artifacts_dir, model.device, plugin_libraries
     )
-    split = SplitType(cfg.split)
-    datamodule.prepare_data()
-    datamodule.setup_splits((split,))
+    split = SplitType(cfg.split.value)
+    datamodule.split_datasets(split)  # builds the split unless the check did
     dataloader = datamodule.build_dataloader(
         split, replace(cfg.dataloader_config(datamodule), batch_size=1, shuffle=False)
     )
-    results = evaluate_tensorrt_deployment(model, runner, dataloader, cfg.stage, cfg.num_samples)
+    results = evaluate_tensorrt_deployment(model, runner, dataloader, cfg.split, cfg.num_samples)
     settings = {
         "batch_size": 1,
         "device": torch.cuda.get_device_name(model.device),

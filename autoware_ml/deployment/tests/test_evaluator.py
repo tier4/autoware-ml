@@ -44,6 +44,7 @@ from autoware_ml.deployment.tests.evaluation_fixtures import (
     ToyEvalModel,
     ToyPredictions,
     UnscoredModel,
+    ValidationModel,
     build_scale_engine,
 )
 from autoware_ml.metrics.base import EvalStage
@@ -265,36 +266,55 @@ class TestEvaluatePredictions(unittest.TestCase):
         self.assertEqual(self.events, ["reset", "run 2.0", "reset"])
         self.assertEqual(failing.num_runs_in_sequence, 0)
 
-    def test_each_backend_counts_the_samples_it_scored(self) -> None:
-        """Test that the sample count of a result is the count of its own pass.
+    def test_backends_scored_on_different_samples_are_refused(self) -> None:
+        """Test that a comparison of backends that did not score the same samples raises.
 
         Input: a dataloader that gives four batches on the first pass and three on the
             second, of three samples each.
-        Expected: 12 samples for the first backend, 9 for the second.
-        Check: the sample count and ``toy/count`` of both results.
+        Expected: ValueError naming both backends with their sample counts, 12 and 9.
+        Check: the error message.
         """
-        results = evaluate_predictions(
-            self.model,
-            {_TORCH: self.exact.predict, _TENSORRT: self.off.predict},
-            self._reset,
-            _ShrinkingSplit(self.batches),
-            EvalStage.TEST,
-            num_samples=-1,
-        )
-        self.assertEqual([result.num_samples for result in results], [12, 9])
-        self.assertEqual([result.metrics.metric_value(_COUNT) for result in results], [12.0, 9.0])
+        with self.assertRaisesRegex(
+            ValueError, r"scored 12 sample\(s\) on deployed_torch and 9 on tensorrt"
+        ):
+            evaluate_predictions(
+                self.model,
+                {_TORCH: self.exact.predict, _TENSORRT: self.off.predict},
+                self._reset,
+                _ShrinkingSplit(self.batches),
+                EvalStage.TEST,
+                num_samples=-1,
+            )
+
+    def test_a_model_in_training_mode_is_refused(self) -> None:
+        """Test that a model that would preprocess the batches as in training raises.
+
+        Input: the toy model in training mode.
+        Expected: ValueError naming the model, before any backend runs.
+        Check: the error message and that no event was recorded.
+        """
+        self.model.train()
+        with self.assertRaisesRegex(ValueError, "ToyEvalModel is in training mode"):
+            evaluate_predictions(
+                self.model,
+                {_TORCH: self.exact.predict},
+                self._reset,
+                self.batches,
+                EvalStage.TEST,
+                num_samples=-1,
+            )
+        self.assertEqual(self.events, [])
 
     def test_the_sample_limit_stops_after_the_batch_that_reaches_it(self) -> None:
         """Test that ``num_samples`` is checked per batch and the stage names the split.
 
-        Input: four batches of three samples, a limit of four samples, the validation stage.
-        Expected: two batches are scored, six samples, under the ``val`` split, with the
-            suites of the validation stage.
-        Check: the sample count, the split, the scored element count and the stage the
-            model was asked for.
+        Input: four batches of three samples, a limit of four samples, the validation stage
+            and a model whose suite reports at that stage only.
+        Expected: two batches are scored, six samples, under the ``val`` split.
+        Check: the sample count, the split and the scored element count.
         """
         (result,) = evaluate_predictions(
-            self.model,
+            ValidationModel(ScaleWithDropout(), torch.device("cpu")),
             {_TORCH: self.exact.predict},
             self._reset,
             self.batches,
@@ -303,7 +323,6 @@ class TestEvaluatePredictions(unittest.TestCase):
         )
         self.assertEqual((result.split, result.num_samples), (EvalStage.VAL, 6))
         self.assertEqual(result.metrics.metric_value(_COUNT), 6.0)
-        self.assertEqual(self.model.cloned_stages, [EvalStage.VAL])
 
     def test_unsupervised_samples_are_not_counted(self) -> None:
         """Test that the sample count and the limit leave out the samples that are not scored.
@@ -330,21 +349,24 @@ class TestEvaluatePredictions(unittest.TestCase):
     def test_a_split_without_samples_is_refused(self) -> None:
         """Test that an evaluation that scored nothing raises instead of reporting nothing.
 
-        Input: an empty dataloader, four batches with a limit of zero samples, and four
-            batches whose samples are all padding slots or frames between key frames.
-        Expected: ValueError that says no sample was scored on the backend, every time.
+        Input: two backends, and an empty dataloader, four batches with a limit of zero
+            samples, four batches whose samples are all padding slots or frames between key
+            frames, and an iterator over four batches, which gives none on the second pass.
+        Expected: ValueError that says on which backend no sample was scored: the second one
+            for the iterator, the first one otherwise.
         Check: the error message.
         """
-        for batches, num_samples in (
-            ([], -1),
-            (self.batches, 0),
-            (_split(num_unsupervised=3), -1),
+        for name, batches, num_samples, backend in (
+            ("empty", [], -1, _TORCH),
+            ("limit of zero", self.batches, 0, _TORCH),
+            ("no key frame", _split(num_unsupervised=3), -1, _TORCH),
+            ("iterated once", iter(self.batches), -1, _TENSORRT),
         ):
-            with self.subTest(num_batches=len(batches), num_samples=num_samples):
-                with self.assertRaisesRegex(ValueError, "scored no sample on tensorrt"):
+            with self.subTest(split=name):
+                with self.assertRaisesRegex(ValueError, f"scored no sample on {backend.value}"):
                     evaluate_predictions(
                         self.model,
-                        {_TENSORRT: self.exact.predict},
+                        {_TORCH: self.exact.predict, _TENSORRT: self.off.predict},
                         self._reset,
                         batches,
                         EvalStage.TEST,
@@ -373,7 +395,8 @@ class TestEvaluatePredictions(unittest.TestCase):
     def test_an_eval_output_without_a_required_part_names_the_model(self) -> None:
         """Test that a model whose eval output lacks what a suite reads is named.
 
-        Input: a backend whose predictions carry no ``y``, and the toy suite, which needs it.
+        Input: a backend that predicts ``y`` and a second one whose predictions carry none,
+            and the toy suite, which needs it.
         Expected: ValueError naming the suite, the missing part and the model.
         Check: the error message.
         """
@@ -396,7 +419,7 @@ class TestEvaluatePredictions(unittest.TestCase):
         ):
             evaluate_predictions(
                 self.model,
-                {_TORCH: predict_nothing},
+                {_TORCH: self.exact.predict, _TENSORRT: predict_nothing},
                 self._reset,
                 self.batches,
                 EvalStage.TEST,
@@ -422,7 +445,7 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
         Expected: the result of the graphs in PyTorch, then the TensorRT result, both on 12
             samples with no error against the targets; the module ends in eval mode, every
             batch was decoded in inference mode, the deployment was reset before and after
-            each backend, and the headline metric of the two backends is logged.
+            each backend, and the headline metric is logged with one column per backend.
         Check: the backends, sample counts and errors of the results, the module's mode, the
             recorded inference modes, the number of resets and the logged comparison.
         """
@@ -431,13 +454,32 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
             results = evaluate_tensorrt_deployment(
                 self.model, self.runner, self.batches, EvalStage.TEST, num_samples=-1
             )
-        self.assertIn("toy/error", "\n".join(logs.output))
+        self.assertRegex(
+            "\n".join(logs.output),
+            r"deployed_torch +tensorrt\n.*toy/error +0\.0000 +0\.0000",
+        )
         self.assertEqual(self.model.num_resets, 4)
         self.assertFalse(self.module.training)
         self.assertEqual(self.model.inference_modes, [True] * 8)
         self.assertEqual([result.backend for result in results], [_TORCH, _TENSORRT])
         self.assertEqual([result.num_samples for result in results], [12, 12])
         self.assertEqual([result.metrics.metric_value(_ERROR) for result in results], [0.0, 0.0])
+
+    def test_the_stage_and_the_sample_limit_hold_for_both_backends(self) -> None:
+        """Test that the two backends are scored at the asked stage, up to the limit.
+
+        Input: four batches of three samples, a limit of four samples, the validation stage
+            and a model whose suite reports at that stage only.
+        Expected: both backends score two batches, six samples, under the ``val`` split.
+        Check: the split and the sample count of both results.
+        """
+        model = ValidationModel(self.module, torch.device("cpu"))
+        results = evaluate_tensorrt_deployment(
+            model, self.runner, self.batches, EvalStage.VAL, num_samples=4
+        )
+        self.assertEqual(
+            [(result.split, result.num_samples) for result in results], [(EvalStage.VAL, 6)] * 2
+        )
 
     def test_each_backend_is_scored_on_its_own_outputs(self) -> None:
         """Test that the two results come from the two backends, not from one of them twice.
