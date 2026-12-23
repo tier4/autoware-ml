@@ -344,21 +344,64 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
         assert loaded.point_cloud_data is not None
         self.assertEqual(len(loaded.point_cloud_data), NUM_POINTS)
 
-    def test_rejects_a_record_kept_in_another_frame_than_its_point_cloud(self) -> None:
+    def test_moves_the_current_frame_into_the_frame_of_its_record(self) -> None:
         """
-        Input: a current frame whose record is kept 2 m off the sensor frame of its point file,
-        as a database storing its boxes in the ego frame declares it.
-        Expected: the loader raises instead of serving points that would not line up with the
-        boxes of the record.
+        Input: a current frame whose points are stored at (1, 1, 1) in a sensor frame with y
+        forward, 2 m above the frame of its record, which has x forward.
+        Expected: the points are served in the frame of the record, where the boxes are: 1 m
+        ahead, 1 m to the right and 3 m up.
         """
-        offset = torch.eye(4, dtype=torch.float32)
-        offset[2, 3] = -2.0
+        record_to_sensor = torch.eye(4, dtype=torch.float32)
+        record_to_sensor[:3, :3] = torch.tensor(
+            [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+        )
+        record_to_sensor[2, 3] = -2.0
         frames = [
-            self.write_frame(0, time_offset=0.0)._replace(lidar_sensor_to_lidar_sweep_matrix=offset)
+            self.write_frame(1, time_offset=0.0)._replace(
+                lidar_sensor_to_lidar_sweep_matrix=record_to_sensor
+            )
         ]
 
-        with self.assertRaisesRegex(ValueError, "not stored in the frame of its record"):
-            self.build_sample(frames)
+        loaded = self.build_sample(frames)
+
+        assert loaded.point_cloud_data is not None
+        torch.testing.assert_close(
+            loaded.point_cloud_data.points[:, :3],
+            torch.tensor([1.0, -1.0, 3.0]).expand(NUM_POINTS, 3),
+        )
+
+    def test_removes_the_points_around_the_sensor_of_a_record_kept_in_another_frame(self) -> None:
+        """
+        Input: a point 0.5 m from the sensor and a point 10 m behind it, of a record whose frame
+        has its origin 10 m behind the sensor, read with a removal radius of 1 m.
+        Expected: the removal radius is centred on the sensor: the point next to it is removed
+        and the point at the origin of the record is kept.
+        """
+        path = self.root / "offset.bin"
+        points = np.zeros((2, 5), dtype=np.float32)
+        points[0, :2] = 0.5
+        points[1, 0] = -10.0
+        points.tofile(path)
+        record_to_sensor = torch.eye(4, dtype=torch.float32)
+        record_to_sensor[0, 3] = -10.0
+        frame = self.write_frame(0, time_offset=0.0)._replace(
+            point_cloud_path=str(path), lidar_sensor_to_lidar_sweep_matrix=record_to_sensor
+        )
+        sample = ModelGTSample(
+            lidar_point_cloud_samples=[frame],
+            image_samples=None,
+            point_cloud_data=None,
+            camera_image_data=None,
+            detection3d_gt_bboxes_3d=None,
+            segmentation3d_gt_sample=None,
+        )
+
+        loaded = LoadPointsFromFile(use_dim=(0, 1, 2, 3), bev_remove_radius=1.0)(sample)
+
+        assert loaded.point_cloud_data is not None
+        torch.testing.assert_close(
+            loaded.point_cloud_data.points[:, :3], torch.tensor([[0.0, 0.0, 0.0]])
+        )
 
     def test_rejects_a_column_the_frame_does_not_store(self) -> None:
         """

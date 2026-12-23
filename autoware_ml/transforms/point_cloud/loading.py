@@ -288,6 +288,22 @@ class LoadPointsFromFile(BaseTransform):
             timestamp=lidar_point_cloud_sample.timestamp,
         )
 
+    @staticmethod
+    def move_to_record_frame(
+        points_data: BasePoints, lidar_point_cloud_sample: LiDARPointCloudSample
+    ) -> None:
+        """Move the points of a stored frame, in place, into the frame of their record.
+
+        Args:
+            points_data: Points of the frame as its file stores them.
+            lidar_point_cloud_sample: Stored frame of the points, with the transformation from
+                the frame of the record to the frame of its file.
+        """
+        record_to_stored = lidar_point_cloud_sample.lidar_sensor_to_lidar_sweep_matrix
+        # Invert p_stored = R @ p_record + t: subtract t first, then P @ R applies R^T to each row
+        points_data.translate(-record_to_stored[:3, 3])
+        points_data.rotate(record_to_stored[:3, :3])
+
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Load point data from the current sample at the current sweep.
 
@@ -298,26 +314,22 @@ class LoadPointsFromFile(BaseTransform):
             Updated ModelGTSample instance with a loaded `point_cloud_data` array.
 
         Raises:
-            ValueError: If the sample has no lidar frame, or its record is kept in another frame
-                than the one the point cloud is stored in.
+            ValueError: If the sample has no lidar frame.
         """
         if not model_gt_sample.lidar_point_cloud_samples:
             raise ValueError("No lidar point cloud samples found in the ModelGTSample.")
 
-        # The first frame of the record is the current frame, served as it is stored
+        # The first frame of the record is the current frame
         current_frame = model_gt_sample.lidar_point_cloud_samples[0]
+        lidar_points = self.load_points_from_samples(0, model_gt_sample.lidar_point_cloud_samples)
+        # The points around the sensor are told apart in the frame the file is stored in
+        far_from_origin = self.far_from_origin(lidar_points)
+        # A database can keep its records, with their boxes and camera projections, in another
+        # frame than the one of its point files
         frame_to_sensor = current_frame.lidar_sensor_to_lidar_sweep_matrix
         if not torch.equal(frame_to_sensor, torch.eye(4, dtype=frame_to_sensor.dtype)):
-            raise ValueError(
-                f"The point cloud {current_frame.point_cloud_path} is not stored in the frame of "
-                "its record, whose boxes and camera projections would not line up with the "
-                "points. Read the points of a database that keeps its records in the frame of "
-                "its lidar files."
-            )
-        lidar_points = self.load_points_from_samples(0, model_gt_sample.lidar_point_cloud_samples)
-        return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(
-            self.far_from_origin(lidar_points)
-        )
+            self.move_to_record_frame(lidar_points, current_frame)
+        return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(far_from_origin)
 
 
 class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
@@ -433,13 +445,9 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
             # Transform from the lidar sweep frame to the current lidar frame using the provided
             # transformation matrices.
             # Check https://github.com/open-mmlab/mmdetection3d/issues/3054
-            sweep_lidar_sample = model_gt_sample.lidar_point_cloud_samples[sweep_index]
-            translation_vector = sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix[:3, 3]
-            rotation_matrix = sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix[:3, :3]
-            # Subtract first, sensor to lidar
-            sweep_points.translate(-translation_vector)
-            # Rotate: P @ R (Lidar_to_sweep) equivalent to R^T (sweep_to_lidar) @ P
-            sweep_points.rotate(rotation_matrix)
+            self.move_to_record_frame(
+                sweep_points, model_gt_sample.lidar_point_cloud_samples[sweep_index]
+            )
             concat_points.append(sweep_points)
 
         # Concatenate all points from the current frame and the selected sweeps

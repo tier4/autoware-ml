@@ -53,8 +53,24 @@ LIDAR_CHANNEL = LidarChannel.LIDAR_TOP
 # TODO(KSeangTan): Same memory concern as MAX_SWEEPS in t4records_generator.py: the window sets
 # the size of every record and the table is collected whole before it is written.
 MAX_SWEEPS = 10
-# Frames a record can keep its boxes in: the sensor frame of the lidar or the ego frame
-RECORD_COORDINATE_SYSTEMS = (CoordinateSystem.LIDAR_COMMON, CoordinateSystem.EGO)
+# Frames a record can keep its boxes in: the sensor frame of the lidar, that frame turned to x
+# forward, or the ego frame
+RECORD_COORDINATE_SYSTEMS = (
+    CoordinateSystem.LIDAR_COMMON,
+    CoordinateSystem.LIDAR_FORWARD,
+    CoordinateSystem.EGO,
+)
+# Quarter turn about the vertical axis from the sensor frame of LIDAR_TOP, x right and y forward,
+# to x forward and y left: a point (x, y, z) becomes (y, -x, z)
+LIDAR_SENSOR_TO_LIDAR_FORWARD_MATRIX = np.array(
+    [
+        [0.0, 1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ],
+    dtype=np.float64,
+)
 
 
 class NuScenesRecordsGenerator:
@@ -68,9 +84,14 @@ class NuScenesRecordsGenerator:
     the lidar to camera projections and the pose of its lidar frame are all given in it.
 
     - ``LIDAR_COMMON``: the sensor frame of LIDAR_TOP, y forward, as the lidar files are stored.
+    - ``LIDAR_FORWARD``: the sensor frame of LIDAR_TOP turned by a quarter about its vertical
+      axis, x forward and y left as the T4 databases, with the origin left at the sensor.
     - ``EGO``: the ego frame of the sample, x forward from the rear axle on the ground, as the
-      T4 databases store their records. The lidar files stay in the sensor frame, so the lidar
-      frame of the record carries the transformation from the ego frame to the sensor.
+      T4 databases store their records.
+
+    The lidar files stay in the sensor frame, so the lidar frame of a record kept in another
+    frame carries the transformation from the frame of the record to the sensor, which the
+    point loader undoes.
     """
 
     def __init__(
@@ -90,7 +111,8 @@ class NuScenesRecordsGenerator:
             set the sweep window on either side of a sample and the sampling step.
           lidar_pointcloud_num_features: Number of features of the lidar pointcloud.
           box3d_pipelines: List of box3d pipelines to process the box3d annotations.
-          box3d_coordinate: Frame of the records, ``LIDAR_COMMON`` or ``EGO``.
+          box3d_coordinate: Frame of the records, ``LIDAR_COMMON``, ``LIDAR_FORWARD`` or
+            ``EGO``.
 
         Raises:
           ValueError: If the records cannot be kept in the given frame.
@@ -363,6 +385,11 @@ class NuScenesRecordsGenerator:
             for box in box3d:
                 box.rotate(Quaternion(cs_record["rotation"]))
                 box.translate(np.asarray(cs_record["translation"], dtype=np.float64))
+        if self.box3d_coordinate is CoordinateSystem.LIDAR_FORWARD:
+            # The turn moves the center and the heading of a box, its size belongs to the box
+            sensor_to_forward = Quaternion(matrix=LIDAR_SENSOR_TO_LIDAR_FORWARD_MATRIX[:3, :3])
+            for box in box3d:
+                box.rotate(sensor_to_forward)
 
         ego_pose_record = self.nusc.get("ego_pose", sd_record["ego_pose_token"])
         lidar_frame_ego_pose_to_global_matrix = convert_quaternion_to_matrix(
@@ -409,12 +436,15 @@ class NuScenesRecordsGenerator:
 
         Returns:
           Float64[np.ndarray, "4 4"]: The mounting of the lidar for records in the sensor
-            frame, the identity for records in the ego frame.
+            frame, the mounting after the turn back to the sensor frame for records in the
+            forward frame, the identity for records in the ego frame.
         """
 
         if self.box3d_coordinate is CoordinateSystem.EGO:
             return np.eye(4, dtype=np.float64)
-        return lidar_sensor_to_ego_pose_matrix
+        return lidar_sensor_to_ego_pose_matrix @ self.record_frame_to_lidar_sensor_matrix(
+            lidar_sensor_to_ego_pose_matrix
+        )
 
     def record_frame_to_lidar_sensor_matrix(
         self, lidar_sensor_to_ego_pose_matrix: Float64[np.ndarray, "4 4"]
@@ -428,12 +458,16 @@ class NuScenesRecordsGenerator:
             ego pose.
 
         Returns:
-          Float64[np.ndarray, "4 4"]: The identity for records in the sensor frame, the inverse
-            of the mounting for records in the ego frame.
+          Float64[np.ndarray, "4 4"]: The identity for records in the sensor frame, the turn
+            back to the sensor frame for records in the forward frame, the inverse of the
+            mounting for records in the ego frame.
         """
 
         if self.box3d_coordinate is CoordinateSystem.EGO:
             return np.linalg.inv(lidar_sensor_to_ego_pose_matrix)
+        if self.box3d_coordinate is CoordinateSystem.LIDAR_FORWARD:
+            # The inverse of a rotation is its transpose
+            return LIDAR_SENSOR_TO_LIDAR_FORWARD_MATRIX.T
         return np.eye(4, dtype=np.float64)
 
     def _compute_sensor_transformation_matrices(

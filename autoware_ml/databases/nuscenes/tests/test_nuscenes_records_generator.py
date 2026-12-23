@@ -176,7 +176,7 @@ class TestNuScenesRecordsGenerator(unittest.TestCase):
     def test_a_frame_the_records_cannot_be_kept_in_is_rejected(self) -> None:
         """
         Input: a generator asked to keep its records in the global frame.
-        Expected: it raises, the records are kept in the sensor frame or in the ego frame.
+        Expected: it raises, the records are kept in a frame of the lidar or in the ego frame.
         """
         with self.assertRaisesRegex(ValueError, "kept in one of"):
             NuScenesRecordsGenerator(
@@ -321,7 +321,8 @@ class _SensorDevkit:
 
 
 class TestNuScenesRecordFrame(unittest.TestCase):
-    """The generator keeps a record in the sensor frame of the lidar or in the ego frame."""
+    """The generator keeps a record in the sensor frame of the lidar, turned or not, or in the
+    ego frame."""
 
     def build_record(self, box3d_coordinate: CoordinateSystem) -> T4SampleRecord:
         """Record of the one sample of the stub, kept in the given frame."""
@@ -368,6 +369,32 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         )
         np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_lidar_sweep_matrix, np.eye(4))
 
+    def test_the_forward_frame_turns_the_boxes_about_the_lidar(self) -> None:
+        """
+        Input: the sample of the stub, its record kept in the sensor frame turned to x forward.
+        Expected: the box is 10 m ahead, 2 m to the right and 1 m below the lidar, heads and
+        drives along the x axis and keeps its length and width. The frame of the record keeps
+        the origin of the lidar with the axes of the ego frame, and the lidar frame carries the
+        turn back to the sensor frame of the point file.
+        """
+        record = self.build_record(CoordinateSystem.LIDAR_FORWARD)
+
+        box = record.boxes_3d_data_model[0]
+        np.testing.assert_allclose(
+            box.box3d_params, [10.0, -2.0, -1.0, 4.0, 2.0, 1.5, 0.0, _SPEED, 0.0, 0.0], atol=1e-9
+        )
+        self.assertEqual(box.box3d_coordinate, CoordinateSystem.LIDAR_FORWARD.name)
+        lidar_frame = record.lidar_frame_data_models[0]
+        forward_to_ego = np.eye(4)
+        forward_to_ego[:3, 3] = _LIDAR_TRANSLATION
+        np.testing.assert_allclose(
+            lidar_frame.lidar_sensor_to_ego_pose_matrix, forward_to_ego, atol=1e-9
+        )
+        np.testing.assert_array_equal(
+            lidar_frame.lidar_sensor_to_lidar_sweep_matrix @ [10.0, -2.0, -1.0, 1.0],
+            [2.0, 10.0, -1.0, 1.0],
+        )
+
     def test_the_ego_frame_moves_the_boxes_by_the_mounting_of_the_lidar(self) -> None:
         """
         Input: the sample of the stub, its record kept in the ego frame.
@@ -389,14 +416,15 @@ class TestNuScenesRecordFrame(unittest.TestCase):
             ego_to_sensor @ [11.0, -2.0, 1.0, 1.0], [2.0, 10.0, -1.0, 1.0], atol=1e-9
         )
 
-    def test_the_box_projects_to_the_same_pixel_from_either_frame(self) -> None:
+    def test_the_box_projects_to_the_same_pixel_from_every_frame(self) -> None:
         """
-        Input: the records of the stub sample in the sensor frame and in the ego frame.
+        Input: the records of the stub sample in the sensor frame, in the sensor frame turned
+        to x forward and in the ego frame.
         Expected: the lidar to image projection of each record puts the center of its box on
         the same pixel, 9.5 m in front of the camera, 2 m to its right and 0.5 m below it.
         """
         expected_pixel = [1000.0 * 2.0 / 9.5 + 800.0, 1000.0 * 0.5 / 9.5 + 450.0]
-        for box3d_coordinate in (CoordinateSystem.LIDAR_COMMON, CoordinateSystem.EGO):
+        for box3d_coordinate in nuscenes_records_generator.RECORD_COORDINATE_SYSTEMS:
             with self.subTest(box3d_coordinate=box3d_coordinate):
                 record = self.build_record(box3d_coordinate)
                 center = np.append(record.boxes_3d_data_model[0].box3d_params[:3], 1.0)
