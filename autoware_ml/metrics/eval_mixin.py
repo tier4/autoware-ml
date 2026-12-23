@@ -42,8 +42,8 @@ from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.metrics.base import EvalStage, MetricSuite
 from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.reporting import collect_suite_results, raise_on_missing_requirements
 from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
+from autoware_ml.metrics.report import MetricReport
 
 logger = logging.getLogger(__name__)
 
@@ -248,12 +248,23 @@ class MetricEvalMixin:
         )
         eval_output = self.build_eval_output(batch, self.decode_outputs(batch, raw_outputs))
         if batch_idx == 0:
-            raise_on_missing_requirements(suites, eval_output, model_name=type(self).__name__)
+            self._check_requirements(list(suites), eval_output)
         for suite in suites:
             suite.update(eval_output)
 
+    def _check_requirements(self, suites: list[MetricSuite], eval_output: EvalOutput) -> None:
+        for suite in suites:
+            missing = suite.requirements().check_requirements(eval_output)
+            if missing:
+                raise ValueError(
+                    f"Suite {type(suite).__name__!r} needs {list(missing)}, found neither in the "
+                    f"predictions of {type(self).__name__} nor in the batch."
+                )
+
     def _log_metrics(self, stage: EvalStage) -> None:
-        report = collect_suite_results(self._stage_suites(stage), stage)
+        report = MetricReport()
+        for suite in self._stage_suites(stage):
+            report.merge(suite.result(stage), prefix=suite.prefix)
         if not len(report):
             return
         # Values are already global and identical on every rank after sync, so no sync_dist.
