@@ -318,7 +318,7 @@ class TestNuScenesDatabaseHash(unittest.TestCase):
         root_path: str = "/data/nuscenes",
         cache_path: str | None = None,
         lidar_pointcloud_num_features: int = 5,
-        box3d_coordinate: CoordinateSystem | str = CoordinateSystem.LIDAR_COMMON,
+        box3d_coordinate: CoordinateSystem | str = CoordinateSystem.LIDAR_FORWARD,
     ) -> NuScenesDataset:
         """Build a NuScenesDataset without scenarios, which need the devkit tables."""
         return NuScenesDataset(
@@ -337,19 +337,14 @@ class TestNuScenesDatabaseHash(unittest.TestCase):
 
     def test_hash_tracks_the_frame_of_the_records(self) -> None:
         """
-        Input: three nuScenes databases alike but for the frame they keep their records in.
-        Expected: every hash is its own, so records in one frame are never read from the cache
-        of records in another.
+        Input: two nuScenes databases alike but for the frame they keep their records in.
+        Expected: their hashes differ, so records in the ego frame are never read from the
+        cache of records in the forward frame of the lidar.
         """
-        hashes = {
-            self._build_database(box3d_coordinate=box3d_coordinate).database_hash
-            for box3d_coordinate in (
-                CoordinateSystem.LIDAR_COMMON,
-                CoordinateSystem.LIDAR_FORWARD,
-                CoordinateSystem.EGO,
-            )
-        }
-        self.assertEqual(len(hashes), 3)
+        self.assertNotEqual(
+            self._build_database(box3d_coordinate=CoordinateSystem.LIDAR_FORWARD).database_hash,
+            self._build_database(box3d_coordinate=CoordinateSystem.EGO).database_hash,
+        )
 
     def test_rejects_a_frame_that_is_not_an_enum_member(self) -> None:
         """

@@ -118,9 +118,9 @@ class NuScenesDataset(BaseDatabase):
           lidar_intensity_scale: Intensity value of the strongest return in the stored point
             clouds.
           box3d_coordinate: Frame the records keep their boxes, camera projections and frame
-            pose in: ``LIDAR_COMMON`` for the sensor frame of LIDAR_TOP, ``LIDAR_FORWARD`` for
-            that frame turned to x forward, ``EGO`` for the ego frame, as the T4 databases
-            store theirs. See ``NuScenesRecordsGenerator``.
+            pose in: ``LIDAR_FORWARD`` for the sensor frame of LIDAR_TOP turned to x forward,
+            ``EGO`` for the ego frame, as the T4 databases store theirs. See
+            ``NuScenesRecordsGenerator``.
 
         Raises:
           TypeError: If the frame is not a member of ``CoordinateSystem``. A plain string is

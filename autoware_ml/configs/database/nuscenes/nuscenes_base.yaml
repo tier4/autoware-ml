@@ -21,14 +21,14 @@ lidar_pointcloud_num_features: 5
 # Intensity of the strongest return in the stored point clouds
 lidar_intensity_scale: 255.0
 
-# Frame the records keep their boxes, camera projections and frame pose in:
-# - lidar_common: the sensor frame of LIDAR_TOP, y forward, the frame of the stored point clouds.
-# - lidar_forward: that frame turned to x forward and y left, with its origin left at the lidar.
-# - ego: the ego frame, x forward from the rear axle on the ground, as the T4 databases.
-# The point loader moves the stored points into the frame of the records.
+# Frame the records keep their boxes, camera projections and frame pose in, both with x forward
+# and y left as the T4 databases:
+# - lidar_forward: the sensor frame of LIDAR_TOP turned to x forward, its origin left at the lidar.
+# - ego: the ego frame, from the rear axle on the ground.
+# The point clouds are stored with y forward, the point loader moves them into this frame.
 box3d_coordinate:
   _target_: autoware_ml.types.spatial.CoordinateSystem
-  _args_: [lidar_common]
+  _args_: [lidar_forward]
 
 # Processor settings
 num_workers: 16

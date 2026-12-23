@@ -101,17 +101,16 @@ A record lives in one frame: its boxes, its lidar to camera projections and the 
 above start from it. For the T4 databases it is the frame of the merged cloud, base_link. The
 nuScenes database chooses it with `box3d_coordinate`:
 
-| `box3d_coordinate` | Frame of the record                                                         |
-| ------------------ | --------------------------------------------------------------------------- |
-| `lidar_common`     | Sensor frame of `LIDAR_TOP`: x right, y forward                             |
-| `lidar_forward`    | Sensor frame of `LIDAR_TOP` turned to x forward and y left, origin unmoved  |
-| `ego`              | Ego frame: x forward from the rear axle on the ground, as base_link         |
+| `box3d_coordinate` | Frame of the record                                                        |
+| ------------------ | -------------------------------------------------------------------------- |
+| `lidar_forward`    | Sensor frame of `LIDAR_TOP` turned to x forward and y left, origin unmoved |
+| `ego`              | Ego frame: x forward from the rear axle on the ground, as base_link        |
 
-`lidar_forward` and `ego` give nuScenes the axes of the T4 databases, so a model trains both
-together. A turn of the frame moves the center, the yaw and the velocity of a box and leaves
-its length and width alone. The nuScenes point clouds stay in the sensor frame: the first lidar
-frame of a record declares the way to it in its sweep transform and `LoadPointsFromFile` moves
-the points into the frame of the record.
+Both give nuScenes the axes of the T4 databases, so a model trains both together. No record is
+kept in the sensor frame the point clouds are stored in, x right and y forward. A turn of the
+frame moves the center, the yaw and the velocity of a box and leaves its length and width
+alone. The first lidar frame of a record declares the way to the sensor frame in its sweep
+transform and `LoadPointsFromFile` moves the points into the frame of the record.
 
 Every blob path of a record (point clouds, source indexes, semantic masks and the
 `image_relative_path` of the image frames) is stored relative to the root of the database that
@@ -168,7 +167,7 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 | `box3d_num_radar_points`   | `Int32`              | Number of radar points in the box                                                                                                                                                                              |
 | `box3d_valid`              | `Boolean`            | Validity flag for this annotation                                                                                                                                                                              |
 | `box3d_attributes`         | `List(String)`       | Attribute tags associated with this box                                                                                                                                                                        |
-| `box3d_coordinate`         | `String`             | Frame of the record the box is in: `LIDAR_COMMON` for the frame of the lidar, `LIDAR_FORWARD` for that frame turned to x forward, `EGO` for the ego frame                                                      |
+| `box3d_coordinate`         | `String`             | Frame of the record the box is in: `LIDAR_COMMON` for the merged cloud of a T4 database, `LIDAR_FORWARD` for the nuScenes lidar turned to x forward, `EGO` for the ego frame                                   |
 
 ### `motion` struct fields
 
