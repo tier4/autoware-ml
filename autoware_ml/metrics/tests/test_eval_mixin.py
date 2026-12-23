@@ -12,14 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for how a model hands its metric suites to the eval mixin."""
+"""Unit tests for how a model hands its metric suites to the eval mixin, checks what they read
+and merges their results."""
 
 import unittest
+
+import torch
 
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
 from autoware_ml.metrics.eval_mixin import MetricEvalMixin
+from autoware_ml.metrics.eval_output import EvalOutput, Segmentation3DEvalOutput
+from autoware_ml.metrics.segmentation3d.iou import IoU
+from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
+from autoware_ml.metrics.tests.eval_output_fixtures import (
+    detection_eval_output,
+    detection_frame,
+    prediction,
+    segmentation_frame,
+)
 
 
 _LOGGER = "autoware_ml.metrics.eval_mixin"
@@ -88,6 +100,90 @@ class TestMetricSuitesArgument(unittest.TestCase):
 
         for stage in (EvalStage.VAL, EvalStage.TEST):
             self.assertEqual(len(host._stage_suites(stage)), 0)
+
+
+class TestSuiteSteps(unittest.TestCase):
+    """The check and the merge the Lightning loop and the evaluation of an export share."""
+
+    def setUp(self) -> None:
+        """Build two suites and the eval output of one frame with one matched car."""
+        self.detection = Detection3DMetricSuite(components=[MeanAP()], class_names=("car",))
+        self.segmentation = Segmentation3DConfusionMatrixMetricSuite(
+            components=[IoU()], num_classes=2, class_names=("road", "car")
+        )
+        box = torch.tensor([[10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0]])
+        self.detection_only = detection_eval_output(
+            [
+                detection_frame(
+                    prediction(box, torch.tensor([0.9]), torch.tensor([0])),
+                    gt_boxes=box,
+                    gt_labels=torch.tensor([0]),
+                )
+            ]
+        )
+
+    def test_a_missing_part_names_the_suite_the_part_and_the_model(self) -> None:
+        """Test that every suite is checked, and the one with a missing part is named.
+
+        Input: the two suites in both orders and an eval output with detection frames only.
+        Expected: ValueError naming the segmentation suite, its frames and the model.
+        Check: the error message, for the segmentation suite in the first and the last place.
+        """
+        for suites in (
+            [self.detection, self.segmentation],
+            [self.segmentation, self.detection],
+        ):
+            with (
+                self.subTest(first=type(suites[0]).__name__),
+                self.assertRaisesRegex(
+                    ValueError,
+                    r"'Segmentation3DConfusionMatrixMetricSuite' needs "
+                    r"\['segmentation3d frames'\], found neither in the predictions of _Host "
+                    r"nor in the batch\.",
+                ),
+            ):
+                _Host().raise_on_missing_requirements(suites, self.detection_only)
+
+    def test_the_results_of_every_suite_are_reported_under_its_prefix(self) -> None:
+        """Test that one report holds the values of both suites, each under its prefix.
+
+        Input: the two suites after one update with the same eval output.
+        Expected: keys under ``det3d/`` and under ``seg3d/``; the matched car gives mAP 1 and
+            the two correct points mIoU 1.
+        Check: the prefixes of the keys and the two values.
+        """
+        points = segmentation_frame(
+            pred=torch.tensor([0, 1]), target=torch.tensor([0, 1]), coord=torch.zeros((2, 3))
+        )
+        eval_output = EvalOutput(
+            detection3d=self.detection_only.detection3d,
+            segmentation3d=Segmentation3DEvalOutput(frames=[points]),
+        )
+        for suite in (self.detection, self.segmentation):
+            suite.update(eval_output)
+        report = _Host.collect_suite_results([self.detection, self.segmentation], EvalStage.TEST)
+        values = {str(key): report.metric_value(key) for key in report.metric_names()}
+        self.assertEqual({name.split("/")[0] for name in values}, {"det3d", "seg3d"})
+        self.assertAlmostEqual(values["det3d/mAP"], 1.0)
+        self.assertAlmostEqual(values["seg3d/mIoU"], 1.0)
+
+    def test_a_stage_no_component_reports_at_gives_an_empty_report(self) -> None:
+        """Test that the stage is passed to every suite, not assumed.
+
+        Input: two suites whose only component runs at test, one reported for val and one for
+            test.
+        Expected: no values for val, the mAP for test.
+        Check: the length of the two reports.
+        """
+        lengths = {}
+        for stage in (EvalStage.VAL, EvalStage.TEST):
+            suite = Detection3DMetricSuite(
+                components=[MeanAP(stages=["test"])], class_names=("car",)
+            )
+            suite.update(self.detection_only)
+            lengths[stage] = len(_Host.collect_suite_results([suite], stage))
+        self.assertEqual(lengths[EvalStage.VAL], 0)
+        self.assertGreater(lengths[EvalStage.TEST], 0)
 
 
 if __name__ == "__main__":

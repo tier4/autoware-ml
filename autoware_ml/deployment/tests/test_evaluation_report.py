@@ -39,7 +39,6 @@ from autoware_ml.metrics.detection3d.mean_ap import MeanAP
 from autoware_ml.metrics.detection3d.nds import Nds
 from autoware_ml.metrics.detection3d.suite import Detection3DMetricSuite
 from autoware_ml.metrics.report import MetricKey, MetricReport
-from autoware_ml.metrics.reporting import collect_suite_results
 from autoware_ml.metrics.segmentation3d.iou import IoU
 from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCloudMetricSuite
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
@@ -198,7 +197,8 @@ class TestHeadlineKeys(unittest.TestCase):
         ):
             with self.subTest(suite=type(suite).__name__):
                 self.assertEqual(suite.headline_metrics, expected)
-                report = collect_suite_results([suite], EvalStage.TEST)
+                report = MetricReport()
+                report.merge(suite.result(EvalStage.TEST), prefix=suite.prefix)
                 names = {key.name for key in headline_keys(report, [suite])}
                 self.assertEqual(names, set(expected))
 

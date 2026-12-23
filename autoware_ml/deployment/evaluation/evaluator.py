@@ -41,7 +41,6 @@ from autoware_ml.deployment.evaluation.report import (
 )
 from autoware_ml.deployment.graphs import run_deployment_in_torch
 from autoware_ml.metrics.base import EvalStage
-from autoware_ml.metrics.reporting import collect_suite_results, raise_on_missing_requirements
 from autoware_ml.models.module_base_model import ModuleBaseModel
 
 logger = logging.getLogger(__name__)
@@ -107,9 +106,7 @@ def evaluate_predictions(
                 )
                 eval_output = model.build_eval_output(batch, predict(batch))
                 if index == 0:
-                    raise_on_missing_requirements(
-                        suites, eval_output, model_name=type(model).__name__
-                    )
+                    model.raise_on_missing_requirements(suites, eval_output)
                 for suite in suites:
                     suite.update(eval_output)
                 num_scored += collated.num_supervised_samples()
@@ -129,7 +126,7 @@ def evaluate_predictions(
         logger.info(
             "Backend '%s' evaluated on %d %s sample(s).", backend.value, num_scored, stage.value
         )
-        report = collect_suite_results(suites, stage)
+        report = model.collect_suite_results(suites, stage)
         results.append(
             EvaluationResult(
                 backend=backend,
