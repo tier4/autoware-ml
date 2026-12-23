@@ -24,8 +24,8 @@ detection GT boxes. The two uncertainty scalars are reduced from the softmax at 
 full ``(N, C)`` distribution is never kept.
 
 A :class:`FrameStatisticsMetric` gets every frame of its buckets at update and adds it to
-its statistics, which are all the suite keeps of that frame. A metric that implements
-``evaluate`` alone reads every frame at epoch end, and only for such a metric the suite
+its statistics, which are all the suite keeps of that frame. A metric whose ``reads_frames``
+is True, the default, reads every frame at epoch end, and only for such a metric the suite
 caches the points of the whole split.
 
 A grouped view folds the labels onto the behaviour taxonomy when a frame is sliced and
@@ -198,8 +198,9 @@ class FrameStatisticsMetric(Metric[PointCloudSeg3DState], Generic[StatisticsT]):
 
     The suite hands every frame of a bucket to ``add_frame`` at update and keeps the
     statistics alone, so the points of a frame are released before the next frame
-    arrives. A metric that implements ``evaluate`` itself reads every frame at epoch
-    end instead, and the suite then holds the points of the whole split for it.
+    arrives. A metric whose ``reads_frames`` is True, the default of :class:`Metric`,
+    reads every frame at epoch end instead, and the suite then holds the points of the
+    whole split for it.
 
     ``add_frame`` changes the statistics in place and sees the frames in the order
     they were evaluated, so a floating-point sum comes out the same whether the

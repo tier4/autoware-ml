@@ -198,15 +198,15 @@ class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
 
     def test_frame_is_validated_at_update_before_anything_is_kept(self) -> None:
         """
-        Input: a frame whose coordinates carry two columns, built unchecked because the typed
-        eval output already rejects it.
+        Input: a suite that caches the raw points, and a frame whose coordinates carry two
+        columns, built unchecked because the typed eval output already rejects it.
         Expected: update validates the frame once and raises before anything is kept, since every
         bucket slices the frame unchecked.
         Check: ValueError naming coord, and no statistics, no cached array, no counted frame and
         no frame afterwards.
         """
         suite = Segmentation3DPointCloudMetricSuite(
-            components=[ErrorClusters(stages=["test"])],
+            components=[ErrorClusters(stages=["test"]), RawPointsReader(stages=["test"])],
             num_classes=4,
             class_names=NAMES,
             ranges=(),
@@ -237,15 +237,16 @@ class TestPointSuiteValidatesAtUpdate(unittest.TestCase):
 
     def test_grouped_view_is_validated_at_update_before_anything_is_kept(self) -> None:
         """
-        Input: a grouped suite and one valid frame of two points, with the score reduction
-        patched to return the grouped confidence and entropy of one point only.
+        Input: a grouped suite that caches the raw points and one valid frame of two points,
+        with the score reduction patched to return the grouped confidence and entropy of one
+        point only.
         Expected: update validates the grouped view next to the per-class one, so the frame
         raises before either view is kept.
         Check: ValueError naming confidence, and no statistics, no cached array of either view
         and no counted frame afterwards.
         """
         suite = Segmentation3DPointCloudMetricSuite(
-            components=[ErrorClusters(stages=["test"])],
+            components=[ErrorClusters(stages=["test"]), RawPointsReader(stages=["test"])],
             grouped_components=[ErrorClusters(stages=["test"])],
             num_classes=4,
             class_names=NAMES,

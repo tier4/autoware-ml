@@ -55,6 +55,7 @@ from autoware_ml.metrics.segmentation3d.spatial import (
 )
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.metrics.tests.eval_output_fixtures import (
+    AddedFrameCounter,
     RawPointsReader,
     segmentation_eval_output,
     segmentation_frame,
@@ -1019,6 +1020,64 @@ class TestFrameStatistics(unittest.TestCase):
                 suite.bind_stage(EvalStage.TEST)
                 suite.update(segmentation_eval_output([self._random_frame(0)]))
                 self.assertEqual(len(suite.coord), 0)
+
+    def test_a_grouped_reader_alone_caches_the_points(self) -> None:
+        """Test that a raw points reader of the grouped view turns the cache on.
+
+        Input: a suite whose only reader is a grouped raw points reader of the test stage,
+            next to a per-class error cluster metric, given one random frame.
+        Expected: the frame is cached and the reader gets all its points.
+        Check: one cached frame, and its number of points under the grouped view.
+        """
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[ErrorClusters(stages=["test"])],
+            grouped_components=[RawPointsReader(stages=["test"])],
+            num_classes=4,
+            class_names=self.SEG3D_NAMES,
+            ranges=(),
+            class_table=self._class_table(),
+        )
+        suite.bind_stage(EvalStage.TEST)
+        frame = self._random_frame(0)
+        suite.update(segmentation_eval_output([frame]))
+        self.assertEqual(len(suite.coord), 1)
+        report = suite.result(EvalStage.TEST)
+        self.assertEqual(
+            report.metric_value(MetricKey(name="raw_points", view="grouped")),
+            float(frame.coord.shape[0]),
+        )
+
+    def test_statistics_exist_only_for_the_reported_buckets(self) -> None:
+        """Test that a frame is added only to the buckets the report reads.
+
+        Input: a suite bound to the test stage with two range windows and three frame
+            counters: one of the validation stage, one of the test stage, and one of the
+            test stage whose value does not depend on the range; given one random frame.
+        Expected: nothing for the first, every window for the second, the whole range alone
+            for the third.
+        Check: the component position and range window of every statistics entry.
+        """
+
+        class RangeInvariantCounter(AddedFrameCounter):
+            range_invariant = True
+
+        ranges = (MetricRange("0-30m", 0.0, 30.0), MetricRange("30-80m", 30.0, 80.0))
+        suite = Segmentation3DPointCloudMetricSuite(
+            components=[
+                AddedFrameCounter(stages=["val"]),
+                AddedFrameCounter(stages=["test"]),
+                RangeInvariantCounter(stages=["test"]),
+            ],
+            num_classes=4,
+            class_names=self.SEG3D_NAMES,
+            ranges=ranges,
+        )
+        suite.bind_stage(EvalStage.TEST)
+        suite.update(segmentation_eval_output([self._random_frame(0)]))
+        self.assertCountEqual(
+            [(position, metric_range) for _, position, metric_range in suite._statistics],
+            [(1, None), (1, ranges[0]), (1, ranges[1]), (2, None)],
+        )
 
     def _hand_frame(self, x: float, pred: list[int], score: float):
         """Seven points and two boxes at ``x``, the second box without a point.
