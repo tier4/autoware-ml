@@ -7,6 +7,13 @@ copyright = """
 Copyright &copy; 2026 TIER IV, Inc.
 """
 
+extra_css = [
+  # Centers the figures of the metrics pages
+  "stylesheets/metrics.css",
+  # Font of the Mermaid diagrams of every page
+  "stylesheets/mermaid.css",
+]
+
 nav = [
   { "Home" = "index.md" },
   { "Getting Started" = [
@@ -16,10 +23,16 @@ nav = [
   ]},
   { "Framework" = [
     { "Design" = "framework/design.md" },
-    { "Metrics" = "framework/metrics.md" },
     { "Visualization" = "framework/visualization.md" },
     { "Identity" = "framework/identity.md" },
     { "Troubleshooting" = "framework/troubleshooting.md" },
+  ]},
+  { "Metrics" = [
+    { "Design" = "metrics/design.md" },
+    { "Detection" = "metrics/detection_3d.md" },
+    { "Segmentation" = "metrics/segmentation_3d.md" },
+    { "Tracking" = "metrics/tracking_3d.md" },
+    { "Prediction" = "metrics/prediction.md" },
   ]},
   { "Databases" = [
     { "Design" = "databases/design.md" },
@@ -43,6 +56,7 @@ nav = [
     { "FRNet" = "models/frnet.md" },
     { "PointTransformerV3" = "models/ptv3.md" },
     { "LitePT" = "models/litept.md" },
+    { "Sparse4D" = "models/sparse4d.md" },
   ]},
   { "Contributing" = [
     { "Contribution Overview" = "contributing/contribution-overview.md" },
@@ -75,15 +89,8 @@ features = [
     "search.highlight",
 ]
 
-[[project.theme.palette]]
-scheme = "default"
-toggle.icon = "lucide/sun"
-toggle.name = "Switch to dark mode"
-
-[[project.theme.palette]]
+[project.theme.palette]
 scheme = "slate"
-toggle.icon = "lucide/moon"
-toggle.name = "Switch to light mode"
 
 [[project.extra.social]]
 icon = "fontawesome/brands/github"

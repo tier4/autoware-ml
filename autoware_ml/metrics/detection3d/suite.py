@@ -464,7 +464,8 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         if frame_meta is None:
             raise ValueError(
                 "The collision provider reads the ego pose and lanelet map path of every "
-                "frame, the model's build_eval_output must attach the frame metadata."
+                "frame, which the eval output copies from the batch: the dataset must supply "
+                "the frame metadata."
             )
         return frame_meta
 

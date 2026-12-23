@@ -74,7 +74,8 @@ class MyModel(ModuleBaseModel):
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
         points = multi_task_batch_inputs.multi_task_gt_batch.point_cloud_gt_batch.points
-        probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
+        # The metrics decode outside autocast, where the softmax would keep half precision.
+        probs = torch.softmax(outputs.segmentation3d().logits, dim=1, dtype=torch.float32)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
                 pred_labels=probs.argmax(dim=1),
@@ -105,9 +106,11 @@ class MyModel(ModuleBaseModel):
    the model predicts, and `decode_outputs()` returns a `ModelPredictions` for the predict
    step. A task the model does not predict stays unset.
 
-5. **Metrics read `build_eval_output()`** - At validation and test the mixin feeds the typed
-   `EvalOutput` it returns into every attached metric suite, see
-   [Metrics](../framework/metrics.md).
+5. **Metrics read the predictions** - At validation and test the mixin decodes the outputs
+   with `decode_outputs()` and pairs the predictions with the ground truth in
+   `build_eval_output()`, whose typed `EvalOutput` goes into every attached metric suite. The
+   default pairs the 3D detection and 3D segmentation predictions, so most models do not
+   override it, see [Metrics](../metrics/design.md).
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
    `_partial_: true` in the YAML config. Override `build_optimizer_groups()` to expose parameter
@@ -170,7 +173,9 @@ record and returns them as a `ModelGTSample`.
 ### Data Flow
 
 ```text
-get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward() -> compute_metrics() / build_eval_output() / decode_outputs()
+get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward()
+forward() -> compute_metrics()                        # losses
+forward() -> decode_outputs() -> build_eval_output()  # predictions, then the metric suites
 ```
 
 1. `get_data_sample()`: return the sensor file paths, calibration and annotations of a record
@@ -180,10 +185,11 @@ get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batc
 4. `ModuleBaseModel.on_after_batch_transfer()`: run the `DataPreprocessor` of the model, which
    turns the batch into the typed `ModelBatchInputs`
 5. `forward()`: model inference/training forward pass
-6. `compute_metrics()` returns the losses, `build_eval_output()` feeds the metric suites at
-   validation and test, and `decode_outputs()` formats the predictions of the predict step. The
-   model owns any output shaping (e.g., voxel-to-point scatter for segmentation) directly
-   inside these methods
+6. `compute_metrics()` returns the losses and `decode_outputs()` gives the predictions, which
+   the predict step returns. The model owns any output shaping (e.g., voxel-to-point scatter
+   for segmentation) directly inside these two methods
+7. `build_eval_output()` pairs the predictions with the ground truth for the metric suites at
+   validation and test
 
 ### Supporting a New Database or Annotation
 
@@ -467,8 +473,7 @@ data_preprocessor:
     the data they change replaced.
 
 Output-side shaping (logits -> probabilities, decoder scatter, voxel-to-point mapping, etc.) belongs
-**inside the model** - in `forward()`, `compute_metrics()`, `build_eval_output()` or
-`decode_outputs()`.
+**inside the model** - in `forward()`, `compute_metrics()` or `decode_outputs()`.
 
 ## Step 6: Train and Deploy
 
