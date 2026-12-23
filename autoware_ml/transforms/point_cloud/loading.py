@@ -289,15 +289,15 @@ class LoadPointsFromFile(BaseTransform):
         )
 
     @staticmethod
-    def undo_transformation(
+    def apply_inverse_rigid_transform(
         points_data: BasePoints, source_to_points_matrix: Float32[Tensor, "4 4"]
     ) -> None:
-        """Move points, in place, back to the frame a transformation starts from.
+        """Move points, in place, to the frame a rigid transformation starts from.
 
         Args:
             points_data: Points in the frame the transformation ends in.
-            source_to_points_matrix: Transformation from the frame to move the points into to
-                the frame they are in.
+            source_to_points_matrix: Rigid transformation from the frame to move the points
+                into to the frame they are in.
         """
         # Invert p = R @ p_source + t: subtract t first, then P @ R applies R^T to each row
         points_data.translate(-source_to_points_matrix[:3, 3])
@@ -324,13 +324,13 @@ class LoadPointsFromFile(BaseTransform):
         # The points around the sensor are told apart in the frame the file is stored in
         far_from_origin = self.far_from_origin(lidar_points)
         # The file stores the points in its own frame, the boxes and camera projections are in
-        # the frame of the parquet. The matrix goes from that frame to the file, so undoing it
+        # the frame of the parquet. The matrix goes from that frame to the file, so its inverse
         # brings the points of the file into the frame of the parquet
         box3d_coordinate_to_sensor = current_frame.box3d_coordinate_to_lidar_sensor_matrix
         if not torch.equal(
             box3d_coordinate_to_sensor, torch.eye(4, dtype=box3d_coordinate_to_sensor.dtype)
         ):
-            self.undo_transformation(lidar_points, box3d_coordinate_to_sensor)
+            self.apply_inverse_rigid_transform(lidar_points, box3d_coordinate_to_sensor)
         return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(far_from_origin)
 
 
@@ -453,7 +453,7 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
             # The sweep transform starts at the frame the current point file is stored in, which
             # the current frame has left for the frame of its parquet
             sweep_lidar_sample = model_gt_sample.lidar_point_cloud_samples[sweep_index]
-            self.undo_transformation(
+            self.apply_inverse_rigid_transform(
                 sweep_points,
                 sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix @ box3d_coordinate_to_sensor,
             )
