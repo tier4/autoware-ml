@@ -21,7 +21,9 @@ pairs the predictions with the ground truth in ``build_eval_output``, which give
 :class:`~autoware_ml.metrics.eval_output.EvalOutput`. It checks every
 suite's requirements against the first batch, resets each suite at epoch start,
 calls ``update`` per batch, and ``result`` at epoch end, logging under
-``{split}/{prefix}/{key}``.
+``{split}/{prefix}/{key}``. A test report holds tens of thousands of values, too many for the
+experiment logger to take one by one, so it is written whole to ``test_metrics.csv`` in the root
+directory of the trainer, and only its headline values are logged.
 
 Each suite is cloned per stage and registered as a submodule, so Lightning moves
 its state to the right device. torchmetrics owns the cross-GPU sync, which runs
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import torch.nn as nn
@@ -44,6 +47,8 @@ from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.metrics.report import MetricReport
+
+TEST_METRICS_FILENAME = "test_metrics.csv"
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +239,7 @@ class MetricEvalMixin:
         self._log_metrics(EvalStage.VAL)
 
     def on_test_epoch_end(self) -> None:
-        """Combine, compute, and log the test metrics."""
+        """Combine and compute the test metrics, write them all and log the headline ones."""
         self._log_metrics(EvalStage.TEST)
 
     def _update_metrics(self, stage: EvalStage, outputs: Any, batch: Any, batch_idx: int) -> None:
@@ -267,5 +272,12 @@ class MetricEvalMixin:
             report.merge(suite.result(stage), prefix=suite.prefix)
         if not len(report):
             return
-        # Values are already global and identical on every rank after sync, so no sync_dist.
+        # Values are already global and identical on every rank after sync, so rank zero writes
+        # the file and the logging needs no sync_dist.
+        if stage is EvalStage.TEST:
+            if self.trainer.is_global_zero:
+                path = Path(self.trainer.default_root_dir) / TEST_METRICS_FILENAME
+                report.write_csv(path, stage.value)
+                logger.info("Wrote all %d test metrics to %s", len(report), path)
+            report = report.headline()
         self.log_dict(report.to_log_dict(stage.value), on_step=False, on_epoch=True, logger=True)
