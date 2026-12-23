@@ -35,7 +35,7 @@ from autoware_ml.deployment.graphs import (
     GraphTensor,
     run_deployment_in_torch,
 )
-from autoware_ml.deployment.tests.tensorrt_fixtures import build_engine
+from autoware_ml.deployment.tests.tensorrt_fixtures import export_and_build_engine
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
 
@@ -142,21 +142,8 @@ class TestTensorRTDeploymentRunner(unittest.TestCase):
             current CUDA device by its index, as its engines are.
         Check: both outputs and the runner's ``device``.
         """
-        axis = {"min_shape": [1], "opt_shape": [3], "max_shape": [8]}
         for graph in self.deployment.graphs:
-            onnx_path = self.tmp_path / f"{graph.name}.onnx"
-            torch.onnx.export(
-                graph.module,
-                (torch.ones(3),),
-                str(onnx_path),
-                input_names=list(graph.input_names),
-                output_names=list(graph.output_names),
-                dynamic_axes={name: {0: "n"} for name in (*graph.input_names, *graph.output_names)},
-                opset_version=17,
-                dynamo=False,
-            )
-            build_engine(onnx_path, {name: axis for name in graph.input_names})
-            graph.module.to("cuda")
+            export_and_build_engine(graph, self.tmp_path)
 
         cuda = torch.device("cuda")
         runner = TensorRTDeploymentRunner(self.deployment, self.tmp_path, cuda)

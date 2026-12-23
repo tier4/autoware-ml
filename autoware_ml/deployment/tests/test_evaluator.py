@@ -43,6 +43,7 @@ from autoware_ml.deployment.tests.evaluation_fixtures import (
     ToyEvalBatch,
     ToyEvalModel,
     ToyPredictions,
+    UnscoredModel,
     build_scale_engine,
 )
 from autoware_ml.metrics.base import EvalStage
@@ -54,6 +55,8 @@ _ERROR = MetricKey(name="error", prefix="toy")
 _COUNT = MetricKey(name="count", prefix="toy")
 _TORCH = EvaluationBackend.DEPLOYED_TORCH
 _TENSORRT = EvaluationBackend.TENSORRT
+
+_REPORT_LOGGER = "autoware_ml.deployment.evaluation.report"
 
 
 class _SequencePredictor:
@@ -327,12 +330,17 @@ class TestEvaluatePredictions(unittest.TestCase):
     def test_a_split_without_samples_is_refused(self) -> None:
         """Test that an evaluation that scored nothing raises instead of reporting nothing.
 
-        Input: an empty dataloader, and four batches with a limit of zero samples.
-        Expected: ValueError that says no sample was scored on the backend, both times.
+        Input: an empty dataloader, four batches with a limit of zero samples, and four
+            batches whose samples are all padding slots or frames between key frames.
+        Expected: ValueError that says no sample was scored on the backend, every time.
         Check: the error message.
         """
-        for batches, num_samples in (([], -1), (self.batches, 0)):
-            with self.subTest(num_samples=num_samples):
+        for batches, num_samples in (
+            ([], -1),
+            (self.batches, 0),
+            (_split(num_unsupervised=3), -1),
+        ):
+            with self.subTest(num_batches=len(batches), num_samples=num_samples):
                 with self.assertRaisesRegex(ValueError, "scored no sample on tensorrt"):
                     evaluate_predictions(
                         self.model,
@@ -342,6 +350,25 @@ class TestEvaluatePredictions(unittest.TestCase):
                         EvalStage.TEST,
                         num_samples,
                     )
+
+    def test_a_model_without_a_suite_for_the_stage_is_refused(self) -> None:
+        """Test that an evaluation without a metric suite raises instead of reporting nothing.
+
+        Input: a model that has no suite for the validation stage.
+        Expected: ValueError naming the model and the stage, before any backend runs.
+        Check: the error message and that no event was recorded.
+        """
+        model = UnscoredModel(ScaleWithDropout(), torch.device("cpu"))
+        with self.assertRaisesRegex(ValueError, "UnscoredModel has no metric suite .* at val"):
+            evaluate_predictions(
+                model,
+                {_TORCH: self.exact.predict},
+                self._reset,
+                self.batches,
+                EvalStage.VAL,
+                num_samples=-1,
+            )
+        self.assertEqual(self.events, [])
 
     def test_an_eval_output_without_a_required_part_names_the_model(self) -> None:
         """Test that a model whose eval output lacks what a suite reads is named.
@@ -393,15 +420,19 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
         Input: the module left in training mode, where its dropout would break the PyTorch
             run, and four batches of three samples.
         Expected: the result of the graphs in PyTorch, then the TensorRT result, both on 12
-            samples with no error against the targets; the module ends in eval mode and
-            every batch was decoded in inference mode.
-        Check: the backends, sample counts and errors of the results, the module's mode and
-            the recorded inference modes.
+            samples with no error against the targets; the module ends in eval mode, every
+            batch was decoded in inference mode, the deployment was reset before and after
+            each backend, and the headline metric of the two backends is logged.
+        Check: the backends, sample counts and errors of the results, the module's mode, the
+            recorded inference modes, the number of resets and the logged comparison.
         """
         self.module.train()
-        results = evaluate_tensorrt_deployment(
-            self.model, self.runner, self.batches, EvalStage.TEST, num_samples=-1
-        )
+        with self.assertLogs(_REPORT_LOGGER, level="INFO") as logs:
+            results = evaluate_tensorrt_deployment(
+                self.model, self.runner, self.batches, EvalStage.TEST, num_samples=-1
+            )
+        self.assertIn("toy/error", "\n".join(logs.output))
+        self.assertEqual(self.model.num_resets, 4)
         self.assertFalse(self.module.training)
         self.assertEqual(self.model.inference_modes, [True] * 8)
         self.assertEqual([result.backend for result in results], [_TORCH, _TENSORRT])

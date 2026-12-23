@@ -30,7 +30,7 @@ from autoware_ml.deployment.graphs import (
     GraphExecutor,
     GraphTensor,
 )
-from autoware_ml.deployment.tests.tensorrt_fixtures import build_engine
+from autoware_ml.deployment.tests.tensorrt_fixtures import export_and_build_engine
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.metrics.report import MetricReport
 
@@ -65,19 +65,8 @@ def build_scale_engine(module: ScaleWithDropout, artifacts_dir: Path) -> None:
         module: The graph's module, on the CPU.
         artifacts_dir: Where ``scale.onnx`` and ``scale.engine`` go.
     """
-    onnx_path = artifacts_dir / "scale.onnx"
-    torch.onnx.export(
-        module.eval(),
-        (torch.ones(3),),
-        str(onnx_path),
-        input_names=["x"],
-        output_names=["y"],
-        dynamic_axes={"x": {0: "n"}, "y": {0: "n"}},
-        opset_version=17,
-        dynamo=False,
-    )
-    build_engine(onnx_path, {"x": {"min_shape": [1], "opt_shape": [3], "max_shape": [8]}})
-    module.to("cuda")
+    graph = DeploymentGraph("scale", module=module.eval(), input_names=("x",), output_names=("y",))
+    export_and_build_engine(graph, artifacts_dir)
 
 
 @dataclass(frozen=True)
@@ -120,7 +109,7 @@ class ToyPredictions:
     """The predictions of the toy model.
 
     Attributes:
-        y: The decoded ``y``, None when the model decodes none.
+        y: The decoded ``y``, None when a backend predicts none.
     """
 
     y: Float32[torch.Tensor, " n"] | None
@@ -199,24 +188,22 @@ class ErrorSuite:
 class ToyEvalModel:
     """What the evaluator reads of a model, around the toy ``scale`` graph.
 
-    The decoding of the deployed outputs records whether it ran in inference mode.
+    It records the resets of its deployment, and the decoding of the deployed outputs records
+    whether it ran in inference mode.
     """
 
-    def __init__(
-        self, module: ScaleWithDropout, device: torch.device, decodes_y: bool = True
-    ) -> None:
+    def __init__(self, module: ScaleWithDropout, device: torch.device) -> None:
         """Hold the graph module and start the records.
 
         Args:
             module: The ``scale`` graph's module, on ``device``.
             device: The device the model runs on.
-            decodes_y: Whether the predictions carry the deployed ``y``.
         """
         self.module = module
-        self.decodes_y = decodes_y
         self.device = device
         self.cloned_stages: list[EvalStage] = []
         self.inference_modes: list[bool] = []
+        self.num_resets = 0
 
     def on_after_batch_transfer(self, batch: ToyEvalBatch, dataloader_idx: int) -> ToyEvalBatch:
         """Preprocess a collated batch, which the toy split needs nothing for.
@@ -249,12 +236,16 @@ class ToyEvalModel:
         """Declare the module as the ``scale`` graph on ``x -> y``.
 
         Returns:
-            The declaration with :meth:`deployment_forward`.
+            The declaration with :meth:`deployment_forward` and :meth:`deployment_reset`.
         """
         graph = DeploymentGraph(
             "scale", module=self.module, input_names=("x",), output_names=("y",)
         )
-        return DeploymentDeclaration((graph,), self.deployment_forward)
+        return DeploymentDeclaration((graph,), self.deployment_forward, self.deployment_reset)
+
+    def deployment_reset(self) -> None:
+        """Count a reset of the deployment, which keeps no state."""
+        self.num_resets += 1
 
     def decode_deployed_outputs(
         self, batch: ToyEvalBatch, outputs: Mapping[str, GraphTensor]
@@ -266,10 +257,10 @@ class ToyEvalModel:
             outputs: The outputs of the deployed function.
 
         Returns:
-            The predictions, without ``y`` for a model built with ``decodes_y=False``.
+            The predictions.
         """
         self.inference_modes.append(torch.is_inference_mode_enabled())
-        return ToyPredictions(outputs["y"] if self.decodes_y else None)
+        return ToyPredictions(outputs["y"])
 
     def build_eval_output(self, batch: ToyEvalBatch, predictions: ToyPredictions) -> ToyEvalOutput:
         """Pair the predictions with the target.
@@ -283,7 +274,7 @@ class ToyEvalModel:
         """
         return ToyEvalOutput(predictions.y, batch.target)
 
-    def clone_metrics(self, stage: EvalStage) -> list[ErrorSuite]:
+    def clone_metric_suites(self, stage: EvalStage) -> list[ErrorSuite]:
         """Give a fresh toy suite and record the stage it was asked for.
 
         Args:
@@ -294,3 +285,18 @@ class ToyEvalModel:
         """
         self.cloned_stages.append(stage)
         return [ErrorSuite()]
+
+
+class UnscoredModel(ToyEvalModel):
+    """A toy model without metric suites."""
+
+    def clone_metric_suites(self, stage: EvalStage) -> list[ErrorSuite]:
+        """Give no suite.
+
+        Args:
+            stage: The stage whose suites are copied.
+
+        Returns:
+            An empty list.
+        """
+        return []
