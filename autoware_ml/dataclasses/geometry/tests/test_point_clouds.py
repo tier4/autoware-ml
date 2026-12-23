@@ -253,7 +253,7 @@ class LiDARPointCloudSampleTestCase(unittest.TestCase):
             sensor_to_ego_pose_matrix=torch.eye(4, dtype=torch.float32),
             lidar_to_ego_pose_to_global_matrix=torch.eye(4, dtype=torch.float32) * 2.0,
             lidar_sensor_to_lidar_sweep_matrix=torch.eye(4, dtype=torch.float32) * 3.0,
-            record_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32) * 4.0,
+            box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32) * 4.0,
         )
 
 
@@ -277,7 +277,7 @@ class TestLiDARPointCloudSample(LiDARPointCloudSampleTestCase):
                 "sensor_to_ego_pose_matrix",
                 "lidar_to_ego_pose_to_global_matrix",
                 "lidar_sensor_to_lidar_sweep_matrix",
-                "record_to_lidar_sensor_matrix",
+                "box3d_coordinate_to_lidar_sensor_matrix",
                 "t4pack_frame",
                 "source_view",
             ),
@@ -299,7 +299,9 @@ class TestLiDARPointCloudSample(LiDARPointCloudSampleTestCase):
         self.assertTrue(
             torch.equal(self.sample.lidar_sensor_to_lidar_sweep_matrix, torch.eye(4) * 3.0)
         )
-        self.assertTrue(torch.equal(self.sample.record_to_lidar_sensor_matrix, torch.eye(4) * 4.0))
+        self.assertTrue(
+            torch.equal(self.sample.box3d_coordinate_to_lidar_sensor_matrix, torch.eye(4) * 4.0)
+        )
 
     def test_is_immutable(self) -> None:
         """

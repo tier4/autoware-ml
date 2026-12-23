@@ -59,8 +59,8 @@ class LidarFrameDatasetSchema(BaseFieldSchema):
     lidar_sensor_to_lidar_sweep_matrix = DatasetTableColumn(
         "lidar_sensor_to_lidar_sweep_matrix", pl.Array(pl.Float32, shape=(4, 4))
     )
-    lidar_record_to_lidar_sensor_matrix = DatasetTableColumn(
-        "lidar_record_to_lidar_sensor_matrix", pl.Array(pl.Float32, shape=(4, 4))
+    box3d_coordinate_to_lidar_sensor_matrix = DatasetTableColumn(
+        "box3d_coordinate_to_lidar_sensor_matrix", pl.Array(pl.Float32, shape=(4, 4))
     )
     lidar_pointcloud_semantic_mask_relative_path = DatasetTableColumn(
         "lidar_pointcloud_semantic_mask_relative_path", pl.String
@@ -100,10 +100,11 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
       lidar_sensor_to_lidar_sweep_matrix: Transformation matrix from the frame the pointcloud of
         the current lidar frame is stored in to the frame the pointcloud of this lidar frame is
         stored in. The identity for the current lidar frame.
-      lidar_record_to_lidar_sensor_matrix: Transformation matrix from the frame of the record,
-        where its boxes and camera projections are, to the frame the pointcloud of this lidar
-        frame is stored in. The identity when the pointcloud is stored in the frame of the
-        record.
+      box3d_coordinate_to_lidar_sensor_matrix: Transformation matrix from the coordinate of the
+        3D boxes of the record, which its camera projections start from too, to the frame the
+        pointcloud file of this lidar frame stores its points in. The point loader applies its inverse to the points of
+        the file to bring them into the frame of the record. The identity when the file already
+        stores its points in the frame of the record.
       lidar_pointcloud_semantic_mask_relative_path: Lidar pointcloud semantic mask path,
         relative to the root of the database. Set to None if it's not available.
       lidar_pointcloud_t4pack_frame: Location of the frame in the t4pack file of its channel,
@@ -125,7 +126,7 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
     lidar_frame_ego_pose_to_global_matrix: Float64[np.ndarray, "4 4"]
     # Transformation matrices from the main lidar sensor to other lidar sweeps at this frame.
     lidar_sensor_to_lidar_sweep_matrix: Float64[np.ndarray, "4 4"]
-    lidar_record_to_lidar_sensor_matrix: Float64[np.ndarray, "4 4"]
+    box3d_coordinate_to_lidar_sensor_matrix: Float64[np.ndarray, "4 4"]
     lidar_pointcloud_semantic_mask_relative_path: str | None
     lidar_pointcloud_t4pack_frame: T4PackFrame | None = None
 
@@ -185,7 +186,7 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
         return self.lidar_sensor_to_lidar_sweep_matrix.astype(np.float32)
 
     @property
-    def lidar_record_to_lidar_sensor_matrix_fp32(self) -> Float32[np.ndarray, "4 4"]:
+    def box3d_coordinate_to_lidar_sensor_matrix_fp32(self) -> Float32[np.ndarray, "4 4"]:
         """
         Convert the record to lidar sensor matrix to float32.
 
@@ -193,7 +194,7 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
           Float32[np.ndarray, "4 4"]: Record to lidar sensor matrix.
         """
 
-        return self.lidar_record_to_lidar_sensor_matrix.astype(np.float32)
+        return self.box3d_coordinate_to_lidar_sensor_matrix.astype(np.float32)
 
     def to_dictionary(self) -> Mapping[str, Any]:
         """
@@ -218,7 +219,7 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
             LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix.name: self.lidar_sensor_to_ego_pose_matrix_fp32,
             LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix.name: self.lidar_frame_ego_pose_to_global_matrix_fp32,
             LidarFrameDatasetSchema.lidar_sensor_to_lidar_sweep_matrix.name: self.lidar_sensor_to_lidar_sweep_matrix_fp32,
-            LidarFrameDatasetSchema.lidar_record_to_lidar_sensor_matrix.name: self.lidar_record_to_lidar_sensor_matrix_fp32,
+            LidarFrameDatasetSchema.box3d_coordinate_to_lidar_sensor_matrix.name: self.box3d_coordinate_to_lidar_sensor_matrix_fp32,
             LidarFrameDatasetSchema.lidar_pointcloud_semantic_mask_relative_path.name: self.lidar_pointcloud_semantic_mask_relative_path,
             LidarFrameDatasetSchema.lidar_pointcloud_t4pack_frame.name: (
                 None
@@ -272,8 +273,8 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
                 data_model[LidarFrameDatasetSchema.lidar_sensor_to_lidar_sweep_matrix.name],
                 dtype=np.float64,
             ),
-            lidar_record_to_lidar_sensor_matrix=np.asarray(
-                data_model[LidarFrameDatasetSchema.lidar_record_to_lidar_sensor_matrix.name],
+            box3d_coordinate_to_lidar_sensor_matrix=np.asarray(
+                data_model[LidarFrameDatasetSchema.box3d_coordinate_to_lidar_sensor_matrix.name],
                 dtype=np.float64,
             ),
             lidar_pointcloud_semantic_mask_relative_path=data_model[

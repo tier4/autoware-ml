@@ -86,7 +86,7 @@ class NuScenesRecordsGenerator:
 
     The lidar files are stored in the sensor frame of LIDAR_TOP, x right and y forward, which no
     record is kept in. Every lidar frame of a record carries the transformation from the frame of
-    the record to the sensor in ``lidar_record_to_lidar_sensor_matrix``, which the point loader
+    the record to the sensor in ``box3d_coordinate_to_lidar_sensor_matrix``, which the point loader
     undoes. The sweep transforms stay between the sensor frames of the lidar files.
     """
 
@@ -407,19 +407,19 @@ class NuScenesRecordsGenerator:
             lidar_pointcloud_relative_path=self.relative_to_database_root(lidar_path),
             lidar_pointcloud_source_relative_path=None,
             lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-            lidar_sensor_to_ego_pose_matrix=self.record_frame_to_ego_pose_matrix(
+            lidar_sensor_to_ego_pose_matrix=self.box3d_coordinate_to_ego_pose_matrix(
                 lidar_sensor_to_ego_matrix
             ),
             lidar_frame_ego_pose_to_global_matrix=lidar_frame_ego_pose_to_global_matrix,
             lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
-            lidar_record_to_lidar_sensor_matrix=self.record_frame_to_lidar_sensor_matrix(
+            box3d_coordinate_to_lidar_sensor_matrix=self.box3d_coordinate_to_lidar_sensor_matrix(
                 lidar_sensor_to_ego_matrix
             ),
             lidar_pointcloud_semantic_mask_relative_path=lidar_pointcloud_semantic_mask_path,
         )
         return lidar_frame_data_model, box3d
 
-    def record_frame_to_ego_pose_matrix(
+    def box3d_coordinate_to_ego_pose_matrix(
         self, lidar_sensor_to_ego_pose_matrix: Float64[np.ndarray, "4 4"]
     ) -> Float64[np.ndarray, "4 4"]:
         """
@@ -439,20 +439,24 @@ class NuScenesRecordsGenerator:
             return np.eye(4, dtype=np.float64)
         return lidar_sensor_to_ego_pose_matrix @ LIDAR_SENSOR_TO_LIDAR_FORWARD_MATRIX.T
 
-    def record_frame_to_lidar_sensor_matrix(
+    def box3d_coordinate_to_lidar_sensor_matrix(
         self, lidar_sensor_to_ego_pose_matrix: Float64[np.ndarray, "4 4"]
     ) -> Float64[np.ndarray, "4 4"]:
         """
-        Transformation from the frame of a record to the sensor frame its lidar file is stored
-        in.
+        Transformation from the new frame to the original one: it takes a point given in the
+        frame of the record (``lidar_forward`` or ``ego``, x forward) and returns it in the
+        sensor frame of LIDAR_TOP (y forward), the frame the lidar file stores its points in.
+
+        The point loader applies the inverse to the points it reads from the file, which moves
+        them from the original frame into the frame of the record.
 
         Args:
           lidar_sensor_to_ego_pose_matrix: Mounting of the lidar, from its sensor frame to the
             ego pose.
 
         Returns:
-          Float64[np.ndarray, "4 4"]: The turn back to the sensor frame for records in the
-            forward frame, the inverse of the mounting for records in the ego frame.
+          Float64[np.ndarray, "4 4"]: For ``lidar_forward``, the quarter turn from x forward
+            back to y forward. For ``ego``, the inverse of the mounting of the lidar.
         """
 
         if self.box3d_coordinate is CoordinateSystem.EGO:
@@ -583,12 +587,12 @@ class NuScenesRecordsGenerator:
                     lidar_pointcloud_relative_path=lidar_sweep_pointcloud_path,
                     lidar_pointcloud_source_relative_path=None,
                     lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-                    lidar_sensor_to_ego_pose_matrix=self.record_frame_to_ego_pose_matrix(
+                    lidar_sensor_to_ego_pose_matrix=self.box3d_coordinate_to_ego_pose_matrix(
                         current_lidar_sensor_to_ego_matrix
                     ),
                     lidar_frame_ego_pose_to_global_matrix=lidar_sweep_frame_ego_pose_to_global_matrix,
                     lidar_sensor_to_lidar_sweep_matrix=lidar_sensor_to_lidar_sweep_matrix,
-                    lidar_record_to_lidar_sensor_matrix=self.record_frame_to_lidar_sensor_matrix(
+                    box3d_coordinate_to_lidar_sensor_matrix=self.box3d_coordinate_to_lidar_sensor_matrix(
                         current_lidar_sensor_to_ego_matrix
                     ),
                     lidar_pointcloud_semantic_mask_relative_path=None,
@@ -812,7 +816,7 @@ class NuScenesRecordsGenerator:
             current_lidar_cs_record = self.nusc.get(
                 "calibrated_sensor", current_lidar_sd_record["calibrated_sensor_token"]
             )
-            current_lidar_sensor_to_ego_pose_matrix = self.record_frame_to_ego_pose_matrix(
+            current_lidar_sensor_to_ego_pose_matrix = self.box3d_coordinate_to_ego_pose_matrix(
                 convert_quaternion_to_matrix(
                     rotation_quaternion=Quaternion(current_lidar_cs_record["rotation"]),
                     translation=np.asarray(

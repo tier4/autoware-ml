@@ -376,7 +376,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         )
         np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_lidar_sweep_matrix, np.eye(4))
         np.testing.assert_array_equal(
-            lidar_frame.lidar_record_to_lidar_sensor_matrix @ [10.0, -2.0, -1.0, 1.0],
+            lidar_frame.box3d_coordinate_to_lidar_sensor_matrix @ [10.0, -2.0, -1.0, 1.0],
             [2.0, 10.0, -1.0, 1.0],
         )
 
@@ -397,7 +397,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         lidar_frame = record.lidar_frame_data_models[0]
         np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_ego_pose_matrix, np.eye(4))
         np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_lidar_sweep_matrix, np.eye(4))
-        ego_to_sensor = lidar_frame.lidar_record_to_lidar_sensor_matrix
+        ego_to_sensor = lidar_frame.box3d_coordinate_to_lidar_sensor_matrix
         np.testing.assert_allclose(
             ego_to_sensor @ [11.0, -2.0, 1.0, 1.0], [2.0, 10.0, -1.0, 1.0], atol=1e-9
         )

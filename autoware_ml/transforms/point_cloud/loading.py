@@ -323,11 +323,14 @@ class LoadPointsFromFile(BaseTransform):
         lidar_points = self.load_points_from_samples(0, model_gt_sample.lidar_point_cloud_samples)
         # The points around the sensor are told apart in the frame the file is stored in
         far_from_origin = self.far_from_origin(lidar_points)
-        # A database can keep its records, with their boxes and camera projections, in another
-        # frame than the one of its point files
-        record_to_sensor = current_frame.record_to_lidar_sensor_matrix
-        if not torch.equal(record_to_sensor, torch.eye(4, dtype=record_to_sensor.dtype)):
-            self.undo_transformation(lidar_points, record_to_sensor)
+        # The file stores the points in its own frame, the boxes and camera projections are in
+        # the frame of the record. The matrix goes from the record to the file, so undoing it
+        # brings the points of the file into the frame of the record
+        box3d_coordinate_to_sensor = current_frame.box3d_coordinate_to_lidar_sensor_matrix
+        if not torch.equal(
+            box3d_coordinate_to_sensor, torch.eye(4, dtype=box3d_coordinate_to_sensor.dtype)
+        ):
+            self.undo_transformation(lidar_points, box3d_coordinate_to_sensor)
         return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(far_from_origin)
 
 
@@ -432,9 +435,9 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
         if self.use_timestamp_difference:
             current_frame_point_cloud_data.add_timestamp_difference(0.0)
 
-        record_to_sensor = model_gt_sample.lidar_point_cloud_samples[
+        box3d_coordinate_to_sensor = model_gt_sample.lidar_point_cloud_samples[
             0
-        ].record_to_lidar_sensor_matrix
+        ].box3d_coordinate_to_lidar_sensor_matrix
         concat_points = [current_frame_point_cloud_data]
         for time_lag, sweep_index in selected_sweeps:
             sweep_points = self.load_points_from_samples(
@@ -452,7 +455,7 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
             sweep_lidar_sample = model_gt_sample.lidar_point_cloud_samples[sweep_index]
             self.undo_transformation(
                 sweep_points,
-                sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix @ record_to_sensor,
+                sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix @ box3d_coordinate_to_sensor,
             )
             concat_points.append(sweep_points)
 

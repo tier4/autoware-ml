@@ -52,7 +52,7 @@ def build_records_dataframe(mask_path: str | None, categories: dict[str, int]) -
         "lidar_sensor_to_ego_pose_matrix": np.eye(4).tolist(),
         "lidar_frame_ego_pose_to_global_matrix": np.eye(4).tolist(),
         "lidar_sensor_to_lidar_sweep_matrix": np.eye(4).tolist(),
-        "lidar_record_to_lidar_sensor_matrix": np.eye(4).tolist(),
+        "box3d_coordinate_to_lidar_sensor_matrix": np.eye(4).tolist(),
         "lidar_pointcloud_semantic_mask_relative_path": mask_path,
     }
     return pl.DataFrame(

@@ -81,27 +81,27 @@ class DatasetRecord(BaseModel, DataModelInterface):
 Each list entry is a `LidarFrameDataModel` covering the main frame of the record or one of its
 sweeps:
 
-| Field                                          | Polars type           | Description                                                  |
-| ---------------------------------------------- | --------------------- | ------------------------------------------------------------ |
-| `lidar_frame_id`                               | `String`              | Sample-data token for this frame                             |
-| `lidar_keyframe`                               | `Boolean`             | Whether the dataset annotates this frame                     |
-| `lidar_sensor_id`                              | `String`              | Calibrated-sensor token                                      |
-| `lidar_sensor_channel_name`                    | `String`              | LiDAR channel name (e.g. `LIDAR_TOP`)                        |
-| `lidar_timestamp_seconds`                      | `Float64`             | Frame timestamp in seconds                                   |
-| `lidar_pointcloud_relative_path`               | `String`              | Point cloud file path, relative to the database root         |
-| `lidar_pointcloud_source_relative_path`        | `String`              | Per-point source index path, relative to the root (or null)  |
-| `lidar_pointcloud_num_features`                | `Int32`               | Number of features per point (configured on the database)    |
-| `lidar_sensor_to_ego_pose_matrix`              | `Array(Float32, 4x4)` | Transform from the frame of the record to the ego pose       |
-| `lidar_frame_ego_pose_to_global_matrix`        | `Array(Float32, 4x4)` | Ego-to-global transform for this frame                       |
-| `lidar_sensor_to_lidar_sweep_matrix`           | `Array(Float32, 4x4)` | Transform from the current point file to this point file     |
-| `lidar_record_to_lidar_sensor_matrix`          | `Array(Float32, 4x4)` | Transform from the frame of the record to this point file    |
-| `lidar_pointcloud_semantic_mask_relative_path` | `String`              | LiDAR segmentation mask path, relative to the root (or null) |
-| `lidar_pointcloud_t4pack_frame`                | `Struct`              | Location in its t4pack file (or null), see below             |
+| Field                                          | Polars type           | Description                                                    |
+| ---------------------------------------------- | --------------------- | -------------------------------------------------------------- |
+| `lidar_frame_id`                               | `String`              | Sample-data token for this frame                               |
+| `lidar_keyframe`                               | `Boolean`             | Whether the dataset annotates this frame                       |
+| `lidar_sensor_id`                              | `String`              | Calibrated-sensor token                                        |
+| `lidar_sensor_channel_name`                    | `String`              | LiDAR channel name (e.g. `LIDAR_TOP`)                          |
+| `lidar_timestamp_seconds`                      | `Float64`             | Frame timestamp in seconds                                     |
+| `lidar_pointcloud_relative_path`               | `String`              | Point cloud file path, relative to the database root           |
+| `lidar_pointcloud_source_relative_path`        | `String`              | Per-point source index path, relative to the root (or null)    |
+| `lidar_pointcloud_num_features`                | `Int32`               | Number of features per point (configured on the database)      |
+| `lidar_sensor_to_ego_pose_matrix`              | `Array(Float32, 4x4)` | Transform from the `box3d_coordinate` frame to the ego pose    |
+| `lidar_frame_ego_pose_to_global_matrix`        | `Array(Float32, 4x4)` | Ego-to-global transform for this frame                         |
+| `lidar_sensor_to_lidar_sweep_matrix`           | `Array(Float32, 4x4)` | Transform from the current point file to this point file       |
+| `box3d_coordinate_to_lidar_sensor_matrix`      | `Array(Float32, 4x4)` | Transform from the `box3d_coordinate` frame to this point file |
+| `lidar_pointcloud_semantic_mask_relative_path` | `String`              | LiDAR segmentation mask path, relative to the root (or null)   |
+| `lidar_pointcloud_t4pack_frame`                | `Struct`              | Location in its t4pack file (or null), see below               |
 
 A record lives in one frame: its boxes, its lidar to camera projections,
-`lidar_sensor_to_ego_pose_matrix` and `lidar_record_to_lidar_sensor_matrix` start from it. For the
+`lidar_sensor_to_ego_pose_matrix` and `box3d_coordinate_to_lidar_sensor_matrix` start from it. For the
 T4 databases it is the frame of the merged cloud, base_link, which is also the frame of the point
-files, so `lidar_record_to_lidar_sensor_matrix` is the identity. The nuScenes database chooses it
+files, so `box3d_coordinate_to_lidar_sensor_matrix` is the identity. The nuScenes database chooses it
 with `box3d_coordinate`:
 
 | `box3d_coordinate` | Frame of the record                                                        |
@@ -113,7 +113,7 @@ Both give nuScenes the axes of the T4 databases, so a model trains both together
 kept in the sensor frame the point clouds are stored in, x right and y forward. A turn of the
 frame moves the center, the yaw and the velocity of a box and leaves its length and width
 alone. Every lidar frame of a record declares the way to the sensor frame of its point file in
-`lidar_record_to_lidar_sensor_matrix`, and the point loaders move the points into the frame of
+`box3d_coordinate_to_lidar_sensor_matrix`, and the point loaders move the points into the frame of
 the record. The sweep transforms stay between the sensor frames of the point files.
 
 Every blob path of a record (point clouds, source indexes, semantic masks and the

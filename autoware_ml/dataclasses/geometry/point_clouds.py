@@ -166,9 +166,10 @@ class LiDARPointCloudSample(NamedTuple):
     # Transformation matrix from the frame the point cloud of the current lidar frame is stored
     # in to the frame the point cloud of this lidar frame is stored in
     lidar_sensor_to_lidar_sweep_matrix: Float32[Tensor, "4 4"]  # (4, 4)
-    # Transformation matrix from the frame of the record, where its boxes and camera projections
-    # are, to the frame the point cloud of this lidar frame is stored in
-    record_to_lidar_sensor_matrix: Float32[Tensor, "4 4"]  # (4, 4)
+    # Transformation matrix from the coordinate of the 3D boxes of the record (where the camera
+    # projections start too) to the frame the file of this point cloud stores its points in. The loader applies
+    # its inverse to the points of the file to bring them into the frame of the record.
+    box3d_coordinate_to_lidar_sensor_matrix: Float32[Tensor, "4 4"]  # (4, 4)
     # Location of the frame in the t4pack file of its channel, None when the scene has no pack
     t4pack_frame: T4PackFrame | None = None
     # Lidar source to serve from a merged cloud, None to serve the whole file

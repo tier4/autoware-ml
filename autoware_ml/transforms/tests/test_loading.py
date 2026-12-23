@@ -78,7 +78,7 @@ class SweepLoadingTestCase(unittest.TestCase):
             sensor_to_ego_pose_matrix=torch.eye(4, dtype=torch.float32),
             lidar_to_ego_pose_to_global_matrix=torch.eye(4, dtype=torch.float32),
             lidar_sensor_to_lidar_sweep_matrix=torch.eye(4, dtype=torch.float32),
-            record_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
+            box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
         )
 
     def build_sample(
@@ -319,20 +319,20 @@ class TestLoadMultiSweepPointsFromFile(SweepLoadingTestCase):
         (2, -1, 2), then both blocks are served in the frame of the record: a point (x, y, z) of
         the file becomes (y, -x, z + 2).
         """
-        record_to_sensor = torch.eye(4, dtype=torch.float32)
-        record_to_sensor[:3, :3] = torch.tensor(
+        box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)
+        box3d_coordinate_to_sensor[:3, :3] = torch.tensor(
             [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
         )
-        record_to_sensor[2, 3] = -2.0
+        box3d_coordinate_to_sensor[2, 3] = -2.0
         current_to_sweep = torch.eye(4, dtype=torch.float32)
         current_to_sweep[1, 3] = 3.0
         frames = [
             self.write_frame(1, time_offset=0.0)._replace(
-                record_to_lidar_sensor_matrix=record_to_sensor
+                box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor
             ),
             self.write_frame(2, time_offset=0.05)._replace(
                 lidar_sensor_to_lidar_sweep_matrix=current_to_sweep,
-                record_to_lidar_sensor_matrix=record_to_sensor,
+                box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor,
             ),
         ]
 
@@ -391,14 +391,14 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
         Expected: the points are served in the frame of the record, where the boxes are: 1 m
         ahead, 1 m to the right and 3 m up.
         """
-        record_to_sensor = torch.eye(4, dtype=torch.float32)
-        record_to_sensor[:3, :3] = torch.tensor(
+        box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)
+        box3d_coordinate_to_sensor[:3, :3] = torch.tensor(
             [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
         )
-        record_to_sensor[2, 3] = -2.0
+        box3d_coordinate_to_sensor[2, 3] = -2.0
         frames = [
             self.write_frame(1, time_offset=0.0)._replace(
-                record_to_lidar_sensor_matrix=record_to_sensor
+                box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor
             )
         ]
 
@@ -422,10 +422,11 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
         points[0, :2] = 0.5
         points[1, 0] = -10.0
         points.tofile(path)
-        record_to_sensor = torch.eye(4, dtype=torch.float32)
-        record_to_sensor[0, 3] = -10.0
+        box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)
+        box3d_coordinate_to_sensor[0, 3] = -10.0
         frame = self.write_frame(0, time_offset=0.0)._replace(
-            point_cloud_path=str(path), record_to_lidar_sensor_matrix=record_to_sensor
+            point_cloud_path=str(path),
+            box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor,
         )
         sample = ModelGTSample(
             lidar_point_cloud_samples=[frame],
@@ -555,7 +556,7 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
             sensor_to_ego_pose_matrix=torch.eye(4, dtype=torch.float32),
             lidar_to_ego_pose_to_global_matrix=torch.eye(4, dtype=torch.float32),
             lidar_sensor_to_lidar_sweep_matrix=torch.eye(4, dtype=torch.float32),
-            record_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
+            box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
         )
         sample = ModelGTSample(
             lidar_point_cloud_samples=[frame],
@@ -599,7 +600,7 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
             sensor_to_ego_pose_matrix=torch.eye(4, dtype=torch.float32),
             lidar_to_ego_pose_to_global_matrix=torch.eye(4, dtype=torch.float32),
             lidar_sensor_to_lidar_sweep_matrix=torch.eye(4, dtype=torch.float32),
-            record_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
+            box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
             source_view=LidarSourceView(
                 point_index_begin=2, num_points=3, sensor_to_frame_matrix=sensor_to_frame
             ),
