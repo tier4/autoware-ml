@@ -890,11 +890,25 @@ class TestCloneMetrics(unittest.TestCase):
     def test_only_the_suites_of_the_stage_are_cloned(self) -> None:
         """Test that clone_metric_suites() gives the suites that report at the stage, no others.
 
-        Input: a model with one suite whose only component reports at the test stage.
-        Expected: one clone for the test stage, none for the validation stage.
-        Check: the number of clones per stage.
+        Input: a model with a suite whose only component reports at the test stage, and one
+            with mAP at both stages and NDS at the test stage.
+        Expected: a clone of each for the test stage, which run every component; for the
+            validation stage a clone of the second only, which runs the mAP.
+        Check: the prefixes of the clones and the components active at their stage.
         """
-        suite = Detection3DMetricSuite(components=[MeanAP(thresholds=(0.5,), stages=("test",))])
-        model = _DummyDetection3DModel(metric_suites=[suite])
-        self.assertEqual(len(model.clone_metric_suites(EvalStage.TEST)), 1)
-        self.assertEqual(model.clone_metric_suites(EvalStage.VAL), [])
+        model = _DummyDetection3DModel(
+            metric_suites=[
+                Detection3DMetricSuite(components=[MeanAP(stages=("test",))], prefix="test_only"),
+                Detection3DMetricSuite(components=[MeanAP(), Nds(stages=("test",))], prefix="both"),
+            ]
+        )
+        for stage, expected in (
+            (EvalStage.TEST, {"test_only": [MeanAP], "both": [MeanAP, Nds]}),
+            (EvalStage.VAL, {"both": [MeanAP]}),
+        ):
+            with self.subTest(stage=stage.value):
+                active = {
+                    clone.prefix: [type(component) for component in clone.active_components()]
+                    for clone in model.clone_metric_suites(stage)
+                }
+                self.assertEqual(active, expected)

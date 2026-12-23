@@ -80,10 +80,16 @@ def evaluate_predictions(
         One result per backend, in the order of ``predictors``.
 
     Raises:
-        ValueError: When no metric suite reports at the stage, a backend scored no sample, or
-            its first eval output lacks a part a suite needs.
+        ValueError: When the model is in training mode, no metric suite reports at the stage,
+            a backend scored no sample or another number of samples than the first, or its
+            first eval output lacks a part a suite needs.
     """
-    results = []
+    if model.training:
+        raise ValueError(
+            f"{type(model).__name__} is in training mode, which preprocesses the batches as in "
+            "training. Switch it to eval mode."
+        )
+    results: list[EvaluationResult] = []
     for backend, predict in predictors.items():
         suites = model.clone_metric_suites(stage)
         if not suites:
@@ -113,6 +119,12 @@ def evaluate_predictions(
             raise ValueError(
                 f"The evaluation scored no sample on {backend.value}: the dataloader is "
                 "empty, holds no key frame, cannot be iterated again, or num_samples is 0."
+            )
+        if results and num_scored != results[0].num_samples:
+            raise ValueError(
+                f"The evaluation scored {results[0].num_samples} sample(s) on "
+                f"{results[0].backend.value} and {num_scored} on {backend.value}: the dataloader "
+                "does not give the same batches each time."
             )
         logger.info(
             "Backend '%s' evaluated on %d %s sample(s).", backend.value, num_scored, stage.value
@@ -146,7 +158,8 @@ def evaluate_tensorrt_deployment(
         model: The exported model, in eval mode on the runner's device. It decodes the
             deployed outputs with ``decode_deployed_outputs()``.
         runner: The deployment on its TensorRT engines.
-        dataloader: The collated batches of the split, as :func:`evaluate_predictions`.
+        dataloader: The collated batches of the split, as :func:`evaluate_predictions`, of a
+            batch size the deployed function takes; several models take one sample only.
         stage: The stage whose metric suites score the runs: ``val`` or ``test``.
         num_samples: How many samples to score, -1 for the whole split.
 

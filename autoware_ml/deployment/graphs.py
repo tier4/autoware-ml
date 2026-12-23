@@ -58,8 +58,8 @@ class DeploymentGraph:
         name: Unique graph name, also the ``deploy.onnx.modules`` key and the artifact stem.
         module: The traced module, export-ready as declared (the live submodule or an
             export copy); its positional arguments are the ``input_names`` tensors. The
-            framework switches it to eval mode for the export, runs and traces it, and
-            changes nothing else.
+            framework switches it to eval mode for the export and the evaluation, runs and
+            traces it, and changes nothing else.
         input_names: The names the deployed function passes the tensors under, in the
             module's argument order; they are the ONNX input names.
         output_names: ONNX output names, in the module's return order; a run of the graph
