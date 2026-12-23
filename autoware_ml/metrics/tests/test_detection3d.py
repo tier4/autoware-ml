@@ -859,20 +859,21 @@ class TestCloneMetrics(unittest.TestCase):
     """The copies of a model's suites an evaluation outside the Lightning loop fills."""
 
     def test_the_clones_are_empty_and_leave_the_suites_of_the_model_alone(self) -> None:
-        """Test that clone_metrics() gives empty copies whose updates stay out of the model's.
+        """Test that clone_metric_suites() gives empty copies that the model's suites do not share.
 
-        Input: a model whose test suite accumulated one frame, and the clones of its test
-            suites, one of them updated with another frame.
+        Input: a model whose test suite accumulated two frames, and the clone of that suite,
+            updated with one frame.
         Expected: one clone, empty before its update; afterwards it holds one frame and
-            reports its mAP, and the model's suite still holds its own single frame.
+            reports its mAP, and the model's suite still holds its own two frames.
         Check: ``frames_seen`` of the clone and of the model's suite, and the clone's mAP.
         """
         model = _DummyDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
         batch = {"gt_boxes": [_boxes([(0.0, 0.0)])], "gt_labels": [torch.tensor([0])]}
         model.on_test_epoch_start()
-        model.on_test_batch_end([_prediction([(0.0, 0.0)], [0.9], [0])], batch, batch_idx=0)
+        for index in range(2):
+            model.on_test_batch_end([_prediction([(0.0, 0.0)], [0.9], [0])], batch, index)
 
-        (clone,) = model.clone_metrics(EvalStage.TEST)
+        (clone,) = model.clone_metric_suites(EvalStage.TEST)
         self.assertEqual(int(clone.frames_seen), 0)
         _update(
             clone,
@@ -882,6 +883,18 @@ class TestCloneMetrics(unittest.TestCase):
         )
 
         (own,) = model._stage_suites(EvalStage.TEST)
-        self.assertEqual((int(clone.frames_seen), int(own.frames_seen)), (1, 1))
+        self.assertEqual((int(clone.frames_seen), int(own.frames_seen)), (1, 2))
         result = clone.result(EvalStage.TEST)
         self.assertAlmostEqual(result.metric_value(MetricKey(name="mAP")), 1.0)
+
+    def test_only_the_suites_of_the_stage_are_cloned(self) -> None:
+        """Test that clone_metric_suites() gives the suites that report at the stage, no others.
+
+        Input: a model with one suite whose only component reports at the test stage.
+        Expected: one clone for the test stage, none for the validation stage.
+        Check: the number of clones per stage.
+        """
+        suite = Detection3DMetricSuite(components=[MeanAP(thresholds=(0.5,), stages=("test",))])
+        model = _DummyDetection3DModel(metric_suites=[suite])
+        self.assertEqual(len(model.clone_metric_suites(EvalStage.TEST)), 1)
+        self.assertEqual(model.clone_metric_suites(EvalStage.VAL), [])
