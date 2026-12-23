@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import json
 from pathlib import Path
 import tempfile
@@ -35,10 +36,10 @@ from autoware_ml.deployment.evaluation.export_evaluation import (
 from autoware_ml.deployment.graphs import DeploymentDeclaration
 from autoware_ml.deployment.evaluation.report import EvaluationBackend
 from autoware_ml.deployment.tests.evaluation_fixtures import (
-    ErrorSuite,
     ScaleWithDropout,
     ToyEvalBatch,
     ToyEvalModel,
+    UnscoredModel,
     build_scale_engine,
 )
 from autoware_ml.metrics.base import EvalStage
@@ -56,47 +57,62 @@ _CPU = torch.device("cpu")
 class _DataModule:
     """The data module the evaluation reads: a split of four batches of three samples.
 
-    It records the Lightning stages it was set up for and the dataloaders it built.
+    It records the splits it was set up for and the dataloaders it built.
     """
 
     def __init__(
         self,
         validation_dataloader_config: DataLoaderConfig | None = None,
         served_splits: tuple[SplitType, ...] = (SplitType.TEST, SplitType.VAL),
+        empty_splits: tuple[SplitType, ...] = (),
     ) -> None:
         """Hold the dataloader settings and the splits a source serves.
 
         Args:
             validation_dataloader_config: The settings of the validation split, if any.
             served_splits: The splits a dataset source serves.
+            empty_splits: The served splits whose sources hold no record.
         """
         self.test_dataloader_config = DataLoaderConfig(batch_size=16, num_workers=3, shuffle=True)
         self.validation_dataloader_config = validation_dataloader_config
         self.served_splits = served_splits
-        self.setup_stages: list[str] = []
+        self.empty_splits = empty_splits
+        self.built_splits: list[SplitType] = []
         self.built: list[tuple[SplitType, DataLoaderConfig]] = []
 
-    def split_sources(self, split: SplitType) -> dict[str, str]:
-        """Name the dataset sources serving a split.
+    def split_datasets(self, split: SplitType) -> list[tuple[str, str]]:
+        """Build a split and give its databases and datasets, as the data module does.
 
         Args:
             split: The split asked for.
 
         Returns:
-            One source for a served split, none otherwise.
+            One pair for a served split, none otherwise.
+
+        Raises:
+            ValueError: When the split is served but holds no record.
         """
-        return {"toy": "toy source"} if split in self.served_splits else {}
+        if split not in self.served_splits:
+            return []
+        self.setup_splits((split,))
+        return [("toy database", "toy dataset")]
 
     def prepare_data(self) -> None:
         """Nothing to prepare."""
 
-    def setup(self, stage: str) -> None:
-        """Record the stage.
+    def setup_splits(self, splits: Sequence[SplitType]) -> None:
+        """Record the splits.
 
         Args:
-            stage: The Lightning stage.
+            splits: The splits to build.
+
+        Raises:
+            ValueError: When a split holds no record.
         """
-        self.setup_stages.append(stage)
+        for split in splits:
+            if split in self.empty_splits:
+                raise ValueError(f"Split {split.value} holds no record.")
+            self.built_splits.append(split)
 
     def build_dataloader(self, split: SplitType, config: DataLoaderConfig) -> list[ToyEvalBatch]:
         """Record the split and the settings, and give the batches of the split.
@@ -133,21 +149,6 @@ class _NoDecodingModel(ToyEvalModel):
     decode_deployed_outputs = ModuleBaseModel.decode_deployed_outputs
 
 
-class _UnscoredModel(ToyEvalModel):
-    """A model without metric suites."""
-
-    def clone_metrics(self, stage: EvalStage) -> list[ErrorSuite]:
-        """Give no suite.
-
-        Args:
-            stage: The stage whose suites are copied.
-
-        Returns:
-            An empty list.
-        """
-        return []
-
-
 class TestEvaluationConfig(unittest.TestCase):
     """The ``deploy.evaluation`` section is parsed strictly."""
 
@@ -166,19 +167,16 @@ class TestEvaluationConfig(unittest.TestCase):
     def test_an_unknown_key_and_values_that_score_nothing_are_refused(self) -> None:
         """Test that a section that would silently not do what it says is refused.
 
-        Input: ``samples`` for ``num_samples``, the training split, a batch size and a number
-            of warm-up runs, which the evaluation does not take, a limit of zero samples and a
-            negative one.
+        Input: ``samples`` for ``num_samples``, the training split, a limit of zero samples
+            and a negative one.
         Expected: each is a validation error.
         Check: ``ValidationError`` for every case.
         """
         sections = (
             {"samples": 10},
             {"split": "train"},
-            {"batch_size": 2},
             {"num_samples": 0},
             {"num_samples": -2},
-            {"num_warmup": 2},
         )
         for section in sections:
             with self.subTest(section=section), self.assertRaises(ValidationError):
@@ -241,7 +239,7 @@ class TestCheckExportCanBeEvaluated(unittest.TestCase):
         cases = (
             (_NoGraphsModel, "deploy.evaluation needs the deployment graphs of _NoGraphsModel"),
             (_NoDecodingModel, r"_NoDecodingModel, which does not implement decode_deployed"),
-            (_UnscoredModel, "_UnscoredModel has no metric suite that reports at test"),
+            (UnscoredModel, "UnscoredModel has no metric suite that reports at test"),
         )
         for model_type, message in cases:
             with self.subTest(model=model_type.__name__):
@@ -250,14 +248,16 @@ class TestCheckExportCanBeEvaluated(unittest.TestCase):
                         self.cfg, model_type(self.module, _CPU), _DataModule()
                     )
 
-    def test_a_split_without_dataloader_settings_or_a_source_is_refused(self) -> None:
-        """Test that the split has to be one the data module can load.
+    def test_a_split_the_data_module_cannot_load_is_refused(self) -> None:
+        """Test that the split needs dataloader settings, a source and records.
 
         Input: the validation split with a data module that configures only the test split,
-            one that configures it but has no source serving it, and one that has both.
-        Expected: ValueError naming the missing settings, then the missing source; the third
-            passes.
-        Check: the error messages and that the third call returns.
+            one that configures it but has no source serving it, one whose source holds no
+            record, and one that has all three.
+        Expected: ValueError naming the missing settings, the missing source, then the
+            missing records; the fourth passes. The model is asked for its validation suites.
+        Check: the error messages, that the fourth call returns, and the stages the model was
+            asked for.
         """
         cfg = EvaluationConfig(enabled=True, split="val")
         model = ToyEvalModel(self.module, _CPU)
@@ -266,7 +266,11 @@ class TestCheckExportCanBeEvaluated(unittest.TestCase):
         unserved = _DataModule(DataLoaderConfig(), served_splits=(SplitType.TEST,))
         with self.assertRaisesRegex(ValueError, "no dataset source of the data module serves it"):
             check_export_can_be_evaluated(cfg, model, unserved)
+        empty = _DataModule(DataLoaderConfig(), empty_splits=(SplitType.VAL,))
+        with self.assertRaisesRegex(ValueError, "Split val holds no record"):
+            check_export_can_be_evaluated(cfg, model, empty)
         check_export_can_be_evaluated(cfg, model, _DataModule(DataLoaderConfig()))
+        self.assertEqual(set(model.cloned_stages), {EvalStage.VAL})
 
 
 @REQUIRES_CUDA
@@ -289,15 +293,15 @@ class TestEvaluateExport(unittest.TestCase):
         Input: the engine of the toy module, a test split of 12 samples whose dataloader
             settings say 16 per batch, shuffled, with 3 workers, and the default section,
             enabled.
-        Expected: the data module is set up for ``test`` and builds the test dataloader with
-            batch size 1, no shuffle, and the other settings kept; both backends score 12
-            samples without error.
-        Check: the set-up stage, the built dataloader settings and the two results.
+        Expected: the data module builds the test split only, and its dataloader with batch
+            size 1, no shuffle, and the other settings kept; both backends score 12 samples
+            without error.
+        Check: the built splits, the built dataloader settings and the two results.
         """
         results = evaluate_export(
             EvaluationConfig(enabled=True), self.model, self.datamodule, self.artifacts_dir
         )
-        self.assertEqual(self.datamodule.setup_stages, ["test"])
+        self.assertEqual(self.datamodule.built_splits, [SplitType.TEST])
         self.assertEqual(
             self.datamodule.built, [(SplitType.TEST, DataLoaderConfig(batch_size=1, num_workers=3))]
         )
@@ -313,8 +317,8 @@ class TestEvaluateExport(unittest.TestCase):
         """Test that the step hands its plugin libraries to the engine runner.
 
         Input: the engine of the toy module and a plugin library that was never built.
-        Expected: FileNotFoundError naming the library, raised before the split is set up.
-        Check: the error message and that the data module was not set up.
+        Expected: FileNotFoundError naming the library, raised before the split is built.
+        Check: the error message and that the data module built no split.
         """
         missing = self.artifacts_dir / "missing_plugins.so"
         with self.assertRaisesRegex(FileNotFoundError, "plugin library not found.*missing_plugins"):
@@ -325,25 +329,25 @@ class TestEvaluateExport(unittest.TestCase):
                 self.artifacts_dir,
                 plugin_libraries=(str(missing),),
             )
-        self.assertEqual(self.datamodule.setup_stages, [])
+        self.assertEqual(self.datamodule.built_splits, [])
 
     def test_the_results_are_written_next_to_the_engines(self) -> None:
         """Test that the step writes its settings and both results to ``evaluation.json``.
 
         Input: the validation split, limited to six samples.
-        Expected: the data module is set up for ``validate`` and builds the validation
-            dataloader with batch size 1; the file holds the settings (batch size, GPU and
-            TensorRT version) and the entries of the two backends on six ``val`` samples
-            with their metrics; its path is logged.
-        Check: the set-up stage, the built split and batch size, the logged path, and the
-            parsed file against the configuration and the returned results.
+        Expected: the data module builds the validation split only, and its dataloader with
+            batch size 1; the file holds the settings (batch size, GPU and TensorRT version)
+            and the entries of the two backends on six ``val`` samples with their metrics;
+            its path is logged.
+        Check: the built splits, the dataloader's split and batch size, the logged path, and
+            the parsed file against the configuration and the returned results.
         """
         cfg = EvaluationConfig(enabled=True, split="val", num_samples=6)
         with self.assertLogs(_LOGGER, level="INFO") as logs:
             results = evaluate_export(cfg, self.model, self.datamodule, self.artifacts_dir)
         path = self.artifacts_dir / "evaluation.json"
         self.assertIn(str(path), logs.output[-1])
-        self.assertEqual(self.datamodule.setup_stages, ["validate"])
+        self.assertEqual(self.datamodule.built_splits, [SplitType.VAL])
         ((split, config),) = self.datamodule.built
         self.assertEqual((split, config.batch_size), (SplitType.VAL, 1))
         written = json.loads(path.read_text())

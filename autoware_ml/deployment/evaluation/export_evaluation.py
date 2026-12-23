@@ -50,7 +50,7 @@ class EvaluationConfig(BaseModel):
     Attributes:
         enabled: Whether the deploy scores the engines it built.
         split: The split to score on, ``test`` or ``val``.
-        num_samples: How many samples to score, -1 for the whole split.
+        num_samples: How many samples to score, the first ones of the split; -1 for all.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -152,12 +152,13 @@ def check_export_can_be_evaluated(
     Args:
         cfg: The ``deploy.evaluation`` section.
         model: The model to export.
-        datamodule: The data module of the deploy.
+        datamodule: The data module of the deploy, with its record tables prepared. The
+            split is built.
 
     Raises:
         ValueError: When the model declares no deployment graphs, does not decode its
             deployed outputs, has no metric suite for the split, or the data module has no
-            dataloader settings or no dataset source for the split.
+            dataloader settings, no dataset source or no record for the split.
     """
     declared_deployment(model)
     model_name = type(model).__name__
@@ -166,7 +167,7 @@ def check_export_can_be_evaluated(
             f"{_SECTION} scores the deployed outputs of {model_name}, which does not "
             f"implement decode_deployed_outputs(). Implement it, or disable {_SECTION}."
         )
-    if not model.clone_metrics(cfg.stage):
+    if not model.clone_metric_suites(cfg.stage):
         raise ValueError(
             f"{_SECTION} scores the {cfg.split} split, but {model_name} has no metric suite "
             f"that reports at {cfg.split}. Configure one, or disable {_SECTION}."
@@ -176,7 +177,7 @@ def check_export_can_be_evaluated(
             f"{_SECTION} scores the {cfg.split} split, but the data module has no dataloader "
             f"settings for it. Configure them, or set {_SECTION}.split."
         )
-    if not datamodule.split_sources(SplitType(cfg.split)):
+    if not datamodule.split_datasets(SplitType(cfg.split)):
         raise ValueError(
             f"{_SECTION} scores the {cfg.split} split, but no dataset source of the data module "
             f"serves it. Configure one, or set {_SECTION}.split."
@@ -216,11 +217,11 @@ def evaluate_export(
     runner = TensorRTDeploymentRunner(
         declared_deployment(model), artifacts_dir, model.device, plugin_libraries
     )
+    split = SplitType(cfg.split)
     datamodule.prepare_data()
-    datamodule.setup("validate" if cfg.split == "val" else "test")
+    datamodule.setup_splits((split,))
     dataloader = datamodule.build_dataloader(
-        SplitType(cfg.split),
-        replace(cfg.dataloader_config(datamodule), batch_size=1, shuffle=False),
+        split, replace(cfg.dataloader_config(datamodule), batch_size=1, shuffle=False)
     )
     results = evaluate_tensorrt_deployment(model, runner, dataloader, cfg.stage, cfg.num_samples)
     settings = {

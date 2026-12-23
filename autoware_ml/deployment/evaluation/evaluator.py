@@ -80,12 +80,16 @@ def evaluate_predictions(
         One result per backend, in the order of ``predictors``.
 
     Raises:
-        ValueError: When a backend scored no sample, or its first eval output lacks a part
-            a suite needs.
+        ValueError: When no metric suite reports at the stage, a backend scored no sample, or
+            its first eval output lacks a part a suite needs.
     """
     results = []
     for backend, predict in predictors.items():
-        suites = model.clone_metrics(stage)
+        suites = model.clone_metric_suites(stage)
+        if not suites:
+            raise ValueError(
+                f"{type(model).__name__} has no metric suite that reports at {stage.value}."
+            )
         num_scored = 0
         reset()
         try:
@@ -108,7 +112,7 @@ def evaluate_predictions(
         if num_scored == 0:
             raise ValueError(
                 f"The evaluation scored no sample on {backend.value}: the dataloader is "
-                "empty, cannot be iterated again, or num_samples is 0."
+                "empty, holds no key frame, cannot be iterated again, or num_samples is 0."
             )
         logger.info(
             "Backend '%s' evaluated on %d %s sample(s).", backend.value, num_scored, stage.value

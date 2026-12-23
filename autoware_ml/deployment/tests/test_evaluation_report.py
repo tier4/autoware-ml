@@ -127,10 +127,11 @@ class TestHeadlineKeys(unittest.TestCase):
 
         Input: a report with ``mAP`` bare, in two range windows (one rendered with an
             exponent), in a filter slice and in a view, ``mAP_car``, ``mAPH``,
-            ``map_based_nds`` and a segmentation ``mAP``; a detection suite declaring
-            ``mAP`` and ``map_based_nds`` and a segmentation suite declaring ``mIoU``.
-        Expected: the five ``mAP`` keys and ``map_based_nds`` of the detection suite, in
-            report order.
+            ``map_based_nds``, a segmentation ``mIoU`` and a segmentation ``mAP``; a
+            detection suite declaring ``mAP`` and ``map_based_nds`` and a segmentation suite
+            declaring ``mIoU``.
+        Expected: the five ``mAP`` keys and ``map_based_nds`` of the detection suite and the
+            ``mIoU`` of the segmentation suite, in report order.
         Check: the selected keys.
         """
         report = MetricReport()
@@ -141,6 +142,7 @@ class TestHeadlineKeys(unittest.TestCase):
             MetricKey(name="mAP", filter_name="visible", prefix="det3d"),
             MetricKey(name="mAP", view="grouped", prefix="det3d"),
             MetricKey(name="map_based_nds", prefix="det3d"),
+            MetricKey(name="mIoU", prefix="seg3d"),
         ]
         others = [
             MetricKey(name="mAP_car", prefix="det3d"),
@@ -153,12 +155,14 @@ class TestHeadlineKeys(unittest.TestCase):
         self.assertEqual(headline_keys(report, suites), tuple(selected))
 
     def test_the_suites_report_the_headline_metrics_they_declare(self) -> None:
-        """Test that every headline name of the two suites selects a value they report.
+        """Test that the two suites declare their headline names and report a value for each.
 
         Input: a detection suite with mAP and NDS and a segmentation suite with IoU, each
             updated with one frame.
-        Expected: every declared headline name is the name of a selected key.
-        Check: ``headline_keys()`` over the merged report of each suite, per declared name.
+        Expected: ``mAP`` and ``map_based_nds`` for detection, ``mIoU`` and ``fwIoU`` for
+            segmentation, declared and reported.
+        Check: ``headline_metrics`` of each suite, and the names ``headline_keys()`` selects
+            from its report.
         """
         box = torch.tensor([[10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0]])
         detection = Detection3DMetricSuite(components=[MeanAP(), Nds()], class_names=("car",))
@@ -187,12 +191,15 @@ class TestHeadlineKeys(unittest.TestCase):
                 ]
             )
         )
-        for suite in (detection, segmentation):
-            report = collect_suite_results([suite], EvalStage.TEST)
-            names = {key.name for key in headline_keys(report, [suite])}
-            for name in suite.headline_metrics:
-                with self.subTest(suite=type(suite).__name__, name=name):
-                    self.assertIn(name, names)
+        for suite, expected in (
+            (detection, ("mAP", "map_based_nds")),
+            (segmentation, ("mIoU", "fwIoU")),
+        ):
+            with self.subTest(suite=type(suite).__name__):
+                self.assertEqual(suite.headline_metrics, expected)
+                report = collect_suite_results([suite], EvalStage.TEST)
+                names = {key.name for key in headline_keys(report, [suite])}
+                self.assertEqual(names, set(expected))
 
 
 class TestReports(unittest.TestCase):
@@ -235,9 +242,11 @@ class TestReports(unittest.TestCase):
     def test_the_results_file_holds_the_settings_and_every_metric_as_strict_json(self) -> None:
         """Test that the file keeps the settings and every metric, a non-finite one as null.
 
-        Input: one TensorRT result with a finite and a NaN metric, and two settings.
-        Expected: a JSON file without NaN constants holding the settings, the backend, the
-            split, the sample count and both metrics under their log names (the NaN as null).
+        Input: one TensorRT result with a finite and a NaN metric, a PyTorch result on one
+            sample with the finite metric only, and two settings.
+        Expected: a JSON file without NaN constants holding the settings and, per result in
+            order, the backend, the split, the sample count and the metrics under their log
+            names (the NaN as null).
         Check: the parsed file.
         """
         report = MetricReport()
@@ -250,9 +259,18 @@ class TestReports(unittest.TestCase):
             metrics=report,
             headline_keys=(),
         )
+        reference_report = MetricReport()
+        reference_report.add(MetricKey(name="mAP_car", prefix="det3d"), 0.6)
+        reference = EvaluationResult(
+            backend=EvaluationBackend.DEPLOYED_TORCH,
+            split=EvalStage.TEST,
+            num_samples=1,
+            metrics=reference_report,
+            headline_keys=(),
+        )
         settings = {"num_samples": 2, "device": "NVIDIA RTX"}
         with tempfile.TemporaryDirectory() as directory:
-            path = write_results_json([result], settings, Path(directory))
+            path = write_results_json([result, reference], settings, Path(directory))
             self.assertEqual(path, Path(directory) / RESULTS_FILE_NAME)
             written = json.loads(path.read_text(), parse_constant=self.fail)
         self.assertEqual(
@@ -268,7 +286,13 @@ class TestReports(unittest.TestCase):
                             "test/tensorrt/det3d/mAP_bus": None,
                             "test/tensorrt/det3d/mAP_car": 0.5,
                         },
-                    }
+                    },
+                    {
+                        "backend": "deployed_torch",
+                        "split": "test",
+                        "num_samples": 1,
+                        "metrics": {"test/deployed_torch/det3d/mAP_car": 0.6},
+                    },
                 ],
             },
         )
@@ -340,24 +364,64 @@ class TestReports(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "A comparison needs at least one result"):
                 log_comparison([])
 
-    def test_a_headline_key_without_a_value_fails_before_the_table_starts(self) -> None:
-        """Test that a headline key that is not a metric of the result leaves no half table.
+    def test_an_unreported_headline_key_fails_before_the_table_starts(self) -> None:
+        """Test that a headline metric one result lacks is an error, not a missing row.
 
-        Input: a result whose headline keys name a metric its report does not hold.
-        Expected: KeyError, and no logged line.
-        Check: the error and the absence of log lines.
+        Input: the results of the two backends, equal but for one headline metric more on
+            TensorRT, in both orders.
+        Expected: KeyError naming the metric, and no logged line.
+        Check: the error and the absence of log lines, for each order of the results.
         """
-        result = _result(EvaluationBackend.DEPLOYED_TORCH)
-        unknown = EvaluationResult(
-            backend=result.backend,
-            split=result.split,
-            num_samples=result.num_samples,
-            metrics=result.metrics,
-            headline_keys=(MetricKey(name="mAP", prefix="det2d"),),
+        extra = MetricKey(name="mAP", prefix="det2d")
+        less = _result(EvaluationBackend.DEPLOYED_TORCH)
+        report = _result(EvaluationBackend.TENSORRT).metrics
+        report.add(extra, 0.5)
+        more = EvaluationResult(
+            backend=EvaluationBackend.TENSORRT,
+            split=EvalStage.TEST,
+            num_samples=10,
+            metrics=report,
+            headline_keys=(*less.headline_keys, extra),
         )
-        with self.assertNoLogs(_LOGGER, logging.INFO):
-            with self.assertRaises(KeyError):
-                log_comparison([unknown])
+        for results in ([less, more], [more, less]):
+            with self.subTest(first=results[0].backend.value):
+                with self.assertNoLogs(_LOGGER, logging.INFO):
+                    with self.assertRaisesRegex(KeyError, "det2d/mAP is not reported"):
+                        log_comparison(results)
+
+    def test_the_rows_keep_the_report_order_and_line_up(self) -> None:
+        """Test that the rows follow the report and long names do not shift the values.
+
+        Input: a result with two headline metrics, the second with a name of 51 characters
+            that sorts before the first.
+        Expected: the rows in the order of the report, every line equally long.
+        Check: the names and the length of the logged messages.
+        """
+        keys = (
+            _MAP,
+            MetricKey(
+                name="map_based_nds",
+                range_suffix="90m_121m",
+                filter_name="region_walkway",
+                view="grouped",
+                prefix="det3d",
+            ),
+        )
+        report = MetricReport()
+        for key in keys:
+            report.add(key, 0.5)
+        result = EvaluationResult(
+            backend=EvaluationBackend.TENSORRT,
+            split=EvalStage.TEST,
+            num_samples=10,
+            metrics=report,
+            headline_keys=keys,
+        )
+        with self.assertLogs(_LOGGER, logging.INFO) as logs:
+            log_comparison([result])
+        lines = [record.getMessage() for record in logs.records]
+        self.assertEqual([line.split()[0] for line in lines], ["metric", *map(str, keys)])
+        self.assertEqual(len({len(line) for line in lines}), 1)
 
     def test_a_metric_with_a_value_on_one_backend_keeps_its_row(self) -> None:
         """Test that a row is kept when any backend has a value, the others shown as nan.
