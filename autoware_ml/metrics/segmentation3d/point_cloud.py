@@ -394,8 +394,8 @@ class _ViewPlan:
 class FrameStatisticsPlan:
     """What the frame-statistics metrics of one stage make of a frame.
 
-    Holds no statistics, so its pickle is the same for every frame and a worker process
-    unpickles it once.
+    Holds no statistics, so its pickle is the same for every frame and is loaded
+    once per worker process.
 
     Attributes:
         views: One plan per taxonomy view, by the name of the view.
