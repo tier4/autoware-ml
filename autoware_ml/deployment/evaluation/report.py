@@ -59,7 +59,7 @@ class EvaluationResult:
         split: The evaluated split.
         num_samples: Number of evaluated samples.
         metrics: The value of every metric, keyed as the suites report it.
-        headline_keys: The keys of ``metrics`` the reports lead with.
+        headline_keys: The keys of ``metrics`` that :func:`log_comparison` shows.
     """
 
     backend: EvaluationBackend
@@ -130,7 +130,8 @@ def log_comparison(results: Sequence[EvaluationResult]) -> None:
     reports, is left out.
 
     Args:
-        results: The results of the evaluated backends, one column each; at least one.
+        results: The results of the evaluated backends on one split, one column each; at
+            least one.
 
     Raises:
         ValueError: When there is no result.
