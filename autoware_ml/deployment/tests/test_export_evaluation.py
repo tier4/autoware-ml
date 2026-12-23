@@ -80,7 +80,7 @@ class _DataModule:
         self.built: list[tuple[SplitType, DataLoaderConfig]] = []
 
     def split_datasets(self, split: SplitType) -> list[tuple[str, str]]:
-        """Build a split and give its databases and datasets, as the data module does.
+        """Give the databases and datasets of a split, built on the first call only.
 
         Args:
             split: The split asked for.
@@ -93,11 +93,9 @@ class _DataModule:
         """
         if split not in self.served_splits:
             return []
-        self.setup_splits((split,))
+        if split not in self.built_splits:
+            self.setup_splits((split,))
         return [("toy database", "toy dataset")]
-
-    def prepare_data(self) -> None:
-        """Nothing to prepare."""
 
     def setup_splits(self, splits: Sequence[SplitType]) -> None:
         """Record the splits.
@@ -156,11 +154,11 @@ class TestEvaluationConfig(unittest.TestCase):
 
         Input: an empty mapping.
         Expected: disabled; the whole test split.
-        Check: every field and the stage of the split.
+        Check: every field.
         """
         cfg = EvaluationConfig.model_validate({})
         self.assertFalse(cfg.enabled)
-        self.assertEqual((cfg.split, cfg.stage), ("test", EvalStage.TEST))
+        self.assertIs(cfg.split, EvalStage.TEST)
         self.assertEqual(cfg.num_samples, -1)
 
     def test_an_unknown_key_and_values_that_score_nothing_are_refused(self) -> None:
@@ -197,7 +195,7 @@ class TestEvaluationConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deploy.evaluation.*deploy.tensorrt is disabled"):
             EvaluationConfig.from_deploy_cfg(disabled)
         enabled = OmegaConf.create({"tensorrt": {"enabled": True}, "evaluation": section})
-        self.assertEqual(EvaluationConfig.from_deploy_cfg(enabled).stage, EvalStage.VAL)
+        self.assertIs(EvaluationConfig.from_deploy_cfg(enabled).split, EvalStage.VAL)
 
 
 class TestCheckExportCanBeEvaluated(unittest.TestCase):
@@ -281,15 +279,15 @@ class TestEvaluateExport(unittest.TestCase):
 
         Input: the engine of the toy module, a test split of 12 samples whose dataloader
             settings say 16 per batch, shuffled, with 3 workers, and the default section,
-            enabled.
-        Expected: the data module builds the test split only, and its dataloader with batch
-            size 1, no shuffle, and the other settings kept; both backends score 12 samples
-            without error.
+            enabled and checked first, as the deploy does.
+        Expected: the data module builds the test split only, and once, and its dataloader
+            with batch size 1, no shuffle, and the other settings kept; both backends score
+            12 samples without error.
         Check: the built splits, the built dataloader settings and the two results.
         """
-        results = evaluate_export(
-            EvaluationConfig(enabled=True), self.model, self.datamodule, self.artifacts_dir
-        )
+        cfg = EvaluationConfig(enabled=True)
+        check_export_can_be_evaluated(cfg, self.model, self.datamodule)
+        results = evaluate_export(cfg, self.model, self.datamodule, self.artifacts_dir)
         self.assertEqual(self.datamodule.built_splits, [SplitType.TEST])
         self.assertEqual(
             self.datamodule.built, [(SplitType.TEST, DataLoaderConfig(batch_size=1, num_workers=3))]
