@@ -348,7 +348,7 @@ class TestNuScenesDatabaseHash(unittest.TestCase):
 
     def test_rejects_a_frame_that_is_not_an_enum_member(self) -> None:
         """
-        Input: the frame of the records given as the plain string a config would hold.
+        Input: the frame of the parquet given as the plain string a config would hold.
         Expected: the database raises, so a config has to build the enum member.
         """
         with self.assertRaisesRegex(TypeError, "must be a CoordinateSystem"):

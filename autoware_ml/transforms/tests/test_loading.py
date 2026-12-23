@@ -310,13 +310,13 @@ class TestLoadMultiSweepPointsFromFile(SweepLoadingTestCase):
             future_block, torch.tensor([-1.0, -2.0, 1.5]).expand(NUM_POINTS, 3)
         )
 
-    def test_sweeps_follow_the_current_frame_into_the_frame_of_its_record(self) -> None:
+    def test_sweeps_follow_the_current_frame_into_the_frame_of_its_parquet(self) -> None:
         """
         Input: a current frame stored at (1, 1, 1) and a past sweep stored at (2, 2, 2), 3 m
         along y from the current point file, of a record kept with x forward, 2 m below the
         sensor frame of the files, which have y forward.
         Expected: the sweep is first moved into the frame of the current point file, to
-        (2, -1, 2), then both blocks are served in the frame of the record: a point (x, y, z) of
+        (2, -1, 2), then both blocks are served in the frame of the parquet: a point (x, y, z) of
         the file becomes (y, -x, z + 2).
         """
         box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)
@@ -384,11 +384,11 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
         assert loaded.point_cloud_data is not None
         self.assertEqual(len(loaded.point_cloud_data), NUM_POINTS)
 
-    def test_moves_the_current_frame_into_the_frame_of_its_record(self) -> None:
+    def test_moves_the_current_frame_into_the_frame_of_its_parquet(self) -> None:
         """
         Input: a current frame whose points are stored at (1, 1, 1) in a sensor frame with y
-        forward, 2 m above the frame of its record, which has x forward.
-        Expected: the points are served in the frame of the record, where the boxes are: 1 m
+        forward, 2 m above the frame of its parquet, which has x forward.
+        Expected: the points are served in the frame of the parquet, where the boxes are: 1 m
         ahead, 1 m to the right and 3 m up.
         """
         box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)

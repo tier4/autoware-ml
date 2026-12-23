@@ -93,7 +93,7 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
         lidar source contributes to the pointcloud, relative to the root of the database.
         Set to None if it's not available.
       lidar_pointcloud_num_features: Lidar pointcloud num features.
-      lidar_sensor_to_ego_pose_matrix: Transformation matrix from the frame of the record, at the
+      lidar_sensor_to_ego_pose_matrix: Transformation matrix from the frame of the parquet, at the
         time of this lidar frame, to the ego pose of this lidar frame.
       lidar_frame_ego_pose_to_global_matrix: Transformation matrix from the ego pose of this lidar
         frame to the global frame.
@@ -103,8 +103,8 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
       box3d_coordinate_to_lidar_sensor_matrix: Transformation matrix from the coordinate of the
         3D boxes of the record, which its camera projections start from too, to the frame the
         pointcloud file of this lidar frame stores its points in. The point loader applies its inverse to the points of
-        the file to bring them into the frame of the record. The identity when the file already
-        stores its points in the frame of the record.
+        the file to bring them into the frame of the parquet. The identity when the file already
+        stores its points in the frame of the parquet.
       lidar_pointcloud_semantic_mask_relative_path: Lidar pointcloud semantic mask path,
         relative to the root of the database. Set to None if it's not available.
       lidar_pointcloud_t4pack_frame: Location of the frame in the t4pack file of its channel,
@@ -188,10 +188,10 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
     @property
     def box3d_coordinate_to_lidar_sensor_matrix_fp32(self) -> Float32[np.ndarray, "4 4"]:
         """
-        Convert the record to lidar sensor matrix to float32.
+        Convert the box3d coordinate to lidar sensor matrix to float32.
 
         Returns:
-          Float32[np.ndarray, "4 4"]: Record to lidar sensor matrix.
+          Float32[np.ndarray, "4 4"]: Box3d coordinate to lidar sensor matrix.
         """
 
         return self.box3d_coordinate_to_lidar_sensor_matrix.astype(np.float32)

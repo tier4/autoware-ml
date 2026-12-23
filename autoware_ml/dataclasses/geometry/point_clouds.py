@@ -168,7 +168,7 @@ class LiDARPointCloudSample(NamedTuple):
     lidar_sensor_to_lidar_sweep_matrix: Float32[Tensor, "4 4"]  # (4, 4)
     # Transformation matrix from the coordinate of the 3D boxes of the record (where the camera
     # projections start too) to the frame the file of this point cloud stores its points in. The loader applies
-    # its inverse to the points of the file to bring them into the frame of the record.
+    # its inverse to the points of the file to bring them into the frame of the parquet.
     box3d_coordinate_to_lidar_sensor_matrix: Float32[Tensor, "4 4"]  # (4, 4)
     # Location of the frame in the t4pack file of its channel, None when the scene has no pack
     t4pack_frame: T4PackFrame | None = None

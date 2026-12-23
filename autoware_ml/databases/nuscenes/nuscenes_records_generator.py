@@ -76,7 +76,7 @@ class NuScenesRecordsGenerator:
     It reuses T4SampleRecord as the intermediate per-sample container since the unified dataset
     row model (DatasetRecord) is shared across all dataset families.
 
-    A record lives in one frame, chosen by ``box3d_coordinate``: its boxes and their velocities,
+    The parquet has one frame, chosen by ``box3d_coordinate``: the boxes and their velocities,
     the lidar to camera projections and the pose of its lidar frame are all given in it.
 
     - ``LIDAR_FORWARD``: the sensor frame of LIDAR_TOP turned by a quarter about its vertical
@@ -86,7 +86,7 @@ class NuScenesRecordsGenerator:
 
     The lidar files are stored in the sensor frame of LIDAR_TOP, x right and y forward, which no
     record is kept in. Every lidar frame of a record carries the transformation from the frame of
-    the record to the sensor in ``box3d_coordinate_to_lidar_sensor_matrix``, which the point loader
+    the parquet to the sensor in ``box3d_coordinate_to_lidar_sensor_matrix``, which the point loader
     undoes. The sweep transforms stay between the sensor frames of the lidar files.
     """
 
@@ -107,7 +107,7 @@ class NuScenesRecordsGenerator:
             set the sweep window on either side of a sample and the sampling step.
           lidar_pointcloud_num_features: Number of features of the lidar pointcloud.
           box3d_pipelines: List of box3d pipelines to process the box3d annotations.
-          box3d_coordinate: Frame of the records, ``LIDAR_FORWARD`` or ``EGO``.
+          box3d_coordinate: Frame of the parquet, ``LIDAR_FORWARD`` or ``EGO``.
 
         Raises:
           ValueError: If the records cannot be kept in the given frame.
@@ -255,10 +255,10 @@ class NuScenesRecordsGenerator:
         Args:
           sample: NuScenes sample record.
           boxes_3d: Sequence of nuscenes-devkit Box objects from the sample, in the frame of the
-            record.
+            parquet.
           lidar_sensor_to_ego_pose_matrix: Transformation matrix (4, 4) from the frame of the
-            record to the ego pose, used to rotate `NuScenes.box_velocity()`'s global-frame
-            velocity vector into the frame of the record (translation is irrelevant for a
+            parquet to the ego pose, used to rotate `NuScenes.box_velocity()`'s global-frame
+            velocity vector into the frame of the parquet (translation is irrelevant for a
             velocity vector).
           lidar_frame_ego_pose_to_global_matrix: Transformation matrix (4, 4) from the ego pose to
             the global frame, used for the same purpose.
@@ -272,7 +272,7 @@ class NuScenesRecordsGenerator:
             return []
 
         # NuScenes.box_velocity() returns velocity in the **global** frame, unlike the boxes,
-        # which are already in the frame of the record.
+        # which are already in the frame of the parquet.
         global_to_ego_rotation = lidar_frame_ego_pose_to_global_matrix[:3, :3].T
         ego_to_sensor_rotation = lidar_sensor_to_ego_pose_matrix[:3, :3].T
         global_to_sensor_rotation = ego_to_sensor_rotation @ global_to_ego_rotation
@@ -362,7 +362,7 @@ class NuScenesRecordsGenerator:
           Tuple of:
             LidarFrameDataModel: Lidar records of the NuScenes sample.
             Sequence[Box]: Sequence of Box3D annotations of the lidar frame, in the frame of
-              the record.
+              the parquet.
         """
 
         calibrated_lidar_sample_data_token = sample["data"][LIDAR_CHANNEL]
@@ -423,7 +423,7 @@ class NuScenesRecordsGenerator:
         self, lidar_sensor_to_ego_pose_matrix: Float64[np.ndarray, "4 4"]
     ) -> Float64[np.ndarray, "4 4"]:
         """
-        Transformation from the frame of a record to the ego pose of its lidar frame.
+        Transformation from the frame of the parquet to the ego pose of its lidar frame.
 
         Args:
           lidar_sensor_to_ego_pose_matrix: Mounting of the lidar, from its sensor frame to the
@@ -444,11 +444,11 @@ class NuScenesRecordsGenerator:
     ) -> Float64[np.ndarray, "4 4"]:
         """
         Transformation from the new frame to the original one: it takes a point given in the
-        frame of the record (``lidar_forward`` or ``ego``, x forward) and returns it in the
+        frame of the parquet (``lidar_forward`` or ``ego``, x forward) and returns it in the
         sensor frame of LIDAR_TOP (y forward), the frame the lidar file stores its points in.
 
         The point loader applies the inverse to the points it reads from the file, which moves
-        them from the original frame into the frame of the record.
+        them from the original frame into the frame of the parquet.
 
         Args:
           lidar_sensor_to_ego_pose_matrix: Mounting of the lidar, from its sensor frame to the
@@ -537,7 +537,7 @@ class NuScenesRecordsGenerator:
         lidar_frame_data_models = []
         current_sample_data_record = self.nusc.get("sample_data", current_lidar_sample_data_token)
         # The sweep transforms run between the sensor frames the lidar files are stored in, so
-        # they start from the mounting of the lidar of the key frame, not from its record frame
+        # they start from the mounting of the lidar of the key frame, not from the frame of its parquet
         key_frame_cs_record = self.nusc.get(
             "calibrated_sensor", current_sample_data_record["calibrated_sensor_token"]
         )
@@ -693,7 +693,7 @@ class NuScenesRecordsGenerator:
         Args:
           sample: NuScenes sample record.
           camera_channel_name: Camera channel name.
-          lidar_sensor_to_ego_pose_matrix: Transformation matrix from the frame of the record
+          lidar_sensor_to_ego_pose_matrix: Transformation matrix from the frame of the parquet
             to the ego pose of its lidar frame.
           lidar_frame_ego_pose_to_global_matrix: Transformation matrix from LiDAR ego pose to global.
 

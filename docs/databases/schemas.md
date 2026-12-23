@@ -98,13 +98,13 @@ sweeps:
 | `lidar_pointcloud_semantic_mask_relative_path` | `String`              | LiDAR segmentation mask path, relative to the root (or null)   |
 | `lidar_pointcloud_t4pack_frame`                | `Struct`              | Location in its t4pack file (or null), see below               |
 
-A record lives in one frame: its boxes, its lidar to camera projections,
+The parquet has one frame: the boxes, the lidar to camera projections,
 `lidar_sensor_to_ego_pose_matrix` and `box3d_coordinate_to_lidar_sensor_matrix` start from it. For the
 T4 databases it is the frame of the merged cloud, base_link, which is also the frame of the point
 files, so `box3d_coordinate_to_lidar_sensor_matrix` is the identity. The nuScenes database chooses it
 with `box3d_coordinate`:
 
-| `box3d_coordinate` | Frame of the record                                                        |
+| `box3d_coordinate` | Frame of the parquet                                                       |
 | ------------------ | -------------------------------------------------------------------------- |
 | `lidar_forward`    | Sensor frame of `LIDAR_TOP` turned to x forward and y left, origin unmoved |
 | `ego`              | Ego frame: x forward from the rear axle on the ground, as base_link        |
@@ -114,7 +114,7 @@ kept in the sensor frame the point clouds are stored in, x right and y forward. 
 frame moves the center, the yaw and the velocity of a box and leaves its length and width
 alone. Every lidar frame of a record declares the way to the sensor frame of its point file in
 `box3d_coordinate_to_lidar_sensor_matrix`, and the point loaders move the points into the frame of
-the record. The sweep transforms stay between the sensor frames of the point files.
+the parquet. The sweep transforms stay between the sensor frames of the point files.
 
 Every blob path of a record (point clouds, source indexes, semantic masks and the
 `image_relative_path` of the image frames) is stored relative to the root of the database that
@@ -171,7 +171,7 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 | `box3d_num_radar_points`   | `Int32`              | Number of radar points in the box                                                                                                                                                                              |
 | `box3d_valid`              | `Boolean`            | Validity flag for this annotation                                                                                                                                                                              |
 | `box3d_attributes`         | `List(String)`       | Attribute tags associated with this box                                                                                                                                                                        |
-| `box3d_coordinate`         | `String`             | Frame of the record the box is in: `LIDAR_COMMON` for the merged cloud of a T4 database, `LIDAR_FORWARD` for the nuScenes lidar turned to x forward, `EGO` for the ego frame                                   |
+| `box3d_coordinate`         | `String`             | Frame of the parquet the box is in: `LIDAR_COMMON` for the merged cloud of a T4 database, `LIDAR_FORWARD` for the nuScenes lidar turned to x forward, `EGO` for the ego frame                                  |
 
 ### `motion` struct fields
 

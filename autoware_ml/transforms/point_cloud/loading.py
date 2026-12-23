@@ -324,8 +324,8 @@ class LoadPointsFromFile(BaseTransform):
         # The points around the sensor are told apart in the frame the file is stored in
         far_from_origin = self.far_from_origin(lidar_points)
         # The file stores the points in its own frame, the boxes and camera projections are in
-        # the frame of the record. The matrix goes from the record to the file, so undoing it
-        # brings the points of the file into the frame of the record
+        # the frame of the parquet. The matrix goes from that frame to the file, so undoing it
+        # brings the points of the file into the frame of the parquet
         box3d_coordinate_to_sensor = current_frame.box3d_coordinate_to_lidar_sensor_matrix
         if not torch.equal(
             box3d_coordinate_to_sensor, torch.eye(4, dtype=box3d_coordinate_to_sensor.dtype)
@@ -451,7 +451,7 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
             # transformation matrices.
             # Check https://github.com/open-mmlab/mmdetection3d/issues/3054
             # The sweep transform starts at the frame the current point file is stored in, which
-            # the current frame has left for the frame of its record
+            # the current frame has left for the frame of its parquet
             sweep_lidar_sample = model_gt_sample.lidar_point_cloud_samples[sweep_index]
             self.undo_transformation(
                 sweep_points,

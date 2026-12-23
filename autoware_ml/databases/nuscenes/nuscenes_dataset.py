@@ -53,7 +53,7 @@ class NuScenesRecordsGeneratorWorkerParams:
       scenario_data: Scenario data.
       lidar_pointcloud_num_features: Number of features in the lidar pointcloud.
       box3d_pipelines: List of box 3D pipelines to process the box 3D annotations.
-      box3d_coordinate: Frame of the records.
+      box3d_coordinate: Frame of the parquet.
     """
 
     database_root_path: str

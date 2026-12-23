@@ -357,7 +357,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         """
         Input: the sample of the stub, its record kept in the sensor frame turned to x forward.
         Expected: the box is 10 m ahead, 2 m to the right and 1 m below the lidar, heads and
-        drives along the x axis and keeps its length and width. The frame of the record keeps
+        drives along the x axis and keeps its length and width. The frame of the parquet keeps
         the origin of the lidar with the axes of the ego frame, and the lidar frame carries the
         turn back to the sensor frame of the point file.
         """
@@ -384,7 +384,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         """
         Input: the sample of the stub, its record kept in the ego frame.
         Expected: the box is 11 m ahead, 2 m to the right and 1 m above the ego origin, heads
-        and drives along the x axis and keeps its size. The frame of the record is the ego
+        and drives along the x axis and keeps its size. The frame of the parquet is the ego
         pose, and the lidar frame carries the way from it to the sensor frame of the point file.
         """
         record = self.build_record(CoordinateSystem.EGO)
