@@ -85,7 +85,7 @@ def test_every_experiment_leaves_the_onnx_tensor_names_to_the_export_spec(config
 
     Input: the composed config of every experiment.
     Expected: ``autoware-ml deploy`` refuses tensor names and dynamic axes under
-    ``deploy.onnx`` before the run starts, since the export spec declares them, so no
+    ``deploy.onnx`` before the model loads, since the export spec declares them, so no
     experiment configures them.
     Check: ``validate_onnx_names_not_configured`` accepts the ``deploy.onnx`` of the config.
     """

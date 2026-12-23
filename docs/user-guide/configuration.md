@@ -317,6 +317,11 @@ deploy:
             min_shape: [1, 5, 1080, 1920]
             opt_shape: [1, 5, 1440, 2560]
             max_shape: [1, 5, 2160, 3840]
+
+  evaluation:
+    enabled: true  # Score the export on ground truth, off by default
+    split: test
+    num_samples: -1  # The whole split
 ```
 
 ## Config Inheritance

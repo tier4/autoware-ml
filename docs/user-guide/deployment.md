@@ -154,8 +154,8 @@ the names the deployment's graphs declare (see
 [Model-Owned Export Wrappers](#model-owned-export-wrappers)) or the names a
 hand-written spec lists; the export log prints them. A spec names every one of
 its inputs and at least one output, or it is refused when built. `deploy.onnx`
-carries no `input_names` or `output_names`; an entry fails the deploy before its
-MLflow run is created or the model loads. The keys of each module's
+carries no `input_names` or `output_names`; an entry fails the deploy before the
+model loads. The keys of each module's
 `deploy.tensorrt.modules.<module>.input_shapes` are these names. A graph that
 exports a head's raw outputs takes the names from the head, as the PTv3
 detection head graph takes `TransFusionHead.export_output_names`; no config

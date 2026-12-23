@@ -87,8 +87,7 @@ def deploy(
         deploy_cfg: Hydra configuration for deployment.
         output_dir: Directory to save the exported models.
         model: The trained model to be deployed.
-        export_specs: The model's export specifications, resolved and checked before the
-            deploy run exists.
+        export_specs: The model's export specifications, already resolved and checked.
         config_name: User-facing config name stamped into the ONNX metadata.
         release: ``vMAJOR.MINOR.PATCH`` stamped into the ONNX metadata, or ``None``
             for an unversioned export.
@@ -106,7 +105,6 @@ def deploy(
         run_id=run_id,
     )
     export_outputs = deployment_exporter.export()
-    logger.info("Deployment completed successfully.")
     for path in export_outputs.onnx_exported_paths:
         if path.exists():
             logger.info("ONNX module: %s", path)
@@ -142,7 +140,7 @@ def run_deploy(cfg: DictConfig) -> None:
 
     release = cfg.get("release", None)
     release_to_model_version(release)  # a malformed release must fail before exporting
-    validate_onnx_names_not_configured(cfg.deploy.onnx)  # before the run and the model exist
+    validate_onnx_names_not_configured(cfg.deploy.onnx)  # before the model is built
     plugin_libraries: tuple[str, ...] = ()
     if should_export_stage(cfg.deploy.get("tensorrt")):
         # Checked now, loaded by the build and the evaluation.
@@ -170,8 +168,8 @@ def run_deploy(cfg: DictConfig) -> None:
         source["run_id"] for source in source_checkpoints if source["run_id"] is not None
     ]
 
-    # Built before the deploy creates its run: a model that does not build, or a module without
-    # its deploy.onnx.modules entry, stops the deploy before anything is exported.
+    # A model that does not build, or a module without its deploy.onnx.modules entry, stops the
+    # deploy before anything is exported.
     datamodule, model, export_specs = _build(cfg, weights_path)
     validate_onnx_modules_exported(cfg.deploy.onnx, export_specs)
     if evaluation_cfg.enabled:

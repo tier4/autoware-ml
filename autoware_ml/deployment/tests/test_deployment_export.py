@@ -294,7 +294,7 @@ class TestExportSpecs:
     def test_given_export_specs_are_kept_read_only(self, tmp_path: Path) -> None:
         """
         Input: an exporter handed the resolved export specs, as the deploy script does after
-            checking them before the MLflow run exists.
+            checking them.
         Expected: the exporter keeps them as given, read-only.
         Check: the mapping type and contents.
         """

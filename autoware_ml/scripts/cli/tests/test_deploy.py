@@ -596,16 +596,20 @@ class TestDeployEvaluation(unittest.TestCase):
 
         Input: MLflow enabled, and an evaluation that gives the results of the two backends
             with 1201 metrics each, more than one MLflow request takes.
-        Expected: the engines of the run's ``exports`` directory are evaluated; the run holds
-            every metric under ``test/<backend>/`` and ends FINISHED.
-        Check: the evaluated directory, the number of metrics of the run read back from the
-            store, four of them, and the run status.
+        Expected: the engines of the run's ``exports`` directory are evaluated with the model
+            and the data module; the run holds every metric under ``test/<backend>/`` and ends
+            FINISHED.
+        Check: the arguments of the evaluation, the number of metrics of the run read back from
+            the store, four of them, and the run status.
         """
         evaluate_mock = self._run_deploy(_evaluation_results(num_class_metrics=1200))
 
         run = _only_run(self.cfg)
         exports_dir = Path(run.data.tags["artifact_dir"]) / "exports"
-        self.assertEqual(evaluate_mock.call_args.args[3], exports_dir)
+        datamodule, model, _ = self.built
+        evaluate_mock.assert_called_once_with(
+            deploy_script.EvaluationConfig(enabled=True), model, datamodule, exports_dir, ()
+        )
         self.assertEqual(len(run.data.metrics), 2 * 1201)
         expected = {
             "test/deployed_torch/det3d/mAP": 0.5,
