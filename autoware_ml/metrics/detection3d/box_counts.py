@@ -29,10 +29,10 @@ class BoxCounts(Metric[Detection3DState]):
 
     The counts are taken from the state the suite hands over, so they are the
     boxes the other metrics actually score: ground truth is already filtered by
-    the point count bounds of the suite and the max distance of its class at accumulation
-    time, and both ground truth and predictions are clipped to the range the suite is
-    currently evaluating. The suite appends the range suffix to every key, so each range
-    reports its own counts.
+    the point count bounds and the observation filter of the suite and the max distance
+    of its class at accumulation time, and both ground truth and predictions are clipped
+    to the range the suite is currently evaluating. The suite appends the range suffix to
+    every key, so each range reports its own counts.
     """
 
     def evaluate(self, state: Detection3DState, stage: EvalStage) -> MetricReport:

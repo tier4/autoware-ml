@@ -199,9 +199,9 @@ per range window. The segmentation suites ship the same component under
 base class: one whole-scene counter, and the coverage counter for each filter slice.
 
 `BoxCounts` reports how many ground-truth and predicted boxes the other metrics scored, in total
-and per class. The ground truth is already filtered by the point count bounds and the class range
-of the suite, and both sides are clipped to the evaluated range, so a change of the eval filters
-shows up in the counts next to the scores.
+and per class. The ground truth is already filtered by the point count bounds, the observation
+filter (`min_observed_points`) and the class range of the suite, and both sides are clipped to the
+evaluated range, so a change of the eval filters shows up in the counts next to the scores.
 
 ## Occlusion-aware recall split
 
