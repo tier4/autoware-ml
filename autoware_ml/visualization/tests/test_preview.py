@@ -121,6 +121,7 @@ def _lidar_frame(
         sensor_to_ego_pose_matrix=torch.eye(4),
         lidar_to_ego_pose_to_global_matrix=torch.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=to_frame if to_frame is not None else torch.eye(4),
+        record_to_lidar_sensor_matrix=torch.eye(4),
     )
 
 

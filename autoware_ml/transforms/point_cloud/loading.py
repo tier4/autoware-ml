@@ -289,20 +289,19 @@ class LoadPointsFromFile(BaseTransform):
         )
 
     @staticmethod
-    def move_to_record_frame(
-        points_data: BasePoints, lidar_point_cloud_sample: LiDARPointCloudSample
+    def undo_transformation(
+        points_data: BasePoints, source_to_points_matrix: Float32[Tensor, "4 4"]
     ) -> None:
-        """Move the points of a stored frame, in place, into the frame of their record.
+        """Move points, in place, back to the frame a transformation starts from.
 
         Args:
-            points_data: Points of the frame as its file stores them.
-            lidar_point_cloud_sample: Stored frame of the points, with the transformation from
-                the frame of the record to the frame of its file.
+            points_data: Points in the frame the transformation ends in.
+            source_to_points_matrix: Transformation from the frame to move the points into to
+                the frame they are in.
         """
-        record_to_stored = lidar_point_cloud_sample.lidar_sensor_to_lidar_sweep_matrix
-        # Invert p_stored = R @ p_record + t: subtract t first, then P @ R applies R^T to each row
-        points_data.translate(-record_to_stored[:3, 3])
-        points_data.rotate(record_to_stored[:3, :3])
+        # Invert p = R @ p_source + t: subtract t first, then P @ R applies R^T to each row
+        points_data.translate(-source_to_points_matrix[:3, 3])
+        points_data.rotate(source_to_points_matrix[:3, :3])
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Load point data from the current sample at the current sweep.
@@ -326,9 +325,9 @@ class LoadPointsFromFile(BaseTransform):
         far_from_origin = self.far_from_origin(lidar_points)
         # A database can keep its records, with their boxes and camera projections, in another
         # frame than the one of its point files
-        frame_to_sensor = current_frame.lidar_sensor_to_lidar_sweep_matrix
-        if not torch.equal(frame_to_sensor, torch.eye(4, dtype=frame_to_sensor.dtype)):
-            self.move_to_record_frame(lidar_points, current_frame)
+        record_to_sensor = current_frame.record_to_lidar_sensor_matrix
+        if not torch.equal(record_to_sensor, torch.eye(4, dtype=record_to_sensor.dtype)):
+            self.undo_transformation(lidar_points, record_to_sensor)
         return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(far_from_origin)
 
 
@@ -433,6 +432,9 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
         if self.use_timestamp_difference:
             current_frame_point_cloud_data.add_timestamp_difference(0.0)
 
+        record_to_sensor = model_gt_sample.lidar_point_cloud_samples[
+            0
+        ].record_to_lidar_sensor_matrix
         concat_points = [current_frame_point_cloud_data]
         for time_lag, sweep_index in selected_sweeps:
             sweep_points = self.load_points_from_samples(
@@ -445,8 +447,12 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
             # Transform from the lidar sweep frame to the current lidar frame using the provided
             # transformation matrices.
             # Check https://github.com/open-mmlab/mmdetection3d/issues/3054
-            self.move_to_record_frame(
-                sweep_points, model_gt_sample.lidar_point_cloud_samples[sweep_index]
+            # The sweep transform starts at the frame the current point file is stored in, which
+            # the current frame has left for the frame of its record
+            sweep_lidar_sample = model_gt_sample.lidar_point_cloud_samples[sweep_index]
+            self.undo_transformation(
+                sweep_points,
+                sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix @ record_to_sensor,
             )
             concat_points.append(sweep_points)
 

@@ -93,13 +93,16 @@ sweeps:
 | `lidar_pointcloud_num_features`                | `Int32`               | Number of features per point (configured on the database)    |
 | `lidar_sensor_to_ego_pose_matrix`              | `Array(Float32, 4x4)` | Transform from the frame of the record to the ego pose       |
 | `lidar_frame_ego_pose_to_global_matrix`        | `Array(Float32, 4x4)` | Ego-to-global transform for this frame                       |
-| `lidar_sensor_to_lidar_sweep_matrices`         | `Array(Float32, 4x4)` | Transform from the frame of the record to this sweep         |
+| `lidar_sensor_to_lidar_sweep_matrix`           | `Array(Float32, 4x4)` | Transform from the current point file to this point file     |
+| `lidar_record_to_lidar_sensor_matrix`          | `Array(Float32, 4x4)` | Transform from the frame of the record to this point file    |
 | `lidar_pointcloud_semantic_mask_relative_path` | `String`              | LiDAR segmentation mask path, relative to the root (or null) |
 | `lidar_pointcloud_t4pack_frame`                | `Struct`              | Location in its t4pack file (or null), see below             |
 
-A record lives in one frame: its boxes, its lidar to camera projections and the two transforms
-above start from it. For the T4 databases it is the frame of the merged cloud, base_link. The
-nuScenes database chooses it with `box3d_coordinate`:
+A record lives in one frame: its boxes, its lidar to camera projections,
+`lidar_sensor_to_ego_pose_matrix` and `lidar_record_to_lidar_sensor_matrix` start from it. For the
+T4 databases it is the frame of the merged cloud, base_link, which is also the frame of the point
+files, so `lidar_record_to_lidar_sensor_matrix` is the identity. The nuScenes database chooses it
+with `box3d_coordinate`:
 
 | `box3d_coordinate` | Frame of the record                                                        |
 | ------------------ | -------------------------------------------------------------------------- |
@@ -109,8 +112,9 @@ nuScenes database chooses it with `box3d_coordinate`:
 Both give nuScenes the axes of the T4 databases, so a model trains both together. No record is
 kept in the sensor frame the point clouds are stored in, x right and y forward. A turn of the
 frame moves the center, the yaw and the velocity of a box and leaves its length and width
-alone. The first lidar frame of a record declares the way to the sensor frame in its sweep
-transform and `LoadPointsFromFile` moves the points into the frame of the record.
+alone. Every lidar frame of a record declares the way to the sensor frame of its point file in
+`lidar_record_to_lidar_sensor_matrix`, and the point loaders move the points into the frame of
+the record. The sweep transforms stay between the sensor frames of the point files.
 
 Every blob path of a record (point clouds, source indexes, semantic masks and the
 `image_relative_path` of the image frames) is stored relative to the root of the database that

@@ -614,6 +614,8 @@ class T4RecordsGenerator:
             lidar_sensor_to_lidar_sweep_matrix=np.eye(
                 4
             ),  # Always the identity matrix for the main lidar sensor
+            # The merged cloud is stored in the frame of the record
+            lidar_record_to_lidar_sensor_matrix=np.eye(4),
             lidar_pointcloud_semantic_mask_relative_path=lidar_pointcloud_semantic_mask_path,
             lidar_pointcloud_t4pack_frame=self._find_t4pack_frame(lidar_path),
         )
@@ -753,6 +755,7 @@ class T4RecordsGenerator:
                     lidar_sensor_to_ego_pose_matrix=current_lidar_sensor_to_ego_matrix,
                     lidar_frame_ego_pose_to_global_matrix=lidar_sweep_frame_ego_pose_to_global_matrix,
                     lidar_sensor_to_lidar_sweep_matrix=lidar_sensor_to_lidar_sweep_matrix,
+                    lidar_record_to_lidar_sensor_matrix=np.eye(4),
                     lidar_pointcloud_semantic_mask_relative_path=None,  # Always None for lidar sweeps
                     lidar_pointcloud_t4pack_frame=self._find_t4pack_frame(
                         lidar_sweep_pointcloud_path

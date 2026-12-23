@@ -123,6 +123,7 @@ def test_the_sweep_window_stops_at_the_scene_start(generator: T4RecordsGenerator
         lidar_sensor_to_ego_pose_matrix=np.eye(4),
         lidar_frame_ego_pose_to_global_matrix=np.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
+        lidar_record_to_lidar_sensor_matrix=np.eye(4),
         lidar_pointcloud_semantic_mask_relative_path=None,
     )
 

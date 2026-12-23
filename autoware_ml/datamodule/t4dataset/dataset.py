@@ -537,6 +537,11 @@ class T4Dataset(BaseDataset):
                     LidarFrameDatasetSchema.lidar_sensor_to_lidar_sweep_matrix.name
                 ]
             )
+            lidar_record_to_lidar_sensor_matrix: Float32[np.ndarray, "4 4"] = (
+                lidar_pointcloud_metadata[
+                    LidarFrameDatasetSchema.lidar_record_to_lidar_sensor_matrix.name
+                ]
+            )
             lidar_pointcloud_path = self._update_frame_path(
                 lidar_pointcloud_metadata[
                     LidarFrameDatasetSchema.lidar_pointcloud_relative_path.name
@@ -567,6 +572,10 @@ class T4Dataset(BaseDataset):
                     ),
                     lidar_sensor_to_lidar_sweep_matrix=torch.tensor(
                         lidar_sensor_to_lidar_sweep_matrix,
+                        dtype=torch.float32,
+                    ),
+                    record_to_lidar_sensor_matrix=torch.tensor(
+                        lidar_record_to_lidar_sensor_matrix,
                         dtype=torch.float32,
                     ),
                     t4pack_frame=LidarFrameDataModel.load_t4pack_frame(

@@ -85,8 +85,9 @@ class NuScenesRecordsGenerator:
       T4 databases store their records.
 
     The lidar files are stored in the sensor frame of LIDAR_TOP, x right and y forward, which no
-    record is kept in. The lidar frame of a record carries the transformation from the frame of
-    the record to the sensor, which the point loader undoes.
+    record is kept in. Every lidar frame of a record carries the transformation from the frame of
+    the record to the sensor in ``lidar_record_to_lidar_sensor_matrix``, which the point loader
+    undoes. The sweep transforms stay between the sensor frames of the lidar files.
     """
 
     def __init__(
@@ -406,13 +407,12 @@ class NuScenesRecordsGenerator:
             lidar_pointcloud_relative_path=self.relative_to_database_root(lidar_path),
             lidar_pointcloud_source_relative_path=None,
             lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-            # Both matrices start at the frame of the record: to the ego pose, and to the
-            # sensor frame the lidar file of the sample is stored in
             lidar_sensor_to_ego_pose_matrix=self.record_frame_to_ego_pose_matrix(
                 lidar_sensor_to_ego_matrix
             ),
             lidar_frame_ego_pose_to_global_matrix=lidar_frame_ego_pose_to_global_matrix,
-            lidar_sensor_to_lidar_sweep_matrix=self.record_frame_to_lidar_sensor_matrix(
+            lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
+            lidar_record_to_lidar_sensor_matrix=self.record_frame_to_lidar_sensor_matrix(
                 lidar_sensor_to_ego_matrix
             ),
             lidar_pointcloud_semantic_mask_relative_path=lidar_pointcloud_semantic_mask_path,
@@ -532,6 +532,16 @@ class NuScenesRecordsGenerator:
 
         lidar_frame_data_models = []
         current_sample_data_record = self.nusc.get("sample_data", current_lidar_sample_data_token)
+        # The sweep transforms run between the sensor frames the lidar files are stored in, so
+        # they start from the mounting of the lidar of the key frame, not from its record frame
+        key_frame_cs_record = self.nusc.get(
+            "calibrated_sensor", current_sample_data_record["calibrated_sensor_token"]
+        )
+        key_frame_lidar_sensor_to_ego_matrix = convert_quaternion_to_matrix(
+            rotation_quaternion=Quaternion(key_frame_cs_record["rotation"]),
+            translation=np.asarray(key_frame_cs_record["translation"], dtype=np.float64),
+            convert_to_float32=False,
+        )
 
         for _ in range(MAX_SWEEPS):
             neighbour_token = current_sample_data_record[direction.link]
@@ -550,7 +560,7 @@ class NuScenesRecordsGenerator:
 
             lidar_sweep_transformations = self._compute_sensor_transformation_matrices(
                 sensor_sample_data_record=current_sample_data_record,
-                selected_sensor_to_ego_pose_matrix=lidar_frame_data_model.lidar_sensor_to_ego_pose_matrix,
+                selected_sensor_to_ego_pose_matrix=key_frame_lidar_sensor_to_ego_matrix,
                 selected_sensor_frame_ego_pose_to_global_matrix=lidar_frame_data_model.lidar_frame_ego_pose_to_global_matrix,
             )
             lidar_sweep_frame_ego_pose_to_global_matrix, lidar_sweep_to_lidar_sensor_matrix = (
@@ -573,9 +583,14 @@ class NuScenesRecordsGenerator:
                     lidar_pointcloud_relative_path=lidar_sweep_pointcloud_path,
                     lidar_pointcloud_source_relative_path=None,
                     lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-                    lidar_sensor_to_ego_pose_matrix=current_lidar_sensor_to_ego_matrix,
+                    lidar_sensor_to_ego_pose_matrix=self.record_frame_to_ego_pose_matrix(
+                        current_lidar_sensor_to_ego_matrix
+                    ),
                     lidar_frame_ego_pose_to_global_matrix=lidar_sweep_frame_ego_pose_to_global_matrix,
                     lidar_sensor_to_lidar_sweep_matrix=lidar_sensor_to_lidar_sweep_matrix,
+                    lidar_record_to_lidar_sensor_matrix=self.record_frame_to_lidar_sensor_matrix(
+                        current_lidar_sensor_to_ego_matrix
+                    ),
                     lidar_pointcloud_semantic_mask_relative_path=None,
                 )
             )
