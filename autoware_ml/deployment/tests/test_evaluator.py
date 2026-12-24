@@ -76,9 +76,10 @@ class TestEvaluatePredictions(unittest.TestCase):
 
     def setUp(self) -> None:
         """Build the toy model, the split, and two backends whose runs and resets are recorded."""
-        self.model = ToyEvalModel(ScaleWithDropout(), torch.device("cpu"))
         self.batches = toy_split()
         self.backends = MagicMock()
+        self.model = ToyEvalModel(ScaleWithDropout(), torch.device("cpu"))
+        self.model.deployment_reset = self.backends.reset
         self.backends.exact.side_effect = lambda batch: {"y": 2 * batch.x}
         self.backends.off.side_effect = lambda batch: {"y": 3 * batch.x}
 
@@ -94,7 +95,6 @@ class TestEvaluatePredictions(unittest.TestCase):
         arguments = {
             "model": self.model,
             "runs": {_TORCH: self.backends.exact, _TENSORRT: self.backends.off},
-            "reset": self.backends.reset,
             "dataloader": self.batches,
             "stage": EvalStage.TEST,
             "num_samples": -1,
@@ -186,19 +186,6 @@ class TestEvaluatePredictions(unittest.TestCase):
             self._evaluate()
         self.assertEqual(self._events(), [])
 
-    def test_the_sample_limit_stops_after_the_batch_that_reaches_it(self) -> None:
-        """Test that ``num_samples`` is checked per batch and the stage names the split.
-
-        Input: four batches of three samples, a limit of four samples, the validation stage
-            and a model whose suite reports at that stage only.
-        Expected: two batches are scored, six samples, under the ``val`` split.
-        Check: the sample count, the split and the scored element count, for both backends.
-        """
-        model = ValidationModel(ScaleWithDropout(), torch.device("cpu"))
-        for result in self._evaluate(model=model, stage=EvalStage.VAL, num_samples=4):
-            self.assertEqual((result.split, result.num_samples), (EvalStage.VAL, 6))
-            self.assertEqual(result.metrics.metric_value(_COUNT), 6.0)
-
     def test_unsupervised_samples_are_not_counted(self) -> None:
         """Test that the sample count and the limit leave out the samples that are not scored.
 
@@ -239,7 +226,7 @@ class TestEvaluatePredictions(unittest.TestCase):
 
         Input: a model that has no suite for the validation stage.
         Expected: ValueError naming the model and the stage, before any backend runs.
-        Check: the error message and that no run or reset was recorded.
+        Check: the error message and that no run was recorded.
         """
         model = UnscoredModel(ScaleWithDropout(), torch.device("cpu"))
         with self.assertRaisesRegex(ValueError, "UnscoredModel has no metric suite .* at val"):
@@ -307,14 +294,18 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
         Input: four batches of three samples, a limit of four samples, the validation stage
             and a model whose suite reports at that stage only.
         Expected: both backends score two batches, six samples, under the ``val`` split.
-        Check: the split and the sample count of both results.
+        Check: the split, the sample count and the scored element count of both results.
         """
         model = ValidationModel(self.module, torch.device("cpu"))
         results = evaluate_tensorrt_deployment(
             model, _ModuleCopyRunner(model), self.batches, EvalStage.VAL, num_samples=4
         )
         self.assertEqual(
-            [(result.split, result.num_samples) for result in results], [(EvalStage.VAL, 6)] * 2
+            [
+                (result.split, result.num_samples, result.metrics.metric_value(_COUNT))
+                for result in results
+            ],
+            [(EvalStage.VAL, 6, 6.0)] * 2,
         )
 
     def test_each_backend_is_scored_on_its_own_outputs(self) -> None:
