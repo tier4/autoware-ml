@@ -31,6 +31,7 @@ from autoware_ml.deployment.graphs import (
     run_deployment,
     run_deployment_in_torch,
     run_graph_module,
+    torch_deployment_run,
 )
 
 
@@ -140,6 +141,18 @@ class TestRunDeploymentInTorch(unittest.TestCase):
         self.assertEqual(list(outputs), ["plus", "minus"])
         self.assertTrue(torch.equal(outputs["plus"], torch.tensor([3.5, 5.5, 7.5])))
         self.assertTrue(torch.equal(outputs["minus"], torch.tensor([1.5, 3.5, 5.5])))
+
+    def test_the_deployment_run_puts_every_graph_in_eval_mode(self) -> None:
+        """Test that torch_deployment_run() runs the graphs in the mode they are exported in.
+
+        Input: the toy deployment, whose two modules are in training mode.
+        Expected: both modules are in eval mode after the run, which gives ``plus = 2x + 1.5``.
+        Check: the mode of both modules and the output.
+        """
+        deployment = DeploymentDeclaration(_toy_graphs(), _toy_forward)
+        outputs = torch_deployment_run(deployment, torch.device("cpu"))({"x": torch.tensor([1.0])})
+        self.assertEqual([graph.module.training for graph in deployment.graphs], [False, False])
+        self.assertEqual(outputs["plus"].tolist(), [3.5])
 
     def test_the_run_records_no_gradients(self) -> None:
         """Test that a run builds no autograd graph: the outputs of a graph with parameters
