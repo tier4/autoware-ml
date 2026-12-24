@@ -315,9 +315,12 @@ class TestLoadMultiSweepPointsFromFile(SweepLoadingTestCase):
         Input: a current frame stored at (1, 1, 1) and a past sweep stored at (2, 2, 2), 3 m
         along y from the current point file, of a record kept with x forward, 2 m below the
         sensor frame of the files, which have y forward.
+        The row of the sweep carries its own way from the frame of the parquet at the time of
+        the sweep to its file, 5 m off along x.
         Expected: the sweep is first moved into the frame of the current point file, to
         (2, -1, 2), then both blocks are served in the frame of the parquet: a point (x, y, z) of
-        the file becomes (y, -x, z + 2).
+        the file becomes (y, -x, z + 2). The matrix of the current frame brings both there, the
+        one of the row of the sweep is not applied.
         """
         box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)
         box3d_coordinate_to_sensor[:3, :3] = torch.tensor(
@@ -326,13 +329,15 @@ class TestLoadMultiSweepPointsFromFile(SweepLoadingTestCase):
         box3d_coordinate_to_sensor[2, 3] = -2.0
         current_to_sweep = torch.eye(4, dtype=torch.float32)
         current_to_sweep[1, 3] = 3.0
+        sweep_box3d_coordinate_to_sensor = box3d_coordinate_to_sensor.clone()
+        sweep_box3d_coordinate_to_sensor[0, 3] = 5.0
         frames = [
             self.write_frame(1, time_offset=0.0)._replace(
                 box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor
             ),
             self.write_frame(2, time_offset=0.05)._replace(
                 lidar_sensor_to_lidar_sweep_matrix=current_to_sweep,
-                box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor,
+                box3d_coordinate_to_lidar_sensor_matrix=sweep_box3d_coordinate_to_sensor,
             ),
         ]
 

@@ -201,10 +201,16 @@ class TestNuScenesRecordsGenerator(unittest.TestCase):
 _LIDAR_TOKEN = "lidar_token"
 _CAMERA_TOKEN = "camera_token"
 _BOX_TOKEN = "box_token"
+_PAST_SAMPLE_TOKEN = "past_sample"
+_PAST_LIDAR_TOKEN = "past_lidar_token"
+_PAST_CAMERA_TOKEN = "past_camera_token"
 # The lidar is mounted 1 m ahead of and 2 m above the ego origin, turned by -90 degrees: its y
 # axis points along the x axis of the ego frame, as LIDAR_TOP of nuScenes
 _LIDAR_ROTATION = Quaternion(axis=[0.0, 0.0, 1.0], angle=-np.pi / 2)
 _LIDAR_TRANSLATION = [1.0, 0.0, 2.0]
+# The same mounting 0.05 rad off the quarter turn, about an axis leaning off the vertical, as no
+# real lidar is mounted square
+_TILTED_LIDAR_ROTATION = Quaternion(axis=[0.02, 0.03, 1.0], angle=-np.pi / 2 + 0.05)
 # A camera looking along the x axis of the ego frame: its x axis points right, its y axis down
 _CAMERA_ROTATION = Quaternion(
     matrix=np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
@@ -215,6 +221,11 @@ _CAMERA_INTRINSIC = [[1000.0, 0.0, 800.0], [0.0, 1000.0, 450.0], [0.0, 0.0, 1.0]
 _EGO_ROTATION = Quaternion(axis=[0.0, 0.0, 1.0], angle=np.pi / 6)
 _EGO_TRANSLATION = [100.0, 50.0, 0.0]
 _SPEED = 5.0
+# At the past sample the ego was 2 m behind along its heading
+_PAST_EGO_DISTANCE = 2.0
+_PAST_EGO_TRANSLATION = list(
+    np.asarray(_EGO_TRANSLATION) - _EGO_ROTATION.rotate(np.array([_PAST_EGO_DISTANCE, 0.0, 0.0]))
+)
 
 
 class _SensorDevkit:
@@ -222,9 +233,20 @@ class _SensorDevkit:
 
     The box is 2 m to the right of the lidar and 1 m below it, heads forward and drives forward
     at 5 m/s, so in the ego frame it is at (11, -2, 1) with a zero yaw and the velocity (5, 0, 0).
+
+    With a past sample, the lidar frame and the sample are chained to one more lidar frame and
+    one more camera frame, taken when the ego was 2 m behind.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, lidar_rotation: Quaternion = _LIDAR_ROTATION, with_past_sample: bool = False
+    ) -> None:
+        """
+        Args:
+          lidar_rotation: Rotation of the mounting of the lidar.
+          with_past_sample: Whether a sample precedes the one of the stub.
+        """
+        self.lidar_rotation = lidar_rotation
         self.dataroot = _DATAROOT
         self.table_names = ["sample"]
         self.scene = [
@@ -262,7 +284,11 @@ class _SensorDevkit:
                 "ego_pose": {
                     "rotation": list(_EGO_ROTATION.elements),
                     "translation": _EGO_TRANSLATION,
-                }
+                },
+                "past_ego_pose": {
+                    "rotation": list(_EGO_ROTATION.elements),
+                    "translation": _PAST_EGO_TRANSLATION,
+                },
             },
             "sample_annotation": {
                 _BOX_TOKEN: {
@@ -273,6 +299,33 @@ class _SensorDevkit:
                 }
             },
         }
+        if with_past_sample:
+            self._chain_past_sample()
+
+    def _chain_past_sample(self) -> None:
+        """Put a sample of one lidar frame and one camera frame before the one of the stub."""
+        samples = self._tables["sample"]
+        sample_data = self._tables["sample_data"]
+        samples[_FIRST_SAMPLE_TOKEN]["prev"] = _PAST_SAMPLE_TOKEN
+        samples[_PAST_SAMPLE_TOKEN] = {
+            "token": _PAST_SAMPLE_TOKEN,
+            "timestamp": 1_000_000,
+            "prev": "",
+            "next": _FIRST_SAMPLE_TOKEN,
+            "data": {"LIDAR_TOP": _PAST_LIDAR_TOKEN, "CAM_FRONT": _PAST_CAMERA_TOKEN},
+        }
+        sample_data[_LIDAR_TOKEN]["prev"] = _PAST_LIDAR_TOKEN
+        for token, sensor, next_token in (
+            (_PAST_LIDAR_TOKEN, "lidar", _LIDAR_TOKEN),
+            (_PAST_CAMERA_TOKEN, "camera", _CAMERA_TOKEN),
+        ):
+            past_sample_data = self._sample_data(token, sensor)
+            past_sample_data["ego_pose_token"] = "past_ego_pose"
+            past_sample_data["timestamp"] = 1_000_000
+            past_sample_data["next"] = next_token
+            past_sample_data["height"] = 900
+            past_sample_data["width"] = 1600
+            sample_data[token] = past_sample_data
 
     @staticmethod
     def _sample_data(token: str, sensor: str) -> dict[str, Any]:
@@ -287,11 +340,10 @@ class _SensorDevkit:
             "next": "",
         }
 
-    @staticmethod
-    def _calibrated_sensor(sensor: str) -> dict[str, Any]:
+    def _calibrated_sensor(self, sensor: str) -> dict[str, Any]:
         """Mounting of a sensor."""
         rotation, translation = (
-            (_LIDAR_ROTATION, _LIDAR_TRANSLATION)
+            (self.lidar_rotation, _LIDAR_TRANSLATION)
             if sensor == "lidar"
             else (_CAMERA_ROTATION, _CAMERA_TRANSLATION)
         )
@@ -330,9 +382,19 @@ class TestNuScenesRecordFrame(unittest.TestCase):
     """The generator keeps a record in the sensor frame of the lidar turned to x forward or in
     the ego frame."""
 
-    def build_record(self, box3d_coordinate: CoordinateSystem) -> T4SampleRecord:
-        """Record of the one sample of the stub, kept in the given frame."""
-        devkit = _SensorDevkit()
+    def build_record(
+        self, box3d_coordinate: CoordinateSystem, devkit: _SensorDevkit | None = None
+    ) -> T4SampleRecord:
+        """Record of the sample of the stub, kept in the given frame.
+
+        Args:
+          box3d_coordinate: Frame of the parquet.
+          devkit: Devkit stub to read, the one sample with the square mounting by default.
+
+        Returns:
+          T4SampleRecord: Record of the sample.
+        """
+        devkit = _SensorDevkit() if devkit is None else devkit
         devkit_patch = patch.object(
             nuscenes_records_generator, "NuScenes", lambda version, dataroot, verbose: devkit
         )
@@ -419,6 +481,139 @@ class TestNuScenesRecordFrame(unittest.TestCase):
 
                 np.testing.assert_allclose(projected[:2] / projected[2], expected_pixel, atol=1e-6)
                 self.assertAlmostEqual(projected[2], 9.5)
+
+    def test_the_forward_frame_keeps_the_turn_apart_from_a_tilted_mounting(self) -> None:
+        """
+        Input: the sample of the stub seen by a lidar mounted 0.05 rad off the quarter turn
+        and tilted, its record kept in the sensor frame turned to x forward.
+        Expected: the box is turned by the quarter only, whatever the mounting is: it stays
+        10 m ahead, 2 m to the right and 1 m below the lidar with a zero yaw. Its velocity,
+        (5, 0, 0) in the ego frame, is taken through the mounting into the sensor frame and
+        then through the turn. The frame of the parquet reaches the ego pose through the turn
+        back and the whole mounting, so the center of the box lands where the mounting puts
+        its center of the sensor frame.
+        """
+        mounting = np.eye(4)
+        mounting[:3, :3] = _TILTED_LIDAR_ROTATION.rotation_matrix
+        mounting[:3, 3] = _LIDAR_TRANSLATION
+        velocity_in_sensor = _TILTED_LIDAR_ROTATION.inverse.rotate(np.array([_SPEED, 0.0, 0.0]))
+        velocity = [velocity_in_sensor[1], -velocity_in_sensor[0], velocity_in_sensor[2]]
+
+        record = self.build_record(
+            CoordinateSystem.LIDAR_FORWARD, _SensorDevkit(lidar_rotation=_TILTED_LIDAR_ROTATION)
+        )
+
+        box = record.boxes_3d_data_model[0]
+        np.testing.assert_allclose(
+            box.box3d_params[:7], [10.0, -2.0, -1.0, 4.0, 2.0, 1.5, 0.0], atol=1e-9
+        )
+        np.testing.assert_allclose(box.box3d_params[7:], velocity, atol=1e-9)
+        # The tilt and the yaw of the mounting show in the velocity, 0.25 m/s sideways
+        self.assertGreater(abs(velocity[1]), 0.2)
+        lidar_frame = record.lidar_frame_data_models[0]
+        np.testing.assert_allclose(
+            lidar_frame.lidar_sensor_to_ego_pose_matrix @ [10.0, -2.0, -1.0, 1.0],
+            mounting @ [2.0, 10.0, -1.0, 1.0],
+            atol=1e-9,
+        )
+        np.testing.assert_array_equal(
+            lidar_frame.box3d_coordinate_to_lidar_sensor_matrix @ [10.0, -2.0, -1.0, 1.0],
+            [2.0, 10.0, -1.0, 1.0],
+        )
+
+    def test_the_ego_frame_removes_a_tilted_mounting(self) -> None:
+        """
+        Input: the sample of the stub seen by a lidar mounted 0.05 rad off the quarter turn
+        and tilted, its record kept in the ego frame.
+        Expected: the center of the box is where the whole mounting puts its center of the
+        sensor frame, its yaw is the direction its heading of the sensor frame, the y axis,
+        takes in the ego frame, and its velocity is the one of the ego frame, (5, 0, 0). The
+        lidar frame carries the way back to the sensor frame of the point file.
+        """
+        mounting = np.eye(4)
+        mounting[:3, :3] = _TILTED_LIDAR_ROTATION.rotation_matrix
+        mounting[:3, 3] = _LIDAR_TRANSLATION
+        center = mounting @ [2.0, 10.0, -1.0, 1.0]
+        heading = _TILTED_LIDAR_ROTATION.rotate(np.array([0.0, 1.0, 0.0]))
+        yaw = np.arctan2(heading[1], heading[0])
+
+        record = self.build_record(
+            CoordinateSystem.EGO, _SensorDevkit(lidar_rotation=_TILTED_LIDAR_ROTATION)
+        )
+
+        box = record.boxes_3d_data_model[0]
+        np.testing.assert_allclose(box.box3d_params[:3], center[:3], atol=1e-9)
+        np.testing.assert_allclose(box.box3d_params[3:6], [4.0, 2.0, 1.5], atol=1e-9)
+        # The box is tilted with the mounting, which moves the yaw read off it by a second order
+        # term of the tilt, 6e-4 rad here
+        np.testing.assert_allclose(box.box3d_params[6], yaw, atol=1e-3)
+        # The mounting is off the quarter turn, so the box no longer heads along the x axis
+        self.assertGreater(abs(yaw), 0.04)
+        np.testing.assert_allclose(box.box3d_params[7:], [_SPEED, 0.0, 0.0], atol=1e-9)
+        lidar_frame = record.lidar_frame_data_models[0]
+        np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_ego_pose_matrix, np.eye(4))
+        np.testing.assert_allclose(
+            lidar_frame.box3d_coordinate_to_lidar_sensor_matrix @ center,
+            [2.0, 10.0, -1.0, 1.0],
+            atol=1e-9,
+        )
+
+    def test_a_lidar_sweep_is_reached_from_the_sensor_frame_of_the_current_point_file(self) -> None:
+        """
+        Input: the sample of the stub with one past lidar frame, taken when the ego was 2 m
+        behind, its record kept in each frame.
+        Expected: in either frame the sweep transform runs between the two point files: a
+        point of the current file is 2 m further along y, the forward axis of the files, in
+        the file of the sweep. The row of the sweep carries its own way from the frame of the
+        parquet to the ego pose and to its point file, as the row of the current frame does.
+        """
+        current_to_sweep = np.eye(4)
+        current_to_sweep[1, 3] = _PAST_EGO_DISTANCE
+        forward_to_ego = np.eye(4)
+        forward_to_ego[:3, 3] = _LIDAR_TRANSLATION
+        for box3d_coordinate, frame_to_ego, frame_point in (
+            (CoordinateSystem.LIDAR_FORWARD, forward_to_ego, [10.0, -2.0, -1.0, 1.0]),
+            (CoordinateSystem.EGO, np.eye(4), [11.0, -2.0, 1.0, 1.0]),
+        ):
+            with self.subTest(box3d_coordinate=box3d_coordinate):
+                record = self.build_record(box3d_coordinate, _SensorDevkit(with_past_sample=True))
+
+                current, sweep = record.lidar_frame_data_models
+                self.assertEqual(sweep.lidar_frame_id, _PAST_LIDAR_TOKEN)
+                np.testing.assert_array_equal(current.lidar_sensor_to_lidar_sweep_matrix, np.eye(4))
+                np.testing.assert_allclose(
+                    sweep.lidar_sensor_to_lidar_sweep_matrix, current_to_sweep, atol=1e-9
+                )
+                np.testing.assert_allclose(
+                    sweep.lidar_sensor_to_ego_pose_matrix, frame_to_ego, atol=1e-9
+                )
+                np.testing.assert_allclose(
+                    sweep.box3d_coordinate_to_lidar_sensor_matrix @ frame_point,
+                    [2.0, 10.0, -1.0, 1.0],
+                    atol=1e-9,
+                )
+
+    def test_a_camera_sweep_projects_from_the_frame_of_the_parquet(self) -> None:
+        """
+        Input: the sample of the stub with one past sample of one camera, its record kept in
+        each frame.
+        Expected: the lidar to image projection of the past camera frame starts from the frame
+        of the parquet at the time of the past sample: the point 10 m ahead, 2 m to the right
+        and 1 m below the lidar lands on the pixel it lands on in the current camera frame.
+        """
+        expected_pixel = [1000.0 * 2.0 / 9.5 + 800.0, 1000.0 * 0.5 / 9.5 + 450.0]
+        for box3d_coordinate, frame_point in (
+            (CoordinateSystem.LIDAR_FORWARD, [10.0, -2.0, -1.0, 1.0]),
+            (CoordinateSystem.EGO, [11.0, -2.0, 1.0, 1.0]),
+        ):
+            with self.subTest(box3d_coordinate=box3d_coordinate):
+                record = self.build_record(box3d_coordinate, _SensorDevkit(with_past_sample=True))
+
+                current_cameras, past_cameras = record.image_frame_data_models
+                self.assertEqual(past_cameras[0].image_frame_id, _PAST_CAMERA_TOKEN)
+                projected = past_cameras[0].lidar2img @ frame_point
+
+                np.testing.assert_allclose(projected[:2] / projected[2], expected_pixel, atol=1e-6)
 
 
 if __name__ == "__main__":
