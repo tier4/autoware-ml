@@ -544,8 +544,8 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         box = record.boxes_3d_data_model[0]
         np.testing.assert_allclose(box.box3d_params[:3], center[:3], atol=1e-9)
         np.testing.assert_allclose(box.box3d_params[3:6], [4.0, 2.0, 1.5], atol=1e-9)
-        # The box is tilted with the mounting, which moves the yaw read off it by a second order
-        # term of the tilt, 6e-4 rad here
+        # The generator reads the yaw with pyquaternion's yaw_pitch_roll, which is off the direction
+        # of the heading of a tilted box by a second order term of the tilt, 4.7e-4 rad here
         np.testing.assert_allclose(box.box3d_params[6], yaw, atol=1e-3)
         # The mounting is off the quarter turn, so the box no longer heads along the x axis
         self.assertGreater(abs(yaw), 0.04)

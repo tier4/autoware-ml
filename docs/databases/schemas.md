@@ -119,7 +119,7 @@ alone. Every lidar frame of a record declares the way to the sensor frame of its
 the parquet. The matrix of a lidar frame starts from the frame of the parquet at the time of that
 lidar frame, so only the one of the current lidar frame starts from the frame of the boxes. The
 sweep transforms stay between the sensor frames of the point files: a sweep reaches the frame of
-the boxes by the inverse of its `lidar_sensor_to_lidar_sweep_matrix` composed with
+the boxes by the inverse of the product of its `lidar_sensor_to_lidar_sweep_matrix` and the
 `box3d_coordinate_to_lidar_sensor_matrix` of the current lidar frame.
 
 Every bound a task gives in the frame of its points follows `box3d_coordinate`. The bundled

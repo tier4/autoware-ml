@@ -105,8 +105,8 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
         frame stores its points in. For the current lidar frame it starts at the frame of the 3D
         boxes and the camera projections of the record, and the point loader applies its inverse
         to the points of the file to bring them into that frame. A sweep is brought there by the
-        inverse of its ``lidar_sensor_to_lidar_sweep_matrix`` composed with this matrix of the
-        current lidar frame, not by its own. The identity when the file already stores its
+        inverse of the product of its ``lidar_sensor_to_lidar_sweep_matrix`` and this matrix of
+        the current lidar frame, not by its own. The identity when the file already stores its
         points in the frame of the parquet.
       lidar_pointcloud_semantic_mask_relative_path: Lidar pointcloud semantic mask path,
         relative to the root of the database. Set to None if it's not available.
