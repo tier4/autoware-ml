@@ -52,6 +52,7 @@ from autoware_ml.utils.cli.helpers import (
     parse_extra_args,
     resolve_config_reference,
 )
+from autoware_ml.utils.deploy import engine_path
 from autoware_ml.utils.session import SessionCommandError
 
 SAMPLE_CONFIG_NAME = "detection3d/centerpoint/nuscenes/voxel020_second_secfpn_b16_30e_nuscenes_51m"
@@ -79,12 +80,12 @@ def _write_external_root(tmp_path: Path, monkeypatch, config_name: str, content:
     return root
 
 
-def _compose_task_config(config_value: str) -> DictConfig:
+def _compose_task_config(config_value: str, *extra_overrides: str) -> DictConfig:
     """Compose the task config a CLI config reference points at."""
     config_path, config_name, overrides = resolve_config_reference(config_value, "tasks")
     GlobalHydra.instance().clear()
     with initialize_config_dir(version_base=None, config_dir=config_path):
-        return compose(config_name=config_name, overrides=overrides)
+        return compose(config_name=config_name, overrides=[*overrides, *extra_overrides])
 
 
 class TestParseExtraArgs:
@@ -776,11 +777,13 @@ class TestDeployedTestOptions(unittest.TestCase):
     """The options of ``autoware-ml test`` that score the deployed function of the model."""
 
     def setUp(self) -> None:
-        """Create a directory with an engine file."""
+        """Create the artifacts of a deploy run, with an engine in its exports."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.engines = directory.name
-        Path(self.engines, "graph.engine").touch()
+        self.artifacts = directory.name
+        self.engines = f"{self.artifacts}/exports"
+        Path(self.engines).mkdir()
+        engine_path(self.engines, "graph").touch()
 
     def _invoke(self, *options: str) -> tuple[Result, MagicMock]:
         """Run the test command up to its entrypoint.
@@ -817,11 +820,7 @@ class TestDeployedTestOptions(unittest.TestCase):
                 result, entrypoint = self._invoke(*options)
                 self.assertEqual(result.exit_code, 0, result.output)
                 overrides = entrypoint.call_args.kwargs["hydra_overrides"]
-                GlobalHydra.instance().clear()
-                with initialize_config_dir(version_base=None, config_dir=str(CONFIGS_ROOT)):
-                    cfg = compose(
-                        config_name=f"tasks/{SAMPLE_CONFIG_NAME}", overrides=extra_args + overrides
-                    )
+                cfg = _compose_task_config(SAMPLE_CONFIG_NAME, *extra_args, *overrides)
                 self.assertEqual(cfg.deployed_test, section)
                 self.assertEqual(cfg.datamodule.test_dataloader.batch_size, 1)
                 self.assertEqual(cfg.trainer.precision, "32-true")
@@ -830,7 +829,7 @@ class TestDeployedTestOptions(unittest.TestCase):
         """Test that the command refuses wrong options before the entrypoint records a run.
 
         Input: an unknown backend; ``tensorrt`` without a directory, with one that does not
-            exist and with one without engines; and engines without ``tensorrt``.
+            exist and with the one above the engines; and engines without ``tensorrt``.
         Expected: a usage error, and the entrypoint is not started.
         Check: the exit code and the calls of the entrypoint.
         """
@@ -838,7 +837,7 @@ class TestDeployedTestOptions(unittest.TestCase):
             ["--deployed", "torch"],
             ["--deployed", "tensorrt"],
             ["--deployed", "tensorrt", "--artifacts-dir", "missing"],
-            ["--deployed", "tensorrt", "--artifacts-dir", str(CONFIGS_ROOT)],
+            ["--deployed", "tensorrt", "--artifacts-dir", self.artifacts],
             ["--deployed", "deployed_torch", "--artifacts-dir", self.engines],
             ["--artifacts-dir", self.engines],
         ):
