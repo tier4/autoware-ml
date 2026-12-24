@@ -104,15 +104,6 @@ class PointCloudGTBatch(NamedTuple):
         """
         return torch.bincount(self.batch_indices.long(), minlength=self.batch_size)
 
-    def offsets(self) -> Int64[Tensor, " batch_size"]:
-        """
-        Give the end of every sample in the concatenated points.
-
-        Returns:
-          Int64[Tensor, " batch_size"]: Cumulative point count of every sample.
-        """
-        return torch.cumsum(self.sample_point_counts(), dim=0)
-
     def split_points(self) -> list[Float32[Tensor, "num_points num_features"]]:
         """
         Split the concatenated points into the points of every sample.

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Unit tests for BaseBBoxes2D."""
+"""Unit tests for BaseBBoxes2D and the clipping of 2D boxes to the image."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import unittest
 import torch
 from torchvision.ops import box_iou, generalized_box_iou
 
-from autoware_ml.geometry.bbox_2d.base_bbox2d import BaseBBoxes2D
+from autoware_ml.geometry.bbox_2d.base_bbox2d import BaseBBoxes2D, clip_bboxes_2d_to_image
 
 
 class TestBaseBBoxes2D(unittest.TestCase):
@@ -146,6 +146,49 @@ class TestBaseBBoxes2D(unittest.TestCase):
             with self.subTest(name):
                 with self.assertRaisesRegex(ValueError, "as many"):
                     getattr(three, name)(one, is_aligned=True)
+
+
+class TestClipBBoxes2DToImage(unittest.TestCase):
+    """Unit tests for clip_bboxes_2d_to_image."""
+
+    def test_clips_the_extent_and_clamps_the_center(self) -> None:
+        """Test that boxes are clipped to a 100 x 80 image and keep an area only inside it.
+
+        Input: a box inside the image; one across its top left corner with its center left
+        of the image; one across its bottom right corner with its center below it; one right
+        of the image; one of infinite bounds, as a box with no corner in front of the camera.
+        Expected: the first unchanged; the second and third clipped at the edges they cross
+        and their centers clamped onto them; the last two clipped to zero width and without
+        area.
+        Check: every Box2DFieldIndex column and the area mask.
+        """
+        extent_min = torch.tensor(
+            [[10.0, 20.0], [-30.0, -5.0], [90.0, 70.0], [120.0, 10.0], [torch.inf, torch.inf]]
+        )
+        extent_max = torch.tensor(
+            [[40.0, 50.0], [20.0, 15.0], [130.0, 95.0], [150.0, 30.0], [-torch.inf, -torch.inf]]
+        )
+        centers = torch.tensor(
+            [[25.0, 35.0], [-5.0, 5.0], [110.0, 85.0], [135.0, 20.0], [0.0, 0.0]]
+        )
+
+        bboxes, has_area = clip_bboxes_2d_to_image(
+            extent_min, extent_max, centers, torch.tensor([100.0, 80.0])
+        )
+
+        torch.testing.assert_close(
+            bboxes,
+            torch.tensor(
+                [
+                    [10.0, 20.0, 40.0, 50.0, 25.0, 35.0],
+                    [0.0, 0.0, 20.0, 15.0, 0.0, 5.0],
+                    [90.0, 70.0, 100.0, 80.0, 100.0, 80.0],
+                    [100.0, 10.0, 100.0, 30.0, 100.0, 20.0],
+                    [100.0, 80.0, 0.0, 0.0, 0.0, 0.0],
+                ]
+            ),
+        )
+        self.assertEqual(has_area.tolist(), [True, True, True, False, False])
 
 
 if __name__ == "__main__":

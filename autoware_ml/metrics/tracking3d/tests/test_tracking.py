@@ -23,9 +23,11 @@ import torch
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
-from autoware_ml.metrics.base import EvalStage, MetricRange
+from autoware_ml.metrics.base import EvalStage, Metric, MetricRange
 from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.filters import CorridorFilter
+from autoware_ml.metrics.tracking3d.hota import Hota
+from autoware_ml.metrics.tracking3d.idf1 import Idf1
 from autoware_ml.metrics.tracking3d.mota import Mota
 from autoware_ml.metrics.tracking3d.suite import TrackingMetricSuite
 from autoware_ml.metrics.eval_output import (
@@ -78,10 +80,14 @@ def _suite(
     sweep_score_thresholds: tuple[float, ...] = (),
     class_table: Detection3DClassTable | None = None,
     class_names: tuple[str, ...] = ("car",),
+    components: list[Metric] | None = None,
 ) -> TrackingMetricSuite:
-    """Tracking suite counting the tracked boxes from 0.5 and the objects from one point on."""
+    """Tracking suite counting the tracked boxes from 0.5 and the objects from one point on.
+
+    It holds ``Mota`` alone unless ``components`` is given.
+    """
     return TrackingMetricSuite(
-        components=[Mota()],
+        components=components or [Mota()],
         class_names=class_names,
         score_threshold=0.5,
         sweep_score_thresholds=sweep_score_thresholds,
@@ -335,6 +341,65 @@ class TestClearMotCounts(unittest.TestCase):
         self.assertEqual(report["id_switches"], 1.0)
         self.assertEqual(report["id_switches_per_gt_track"], 0.5)
         self.assertEqual(report["num_gt"], 4.0)
+
+
+class TestIdf1InTheSuite(unittest.TestCase):
+    """The identity metrics next to the CLEAR MOT metrics of one suite."""
+
+    def test_the_suite_reports_idf1_next_to_mota(self) -> None:
+        """
+        Input: one object on track 5 over two frames and on track 6 over two, in a suite of
+          ``Mota`` and ``Idf1``.
+        Expected: a MOTA of 3/4 for the one ID switch and an IDF1 of 1/2 for the two frames off
+          the track the object keeps.
+        """
+        frames = [
+            _frame([0.0], [1], [0.0], [5]),
+            _frame([0.1], [1], [0.1], [5]),
+            _frame([0.2], [1], [0.2], [6]),
+            _frame([0.3], [1], [0.3], [6]),
+        ]
+        report = _report(frames, components=[Mota(), Idf1()])
+
+        self.assertEqual(report["mota"], 0.75)
+        self.assertEqual(report["idf1"], 0.5)
+        self.assertEqual(report["idf1_car"], 0.5)
+
+
+class TestHotaInTheSuite(unittest.TestCase):
+    """HOTA next to the CLEAR MOT metrics of one suite."""
+
+    def test_the_suite_reports_hota_next_to_mota(self) -> None:
+        """
+        Input: one object on track 5 over two frames and on track 6 over two, in a suite of
+          ``Mota`` and ``Hota``.
+        Expected: a MOTA of 3/4 for the one ID switch and a HOTA of sqrt(1/2), every box matched
+          and every match sharing half the boxes of its object.
+        """
+        frames = [
+            _frame([0.0], [1], [0.0], [5]),
+            _frame([0.1], [1], [0.1], [5]),
+            _frame([0.2], [1], [0.2], [6]),
+            _frame([0.3], [1], [0.3], [6]),
+        ]
+        report = _report(frames, components=[Mota(), Hota()])
+
+        self.assertEqual(report["mota"], 0.75)
+        self.assertAlmostEqual(report["hota"], math.sqrt(0.5), delta=1e-6)
+        self.assertAlmostEqual(report["hota_car"], math.sqrt(0.5), delta=1e-6)
+
+    def test_a_box_on_a_threshold_reaches_it_off_the_origin(self) -> None:
+        """
+        Input: one object at 100 m followed by track 5 at 101.8 m, a similarity of 0.1 that the
+          float32 boxes of the suite round by more than 1e-6, and at 100.1 m.
+        Expected: the box matches at the two thresholds 0.05 and 0.1, a HOTA of 2/19, and at all
+          19 with the track 0.1 m from the object.
+        """
+        on_low = _report([_frame([100.0], [1], [101.8], [5])], components=[Hota()])
+        on_high = _report([_frame([100.0], [1], [100.1], [5])], components=[Hota()])
+
+        self.assertAlmostEqual(on_low["hota"], 2 / 19, delta=1e-6)
+        self.assertAlmostEqual(on_high["hota"], 1.0, delta=1e-6)
 
 
 class TestMotp(unittest.TestCase):

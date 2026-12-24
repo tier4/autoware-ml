@@ -253,9 +253,12 @@ class TestFRNetEvalOutput(unittest.TestCase):
         logits = torch.randn((64, 3), generator=generator).to(torch.bfloat16)
         outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
 
-        eval_output = _make_frnet().build_eval_output(_make_batch(num_points=64), outputs)
+        model = _make_frnet()
+        batch = _make_batch(num_points=64)
+        predictions = model.decode_outputs(batch, outputs)
 
-        (frame,) = eval_output.segmentation3d.frames
+        (frame,) = model.build_eval_output(batch, predictions).segmentation3d.frames
+
         self.assertEqual(frame.scores.dtype, torch.float32)
         torch.testing.assert_close(frame.scores.sum(dim=1), torch.ones(64), rtol=0.0, atol=1e-6)
         self.assertEqual(frame.pred.tolist(), logits.argmax(dim=1).tolist())
@@ -320,3 +323,24 @@ class TestFRNetDecodeOutputs(unittest.TestCase):
             ValueError, "point_mask selects 4 points, pred_labels describe 3"
         ):
             _make_frnet().decode_outputs(_make_batch(num_points=4), outputs)
+
+    def test_the_label_is_the_first_class_when_the_probabilities_tie(self) -> None:
+        """Test that the label is the argmax of the probabilities, as an exported head computes it.
+
+        Input: one point whose second logit is larger by less than float32 resolves after softmax.
+        Expected: label 0, the first of the two classes with equal probabilities, in the
+            predictions and in the eval output the metrics read.
+        Check: the two probabilities, and the label in both.
+        """
+        logits = torch.tensor([[0.0, 1e-9, -5.0]])
+        outputs = ModelOutputs(segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=logits))
+
+        model = _make_frnet()
+        batch = _make_batch(num_points=1)
+        predictions = model.decode_outputs(batch, outputs)
+        (frame,) = model.build_eval_output(batch, predictions).segmentation3d.frames
+
+        segmentation = predictions.segmentation3d_predictions
+        self.assertEqual(segmentation.pred_probs[0, 0], segmentation.pred_probs[0, 1])
+        self.assertEqual(segmentation.pred_labels.tolist(), [0])
+        self.assertEqual(frame.pred.tolist(), [0])
