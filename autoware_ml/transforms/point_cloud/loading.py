@@ -102,7 +102,12 @@ class SweepWindow(BaseModel):
 
 
 class LoadPointsFromFile(BaseTransform):
-    """Load point clouds from a lidar file path stored in sample metadata."""
+    """Load the point cloud of the current lidar frame from the file its sample metadata names.
+
+    The points are served in the frame of the parquet, the frame of the boxes and the camera
+    projections of the record: a file stored in another frame is moved by the inverse of the
+    ``box3d_coordinate_to_lidar_sensor_matrix`` of its frame.
+    """
 
     _required_keys = ["lidar_point_cloud_samples"]
 
@@ -119,7 +124,8 @@ class LoadPointsFromFile(BaseTransform):
             use_dim: Feature dimensions to keep. The number of stored features is read from
                 each frame of the record.
             bev_remove_radius: Radius (x and y) within which points are removed, for example the
-                ego vehicle points. Set to 0.0 to disable point removal.
+                ego vehicle points, about the origin of the frame the file is stored in. Set to
+                0.0 to disable point removal.
             pcd_file_format: File format to read the point clouds from: ``bin`` for the
                 ``.pcd.bin`` files, ``t4pack`` for the pack of the channel, or ``auto`` for the
                 pack when the record has a pack location and the ``.pcd.bin`` file otherwise.
@@ -288,21 +294,6 @@ class LoadPointsFromFile(BaseTransform):
             timestamp=lidar_point_cloud_sample.timestamp,
         )
 
-    @staticmethod
-    def apply_inverse_rigid_transform(
-        points_data: BasePoints, source_to_points_matrix: Float32[Tensor, "4 4"]
-    ) -> None:
-        """Move points, in place, to the frame a rigid transformation starts from.
-
-        Args:
-            points_data: Points in the frame the transformation ends in.
-            source_to_points_matrix: Rigid transformation from the frame to move the points
-                into to the frame they are in.
-        """
-        # Invert p = R @ p_source + t: subtract t first, then P @ R applies R^T to each row
-        points_data.translate(-source_to_points_matrix[:3, 3])
-        points_data.rotate(source_to_points_matrix[:3, :3])
-
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Load point data from the current sample at the current sweep.
 
@@ -327,10 +318,11 @@ class LoadPointsFromFile(BaseTransform):
         # the frame of the parquet. The matrix goes from that frame to the file, so its inverse
         # brings the points of the file into the frame of the parquet
         box3d_coordinate_to_sensor = current_frame.box3d_coordinate_to_lidar_sensor_matrix
+        # A file already in the frame of the parquet, as every T4 file, is served bit exact
         if not torch.equal(
             box3d_coordinate_to_sensor, torch.eye(4, dtype=box3d_coordinate_to_sensor.dtype)
         ):
-            self.apply_inverse_rigid_transform(lidar_points, box3d_coordinate_to_sensor)
+            lidar_points.apply_inverse_rigid_transform(box3d_coordinate_to_sensor)
         return model_gt_sample._replace(point_cloud_data=lidar_points).keep_points(far_from_origin)
 
 
@@ -342,6 +334,9 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
     current frame timestamp minus its capture timestamp. The lag is 0 for the current frame,
     positive for past sweeps and negative for future sweeps. The output holds the current frame
     first, then the past sweeps nearest first, then the future sweeps nearest first.
+
+    The points of every sweep are served where the points of the current frame are, in the frame
+    of the parquet at the time of the current frame.
 
     A sweep that is missing, or outside the window, adds no points and is not replaced by
     another frame.
@@ -370,7 +365,8 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
               point, the current frame timestamp minus the capture timestamp of the point.
             use_dim: Selected feature dimensions preserved in the loaded tensor.
             bev_remove_radius: Radius (x and y) within which sweep points are removed, for
-              instance to drop the ego vehicle returns. Set to 0.0 to keep every point.
+              instance to drop the ego vehicle returns, about the origin of the frame each file
+              is stored in. Set to 0.0 to keep every point.
             pcd_file_format: File format to read the point clouds from, see
                 ``LoadPointsFromFile``.
             scale_intensity: Whether to scale the intensity of the sweep points to [0, 1], see
@@ -453,9 +449,8 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
             # The sweep transform starts at the frame the current point file is stored in, which
             # the current frame has left for the frame of its parquet
             sweep_lidar_sample = model_gt_sample.lidar_point_cloud_samples[sweep_index]
-            self.apply_inverse_rigid_transform(
-                sweep_points,
-                sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix @ box3d_coordinate_to_sensor,
+            sweep_points.apply_inverse_rigid_transform(
+                sweep_lidar_sample.lidar_sensor_to_lidar_sweep_matrix @ box3d_coordinate_to_sensor
             )
             concat_points.append(sweep_points)
 
