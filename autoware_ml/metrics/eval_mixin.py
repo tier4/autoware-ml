@@ -16,8 +16,9 @@
 
 ``MetricEvalMixin`` is mixed into ``BaseModel`` and drives the validation and
 test metric lifecycle for a list of :class:`~autoware_ml.metrics.base.MetricSuite`
-objects. The mixin decodes the raw outputs of a batch with the model's ``decode_outputs`` and
-pairs the predictions with the ground truth in ``build_eval_output``, which gives the typed
+objects. The mixin decodes the raw outputs of a batch with the model's ``decode_outputs``, unless
+the test step has decoded them itself, and pairs the predictions with the ground truth in
+``build_eval_output``, which gives the typed
 :class:`~autoware_ml.metrics.eval_output.EvalOutput`. It checks every
 suite's requirements against the first batch, resets each suite at epoch start,
 calls ``update`` per batch, and ``result`` at epoch end, logging under
@@ -172,7 +173,7 @@ class MetricEvalMixin:
 
         Args:
             batch: Model inputs as fed to the model.
-            predictions: Predictions :meth:`decode_outputs` gave for the batch.
+            predictions: Decoded predictions of the batch.
 
         Returns:
             The eval output the attached metric suites read.
