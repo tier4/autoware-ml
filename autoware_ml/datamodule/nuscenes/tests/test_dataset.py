@@ -31,7 +31,6 @@ from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
 from autoware_ml.datamodule.common.detection3d import Detection3DTask
 from autoware_ml.datamodule.nuscenes.dataset import NuScenesDataset
 from autoware_ml.types.geometry import Box3DFieldIndex
-from autoware_ml.types.spatial import CoordinateSystem
 
 _SCENE_NAME = "scene-0061"
 _TAXONOMY = LabelTaxonomy(LabelVocabulary({"car": "car"}), ["car"], {"car": "car"}, -1)
@@ -125,7 +124,6 @@ def nuscenes_records() -> pl.DataFrame:
         DatasetTableSchema.VEHICLE_TYPE.name: None,
         DatasetTableSchema.SCENARIO_NAME.name: _SCENE_NAME,
         DatasetTableSchema.TRAFFIC_CONE_BARRIER_BBOX_STATUS.name: True,
-        DatasetTableSchema.BOX3D_COORDINATE.name: CoordinateSystem.LIDAR_FORWARD.name,
         DatasetTableSchema.LIDAR_FRAMES.name: [
             lidar_frame("lidar-sample-token", _SAMPLE_LIDAR, keyframe=True),
             lidar_frame("lidar-sweep-token", _SWEEP_LIDAR, keyframe=False),

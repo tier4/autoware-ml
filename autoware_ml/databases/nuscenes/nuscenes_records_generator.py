@@ -240,7 +240,6 @@ class NuScenesRecordsGenerator:
             # nuScenes annotates traffic cones and barriers in every scene, so the flag the T4
             # scenario IDs carry is always set here.
             traffic_cone_barrier_bbox_status=True,
-            box3d_coordinate=self.box3d_coordinate.name,
         )
 
     def _extract_boxes_3d_annotations(

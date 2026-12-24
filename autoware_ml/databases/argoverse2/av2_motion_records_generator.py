@@ -128,7 +128,6 @@ class AV2MotionRecordsGenerator:
             vehicle_type=None,
             scenario_name=scenario_id,
             traffic_cone_barrier_bbox_status=None,
-            box3d_coordinate=None,
             lidar_frames=[],
             lidar_sources=None,
             image_frames=None,

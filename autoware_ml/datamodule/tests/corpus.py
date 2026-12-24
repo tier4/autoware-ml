@@ -44,7 +44,6 @@ from autoware_ml.transforms.point_cloud.loading import (
 from autoware_ml.transforms.point_cloud.perturbation import RandomJitter, RandomStrengthJitter
 from autoware_ml.transforms.point_cloud.sampling import RandomDropout
 from autoware_ml.types.geometry import Box3DFieldIndex
-from autoware_ml.types.spatial import CoordinateSystem
 
 NUM_POINTS = 512
 # The record of a sample stores its own frame, then its past sweeps, then its future ones
@@ -176,7 +175,6 @@ def write_corpus(
                 DatasetTableSchema.LOCATION.name: "city_b",
                 DatasetTableSchema.VEHICLE_TYPE.name: "vehicle_a",
                 DatasetTableSchema.SCENARIO_NAME.name: "scenario",
-                DatasetTableSchema.BOX3D_COORDINATE.name: CoordinateSystem.LIDAR_COMMON.name,
                 DatasetTableSchema.LIDAR_FRAMES.name: lidar_frames,
                 DatasetTableSchema.LIDAR_SOURCES.name: [],
                 DatasetTableSchema.IMAGE_FRAMES.name: [],
