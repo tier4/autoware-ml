@@ -27,6 +27,7 @@ class DatasetTableSchema:
     LOCATION = DatasetTableColumn("location", pl.String)
     VEHICLE_TYPE = DatasetTableColumn("vehicle_type", pl.String)
     SCENARIO_NAME = DatasetTableColumn("scenario_name", pl.String)
+    BOX3D_COORDINATE = DatasetTableColumn("box3d_coordinate", pl.String)
 
     # Nested sensor data columns
     LIDAR_FRAMES = DatasetTableColumn("lidar_frames", pl.List(pl.Struct(...)))
@@ -48,6 +49,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
     location: str | None
     vehicle_type: str | None
     scenario_name: str
+    box3d_coordinate: str | None
     lidar_frames: Sequence[LidarFrameDataModel]
     lidar_sources: Sequence[LidarSourceDataModel] | None
     category_mapping: CategoryMappingDataModel | None
@@ -70,6 +72,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
 | `location`          | `str \| None`                            | `String`       | Geographic location where the data was captured    |
 | `vehicle_type`      | `str \| None`                            | `String`       | Type of vehicle used for data collection           |
 | `scenario_name`     | `str`                                    | `String`       | Human-readable name of the scenario scene          |
+| `box3d_coordinate`  | `str \| None`                            | `String`       | Name of the frame of the parquet, see below        |
 | `lidar_frames`      | `Sequence[LidarFrameDataModel]`          | `List(Struct)` | Keyframe and sweep LiDAR frame metadata per sample |
 | `lidar_sources`     | `Sequence[LidarSourceDataModel] \| None` | `List(Struct)` | Per-sensor calibration metadata for LiDAR sources  |
 | `category_mapping`  | `CategoryMappingDataModel \| None`       | `Struct`       | Mapping between category names and indices         |
@@ -108,6 +111,11 @@ chooses it with `box3d_coordinate`:
 | ------------------ | -------------------------------------------------------------------------- |
 | `lidar_forward`    | Sensor frame of `LIDAR_TOP` turned to x forward and y left, origin unmoved |
 | `ego`              | Ego frame: x forward from the rear axle on the ground, as base_link        |
+
+Every record names its frame in the top-level column `box3d_coordinate`, as the member name of
+`CoordinateSystem`: `LIDAR_COMMON` for a T4 database, `LIDAR_FORWARD` or `EGO` for a nuScenes
+database, and null for a record without sensor frames, such as a motion forecasting scenario. Each
+box repeats the name in its own `box3d_coordinate` field.
 
 Both give nuScenes the axes of the T4 databases. Only `ego` also shares their origin, so a model
 trained on both with one `point_cloud_range` needs `ego`: `lidar_forward` keeps the origin and the

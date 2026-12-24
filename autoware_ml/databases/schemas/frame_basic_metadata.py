@@ -31,6 +31,7 @@ class FrameBasicMetadata(BaseModel):
       vehicle_type: Vehicle type.
       traffic_cone_barrier_bbox_status: Temporary boolean to indicate if traffic_cones/barriers are
           annotated in a frame.
+      box3d_coordinate: Name of the frame of the parquet, a member name of CoordinateSystem.
     """
 
     model_config = ConfigDict(frozen=True, strict=True)
@@ -43,3 +44,4 @@ class FrameBasicMetadata(BaseModel):
     location: str | None
     vehicle_type: str | None
     traffic_cone_barrier_bbox_status: bool | None
+    box3d_coordinate: str

@@ -53,6 +53,7 @@ class DatasetTableSchema:
       LOCATION: Location column.
       VEHICLE_TYPE: Vehicle type column.
       SCENARIO_NAME: Scenario name column.
+      BOX3D_COORDINATE: Name of the frame of the parquet, a member name of CoordinateSystem.
 
       # LiDAR Schema
       LIDAR_FRAMES: Lidar frames column, which is a list of dictionaries to save metadata of a lidar
@@ -82,6 +83,7 @@ class DatasetTableSchema:
     TRAFFIC_CONE_BARRIER_BBOX_STATUS = DatasetTableColumn(
         "traffic_cone_barrier_bbox_status", pl.Boolean
     )
+    BOX3D_COORDINATE = DatasetTableColumn("box3d_coordinate", pl.String)
 
     # LiDAR Frames Schema
     LIDAR_FRAMES = DatasetTableColumn(
@@ -144,6 +146,10 @@ class DatasetRecord(BaseModel, DataModelInterface):
       vehicle_type: Type of the vehicle.
       traffic_cone_barrier_bbox_status: Temporary boolean to indicate if traffic cones/barriers are
         annotated in the frame. None when unknown.
+      box3d_coordinate: Name of the frame of the parquet, a member name of CoordinateSystem:
+        the frame the boxes, the lidar to camera projections and the matrices named after
+        ``box3d_coordinate`` of the lidar frames are given in. None for a record without sensor
+        frames, such as a motion forecasting scenario.
 
       # LiDAR frame data
       lidar_frames: List of lidar frame data models, including multi-sweep lidar frames.
@@ -175,6 +181,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
     vehicle_type: str | None
     scenario_name: str
     traffic_cone_barrier_bbox_status: bool | None = None
+    box3d_coordinate: str | None
 
     lidar_frames: Sequence[LidarFrameDataModel]
     lidar_sources: Sequence[LidarSourceDataModel] | None
@@ -199,6 +206,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
             DatasetTableSchema.VEHICLE_TYPE.name: self.vehicle_type,
             DatasetTableSchema.SCENARIO_NAME.name: self.scenario_name,
             DatasetTableSchema.TRAFFIC_CONE_BARRIER_BBOX_STATUS.name: self.traffic_cone_barrier_bbox_status,
+            DatasetTableSchema.BOX3D_COORDINATE.name: self.box3d_coordinate,
         }
         data_model[DatasetTableSchema.LIDAR_FRAMES.name] = [
             lidar_frame.to_dictionary() for lidar_frame in self.lidar_frames
@@ -305,6 +313,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
             traffic_cone_barrier_bbox_status=data_model[
                 DatasetTableSchema.TRAFFIC_CONE_BARRIER_BBOX_STATUS.name
             ],
+            box3d_coordinate=data_model[DatasetTableSchema.BOX3D_COORDINATE.name],
             lidar_frames=lidar_frames,
             lidar_sources=lidar_sources,
             image_frames=image_frames,

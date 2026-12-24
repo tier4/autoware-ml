@@ -283,6 +283,7 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
             location=None,
             vehicle_type=None,
             scenario_name="scene",
+            box3d_coordinate=None,
             lidar_frames=[],
             lidar_sources=None,
             image_frames=None,

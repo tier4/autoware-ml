@@ -34,6 +34,7 @@ from autoware_ml.databases.t4dataset import t4records_generator
 from autoware_ml.databases.t4dataset.t4records_generator import T4RecordsGenerator
 from autoware_ml.databases.t4dataset.t4sample_records import T4SampleRecord
 from autoware_ml.types.sensor import LidarChannel
+from autoware_ml.types.spatial import CoordinateSystem
 
 _DATASET_NAME = "db_test_v1"
 _SCENARIO_ID = "scene_a"
@@ -86,6 +87,7 @@ def _frame_metadata(status: bool | None) -> FrameBasicMetadata:
         location="city_a",
         vehicle_type="vehicle_a",
         traffic_cone_barrier_bbox_status=status,
+        box3d_coordinate=CoordinateSystem.LIDAR_COMMON.name,
     )
 
 
@@ -100,6 +102,7 @@ def _dataset_record(status: bool | None) -> DatasetRecord:
         vehicle_type="vehicle_a",
         scenario_name=_SCENE_NAME,
         traffic_cone_barrier_bbox_status=status,
+        box3d_coordinate=None,
         lidar_frames=[],
         lidar_sources=None,
         image_frames=None,
@@ -160,6 +163,7 @@ class TestRecordsGenerator(unittest.TestCase):
                 self.assertEqual(metadata.location, "city_a")
                 self.assertEqual(metadata.vehicle_type, "vehicle_a")
                 self.assertAlmostEqual(metadata.timestamp_seconds, 2.0)
+                self.assertEqual(metadata.box3d_coordinate, CoordinateSystem.LIDAR_COMMON.name)
 
 
 class TestSampleRecord(unittest.TestCase):
@@ -183,6 +187,7 @@ class TestSampleRecord(unittest.TestCase):
                 record = sample_record.to_dataset_record()
 
                 self.assertIs(record.traffic_cone_barrier_bbox_status, status)
+                self.assertEqual(record.box3d_coordinate, CoordinateSystem.LIDAR_COMMON.name)
 
 
 class TestDatasetRecordTable(unittest.TestCase):
@@ -204,6 +209,7 @@ class TestDatasetRecordTable(unittest.TestCase):
             location=None,
             vehicle_type=None,
             scenario_name=_SCENE_NAME,
+            box3d_coordinate=None,
             lidar_frames=[],
             lidar_sources=None,
             image_frames=None,

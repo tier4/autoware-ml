@@ -394,6 +394,7 @@ class T4RecordsGenerator:
             timestamp_seconds=microseconds2seconds(timestamp),
             scenario_name=scene_record.name,
             traffic_cone_barrier_bbox_status=self.scenario_data.traffic_cone_barrier_bbox_status,
+            box3d_coordinate=CoordinateSystem.LIDAR_COMMON.name,
         )
 
     def _extract_boxes_3d_annotations(

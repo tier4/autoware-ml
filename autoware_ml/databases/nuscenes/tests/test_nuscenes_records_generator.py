@@ -133,6 +133,7 @@ class TestNuScenesRecordsGenerator(unittest.TestCase):
                 location=None,
                 vehicle_type=None,
                 traffic_cone_barrier_bbox_status=True,
+                box3d_coordinate=CoordinateSystem.LIDAR_FORWARD.name,
             ),
         )
 
@@ -430,6 +431,9 @@ class TestNuScenesRecordFrame(unittest.TestCase):
             box.box3d_params, [10.0, -2.0, -1.0, 4.0, 2.0, 1.5, 0.0, _SPEED, 0.0, 0.0], atol=1e-9
         )
         self.assertEqual(box.box3d_coordinate, CoordinateSystem.LIDAR_FORWARD.name)
+        self.assertEqual(
+            record.to_dataset_record().box3d_coordinate, CoordinateSystem.LIDAR_FORWARD.name
+        )
         lidar_frame = record.lidar_frame_data_models[0]
         forward_to_ego = np.eye(4)
         forward_to_ego[:3, 3] = _LIDAR_TRANSLATION
@@ -456,6 +460,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
             box.box3d_params, [11.0, -2.0, 1.0, 4.0, 2.0, 1.5, 0.0, _SPEED, 0.0, 0.0], atol=1e-9
         )
         self.assertEqual(box.box3d_coordinate, CoordinateSystem.EGO.name)
+        self.assertEqual(record.to_dataset_record().box3d_coordinate, CoordinateSystem.EGO.name)
         lidar_frame = record.lidar_frame_data_models[0]
         np.testing.assert_array_equal(lidar_frame.box3d_coordinate_to_ego_pose_matrix, np.eye(4))
         np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_lidar_sweep_matrix, np.eye(4))
