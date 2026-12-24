@@ -33,7 +33,7 @@ class TestDeployedTestSection(unittest.TestCase):
     """A ``deployed_test`` section makes the entrypoint score the deployed function."""
 
     def setUp(self) -> None:
-        """Replace everything the entrypoint builds from a config."""
+        """Replace what the entrypoint builds from a config, except the callbacks."""
         self.built = {
             name: self.enterContext(patch.object(test_script, name))
             for name in (
