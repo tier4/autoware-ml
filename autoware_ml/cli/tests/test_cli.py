@@ -17,6 +17,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -774,8 +775,12 @@ class TestCliCommands:
 class TestDeployedTestOptions(unittest.TestCase):
     """The options of ``autoware-ml test`` that score the deployed function of the model."""
 
-    #: A directory that exists. The command does not look into it.
-    _ENGINES = str(CONFIGS_ROOT)
+    def setUp(self) -> None:
+        """Create a directory with an engine file."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.engines = directory.name
+        Path(self.engines, "graph.engine").touch()
 
     def _invoke(self, *options: str) -> tuple[Result, MagicMock]:
         """Run the test command up to its entrypoint.
@@ -793,32 +798,39 @@ class TestDeployedTestOptions(unittest.TestCase):
     def test_the_run_is_configured_as_the_deployment_runs(self) -> None:
         """Test that the options win over a configuration for the checkpoint.
 
-        Input: ``--deployed tensorrt`` with a directory of engines, on a config whose test loads
-            four samples per batch in mixed precision.
-        Expected: the composed config names the backend and the engines, and tests one sample
+        Input: ``--deployed tensorrt`` with a directory of engines and ``--deployed
+            deployed_torch`` alone, on a config whose test loads four samples per batch in mixed
+            precision.
+        Expected: the composed config names the backend and its engines, and tests one sample
             per batch in full precision.
         Check: the ``deployed_test`` section, the batch size and the precision.
         """
-        result, entrypoint = self._invoke(
-            "--deployed", "tensorrt", "--artifacts-dir", self._ENGINES
-        )
-        self.assertEqual(result.exit_code, 0, result.output)
-        overrides = entrypoint.call_args.kwargs["hydra_overrides"]
         extra_args = ["datamodule.test_dataloader.batch_size=4", "trainer.precision=bf16-mixed"]
-        GlobalHydra.instance().clear()
-        with initialize_config_dir(version_base=None, config_dir=str(CONFIGS_ROOT)):
-            cfg = compose(
-                config_name=f"tasks/{SAMPLE_CONFIG_NAME}", overrides=extra_args + overrides
-            )
-        self.assertEqual(cfg.deployed_test, {"backend": "tensorrt", "artifacts_dir": self._ENGINES})
-        self.assertEqual(cfg.datamodule.test_dataloader.batch_size, 1)
-        self.assertEqual(cfg.trainer.precision, "32-true")
+        for options, section in (
+            (
+                ["--deployed", "tensorrt", "--artifacts-dir", self.engines],
+                {"backend": "tensorrt", "artifacts_dir": self.engines},
+            ),
+            (["--deployed", "deployed_torch"], {"backend": "deployed_torch"}),
+        ):
+            with self.subTest(options=options):
+                result, entrypoint = self._invoke(*options)
+                self.assertEqual(result.exit_code, 0, result.output)
+                overrides = entrypoint.call_args.kwargs["hydra_overrides"]
+                GlobalHydra.instance().clear()
+                with initialize_config_dir(version_base=None, config_dir=str(CONFIGS_ROOT)):
+                    cfg = compose(
+                        config_name=f"tasks/{SAMPLE_CONFIG_NAME}", overrides=extra_args + overrides
+                    )
+                self.assertEqual(cfg.deployed_test, section)
+                self.assertEqual(cfg.datamodule.test_dataloader.batch_size, 1)
+                self.assertEqual(cfg.trainer.precision, "32-true")
 
     def test_wrong_options_start_no_run(self) -> None:
         """Test that the command refuses wrong options before the entrypoint records a run.
 
-        Input: an unknown backend; ``tensorrt`` without engines, with a directory that does not
-            exist and with a file; and engines without ``tensorrt``.
+        Input: an unknown backend; ``tensorrt`` without a directory, with one that does not
+            exist and with one without engines; and engines without ``tensorrt``.
         Expected: a usage error, and the entrypoint is not started.
         Check: the exit code and the calls of the entrypoint.
         """
@@ -826,9 +838,9 @@ class TestDeployedTestOptions(unittest.TestCase):
             ["--deployed", "torch"],
             ["--deployed", "tensorrt"],
             ["--deployed", "tensorrt", "--artifacts-dir", "missing"],
-            ["--deployed", "tensorrt", "--artifacts-dir", __file__],
-            ["--deployed", "deployed_torch", "--artifacts-dir", self._ENGINES],
-            ["--artifacts-dir", self._ENGINES],
+            ["--deployed", "tensorrt", "--artifacts-dir", str(CONFIGS_ROOT)],
+            ["--deployed", "deployed_torch", "--artifacts-dir", self.engines],
+            ["--artifacts-dir", self.engines],
         ):
             with self.subTest(options=options):
                 result, entrypoint = self._invoke(*options)

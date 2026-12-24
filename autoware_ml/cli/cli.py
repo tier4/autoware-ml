@@ -513,8 +513,6 @@ def test(
         typer.Option(
             "--artifacts-dir",
             help="Directory of the TensorRT engines for --deployed tensorrt",
-            exists=True,
-            file_okay=False,
             autocompletion=complete_directory_path,
         ),
     ] = None,
@@ -547,6 +545,8 @@ def test(
         raise typer.BadParameter("--weights <path> (repeatable) must be specified.")
     if (deployed == "tensorrt") != (artifacts_dir is not None):
         raise typer.BadParameter("--deployed tensorrt and --artifacts-dir require each other.")
+    if artifacts_dir is not None and not any(artifacts_dir.glob("*.engine")):
+        raise typer.BadParameter(f"--artifacts-dir '{artifacts_dir}' holds no .engine file.")
 
     weights_list = "[" + ",".join(weights) + "]"
     hydra_overrides = [f"+weights={weights_list}"]
