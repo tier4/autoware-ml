@@ -817,8 +817,8 @@ class TestDeployedTestOptions(unittest.TestCase):
     def test_wrong_options_start_no_run(self) -> None:
         """Test that the command refuses wrong options before the entrypoint records a run.
 
-        Input: an unknown backend, ``tensorrt`` without engines and with a directory that does
-            not exist, and engines without ``tensorrt``.
+        Input: an unknown backend; ``tensorrt`` without engines, with a directory that does not
+            exist and with a file; and engines without ``tensorrt``.
         Expected: a usage error, and the entrypoint is not started.
         Check: the exit code and the calls of the entrypoint.
         """
@@ -826,6 +826,7 @@ class TestDeployedTestOptions(unittest.TestCase):
             ["--deployed", "torch"],
             ["--deployed", "tensorrt"],
             ["--deployed", "tensorrt", "--artifacts-dir", "missing"],
+            ["--deployed", "tensorrt", "--artifacts-dir", __file__],
             ["--deployed", "deployed_torch", "--artifacts-dir", self._ENGINES],
             ["--artifacts-dir", self._ENGINES],
         ):
