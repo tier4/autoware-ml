@@ -509,10 +509,12 @@ def test(
         ),
     ] = None,
     artifacts_dir: Annotated[
-        str | None,
+        Path | None,
         typer.Option(
             "--artifacts-dir",
             help="Directory of the TensorRT engines for --deployed tensorrt",
+            exists=True,
+            file_okay=False,
             autocompletion=complete_directory_path,
         ),
     ] = None,

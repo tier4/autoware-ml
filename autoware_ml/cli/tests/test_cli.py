@@ -774,6 +774,9 @@ class TestCliCommands:
 class TestDeployedTestOptions(unittest.TestCase):
     """The options of ``autoware-ml test`` that score the deployed function of the model."""
 
+    #: A directory that exists. The command does not look into it.
+    _ENGINES = str(CONFIGS_ROOT)
+
     def _invoke(self, *options: str) -> tuple[Result, MagicMock]:
         """Run the test command up to its entrypoint.
 
@@ -790,13 +793,15 @@ class TestDeployedTestOptions(unittest.TestCase):
     def test_the_run_is_configured_as_the_deployment_runs(self) -> None:
         """Test that the options win over a configuration for the checkpoint.
 
-        Input: ``--deployed tensorrt --artifacts-dir exports``, on a config whose test loads
+        Input: ``--deployed tensorrt`` with a directory of engines, on a config whose test loads
             four samples per batch in mixed precision.
         Expected: the composed config names the backend and the engines, and tests one sample
             per batch in full precision.
         Check: the ``deployed_test`` section, the batch size and the precision.
         """
-        result, entrypoint = self._invoke("--deployed", "tensorrt", "--artifacts-dir", "exports")
+        result, entrypoint = self._invoke(
+            "--deployed", "tensorrt", "--artifacts-dir", self._ENGINES
+        )
         self.assertEqual(result.exit_code, 0, result.output)
         overrides = entrypoint.call_args.kwargs["hydra_overrides"]
         extra_args = ["datamodule.test_dataloader.batch_size=4", "trainer.precision=bf16-mixed"]
@@ -805,22 +810,24 @@ class TestDeployedTestOptions(unittest.TestCase):
             cfg = compose(
                 config_name=f"tasks/{SAMPLE_CONFIG_NAME}", overrides=extra_args + overrides
             )
-        self.assertEqual(cfg.deployed_test, {"backend": "tensorrt", "artifacts_dir": "exports"})
+        self.assertEqual(cfg.deployed_test, {"backend": "tensorrt", "artifacts_dir": self._ENGINES})
         self.assertEqual(cfg.datamodule.test_dataloader.batch_size, 1)
         self.assertEqual(cfg.trainer.precision, "32-true")
 
     def test_wrong_options_start_no_run(self) -> None:
         """Test that the command refuses wrong options before the entrypoint records a run.
 
-        Input: an unknown backend, ``tensorrt`` without engines, and engines without ``tensorrt``.
+        Input: an unknown backend, ``tensorrt`` without engines and with a directory that does
+            not exist, and engines without ``tensorrt``.
         Expected: a usage error, and the entrypoint is not started.
         Check: the exit code and the calls of the entrypoint.
         """
         for options in (
             ["--deployed", "torch"],
             ["--deployed", "tensorrt"],
-            ["--deployed", "deployed_torch", "--artifacts-dir", "exports"],
-            ["--artifacts-dir", "exports"],
+            ["--deployed", "tensorrt", "--artifacts-dir", "missing"],
+            ["--deployed", "deployed_torch", "--artifacts-dir", self._ENGINES],
+            ["--artifacts-dir", self._ENGINES],
         ):
             with self.subTest(options=options):
                 result, entrypoint = self._invoke(*options)
