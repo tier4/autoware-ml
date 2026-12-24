@@ -464,7 +464,11 @@ Engines with custom ops, such as those of BEVFusion and PTv3, need the
 `--artifacts-dir`. Either way the test loop of the trainer runs
 `deployment_forward()` in place of `forward()`, from one deployment reset on, and
 decodes its outputs with `decode_deployed_outputs()`. A backend scores the same
-as in the deploy; the two ways differ in what they run on and where they report:
+as in the deploy. Sparse convolutions, as in BEVFusion and PTv3, are the exception:
+they time their kernels on the first run and keep the fastest, so any two runs can
+differ in the fourth digit of a score.
+
+The two ways differ in what they run on and where they report:
 
 |              | `deploy.evaluation`                  | `autoware-ml test --deployed`                 |
 | ------------ | ------------------------------------ | --------------------------------------------- |
