@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import MagicMock, call
+from unittest.mock import ANY, MagicMock, patch
 
 from omegaconf import OmegaConf
 from pydantic import ValidationError
@@ -28,6 +28,7 @@ import tensorrt
 import torch
 
 from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
+from autoware_ml.deployment.evaluation import export_evaluation
 from autoware_ml.deployment.evaluation.export_evaluation import (
     EvaluationConfig,
     check_export_can_be_evaluated,
@@ -35,6 +36,7 @@ from autoware_ml.deployment.evaluation.export_evaluation import (
 )
 from autoware_ml.deployment.evaluation.report import EvaluationBackend
 from autoware_ml.deployment.tests.evaluation_fixtures import (
+    ModuleCopyRunner,
     ScaleWithDropout,
     ToyEvalModel,
     UnscoredModel,
@@ -49,8 +51,6 @@ from autoware_ml.utils.config.settings import CONFIGS_ROOT
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
 
-_LOGGER = "autoware_ml.deployment.evaluation.export_evaluation"
-
 _CPU = torch.device("cpu")
 
 
@@ -61,10 +61,10 @@ def _datamodule(validation_dataloader: DataLoaderConfig | None = None) -> MagicM
         validation_dataloader: The dataloader settings of the validation split, if any.
 
     Returns:
-        The stand-in, whose dataloader settings of the test split shuffle batches of 16.
+        The stand-in.
     """
     datamodule = MagicMock(spec=DataModule)
-    datamodule.test_dataloader_config = DataLoaderConfig(batch_size=16, num_workers=3, shuffle=True)
+    datamodule.test_dataloader_config = DataLoaderConfig()
     datamodule.validation_dataloader_config = validation_dataloader
     datamodule.split_datasets.return_value = [("toy database", "toy dataset")]
     datamodule.build_dataloader.return_value = toy_split()
@@ -202,41 +202,73 @@ class TestCheckExportCanBeEvaluated(unittest.TestCase):
         check_export_can_be_evaluated(cfg, model, _datamodule(DataLoaderConfig()))
 
 
-@REQUIRES_CUDA
 class TestEvaluateExport(unittest.TestCase):
-    """The evaluation step scores the built engines on the configured split."""
+    """The evaluation step scores the engines on the configured split and writes the results."""
 
     def setUp(self) -> None:
-        """Export the toy graph and build its engine in a fresh artifacts directory."""
+        """Create the artifacts directory, and a data module that shuffles the validation split."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.artifacts_dir = Path(directory.name)
-        self.module = ScaleWithDropout()
-        build_scale_engine(self.module, self.artifacts_dir)
-        self.model = ToyEvalModel(self.module, torch.device("cuda"))
-        self.datamodule = _datamodule(DataLoaderConfig(batch_size=8))
+        self.datamodule = _datamodule(DataLoaderConfig(batch_size=8, num_workers=3, shuffle=True))
 
-    def test_the_split_is_loaded_in_order_one_sample_per_batch_and_scored(self) -> None:
-        """Test that the step loads the test split in order, one sample per batch, and scores it.
+    def test_the_configured_split_is_scored_and_written_next_to_the_engines(self) -> None:
+        """Test what the step runs, reads and writes, on a stand-in for the engines.
 
-        Input: the engine of the toy module, the default section, enabled, and a test split of
-            12 samples whose dataloader settings say 16 per batch, shuffled, with 3 workers.
-        Expected: the data module builds the test split, then its dataloader with batch size 1,
-            no shuffle, and the other settings kept; both backends score 12 samples without
-            error.
-        Check: the calls the data module got and the two results.
+        Input: the validation split, limited to six samples, whose dataloader settings say 8 per
+            batch, shuffled, with 3 workers; a model whose suite reports at that stage only; and
+            a plugin library.
+        Expected: the engines are loaded with the library, on the device of the model; the split
+            is loaded in order, one sample per batch, with the other settings kept;
+            ``evaluation.json`` holds the settings (batch size, GPU and TensorRT version) and the
+            entries of the two backends on six ``val`` samples with their metrics; its path is
+            logged.
+        Check: the arguments of the runner and of the dataloader, the logged path, and the parsed
+            file against the settings and the returned results.
         """
-        results = evaluate_export(
-            EvaluationConfig(enabled=True), self.model, self.datamodule, self.artifacts_dir
+        cfg = EvaluationConfig(enabled=True, split="val", num_samples=6)
+        model = ValidationModel(ScaleWithDropout(), _CPU)
+        with (
+            patch.object(
+                export_evaluation, "TensorRTDeploymentRunner", return_value=ModuleCopyRunner(model)
+            ) as runner_type,
+            patch.object(torch.cuda, "get_device_name", return_value="toy GPU"),
+            self.assertLogs(export_evaluation.logger, level="INFO") as logs,
+        ):
+            results = evaluate_export(
+                cfg, model, self.datamodule, self.artifacts_dir, ("plugins.so",)
+            )
+        runner_type.assert_called_once_with(ANY, self.artifacts_dir, _CPU, ("plugins.so",))
+        self.datamodule.build_dataloader.assert_called_once_with(
+            SplitType.VAL, DataLoaderConfig(batch_size=1, num_workers=3)
         )
+        path = self.artifacts_dir / "evaluation.json"
+        self.assertIn(str(path), logs.output[-1])
+        written = json.loads(path.read_text())
         self.assertEqual(
-            self.datamodule.method_calls,
-            [
-                call.split_datasets(SplitType.TEST),
-                call.build_dataloader(
-                    SplitType.TEST, DataLoaderConfig(batch_size=1, num_workers=3)
-                ),
-            ],
+            written["settings"],
+            {"batch_size": 1, "device": "toy GPU", "tensorrt_version": tensorrt.__version__},
+        )
+        entries = written["results"]
+        self.assertEqual([entry["backend"] for entry in entries], ["deployed_torch", "tensorrt"])
+        for entry, result in zip(entries, results, strict=True):
+            self.assertEqual((entry["split"], entry["num_samples"]), ("val", 6))
+            self.assertEqual(entry["metrics"], result.log_dict())
+
+    @REQUIRES_CUDA
+    def test_the_built_engines_are_scored(self) -> None:
+        """Test that the step runs the engines of the artifacts directory.
+
+        Input: the engine of the toy module and the default section, enabled.
+        Expected: the graphs in PyTorch, then the engines, score the 12 samples of the test split
+            without error.
+        Check: the backends, splits, sample counts and errors of the results.
+        """
+        module = ScaleWithDropout()
+        build_scale_engine(module, self.artifacts_dir)
+        model = ToyEvalModel(module, torch.device("cuda"))
+        results = evaluate_export(
+            EvaluationConfig(enabled=True), model, self.datamodule, self.artifacts_dir
         )
         self.assertEqual(
             [result.backend for result in results],
@@ -245,59 +277,6 @@ class TestEvaluateExport(unittest.TestCase):
         for result in results:
             self.assertEqual((result.split, result.num_samples), (EvalStage.TEST, 12))
             self.assertEqual(result.log_dict()[f"test/{result.backend.value}/toy/error"], 0.0)
-
-    def test_the_engines_are_loaded_with_the_configured_plugin_libraries(self) -> None:
-        """Test that the step hands its plugin libraries to the engine runner.
-
-        Input: the engine of the toy module and a plugin library that was never built.
-        Expected: FileNotFoundError naming the library, raised before the split is built.
-        Check: the error message and that the data module built no split.
-        """
-        missing = self.artifacts_dir / "missing_plugins.so"
-        with self.assertRaisesRegex(FileNotFoundError, "plugin library not found.*missing_plugins"):
-            evaluate_export(
-                EvaluationConfig(enabled=True),
-                self.model,
-                self.datamodule,
-                self.artifacts_dir,
-                plugin_libraries=(str(missing),),
-            )
-        self.datamodule.split_datasets.assert_not_called()
-
-    def test_the_results_are_written_next_to_the_engines(self) -> None:
-        """Test that the step writes its settings and both results to ``evaluation.json``.
-
-        Input: the validation split, limited to six samples, and a model whose suite reports at
-            that stage only.
-        Expected: the dataloader of the validation split, with batch size 1; the file holds the
-            settings (batch size, GPU and TensorRT version) and the entries of the two backends
-            on six ``val`` samples with their metrics; its path is logged.
-        Check: the call that built the dataloader, the logged path, and the parsed file against
-            the configuration and the returned results.
-        """
-        cfg = EvaluationConfig(enabled=True, split="val", num_samples=6)
-        model = ValidationModel(self.module, torch.device("cuda"))
-        with self.assertLogs(_LOGGER, level="INFO") as logs:
-            results = evaluate_export(cfg, model, self.datamodule, self.artifacts_dir)
-        path = self.artifacts_dir / "evaluation.json"
-        self.assertIn(str(path), logs.output[-1])
-        self.datamodule.build_dataloader.assert_called_once_with(
-            SplitType.VAL, DataLoaderConfig(batch_size=1)
-        )
-        written = json.loads(path.read_text())
-        self.assertEqual(
-            written["settings"],
-            {
-                "batch_size": 1,
-                "device": torch.cuda.get_device_name(model.device),
-                "tensorrt_version": tensorrt.__version__,
-            },
-        )
-        entries = written["results"]
-        self.assertEqual([entry["backend"] for entry in entries], ["deployed_torch", "tensorrt"])
-        for entry, result in zip(entries, results, strict=True):
-            self.assertEqual((entry["split"], entry["num_samples"]), ("val", 6))
-            self.assertEqual(entry["metrics"], result.log_dict())
 
 
 if __name__ == "__main__":

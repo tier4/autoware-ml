@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,7 +25,12 @@ from jaxtyping import Float32
 import torch
 from torch import nn
 
-from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
+from autoware_ml.deployment.graphs import (
+    DeploymentGraph,
+    GraphExecutor,
+    GraphTensor,
+    torch_deployment_run,
+)
 from autoware_ml.deployment.tests.tensorrt_fixtures import export_and_build_engine
 from autoware_ml.metrics.base import EvalStage, Metric, MetricFilter, MetricRange, MetricSuite
 from autoware_ml.metrics.report import MetricReport
@@ -182,15 +188,14 @@ class ErrorSuite(MetricSuite[ErrorState]):
 class ToyEvalModel(ModuleBaseModel):
     """A model around the toy ``scale`` graph, with the toy suite.
 
-    It records the resets of its deployment, and the decoding of the deployed outputs records
-    whether it ran in inference mode.
+    The decoding of the deployed outputs records whether it ran in inference mode.
     """
 
     #: The stages the metric suite of the model reports at.
     suite_stages: tuple[str, ...] = ("val", "test")
 
     def __init__(self, module: ScaleWithDropout, device: torch.device) -> None:
-        """Hold the graph module in a model in eval mode, and start the records.
+        """Hold the graph module in a model in eval mode, and start the record.
 
         Args:
             module: The ``scale`` graph's module.
@@ -203,7 +208,6 @@ class ToyEvalModel(ModuleBaseModel):
         )
         self.module = module
         self.inference_modes: list[bool] = []
-        self.num_resets = 0
         self.to(device)
         self.eval()
 
@@ -242,10 +246,6 @@ class ToyEvalModel(ModuleBaseModel):
         """Run the ``scale`` graph on the batch's ``x``."""
         return executors["scale"].run(x=multi_task_batch_inputs.x)
 
-    def deployment_reset(self) -> None:
-        """Count a reset of the deployment, which keeps no state."""
-        self.num_resets += 1
-
     def decode_deployed_outputs(
         self, multi_task_batch_inputs: ToyEvalBatch, outputs: Mapping[str, GraphTensor]
     ) -> GraphTensor:
@@ -270,3 +270,20 @@ class UnscoredModel(ToyEvalModel):
     """A toy model whose metric suite reports at no stage."""
 
     suite_stages = ()
+
+
+class ModuleCopyRunner:
+    """Stands in for the TensorRT runner on the CPU: the deployed function with its graph on
+    a copy of the module taken at construction, as an engine is a copy taken at the export.
+    """
+
+    def __init__(self, model: ToyEvalModel) -> None:
+        """Declare the model's deployment and the copy the runner runs.
+
+        Args:
+            model: The model whose module is copied.
+        """
+        self.deployment = model.deployment_declaration()
+        self.device = model.device
+        exported = ToyEvalModel(copy.deepcopy(model.module), model.device)
+        self.run = torch_deployment_run(exported.deployment_declaration(), model.device)
