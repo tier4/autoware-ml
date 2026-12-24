@@ -286,8 +286,14 @@ time constant of `warmup_steps` steps: 63% of `decay` after `warmup_steps` steps
 times as many. `warmup_steps: 0` keeps the decay constant. Validation runs with the average, so
 `val/loss` and the best checkpoint measure it; a checkpoint saves it as its `state_dict` and the
 model weights as `current_model_state`, so evaluating or exporting a checkpoint uses the average
-and resuming continues from the model. The average holds a second copy of the model on its
-device, and the callback does not support sharded strategies.
+and resuming continues from the model. A `ModelCheckpoint` with `save_weights_only: true` skips
+the callbacks and saves the model weights instead. The average holds a second copy of the model
+on its device.
+
+Fitting fails at start under a sharded strategy, in a precision other than `32-true` and
+`bf16-mixed`, when a persistent floating-point buffer is not finite, and when a
+`PeriodicCheckpoint` comes before `ema` in the callbacks. Adding `ema` in the base config,
+before `/defaults/preemption`, keeps it first.
 
 ### `logger`
 

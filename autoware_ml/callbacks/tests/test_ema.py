@@ -17,39 +17,55 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import MagicMock
 
-from lightning.pytorch import LightningModule, Trainer
+from jaxtyping import Float
+from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.callbacks import EMAWeightAveraging, ModelCheckpoint, WeightAveraging
+from lightning.pytorch.strategies import FSDPStrategy
+from lightning.pytorch.utilities.exceptions import MisconfigurationException
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from autoware_ml.callbacks.ema import ExponentialMovingAverage
+from autoware_ml.resume.periodic_checkpoint import PeriodicCheckpoint
 
 
 class _Regression(LightningModule):
     """One weight fitted to y = x by SGD, recording the weight of every step it runs."""
 
-    def __init__(self) -> None:
+    def __init__(self, checkpoint_in_validation: str | None = None) -> None:
         """Start the weight at 0, with a batch norm for its buffers.
 
         A non-persistent buffer holding +inf stands for values derived from the
         configuration, such as masked anchors.
+
+        Args:
+            checkpoint_in_validation: Path of a checkpoint to save in the first validation
+                step, as an interrupt during validation does.
         """
         super().__init__()
         self.layer = nn.Linear(1, 1, bias=False)
         self.norm = nn.BatchNorm1d(1)
         self.register_buffer("derived", torch.tensor([0.5, math.inf]), persistent=False)
         nn.init.zeros_(self.layer.weight)
+        self.checkpoint_in_validation = checkpoint_in_validation
         self.train_weights: list[float] = []
         self.val_weights: list[float] = []
-        self.val_derived: list[torch.Tensor] = []
+        self.val_means: list[float] = []
+        self.val_derived: list[Float[torch.Tensor, "2"]] = []
 
-    def training_step(self, batch: list[torch.Tensor], batch_idx: int) -> torch.Tensor:
-        """Compute the squared error of the prediction.
+    def training_step(
+        self, batch: list[Float[torch.Tensor, "batch 1"]], batch_idx: int
+    ) -> Float[torch.Tensor, ""]:
+        """Compute the squared error of the prediction and set the batch norm mean to the step.
+
+        The running mean of step ``n``, counted from 1, is ``n``, so its average shows whether
+        the floating-point buffers are averaged.
 
         Args:
             batch: Inputs and targets.
@@ -59,6 +75,8 @@ class _Regression(LightningModule):
             The mean squared error.
         """
         del batch_idx
+        with torch.no_grad():
+            self.norm.running_mean.fill_(len(self.train_weights) + 1)
         x, y = batch
         return ((self.layer(x) - y) ** 2).mean()
 
@@ -73,8 +91,8 @@ class _Regression(LightningModule):
         del outputs, batch, batch_idx
         self.train_weights.append(self.layer.weight.item())
 
-    def validation_step(self, batch: list[torch.Tensor], batch_idx: int) -> None:
-        """Record the weight and the derived buffer validation runs with.
+    def validation_step(self, batch: list[Float[torch.Tensor, "batch 1"]], batch_idx: int) -> None:
+        """Record the weight and the buffers validation runs with.
 
         Args:
             batch: Inputs and targets.
@@ -82,7 +100,10 @@ class _Regression(LightningModule):
         """
         del batch, batch_idx
         self.val_weights.append(self.layer.weight.item())
+        self.val_means.append(self.norm.running_mean.item())
         self.val_derived.append(self.derived.clone())
+        if self.checkpoint_in_validation is not None and len(self.val_weights) == 1:
+            self.trainer.save_checkpoint(self.checkpoint_in_validation)
 
     def configure_optimizers(self) -> torch.optim.Optimizer:
         """Build plain SGD, so every step is w <- w - 0.2 * (w - 1).
@@ -105,6 +126,40 @@ class TestExponentialMovingAverage(unittest.TestCase):
         """
         ones = torch.ones(4, 1)
         return DataLoader(TensorDataset(ones, ones), batch_size=1)
+
+    @classmethod
+    def _fit(
+        cls,
+        module: LightningModule,
+        callbacks: list[Callback],
+        ckpt_path: str | None = None,
+        **trainer_kwargs: object,
+    ) -> Trainer:
+        """Fit 4 steps on the four batches of ``_loader``, validating after the second.
+
+        Args:
+            module: The model.
+            callbacks: Callbacks of the trainer.
+            ckpt_path: Checkpoint to resume from.
+            **trainer_kwargs: Other arguments of the trainer, overriding the defaults.
+
+        Returns:
+            The trainer after the fit.
+        """
+        kwargs = {
+            "accelerator": "cpu",
+            "max_steps": 4,
+            "val_check_interval": 2,
+            "limit_val_batches": 1,
+            "num_sanity_val_steps": 0,
+            "logger": False,
+            "enable_checkpointing": False,
+            "enable_progress_bar": False,
+            "enable_model_summary": False,
+        }
+        trainer = Trainer(callbacks=callbacks, **(kwargs | trainer_kwargs))
+        trainer.fit(module, cls._loader(), cls._loader(), ckpt_path=ckpt_path)
+        return trainer
 
     @staticmethod
     def _average_after_each_update(callback: WeightAveraging, num_updates: int) -> torch.Tensor:
@@ -221,76 +276,65 @@ class TestExponentialMovingAverage(unittest.TestCase):
         """Test that resuming from a checkpoint continues the average where it stopped.
 
         Input: 4 SGD steps of the regression with ``decay=0.5`` and ``warmup_steps=1`` that
-        save a checkpoint after step 2, as training does; then a second run resumed from that
-        checkpoint up to step 4.
+        save a checkpoint after step 2, with ``ModelCheckpoint`` and with ``PeriodicCheckpoint``
+        listed after this callback; then a second run resumed from that checkpoint up to step 4.
         Expected: the resumed run ends with the average of the uninterrupted one, its update
         count restored from the checkpoint, and the non-persistent buffer still 0.5 and +inf.
         Check: the final averaged weight, the update count and the buffer of both runs.
         """
-        results = []
-        with tempfile.TemporaryDirectory() as directory:
-            for resume_from in (None, f"{directory}/step=2.ckpt"):
-                module = _Regression()
-                ema = ExponentialMovingAverage(decay=0.5, warmup_steps=1)
-                trainer = Trainer(
-                    accelerator="cpu",
-                    max_steps=4,
-                    callbacks=[
-                        ema,
-                        ModelCheckpoint(
-                            dirpath=directory,
-                            filename="{step}",
-                            every_n_train_steps=2,
-                            save_top_k=-1,
-                        ),
-                    ],
-                    limit_val_batches=0,
-                    num_sanity_val_steps=0,
-                    logger=False,
-                    enable_progress_bar=False,
-                    enable_model_summary=False,
-                )
-
-                trainer.fit(module, self._loader(), ckpt_path=resume_from)
-
-                results.append(
-                    (
-                        ema._average_model.module.layer.weight.item(),
-                        int(ema._average_model.n_averaged),
-                        ema._average_model.module.derived.clone(),
+        savers = {
+            "ModelCheckpoint": lambda directory: ModelCheckpoint(
+                dirpath=directory, filename="{step}", every_n_train_steps=2, save_top_k=-1
+            ),
+            "PeriodicCheckpoint": lambda directory: PeriodicCheckpoint(
+                dirpath=directory,
+                saves_per_epoch=2,
+                keep_last=2,
+                save_on_train_epoch_end=False,
+                filename="step={step}.ckpt",
+            ),
+        }
+        for name, saver in savers.items():
+            with self.subTest(saver=name), tempfile.TemporaryDirectory() as directory:
+                results = []
+                for resume_from in (None, f"{directory}/step=2.ckpt"):
+                    ema = ExponentialMovingAverage(decay=0.5, warmup_steps=1)
+                    self._fit(
+                        _Regression(),
+                        [ema, saver(directory)],
+                        limit_val_batches=0,
+                        enable_checkpointing=True,
+                        default_root_dir=directory,
+                        ckpt_path=resume_from,
                     )
-                )
+                    results.append(
+                        (
+                            ema._average_model.module.layer.weight.item(),
+                            int(ema._average_model.n_averaged),
+                            ema._average_model.module.derived.clone(),
+                        )
+                    )
 
-        uninterrupted, resumed = results
-        self.assertEqual(resumed[0], uninterrupted[0])
-        self.assertEqual((uninterrupted[1], resumed[1]), (4, 4))
-        for _, _, derived in results:
-            self.assertTrue(torch.equal(derived, torch.tensor([0.5, math.inf])))
+                uninterrupted, resumed = results
+                self.assertEqual(resumed[0], uninterrupted[0])
+                self.assertEqual((uninterrupted[1], resumed[1]), (4, 4))
+                for _, _, derived in results:
+                    self.assertTrue(torch.equal(derived, torch.tensor([0.5, math.inf])))
 
     def test_validation_runs_with_the_average_and_training_with_the_model(self) -> None:
         """Test that validation runs with the average and training with the model.
 
-        Input: 4 SGD steps of the regression with ``decay=0.5`` and ``warmup_steps=1``, and a
-        validation after the second step.
+        Input: 4 SGD steps of the regression with ``decay=0.5`` and ``warmup_steps=1``, whose
+        batch norm running mean is set to 1, 2, 3 and 4 in the steps, and a validation after
+        the second step.
         Expected: validation sees the average of the first two weights, d2 * w1 + (1 - d2) *
-        w2, while training continues from w2, so every step stays w <- w - 0.2 * (w - 1).
-        Check: the weights recorded in validation and in training.
+        w2, and of the first two running means, d2 * 1 + (1 - d2) * 2, while training continues
+        from w2, so every step stays w <- w - 0.2 * (w - 1).
+        Check: the weight and running mean recorded in validation, the weights in training.
         """
         module = _Regression()
-        trainer = Trainer(
-            accelerator="cpu",
-            max_steps=4,
-            val_check_interval=2,
-            limit_val_batches=1,
-            num_sanity_val_steps=0,
-            callbacks=[ExponentialMovingAverage(decay=0.5, warmup_steps=1)],
-            logger=False,
-            enable_checkpointing=False,
-            enable_progress_bar=False,
-            enable_model_summary=False,
-        )
 
-        trainer.fit(module, self._loader(), self._loader())
+        self._fit(module, [ExponentialMovingAverage(decay=0.5, warmup_steps=1)])
 
         weights = [0.0]
         for _ in range(4):
@@ -301,6 +345,7 @@ class TestExponentialMovingAverage(unittest.TestCase):
         self.assertAlmostEqual(
             module.val_weights[0], decay * weights[1] + (1 - decay) * weights[2], places=6
         )
+        self.assertAlmostEqual(module.val_means[0], decay * 1 + (1 - decay) * 2, places=6)
 
     def test_derived_buffers_are_copied_rather_than_averaged(self) -> None:
         """Test that the non-persistent buffers stay those of the model.
@@ -312,24 +357,84 @@ class TestExponentialMovingAverage(unittest.TestCase):
         Check: the buffer recorded in validation and the buffer of the model after training.
         """
         module = _Regression()
-        trainer = Trainer(
-            accelerator="cpu",
-            max_steps=4,
-            val_check_interval=2,
-            limit_val_batches=1,
-            num_sanity_val_steps=0,
-            callbacks=[ExponentialMovingAverage(decay=0.5, warmup_steps=1)],
-            logger=False,
-            enable_checkpointing=False,
-            enable_progress_bar=False,
-            enable_model_summary=False,
-        )
 
-        trainer.fit(module, self._loader(), self._loader())
+        self._fit(module, [ExponentialMovingAverage(decay=0.5, warmup_steps=1)])
 
         expected = torch.tensor([0.5, math.inf])
         self.assertTrue(torch.equal(module.val_derived[0], expected))
         self.assertTrue(torch.equal(module.derived, expected))
+
+    def test_checkpoint_saved_in_validation_keeps_the_average_as_state_dict(self) -> None:
+        """Test that a checkpoint saved during validation is laid out as any other.
+
+        Input: the validation test with a checkpoint saved in the validation step, where the
+        model holds the average, as an interrupt during validation saves it.
+        Expected: ``state_dict`` holds the average seen by validation and
+        ``current_model_state`` the model weight after step 2, 0.36.
+        Check: the weight in both entries of the checkpoint.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "validation.ckpt")
+            module = _Regression(checkpoint_in_validation=path)
+
+            self._fit(module, [ExponentialMovingAverage(decay=0.5, warmup_steps=1)])
+
+            checkpoint = torch.load(path, weights_only=False)
+        self.assertEqual(checkpoint["state_dict"]["layer.weight"].item(), module.val_weights[0])
+        self.assertAlmostEqual(
+            checkpoint["current_model_state"]["layer.weight"].item(), 0.36, places=6
+        )
+
+    def test_rejects_a_periodic_checkpoint_listed_before_it(self) -> None:
+        """Test that a PeriodicCheckpoint listed first is refused.
+
+        Input: a fit with ``PeriodicCheckpoint`` before this callback, which would save the
+        average before the update of its step.
+        Expected: the fit is refused at setup.
+        Check: a ValueError naming PeriodicCheckpoint.
+        """
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            self.assertRaisesRegex(ValueError, "PeriodicCheckpoint before"),
+        ):
+            self._fit(
+                _Regression(), [PeriodicCheckpoint(dirpath=directory), ExponentialMovingAverage()]
+            )
+
+    def test_rejects_a_model_that_is_not_float32(self) -> None:
+        """Test that a model in another dtype than float32 is refused.
+
+        Input: a fit in ``64-true`` precision, which converts the model after ``setup``.
+        Expected: the fit is refused at start, before the first update fails on the dtypes.
+        Check: a MisconfigurationException naming the precisions to use.
+        """
+        with self.assertRaisesRegex(MisconfigurationException, "32-true or bf16-mixed"):
+            self._fit(_Regression(), [ExponentialMovingAverage()], precision="64-true")
+
+    def test_rejects_a_persistent_buffer_that_is_not_finite(self) -> None:
+        """Test that a persistent floating-point buffer holding +inf is refused.
+
+        Input: the regression with a persistent buffer of 1 and +inf.
+        Expected: the fit is refused at start, since the average of +inf is NaN.
+        Check: a ValueError naming the buffer.
+        """
+        module = _Regression()
+        module.register_buffer("saved", torch.tensor([1.0, math.inf]))
+
+        with self.assertRaisesRegex(ValueError, r"\['saved'\]"):
+            self._fit(module, [ExponentialMovingAverage()])
+
+    def test_rejects_a_sharded_strategy(self) -> None:
+        """Test that a sharded strategy is refused.
+
+        Input: a trainer whose strategy is an ``FSDPStrategy``.
+        Expected: refused at fit start, since the average is a full copy of the model.
+        Check: a MisconfigurationException naming the strategy.
+        """
+        trainer = MagicMock(strategy=MagicMock(spec=FSDPStrategy))
+
+        with self.assertRaisesRegex(MisconfigurationException, "shards"):
+            ExponentialMovingAverage().on_fit_start(trainer, _Regression())
 
     def test_rejects_a_decay_outside_0_to_1_and_a_negative_warmup(self) -> None:
         """Test that a decay outside [0, 1) and a negative warmup are refused.
