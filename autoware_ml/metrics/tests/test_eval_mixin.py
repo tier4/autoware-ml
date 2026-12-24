@@ -45,54 +45,6 @@ def _suites() -> list[Detection3DMetricSuite]:
     return [Detection3DMetricSuite(components=[MeanAP(thresholds=(0.5,))])]
 
 
-class _DetectionHost(MetricEvalMixin):
-    """A host that takes the raw outputs of a batch as its predicted boxes.
-
-    It records what it decoded.
-    """
-
-    def __init__(self) -> None:
-        """Attach one detection suite and start the record."""
-        super().__init__(
-            metric_suites=[Detection3DMetricSuite(components=[MeanAP()], class_names=("car",))]
-        )
-        self.decoded: list[torch.Tensor] = []
-
-    def decode_outputs(self, batch: torch.Tensor, outputs: torch.Tensor) -> torch.Tensor:
-        """Record the raw outputs and give them as the predictions.
-
-        Args:
-            batch: The ground truth boxes of the batch, unused.
-            outputs: The raw outputs.
-
-        Returns:
-            The raw outputs.
-        """
-        self.decoded.append(outputs)
-        return outputs
-
-    def build_eval_output(self, batch: torch.Tensor, predictions: torch.Tensor) -> EvalOutput:
-        """Pair the predicted boxes with the ground truth boxes.
-
-        Args:
-            batch: The ground truth boxes of the batch.
-            predictions: The predicted boxes.
-
-        Returns:
-            The eval output of one frame of cars.
-        """
-        labels = torch.zeros(1, dtype=torch.long)
-        return detection_eval_output(
-            [
-                detection_frame(
-                    prediction(predictions, torch.tensor([0.9]), labels),
-                    gt_boxes=batch,
-                    gt_labels=labels,
-                )
-            ]
-        )
-
-
 class TestMetricSuitesArgument(unittest.TestCase):
     """The metric_suites argument, and metrics as its deprecated name."""
 
@@ -232,33 +184,6 @@ class TestSuiteSteps(unittest.TestCase):
             lengths[stage] = len(_Host.collect_suite_results([suite], stage))
         self.assertEqual(lengths[EvalStage.VAL], 0)
         self.assertGreater(lengths[EvalStage.TEST], 0)
-
-
-class TestTestBatchOutputs(unittest.TestCase):
-    """What the test step returned is decoded once, by the step or by the mixin."""
-
-    def test_predictions_of_the_step_are_not_decoded_again(self) -> None:
-        """Test that a step can hand over raw outputs or predictions.
-
-        Input: one matched car, given as the raw outputs, as the ``"model_outputs"`` and as the
-            ``"predictions"`` of the step.
-        Expected: the first two are decoded, the predictions are not; each scores an mAP of 1.
-        Check: the number of decoded batches and the mAP, for each form.
-        """
-        box = torch.tensor([[10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0]])
-        for outputs, num_decoded in (
-            (box, 1),
-            ({"loss": torch.zeros(()), "model_outputs": box}, 1),
-            ({"predictions": box}, 0),
-        ):
-            with self.subTest(outputs=outputs):
-                host = _DetectionHost()
-                host.on_test_batch_end(outputs, box, batch_idx=0)
-                suites = host._stage_suites(EvalStage.TEST)
-                report = host.collect_suite_results(suites, EvalStage.TEST)
-                values = {str(key): report.metric_value(key) for key in report.metric_names()}
-                self.assertEqual(len(host.decoded), num_decoded)
-                self.assertAlmostEqual(values["det3d/mAP"], 1.0)
 
 
 if __name__ == "__main__":

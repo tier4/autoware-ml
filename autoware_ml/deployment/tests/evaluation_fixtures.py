@@ -19,17 +19,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import MagicMock
 
 from jaxtyping import Float32
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
 
-from autoware_ml.databases.base_database import BaseDatabase
-from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
-from autoware_ml.datamodule.sources import DatasetSource
-from autoware_ml.datamodule.splitters.splitter_interface import SplitterInterface
 from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
 from autoware_ml.deployment.tests.tensorrt_fixtures import export_and_build_engine
 from autoware_ml.metrics.base import EvalStage, Metric, MetricFilter, MetricRange, MetricSuite
@@ -124,48 +118,6 @@ def toy_split(num_unsupervised: int = 0) -> list[ToyEvalBatch]:
         )
         for index in range(1, 5)
     ]
-
-
-class ToyDataModule(DataModule):
-    """A data module that serves the toy split to the test loop of a trainer."""
-
-    def __init__(self, batch_size: int = 1) -> None:
-        """Hold the settings of the test dataloader, over a source that is never read.
-
-        Args:
-            batch_size: The configured batch size. The batches of the split keep their size.
-        """
-        source = MagicMock(spec=DatasetSource)
-        source.datasets = {}
-        source.database = MagicMock(spec=BaseDatabase)
-        source.database.serves_non_key_frames.return_value = False
-        super().__init__(
-            splitter=MagicMock(spec=SplitterInterface),
-            sources={"toy": source},
-            train_dataloader=None,
-            validation_dataloader=None,
-            test_dataloader=DataLoaderConfig(batch_size=batch_size),
-            predict_dataloader=None,
-            train_frame_sampling=None,
-        )
-
-    def prepare_data(self) -> None:
-        """Prepare nothing, the split is built in memory."""
-
-    def setup(self, stage: str | None = None) -> None:
-        """Build nothing, the split is built with its dataloader.
-
-        Args:
-            stage: The Lightning stage, unused.
-        """
-
-    def test_dataloader(self) -> DataLoader:
-        """Serve the batches of the toy split as they are.
-
-        Returns:
-            The dataloader.
-        """
-        return DataLoader(toy_split(), batch_size=None)
 
 
 @dataclass(frozen=True)

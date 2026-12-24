@@ -93,11 +93,6 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     frames. A model whose losses leave out the frames between key frames, which carry no
     annotations, sets ``skips_unsupervised_frames``, and only such a model takes a batch holding
     such frames outside of prediction.
-
-    A test run scores :meth:`forward`. While ``run_deployed`` is set, it scores the deployed
-    function that ``run_deployed`` runs on a backend instead. The
-    :class:`~autoware_ml.deployment.evaluation.deployed_test_callback.DeployedTest` callback sets
-    it for the duration of a test run.
     """
 
     requires_streaming: ClassVar[bool] = False
@@ -138,7 +133,7 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         )
         self.scheduler_config = dict(scheduler_config) if scheduler_config else {}
         self.log_dict_configs = log_dict_configs
-        self.run_deployed: DeploymentRun | None = None
+        self.run_deployed: DeploymentRun | None = None  # set by the DeployedTest callback
 
     def setup(self, stage: str) -> None:
         """Check the datamodule against the needs of the model.
@@ -437,12 +432,8 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
             containing the decoded outputs of the deployed function.
         """
         if self.run_deployed is not None:
-            deployed_outputs = self.run_deployed(multi_task_batch_inputs)
-            return {
-                "predictions": self.decode_deployed_outputs(
-                    multi_task_batch_inputs, deployed_outputs
-                )
-            }
+            outputs = self.run_deployed(multi_task_batch_inputs)
+            return {"predictions": self.decode_deployed_outputs(multi_task_batch_inputs, outputs)}
         metrics, outputs = self._core_step(
             multi_task_batch_inputs,
             step_prefix=SplitType.TEST.value,

@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from lightning.pytorch.callbacks import Timer
 from omegaconf import OmegaConf
@@ -35,7 +35,7 @@ class TestDeployedTestSection(unittest.TestCase):
     def setUp(self) -> None:
         """Replace everything the entrypoint builds from a config."""
         self.built = {
-            name: self._replace(name)
+            name: self.enterContext(patch.object(test_script, name))
             for name in (
                 "build_datamodule",
                 "build_data_preprocessor",
@@ -43,19 +43,6 @@ class TestDeployedTestSection(unittest.TestCase):
                 "instantiate_trainer",
             )
         }
-
-    def _replace(self, name: str) -> MagicMock:
-        """Replace a function of the entrypoint for the test.
-
-        Args:
-            name: The function.
-
-        Returns:
-            The mock that stands for it.
-        """
-        patcher = patch.object(test_script, name)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
 
     def _run(self, sections: Mapping[str, Mapping[str, str]]) -> None:
         """Run the evaluation of a config with one callback.

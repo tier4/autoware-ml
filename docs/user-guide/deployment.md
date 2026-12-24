@@ -489,19 +489,16 @@ as in the deploy; the two ways differ in what they run on and where they report:
 | Engines      | those the deploy has just built      | those in `--artifacts-dir`                    |
 | Backends     | both, side by side                   | one per run                                   |
 | Split        | `test` or `val`                      | `test`                                        |
-| Fewer frames | `deploy.evaluation.num_samples`      | `trainer.limit_test_batches`                  |
+| Fewer frames | `deploy.evaluation.num_samples`      | `+trainer.limit_test_batches`                 |
 | GPUs         | one                                  | one, or more with `--use-config-devices`      |
 | Metric names | `test/tensorrt/det3d/mAP`            | `test/det3d/mAP`, as a test of the checkpoint |
-| Reported in  | the deploy run and `evaluation.json` | a test run                                    |
+| Reported in  | the deploy run and `evaluation.json` | a test run, without a loss                    |
 
-The names of the metrics do not tell the backend, so a test run of the engines
-compares with one of the checkpoint name by name. The parameters of the run tell
-it: `deployed_test/backend` and `deployed_test/artifacts_dir`. The run logs no
-loss, which only the outputs of `forward()` give.
+The run parameters `deployed_test/backend` and `deployed_test/artifacts_dir` tell
+what a test run scored.
 
-The command forces one sample per batch and `trainer.precision=32-true`, whatever
-the config says, and the run refuses anything else. The engines keep the
-precision they were built with. The run also refuses a model without
+The command forces one sample per batch and `trainer.precision=32-true`; the
+engines keep the precision they were built with. The run refuses a model without
 `deployment_graphs()`, without `decode_deployed_outputs()` or without a metric
 suite for the test split.
 

@@ -156,25 +156,6 @@ class TestDecodeDeployedOutputs(unittest.TestCase):
             _PointSumModel().decode_deployed_outputs(_batch_inputs(), {})
 
 
-class _DeployedPointSumModel(_PointSumModel):
-    """The point sum model with a decoding of its deployed outputs."""
-
-    def decode_deployed_outputs(
-        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Any
-    ) -> Any:
-        """Give the deployed sum as the prediction.
-
-        Args:
-            multi_task_batch_inputs: The batch, unused.
-            outputs: The deployed outputs.
-
-        Returns:
-            The sum.
-        """
-        del multi_task_batch_inputs
-        return outputs["sum"]
-
-
 class TestRunDeployed(unittest.TestCase):
     """Unit tests for the steps of a model whose ``run_deployed`` is set."""
 
@@ -187,7 +168,8 @@ class TestRunDeployed(unittest.TestCase):
             callbacks of a training monitor.
         Check: the returned values of both steps and what each logged.
         """
-        model = _DeployedPointSumModel()
+        model = _PointSumModel()
+        model.decode_deployed_outputs = lambda multi_task_batch_inputs, outputs: outputs["sum"]
         model.run_deployed = lambda multi_task_batch_inputs: {"sum": torch.tensor(7.0)}
         logged: list[str] = []
         model.log_dict = lambda values, **kwargs: logged.extend(values)

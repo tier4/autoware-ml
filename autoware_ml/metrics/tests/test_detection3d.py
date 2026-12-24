@@ -446,6 +446,28 @@ class TestEvalStepDecodesTheOutputs(unittest.TestCase):
         self.assertEqual(model.num_decoded_batches, 1)
         self.assertAlmostEqual(model.logged_metrics[-1]["test/det3d/mAP"], 1.0)
 
+    def test_predictions_of_the_step_are_not_decoded_again(self) -> None:
+        """Test that the predictions a test step decoded itself are scored as they are.
+
+        Input: a test batch whose step gave the ground truth box under ``"predictions"``.
+        Expected: nothing is decoded, and the box is scored as a prediction, a perfect mAP.
+        Check: the number of decoded batches and the logged test mAP.
+        """
+        model = _DecodingDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
+        model.on_test_epoch_start()
+        model.on_test_batch_end(
+            {"predictions": [_prediction([(0.0, 0.0)], [0.9], [0])]},
+            {
+                "gt_boxes": [_boxes([(0.0, 0.0)])],
+                "gt_labels": [torch.tensor([0], dtype=torch.long)],
+            },
+            batch_idx=0,
+        )
+        model.on_test_epoch_end()
+
+        self.assertEqual(model.num_decoded_batches, 0)
+        self.assertAlmostEqual(model.logged_metrics[-1]["test/det3d/mAP"], 1.0)
+
 
 class TestDecodeOutputsIsRequired(unittest.TestCase):
     """The mixin scores the predictions of a model, so the model has to decode its outputs."""

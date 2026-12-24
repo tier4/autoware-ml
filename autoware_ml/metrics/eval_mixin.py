@@ -301,15 +301,12 @@ class MetricEvalMixin:
         suites = self._stage_suites(stage)
         if not len(suites):
             return
-        if isinstance(outputs, Mapping) and "predictions" in outputs:
+        if not isinstance(outputs, Mapping):
+            outputs = {"model_outputs": outputs}
+        if "predictions" in outputs:
             predictions = outputs["predictions"]
         else:
-            raw_outputs = (
-                outputs["model_outputs"]
-                if isinstance(outputs, Mapping) and "model_outputs" in outputs
-                else outputs
-            )
-            predictions = self.decode_outputs(batch, raw_outputs)
+            predictions = self.decode_outputs(batch, outputs.get("model_outputs", outputs))
         eval_output = self.build_eval_output(batch, predictions)
         if batch_idx == 0:
             self.raise_on_missing_requirements(suites, eval_output)

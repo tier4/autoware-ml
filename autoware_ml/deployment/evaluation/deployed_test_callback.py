@@ -16,7 +16,7 @@
 
 A deploy scores the engines it has just built. A test run scores engines that already exist, or
 the graphs in PyTorch alone, in the test loop of the trainer: the data, the metric names and the
-experiment run are those of a test of the checkpoint, and it runs on several GPUs like one.
+experiment run are those of a test of the checkpoint.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ import lightning as L
 from omegaconf import DictConfig, OmegaConf
 from pydantic import BaseModel, ConfigDict, DirectoryPath, model_validator
 
-from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
 )
@@ -137,11 +136,7 @@ class DeployedTest(L.Callback):
                 f"trainer, got trainer.precision={trainer.precision}. Set "
                 "trainer.precision=32-true."
             )
-        datamodule = trainer.datamodule
-        if (
-            not isinstance(datamodule, DataModule)
-            or datamodule.test_dataloader_config.batch_size != 1
-        ):
+        if trainer.test_dataloaders.batch_size != 1:
             raise ValueError(
                 f"{_SECTION} scores one sample per batch, as the Autoware nodes run. Set "
                 "datamodule.test_dataloader.batch_size=1."

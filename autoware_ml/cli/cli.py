@@ -513,6 +513,7 @@ def test(
         typer.Option(
             "--artifacts-dir",
             help="Directory of the TensorRT engines for --deployed tensorrt",
+            autocompletion=complete_directory_path,
         ),
     ] = None,
 ) -> None:

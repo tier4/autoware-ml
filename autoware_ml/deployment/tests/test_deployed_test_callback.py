@@ -21,6 +21,7 @@ import copy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import ANY, MagicMock, patch
 
 import lightning as L
 from omegaconf import OmegaConf
@@ -31,6 +32,7 @@ from torch.utils.data import DataLoader
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
 )
+from autoware_ml.deployment.evaluation import deployed_test_callback
 from autoware_ml.deployment.evaluation.deployed_test_callback import (
     DeployedTest,
     DeployedTestConfig,
@@ -40,10 +42,9 @@ from autoware_ml.deployment.evaluation.report import EvaluationBackend
 from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
 from autoware_ml.deployment.tests.evaluation_fixtures import (
     ScaleWithDropout,
-    ToyDataModule,
     ToyEvalBatch,
     ToyEvalModel,
-    UnscoredModel,
+    ValidationModel,
     build_scale_engine,
     toy_split,
 )
@@ -98,28 +99,6 @@ class _PositionModel(ToyEvalModel):
         self.num_runs_in_sequence = 0
 
 
-class _FailingModel(ToyEvalModel):
-    """A toy model whose deployed function raises."""
-
-    def deployment_forward(
-        self,
-        multi_task_batch_inputs: ToyEvalBatch,
-        executors: Mapping[str, GraphExecutor],
-        device: torch.device,
-    ) -> Mapping[str, GraphTensor]:
-        """Raise.
-
-        Args:
-            multi_task_batch_inputs: The preprocessed batch, unused.
-            executors: The ``scale`` executor, unused.
-            device: The run device, unused.
-
-        Raises:
-            RuntimeError: Always.
-        """
-        raise RuntimeError("the deployed function failed")
-
-
 class _CopiedGraphModel(ToyEvalModel):
     """A toy model that exports a copy of its module, made when it declares its graphs."""
 
@@ -162,6 +141,18 @@ def _trainer(
         enable_progress_bar=False,
         enable_model_summary=False,
     )
+
+
+def _toy_loader(batch_size: int = 1) -> DataLoader:
+    """Serve every batch of the toy split as one sample of a dataloader.
+
+    Args:
+        batch_size: The batch size of the dataloader.
+
+    Returns:
+        The dataloader.
+    """
+    return DataLoader(toy_split(), batch_size=batch_size, collate_fn=lambda batches: batches[0])
 
 
 class TestDeployedTestConfig(unittest.TestCase):
@@ -227,6 +218,30 @@ class TestDeployedTestConfig(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, "missing.so"):
             DeployedTest.from_cfg(cfg)
 
+    def test_the_engines_run_with_the_plugin_libraries_of_the_configuration(self) -> None:
+        """Test that the runner of the engines gets what the configuration names.
+
+        Input: a configuration with a directory of engines and an existing plugin library, and a
+            stand-in for the runner, so that the test needs neither CUDA nor an engine.
+        Expected: the runner gets the directory, the device of the model and the library, and the
+            test step runs it.
+        Check: the arguments of the runner and ``run_deployed``.
+        """
+        library = self.artifacts_dir / "plugins.so"
+        library.touch()
+        cfg = OmegaConf.create(
+            {
+                "deploy": {"tensorrt": {"plugin_libraries": [str(library)]}},
+                "deployed_test": {"backend": "tensorrt", "artifacts_dir": str(self.artifacts_dir)},
+            }
+        )
+        model = ToyEvalModel(ScaleWithDropout(), _CPU)
+        trainer = MagicMock(precision="32-true", test_dataloaders=_toy_loader())
+        with patch.object(deployed_test_callback, "TensorRTDeploymentRunner") as runner_type:
+            DeployedTest.from_cfg(cfg).on_test_start(trainer, model)
+        runner_type.assert_called_once_with(ANY, self.artifacts_dir, _CPU, (str(library),))
+        self.assertIs(model.run_deployed, runner_type.return_value.run)
+
 
 class TestDeployedTestRun(unittest.TestCase):
     """A test run with the callback scores the deployed function, from a reset on."""
@@ -244,7 +259,7 @@ class TestDeployedTestRun(unittest.TestCase):
         """
         model = _PositionModel(ScaleWithDropout(), _CPU)
         model.num_runs_in_sequence = 5
-        (metrics,) = _trainer(_IN_TORCH).test(model, datamodule=ToyDataModule(), verbose=False)
+        (metrics,) = _trainer(_IN_TORCH).test(model, _toy_loader(), verbose=False)
         self.assertEqual(metrics, {"test/toy/error": 1.5, "test/toy/count": 12.0})
         self.assertEqual(model.num_resets, 1)
         self.assertIsNone(model.run_deployed)
@@ -256,46 +271,43 @@ class TestDeployedTestRun(unittest.TestCase):
         Expected: the error is raised, and the test step runs ``forward()`` again.
         Check: the raised error and ``run_deployed``.
         """
-        model = _FailingModel(ScaleWithDropout(), _CPU)
-        with self.assertRaisesRegex(RuntimeError, "the deployed function failed"):
-            _trainer(_IN_TORCH).test(model, datamodule=ToyDataModule(), verbose=False)
+        model = ToyEvalModel(ScaleWithDropout(), _CPU)
+        model.deployment_forward = MagicMock(side_effect=RuntimeError("deployed function failed"))
+        with self.assertRaisesRegex(RuntimeError, "deployed function failed"):
+            _trainer(_IN_TORCH).test(model, _toy_loader(), verbose=False)
         self.assertIsNone(model.run_deployed)
 
     def test_a_run_unlike_the_deployment_is_refused(self) -> None:
         """Test that the run has to be in full precision, one sample per batch.
 
-        Input: a trainer in mixed precision, a data module with 16 samples per batch, and bare
-            dataloaders, whose batch size no setting gives.
+        Input: a trainer in mixed precision, and a dataloader with 16 samples per batch.
         Expected: ValueError naming the setting to change, before the deployed function runs.
         Check: the error messages, and that no output was decoded.
         """
         model = ToyEvalModel(ScaleWithDropout(), _CPU)
-        for precision, data, message in (
-            ("bf16-mixed", {"datamodule": ToyDataModule()}, "trainer.precision=32-true"),
-            ("32-true", {"datamodule": ToyDataModule(16)}, "test_dataloader.batch_size=1"),
-            (
-                "32-true",
-                {"dataloaders": DataLoader(toy_split(), batch_size=None)},
-                "test_dataloader.batch_size=1",
-            ),
+        for precision, batch_size, message in (
+            ("bf16-mixed", 1, "trainer.precision=32-true"),
+            ("32-true", 16, "test_dataloader.batch_size=1"),
         ):
             with (
-                self.subTest(precision=precision, data=data),
+                self.subTest(precision=precision, batch_size=batch_size),
                 self.assertRaisesRegex(ValueError, f"deployed_test scores .*{message}"),
             ):
-                _trainer(_IN_TORCH, precision=precision).test(model, **data, verbose=False)
+                _trainer(_IN_TORCH, precision=precision).test(
+                    model, _toy_loader(batch_size), verbose=False
+                )
         self.assertEqual(model.inference_modes, [])
 
     def test_a_model_that_cannot_be_scored_is_refused(self) -> None:
         """Test that a test run without anything to score raises instead of reporting nothing.
 
-        Input: a model without a metric suite.
+        Input: a model whose metric suite reports at validation only.
         Expected: ValueError naming the section and the model.
         Check: the error message.
         """
-        model = UnscoredModel(ScaleWithDropout(), _CPU)
-        with self.assertRaisesRegex(ValueError, "deployed_test .* UnscoredModel has no metric"):
-            _trainer(_IN_TORCH).test(model, datamodule=ToyDataModule(), verbose=False)
+        model = ValidationModel(ScaleWithDropout(), _CPU)
+        with self.assertRaisesRegex(ValueError, "deployed_test .* ValidationModel has no metric"):
+            _trainer(_IN_TORCH).test(model, _toy_loader(), verbose=False)
 
 
 @REQUIRES_CUDA
@@ -331,7 +343,7 @@ class TestDeployedTestOnCuda(unittest.TestCase):
             with self.subTest(backend=cfg.backend):
                 self.assertIs(result.backend, cfg.backend)
                 (metrics,) = _trainer(cfg, accelerator="gpu").test(
-                    model, datamodule=ToyDataModule(), verbose=False
+                    model, _toy_loader(), verbose=False
                 )
                 expected = result.metrics.to_log_dict("test")
                 self.assertEqual(metrics.keys(), expected.keys())
@@ -349,7 +361,7 @@ class TestDeployedTestOnCuda(unittest.TestCase):
         """
         model = _CopiedGraphModel(ScaleWithDropout(), _CPU)
         (metrics,) = _trainer(_IN_TORCH, accelerator="gpu").test(
-            model, datamodule=ToyDataModule(), verbose=False
+            model, _toy_loader(), verbose=False
         )
         self.assertEqual(metrics["test/toy/error"], 0.0)
 
