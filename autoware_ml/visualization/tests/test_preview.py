@@ -34,7 +34,6 @@ from autoware_ml.dataclasses.batch.segmentation3d import Segmentation3DGTSample
 from autoware_ml.dataclasses.geometry.images import ImageSample
 from autoware_ml.dataclasses.geometry.point_clouds import LiDARPointCloudSample
 from autoware_ml.dataclasses.geometry.transformation import LiDARTransformationSample
-from autoware_ml.dataclasses.geometry.voxels import VoxelsData
 from autoware_ml.dataclasses.models.calibration_status.predictions import (
     CalibrationStatusPredictions,
 )
@@ -105,6 +104,7 @@ def _boxes(num_boxes: int) -> LidarBBoxes3D:
         bbox_labels=torch.zeros(num_boxes, dtype=torch.int32),
         bbox_label_names=["car"] * num_boxes,
         bbox_num_lidar_points=torch.ones(num_boxes, dtype=torch.int32),
+        bbox_instance_ids=torch.arange(num_boxes),
         bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
     )
 
@@ -181,7 +181,12 @@ def _sample(
             else None
         ),
         frame_meta=(
-            FrameMetaSample(ego2global=torch.eye(4), scene_token=scene_token, timestamp=timestamp)
+            FrameMetaSample(
+                ego2global=torch.eye(4),
+                scene_token=scene_token,
+                timestamp=timestamp,
+                key_frame=True,
+            )
             if scene_token is not None
             else None
         ),
@@ -279,14 +284,9 @@ class _PreviewDataModule:
 class _PreviewModel:
     """Run a fixed prediction function through the Lightning hooks the preview drives."""
 
-    def __init__(
-        self,
-        predict: Callable[[ModelBatchInputs], ModelPredictions],
-        voxels: Callable[[ModelGTBatch], VoxelsData] | None = None,
-    ) -> None:
-        """Initialize the model from its prediction function and optional voxelizer."""
+    def __init__(self, predict: Callable[[ModelBatchInputs], ModelPredictions]) -> None:
+        """Initialize the model from its prediction function."""
         self.predict = predict
-        self.voxels = voxels
         self.device: torch.device | None = None
         self.evaluating = False
 
@@ -308,12 +308,9 @@ class _PreviewModel:
         return batch.to_device(device)
 
     def on_after_batch_transfer(self, batch: ModelGTBatch, dataloader_idx: int) -> ModelBatchInputs:
-        """Wrap the batch into model inputs, voxelized when the model voxelizes."""
+        """Wrap the batch into model inputs."""
         del dataloader_idx
-        inputs = ModelBatchInputs.from_gt_batch(batch)
-        if self.voxels is not None:
-            inputs = inputs.replace(voxels_data=self.voxels(batch))
-        return inputs
+        return ModelBatchInputs.from_gt_batch(batch)
 
     def predict_step(
         self, multi_task_batch_inputs: ModelBatchInputs, batch_idx: int
@@ -323,33 +320,13 @@ class _PreviewModel:
         return self.predict(multi_task_batch_inputs)
 
 
-class _FixedVoxelizer:
-    """Voxelize any batch into one voxel that assigns the points fixed voxel rows."""
-
-    def __init__(self, point_voxel_indices: Sequence[int]) -> None:
-        """Initialize the voxelizer from the voxel row of every point, -1 for a dropped point."""
-        self.point_voxel_indices = point_voxel_indices
-
-    def __call__(self, batch: ModelGTBatch) -> VoxelsData:
-        """Return the fixed voxels, whatever the batch."""
-        del batch
-        return VoxelsData(
-            voxels=torch.zeros((1, 1, 5)),
-            coords=torch.zeros((1, 3), dtype=torch.int32),
-            num_points=torch.ones(1, dtype=torch.int32),
-            batch_indices=torch.zeros(1, dtype=torch.int32),
-            point_voxel_indices=torch.tensor(self.point_voxel_indices, dtype=torch.int64),
-            num_dropped_voxels=torch.tensor(0),
-        )
-
-
-def _segmentation_predictions(num_points: int) -> ModelPredictions:
-    """Predict alternating classes with confident probabilities."""
-    labels = torch.arange(num_points, dtype=torch.int64) % 2
+def _segmentation_predictions(point_mask: Sequence[bool]) -> ModelPredictions:
+    """Predict alternating classes with confident probabilities for the selected points."""
+    labels = torch.arange(sum(point_mask), dtype=torch.int64) % 2
     probabilities = torch.nn.functional.one_hot(labels, num_classes=2).float() * 0.8 + 0.1
     return ModelPredictions(
         segmentation3d_predictions=Segmentation3DPredictions(
-            pred_labels=labels, pred_probs=probabilities
+            pred_labels=labels, pred_probs=probabilities, point_mask=torch.tensor(point_mask)
         )
     )
 
@@ -372,7 +349,9 @@ def _multitask_predictions(inputs: ModelBatchInputs) -> ModelPredictions:
     del inputs
     return ModelPredictions(
         detection3d_predictions=_detection_predictions().detection3d_predictions,
-        segmentation3d_predictions=_segmentation_predictions(3).segmentation3d_predictions,
+        segmentation3d_predictions=_segmentation_predictions(
+            [True, True, True, False]
+        ).segmentation3d_predictions,
     )
 
 
@@ -506,40 +485,37 @@ class TestDataPreview(_PreviewTestCase):
 class TestSegmentationPredictions(_PreviewTestCase):
     """Segmentation predictions are aligned with the points the model scored."""
 
-    def test_voxel_predictions_align_with_the_scored_points(self) -> None:
-        """A voxel head labels the current-frame points inside the grid, in point order."""
-        # Point 1 falls outside the grid and point 3 belongs to a past sweep.
-        model = _PreviewModel(
-            lambda inputs: _segmentation_predictions(2), voxels=_FixedVoxelizer([0, -1, 0, 0])
-        )
+    def test_predictions_are_drawn_on_the_points_their_mask_selects(self) -> None:
+        """Test that the preview draws the predictions on the points of ``point_mask``.
+
+        Input: four points, the last of a past sweep, and predictions for the first and the
+            last, a selection that is neither the current-frame points nor every point.
+        Expected: the predictions and the ground truth are logged for those two points.
+        Check: the x coordinates of the logged predictions, the ground-truth classes, the
+            entropy layer and the model's evaluation mode.
+        """
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True, False, False, True]))
         backend = self.run_preview(_SampleDataset([_sample(segmentation=True)]), model)
 
         prediction = _point_cloud(backend, "scene/prediction/segmentation")
         ground_truth = _point_cloud(backend, "scene/ground_truth/segmentation")
-        self.assertEqual(prediction.positions[:, 0].tolist(), [5.0, 7.0])
-        self.assertEqual(ground_truth.class_ids.tolist(), [0, 0])
+        self.assertEqual(prediction.positions[:, 0].tolist(), [5.0, 8.0])
+        self.assertEqual(ground_truth.class_ids.tolist(), [0, 1])
         self.assertTrue(any(e.path == "scene/prediction/entropy" for e in backend.events))
         self.assertTrue(model.evaluating)
 
     def test_point_level_predictions_cover_every_point(self) -> None:
-        """A point head without voxels labels every point of the batch."""
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        """A point head labels every point of the batch."""
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(_SampleDataset([_sample(segmentation=True)]), model)
 
         self.assertEqual(
             _point_cloud(backend, "scene/prediction/segmentation").positions.shape, (4, 3)
         )
 
-    def test_misaligned_segmentation_predictions_are_reported(self) -> None:
-        """Predictions matching neither the points nor the voxels raise an error."""
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(1))
-
-        with self.assertRaisesRegex(ValueError, "Cannot align 1 segmentation predictions"):
-            self.run_preview(_SampleDataset([_sample(segmentation=True)]), model)
-
     def test_unsupervised_segmentation_shows_no_ground_truth(self) -> None:
         """A dataset without segmentation supervision logs no segmentation ground truth."""
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(
             _SampleDataset([_sample(segmentation=True)], seg3d_supervised=False), model
         )
@@ -581,7 +557,7 @@ class TestMultiTask(_PreviewTestCase):
 
     def test_multitask_prediction_preview_decodes_both_tasks(self) -> None:
         """The prediction preview logs the predictions of both heads."""
-        model = _PreviewModel(_multitask_predictions, voxels=_FixedVoxelizer([0, 0, 0, 0]))
+        model = _PreviewModel(_multitask_predictions)
         backend = self.run_preview(_SampleDataset([_sample(num_boxes=1, segmentation=True)]), model)
 
         self.assertIn("scene/prediction/segmentation", backend.paths_of(PointCloud3DEvent))
@@ -697,7 +673,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         dataset = _SampleDataset(
             [_keyframe_with_stored_frames(1.0), _keyframe_with_stored_frames(2.0)]
         )
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(dataset, model, max_samples=1, prediction_frequency_hz=10.0)
 
         self.assertEqual(backend.steps, [0, 1, 2])
@@ -712,7 +688,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         dataset = _SampleDataset(
             [_keyframe_with_stored_frames(1.0), _keyframe_with_stored_frames(2.0, "scene-b")]
         )
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(dataset, model, max_samples=2, prediction_frequency_hz=10.0)
 
         # The frame 1.1 s after the first keyframe would land on the next sample's step.
@@ -723,7 +699,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         dataset = _SampleDataset(
             [_keyframe_with_stored_frames(1.0), _keyframe_with_stored_frames(1.1)]
         )
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         backend = self.run_preview(dataset, model, max_samples=1, prediction_frequency_hz=10.0)
 
         self.assertEqual(backend.steps, [0])
@@ -732,7 +708,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         """An intermediate frame becomes the current frame and drops the record's annotations."""
         dataset = _SampleDataset([_keyframe_with_stored_frames(1.0)])
         dataset.samples[0] = dataset.samples[0]._replace(detection3d_gt_bboxes_3d=_boxes(2))
-        model = _PreviewModel(lambda inputs: _segmentation_predictions(4))
+        model = _PreviewModel(lambda inputs: _segmentation_predictions([True] * 4))
         self.run_preview(dataset, model, max_samples=1, prediction_frequency_hz=10.0)
 
         # The keyframe goes through the pipeline first, then the frame 0.1 s after it.
@@ -755,10 +731,7 @@ class TestIntermediateFrames(_PreviewTestCase):
         self.assertIsNone(intermediate.image_samples)
         self.assertEqual(intermediate.frame_meta.scene_token, "scene-a")
         self.assertAlmostEqual(intermediate.frame_meta.timestamp, 1.1)
+        self.assertFalse(intermediate.frame_meta.key_frame)
         self.assertEqual(len(intermediate.detection3d_gt_bboxes_3d), 0)
         # The record itself keeps its annotations.
         self.assertEqual(len(dataset.samples[0].detection3d_gt_bboxes_3d), 2)
-
-
-if __name__ == "__main__":
-    unittest.main()

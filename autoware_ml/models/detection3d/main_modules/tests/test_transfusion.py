@@ -272,6 +272,9 @@ class _TransFusionDetection3DModelTestCase(unittest.TestCase):
             gt_labels_3d=gt_labels_3d[: self.batch_size],
             gt_valid_bboxes=gt_valid_bboxes[: self.batch_size],
             gt_bboxes_num_points=gt_bboxes_num_points[: self.batch_size],
+            gt_bboxes_instance_ids=torch.arange(
+                gt_bboxes_num_points[: self.batch_size].numel()
+            ).reshape(gt_bboxes_num_points[: self.batch_size].shape),
         )
 
     def _build_batch_inputs(self, voxels_data: VoxelsData | None) -> ModelBatchInputs:
@@ -442,7 +445,9 @@ class TestTransFusionDetection3DModel(_TransFusionDetection3DModelTestCase):
         """Test that the eval output carries the valid ground-truth boxes of every sample."""
         multi_task_outputs = self.model(self.batch_inputs)
 
-        eval_output = self.model.build_eval_output(self.batch_inputs, multi_task_outputs)
+        eval_output = self.model.build_eval_output(
+            self.batch_inputs, self.model.decode_outputs(self.batch_inputs, multi_task_outputs)
+        )
 
         self.assertIsNotNone(eval_output.detection3d)
         frames = eval_output.detection3d.frames
@@ -459,16 +464,19 @@ class TestTransFusionDetection3DModel(_TransFusionDetection3DModelTestCase):
         with self.assertRaisesRegex(ValueError, "voxels_data"):
             self.model(self._build_batch_inputs(voxels_data=None))
 
-    def test_metrics_decoding_and_eval_require_head_outputs(self) -> None:
-        """Test that every consumer of the head outputs rejects outputs without a detection head."""
+    def test_metrics_and_decoding_require_head_outputs(self) -> None:
+        """Test that the losses and the decoding reject outputs without a detection head.
+
+        Input: model outputs whose detection head outputs are unset.
+        Expected: ValueError from ``compute_metrics()`` and from ``decode_outputs()``.
+        Check: both calls raise.
+        """
         empty_outputs = ModelOutputs(detection3d_head_outputs=None)
 
         with self.assertRaises(ValueError):
             self.model.compute_metrics(self.batch_inputs, empty_outputs)
         with self.assertRaises(ValueError):
             self.model.decode_outputs(self.batch_inputs, empty_outputs)
-        with self.assertRaises(ValueError):
-            self.model.build_eval_output(self.batch_inputs, empty_outputs)
 
     def test_build_export_spec_uses_deployment_io_contract(self) -> None:
         """Test the export IO contract and export-versus-training parity with stub encoders."""

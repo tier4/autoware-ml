@@ -405,6 +405,8 @@ def _reanchor_on_frame(metadata: ModelGTSample, frame_index: int) -> ModelGTSamp
         frame_meta = frame_meta._replace(
             ego2global=anchor.lidar_to_ego_pose_to_global_matrix @ anchor.sensor_to_ego_pose_matrix,
             timestamp=float(anchor.timestamp),
+            # A sweep is a frame between key frames, it carries no annotations
+            key_frame=False,
         )
     return metadata._replace(
         lidar_point_cloud_samples=reanchored,
@@ -538,7 +540,7 @@ def _log_segmentation(
         )
         return points
 
-    mask = _scored_point_mask(sample, predictions.pred_labels.shape[0])
+    mask = predictions.point_mask
     points = _to_numpy(_point_batch(batch).points[mask])
     gt_labels = _to_numpy(ground_truth[mask]) if ground_truth is not None else None
     pred_labels = _to_numpy(predictions.pred_labels)
@@ -696,29 +698,6 @@ def _current_frame_points(batch: ModelGTBatch) -> torch.Tensor | None:
     if batch.point_cloud_gt_batch is None:
         return None
     return batch.point_cloud_gt_batch.points[_current_frame_mask(batch)]
-
-
-def _scored_point_mask(sample: _PreviewSample, num_predictions: int) -> torch.Tensor:
-    """Mask the points a segmentation model labelled, in the order of its predictions.
-
-    Voxel-based heads label the current-frame points that fall inside the voxel grid, and
-    point-level heads label every point, so the mask is chosen by which one matches the number
-    of predicted labels.
-    """
-    batch = sample.scored_batch
-    mask = _current_frame_mask(batch)
-    voxels = sample.inputs.voxels_data if sample.inputs is not None else None
-    if voxels is not None:
-        mask = mask & (voxels.point_voxel_indices >= 0)
-    if int(mask.sum()) == num_predictions:
-        return mask
-    num_points = _point_batch(batch).points.shape[0]
-    if num_points == num_predictions:
-        return torch.ones(num_points, dtype=torch.bool, device=mask.device)
-    raise ValueError(
-        f"Cannot align {num_predictions} segmentation predictions with the {num_points} points "
-        f"of the sample, {int(mask.sum())} of which are scored current-frame points."
-    )
 
 
 def _lidar_augmentation(transformed: ModelGTSample) -> Float32[torch.Tensor, "4 4"] | None:

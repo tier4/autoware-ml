@@ -14,6 +14,8 @@ PointTransformerV3 is a LiDAR encoder for LiDAR 3D semantic segmentation and
   (`PTv3Det3DFeatureFusion`), scatters them onto a dense BEV canvas at the
   detection-head resolution, and feeds a `TransFusionHead`.
 
+The [Sparse4D](sparse4d.md) model builds its temporal detection on the PTv3 encoder.
+
 The models read single lidar frames, every point as `(x, y, z, intensity)`. The voxel feature
 encoder turns each voxel into the mean x, y, z and intensity of its points, 4 features per voxel,
 and the detection heads predict no velocity. The 6 cm teacher reads the current frame and one
@@ -117,10 +119,39 @@ autoware-ml test \
 ## Deployment
 
 PointTransformerV3 ONNX export is available. The PTv3 configs keep
-`deploy.tensorrt.enabled=false`: the engines need the sparse convolution and
-`SegmentCSR` plugins (`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`,
-`SegmentCSR`), which the TensorRT builder does not load yet, so enabling the
-stage fails in the TensorRT parser on `ptv3_encoder`.
+`deploy.tensorrt.enabled=false`: the `ptv3_encoder` and `ptv3_seg3d_head` engines
+need the sparse convolution and `SegmentCSR` plugins
+(`autoware::GetIndicePairsImplicitGemm`, `ImplicitGemm`, `SegmentCSR`) of
+`autoware_tensorrt_plugins`, which the image does not include. A deploy lists the
+libraries that hold them (see
+[TensorRT Settings](../user-guide/deployment.md#tensorrt-settings)).
+
+The T4 bases on the 12 cm grid (`segmentation3d`, `detection3d` and `multi`) carry
+the TensorRT profile of every graph in `tensorrt_voxel012_122m.yaml`: one table of
+voxel counts, the input first and then the output of each pooling, from which
+`voxel_count_axis_ranges` gives every dynamic axis of the graphs its range. With the
+libraries built, a deploy of one of their experiments builds the engines as well:
+
+```bash
+autoware-ml deploy \
+    --config-name <T4 experiment on a base_voxel012_122m> \
+    --weights <checkpoint> \
+    deploy.tensorrt.enabled=true \
+    'deploy.tensorrt.plugin_libraries=[/path/to/libautoware_tensorrt_plugins.so,/path/to/libautoware_tensorrt_plugins_spconv.so]'
+```
+
+The counts are those of a single sweep: 16,000 to 202,000 voxels, with 128,000 as
+the optimum. The preprocessing keeps up to `max_voxels` (524,288) voxels, so a
+frame can exceed a range: the engine runner then stops with an error naming the
+input and the range, where the `autoware_ptv3` node clips the frame. No frame is
+truncated or skipped here.
+
+The LitePT configs built on these bases take the same table. Their encoder exports
+fewer inputs than it declares (see the export contract in [LitePT](litept.md)); the
+ranges go by axis, so the inputs the export keeps get theirs.
+
+The nuScenes configs have no TensorRT profile, so they export the ONNX graphs
+only:
 
 ```bash
 autoware-ml deploy \
@@ -166,8 +197,12 @@ autoware-ml deploy \
 ```
 
 The exported ONNX model returns both `pred_labels` and `pred_probs`. The
-probability output is produced by a final softmax layer, while training and
-evaluation continue to use logits inside the Lightning model.
+probability output is produced by a final softmax layer, and the label is its
+argmax. Training of the Lightning model uses the logits, and `decode_outputs()`
+takes the label from the same softmax; `decode_deployed_outputs()` gathers the
+two outputs for the current-frame points, so a deployed run gives the
+predictions `decode_outputs()` gives, up to the engine's precision. The
+detection head's named outputs are read back into the same decoder.
 
 Deployment runs through export modules (`PTv3EncoderExportModule`,
 `PTv3Seg3DHeadExportModule`, `PTv3Det3DHeadExportModule` in `ptv3_base.py` and

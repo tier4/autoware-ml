@@ -36,8 +36,6 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.metrics.base import MetricSuite
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
-from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.encoders.bev_middle_encoder import BEVMiddleEncoder
 from autoware_ml.models.detection3d.heads.transfusions.transfusion_head import TransFusionHead
@@ -185,6 +183,7 @@ class TransFusionDetection3DModel(ModuleBaseModel):
         log_dict_configs: LogDictConfigs,
         optimizer: Callable[..., Optimizer] | None = None,
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
+        metric_suites: Sequence[MetricSuite] | None = None,
         metrics: Sequence[MetricSuite] | None = None,
         partial_annotations: PartialAnnotations | None = None,
     ) -> None:
@@ -201,7 +200,8 @@ class TransFusionDetection3DModel(ModuleBaseModel):
             log_dict_configs: Logging configuration for training and validation.
             optimizer: Optimizer factory.
             scheduler: Scheduler factory.
-            metrics: Detection metrics accumulated during validation and test.
+            metric_suites: Detection metric suites accumulated during validation and test.
+            metrics: Deprecated name of ``metric_suites``.
             partial_annotations: Maps the dataset's per-sample annotation flag to the classes
                 the head must not supervise in that sample. None supervises every class.
 
@@ -212,6 +212,7 @@ class TransFusionDetection3DModel(ModuleBaseModel):
             data_preprocessor=data_preprocessor,
             optimizer=optimizer,
             scheduler=scheduler,
+            metric_suites=metric_suites,
             metrics=metrics,
             log_dict_configs=log_dict_configs,
         )
@@ -226,20 +227,6 @@ class TransFusionDetection3DModel(ModuleBaseModel):
         self.pts_backbone = pts_backbone
         self.pts_neck = pts_neck
         self.bbox_head = bbox_head
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode detections and pair them with ground truth for metrics."""
-        if outputs.detection3d_head_outputs is None:
-            raise ValueError(
-                "ModelOutputs must contain detection3d_head_outputs for TransFusion build_eval_output pass."
-            )
-
-        return EvalOutput(
-            detection3d=detection3d_eval_output(
-                predictions=self.bbox_head.decode_outputs(outputs.detection3d_head_outputs),
-                batch_inputs=batch,
-            )
-        )
 
     def _forward_with_batch_size(
         self,

@@ -58,9 +58,11 @@ class UndistortImage(BaseTransform):
 
         Raises:
             ValueError: If a camera that still has to be undistorted already carries an image
-                augmentation. The raw intrinsics and coefficients describe the raw image, so
+                augmentation: the raw intrinsics and coefficients describe the raw image, so
                 undistorting a resized, cropped or flipped image would write intrinsics of the
-                raw frame over the augmented ones.
+                raw frame over the augmented ones. Also if a camera still has to be
+                undistorted while the sample already carries 2D boxes: the undistortion does
+                not move them, so they would stay in pixels of the distorted image.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -71,6 +73,7 @@ class UndistortImage(BaseTransform):
         camera_intrinsics = camera_image_data.camera_intrinsics
         augmented_camera_intrinsics = camera_image_data.augmented_camera_intrinsics.clone()
         image_augmentation_matrices = camera_image_data.image_augmentation_matrices.clone()
+        is_augmented = camera_image_data.is_camera_augmented()
         identity = torch.eye(
             4, dtype=image_augmentation_matrices.dtype, device=image_augmentation_matrices.device
         )
@@ -86,7 +89,15 @@ class UndistortImage(BaseTransform):
                 undistorted_coefficients.append(torch.zeros(0, dtype=coefficients.dtype))
                 continue
 
-            if not torch.allclose(image_augmentation_matrices[index], identity):
+            if model_gt_sample.detection2d_gt_sample is not None:
+                raise ValueError(
+                    f"UndistortImage must run before the 2D boxes are loaded, but the sample "
+                    f"already carries them while camera "
+                    f"{camera_image_data.camera_names[index]!r} still has to be undistorted. "
+                    "The transform does not move them, so load them after it, in pixels of the "
+                    "undistorted images."
+                )
+            if is_augmented[index]:
                 raise ValueError(
                     f"UndistortImage must run before any image-space transform, but camera "
                     f"{camera_image_data.camera_names[index]!r} already carries an image "

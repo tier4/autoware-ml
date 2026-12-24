@@ -27,13 +27,14 @@ filter axis at all. It knows nothing about which metrics run: it hands each a ``
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Any
 
-import numpy as np
 import torch
 
 from autoware_ml.metrics.base import IDENTITY, Metric, MetricFilter, MetricRange, MetricSuite
-from autoware_ml.metrics.class_groups import fold_confusion, resolve_class_groups
+from autoware_ml.metrics.class_catalog import Segmentation3DClassTable
+from autoware_ml.metrics.class_groups import fold_confusion
 from autoware_ml.metrics.eval_output import EvalOutput, MetricRequirements
 from autoware_ml.metrics.segmentation3d.confusion import ConfusionState
 
@@ -50,7 +51,8 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
         ignore_index: int = -1,
         class_names: tuple[str, ...] | None = None,
         ranges: tuple[MetricRange, ...] = (),
-        class_groups: dict[str, list[str]] | None = None,
+        class_table: Segmentation3DClassTable | None = None,
+        grouped: bool = False,
         **kwargs: Any,
     ) -> None:
         """Register the stacked confusion state for every (filter, range) bucket.
@@ -61,16 +63,27 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
             ignore_index: Target label excluded from the accumulation.
             class_names: Ordered class names of length ``C`` for metric keys, or ``None``.
             ranges: Radial windows every key is also emitted for.
-            class_groups: Group name to member class names. When set, the accumulated matrix
-                is folded onto the behaviour taxonomy at compute.
+            class_table: Behaviour groups of the classes of ``class_names``.
+            grouped: Whether the accumulated matrix is folded onto the behaviour groups of
+                ``class_table`` at compute.
             **kwargs: Forwarded to :class:`MetricSuite`.
         """
         super().__init__(components=components, ranges=ranges, **kwargs)
         self.num_classes = int(num_classes)
         self.ignore_index = int(ignore_index)
         self.class_names = tuple(class_names) if class_names is not None else None
+        if self.class_names is not None and len(self.class_names) != self.num_classes:
+            # The state rejects this at compute, fail before the epoch runs instead.
+            raise ValueError(
+                f"class_names names {len(self.class_names)} classes, num_classes is "
+                f"{self.num_classes}."
+            )
+        if class_table is not None:
+            class_table.check_class_names(self.class_names)
+        if grouped and class_table is None:
+            raise ValueError("grouped needs a class_table, it carries the behaviour groups.")
         self._group_lut, self._grouped_names = (
-            resolve_class_groups(self.class_names, class_groups) if class_groups else (None, None)
+            (class_table.group_index, class_table.group_names) if grouped else (None, None)
         )
 
         # Distinct evaluation filters used by the components. Bucket 0 is the
@@ -120,6 +133,8 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
             )
         active_filter_keys = self._stage_filter_keys()
         for frame in output.frames:
+            if not frame.scored:
+                continue
             predictions = frame.pred.detach().reshape(-1)
             targets = frame.target.detach().reshape(-1)
             coord = frame.coord.detach().to(dtype=torch.float32)
@@ -137,18 +152,17 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
             self._note_frame()
             self._accumulate(0, predictions, targets, coord)
             if not active_filter_keys:
-                # No region filter is active at this stage (they are test-only):
-                # skip the device-to-host copy entirely on validation epochs.
+                # No region filter is active at this stage (they are test-only).
                 continue
-            coord_np = coord[:, :3].cpu().numpy()  # xyz only, filters convert dtype themselves
+            xyz = coord[:, :3]  # filters convert the dtype themselves
+            # Copied to the host only for a filter that does not accept tensors, once.
+            host_xyz = cache(lambda: xyz.cpu().numpy())
             for index, metric_filter in enumerate(self._component_filters):
                 if metric_filter.cache_key not in active_filter_keys:
                     continue
                 if not self._frame_available(index, metric_filter, frame.frame_meta):
                     continue  # scene without a lanelet map, excluded from this slice
-                keep = torch.from_numpy(
-                    np.asarray(metric_filter.keep_points(coord_np, frame.frame_meta), dtype=bool)
-                ).to(predictions.device)
+                keep = self._keep_points(metric_filter, xyz, frame.frame_meta, host_xyz)
                 self._accumulate(index + 1, predictions[keep], targets[keep], coord[keep])
 
     def _accumulate(
@@ -202,8 +216,10 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
                 num_classes=num_grouped,
                 num_frames=num_frames,
             )
+        # Indexing the stacked state gives a view of it, so copy: an in-place edit of one
+        # bucket's matrix must not reach the synced state. The fold above allocates already.
         return ConfusionState(
-            confusion=confusion,
+            confusion=confusion.clone(),
             class_names=self.class_names,
             num_classes=self.num_classes,
             num_frames=num_frames,

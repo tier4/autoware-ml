@@ -49,7 +49,7 @@ class MyModel(ModuleBaseModel):
         num_classes: int,
         ignore_index: int,
         log_dict_configs: LogDictConfigs,
-        **kwargs: Any,  # data_preprocessor, optimizer, scheduler, metrics
+        **kwargs: Any,  # data_preprocessor, optimizer, scheduler, metric_suites
     ):
         super().__init__(log_dict_configs=log_dict_configs, **kwargs)
         self.encoder = encoder
@@ -73,10 +73,15 @@ class MyModel(ModuleBaseModel):
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
-        probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
+        points = multi_task_batch_inputs.multi_task_gt_batch.point_cloud_gt_batch.points
+        # The metrics decode outside autocast, where the softmax would keep half precision.
+        probs = torch.softmax(outputs.segmentation3d().logits, dim=1, dtype=torch.float32)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
-                pred_labels=probs.argmax(dim=1), pred_probs=probs
+                pred_labels=probs.argmax(dim=1),
+                pred_probs=probs,
+                # This model predicts for every point of the batch.
+                point_mask=torch.ones(points.shape[0], dtype=torch.bool, device=points.device),
             )
         )
 ```
@@ -101,9 +106,11 @@ class MyModel(ModuleBaseModel):
    the model predicts, and `decode_outputs()` returns a `ModelPredictions` for the predict
    step. A task the model does not predict stays unset.
 
-5. **Metrics read `build_eval_output()`** - At validation and test the mixin feeds the typed
-   `EvalOutput` it returns into every attached metric suite, see
-   [Metrics](../framework/metrics.md).
+5. **Metrics read the predictions** - At validation and test the mixin decodes the outputs
+   with `decode_outputs()` and pairs the predictions with the ground truth in
+   `build_eval_output()`, whose typed `EvalOutput` goes into every attached metric suite. The
+   default pairs the 3D detection and 3D segmentation predictions, so most models do not
+   override it, see [Metrics](../metrics/design.md).
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
    `_partial_: true` in the YAML config. Override `build_optimizer_groups()` to expose parameter
@@ -123,10 +130,28 @@ class MyModel(ModuleBaseModel):
    of every scene in time order to each batch position. The plain `DataModule` and bare
    dataloaders give no such order. The model config composes
    `/datamodule/streaming@datamodule: default_streaming_datamodule` after its database
-   datamodule to get one. Models that override an epoch-start hook
+   datamodule to get one. A model whose losses leave out the frames between key frames, which
+   carry no annotations, sets `skips_unsupervised_frames` to `True`, for example a segmentation
+   loss that honours the ignore index the dataset writes on their points. `_core_step` refuses a
+   batch holding such a frame for every other model outside of prediction. Models that override an epoch-start hook
    (`on_train_epoch_start`, `on_validation_epoch_start`, `on_test_epoch_start`,
    `on_predict_epoch_start`) call `super()` first; the validation and test hooks of the base
    model reset the metric suites.
+   A head that starts from anchors derived from the data, such as k-means anchors of the
+   training boxes, takes them as an `Anchors` submodule (`autoware_ml.models.common.anchors`)
+   and reads its `anchors` tensor:
+   - Trainable anchors are a parameter of the module and the others a buffer, so weights and
+     checkpoints carry them either way. The `ready` flag of the module tells whether they are
+     filled, and weights holding the anchors without their flag, or the reverse, fail to load.
+   - An `AnchorBuilder` (`autoware_ml.anchors.anchor_builder`) derives the anchors from bound
+     datasets through their dataset tasks. It knows no model and no trainer.
+   - The `AnchorFilling` callback (`autoware_ml.callbacks.anchor_filling`) maps the module path
+     of every `Anchors` of the model to its builder. Before training it builds the anchors still
+     empty from the training split into `anchors/` of the cache directory, keyed by the builder
+     settings, the split, the splitter and the data, and fills them on every rank, before a
+     weight averaging callback listed after it copies the model. Anchors filled by weights read
+     no data. A resumed run takes its anchors from the checkpoint, so the callback config passes
+     `resume_checkpoint: ${oc.select:resume_checkpoint,null}`.
 
 ## Step 2: Choose the Data
 
@@ -148,7 +173,9 @@ record and returns them as a `ModelGTSample`.
 ### Data Flow
 
 ```text
-get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward() -> compute_metrics() / build_eval_output() / decode_outputs()
+get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batch_transfer() -> forward()
+forward() -> compute_metrics()                        # losses
+forward() -> decode_outputs() -> build_eval_output()  # predictions, then the metric suites
 ```
 
 1. `get_data_sample()`: return the sensor file paths, calibration and annotations of a record
@@ -158,10 +185,11 @@ get_data_sample() -> transforms -> collate_fn() -> ModuleBaseModel.on_after_batc
 4. `ModuleBaseModel.on_after_batch_transfer()`: run the `DataPreprocessor` of the model, which
    turns the batch into the typed `ModelBatchInputs`
 5. `forward()`: model inference/training forward pass
-6. `compute_metrics()` returns the losses, `build_eval_output()` feeds the metric suites at
-   validation and test, and `decode_outputs()` formats the predictions of the predict step. The
-   model owns any output shaping (e.g., voxel-to-point scatter for segmentation) directly
-   inside these methods
+6. `compute_metrics()` returns the losses and `decode_outputs()` gives the predictions, which
+   the predict step returns. The model owns any output shaping (e.g., voxel-to-point scatter
+   for segmentation) directly inside these two methods
+7. `build_eval_output()` pairs the predictions with the ground truth for the metric suites at
+   validation and test
 
 ### Supporting a New Database or Annotation
 
@@ -194,7 +222,7 @@ model:
   _target_: autoware_ml.models.my_task.my_model.MyModel
   num_classes: ${class_count:${taxonomy.segmentation3d.class_names}}
   ignore_index: ${taxonomy.segmentation3d.ignore_index}
-  metrics: ${metrics}
+  metric_suites: ${metric_suites}
   log_dict_configs:
     _target_: autoware_ml.models.module_base_model.LogDictConfigs
     _convert_: all
@@ -229,7 +257,7 @@ data_preprocessor:
 The dataset base declares the classes the model trains under `taxonomy` and the metric suites
 from the `metrics` group of the evaluated database. Every model family writes its own optimizer
 in its base, as above. The experiment
-root declares `metrics`, `metric_ranges`, `database` and the experiment name as mandatory, so a
+root declares `metric_suites`, `metric_ranges`, `database` and the experiment name as mandatory, so a
 leaf cannot run until it names them.
 
 Create a range base per database that composes its metric suites and datamodule, declares the
@@ -241,7 +269,7 @@ and writes the pipelines under `datasets.train` and `datasets.test`:
 defaults:
   - ../base
   - /metrics/t4dataset/segmentation3d/default_segmentation3d_metrics
-  - /metrics/t4dataset/segmentation3d@metrics: default_segmentation3d_metric_suites
+  - /metrics/t4dataset/segmentation3d@metric_suites: default_segmentation3d_metric_suites
   - /metrics/t4dataset/segmentation3d@metric_ranges: default_segmentation3d_120m_metric_ranges
   - /datamodule@datamodule: t4dataset/default_segmentation3d_datamodule
   # The experiment selects the taxonomy that folds the labels of its database onto the classes
@@ -355,8 +383,9 @@ datamodule:
 ```
 
 !!! note
-    The trainer, callbacks, logger, deploy and path settings come from the modules under
-    `autoware_ml/configs/defaults/modules/`, composed by
+    The trainer, callbacks, deploy and path settings come from the modules under
+    `autoware_ml/configs/defaults/modules/` and the experiment logger from the `logger` config
+    group in `autoware_ml/configs/logger/`, composed by
     `autoware_ml/configs/tasks/default_task.yaml`.
 
 Runtime preprocessing lives at the top level of the composed config and is
@@ -444,8 +473,7 @@ data_preprocessor:
     the data they change replaced.
 
 Output-side shaping (logits -> probabilities, decoder scatter, voxel-to-point mapping, etc.) belongs
-**inside the model** - in `forward()`, `compute_metrics()`, `build_eval_output()` or
-`decode_outputs()`.
+**inside the model** - in `forward()`, `compute_metrics()` or `decode_outputs()`.
 
 ## Step 6: Train and Deploy
 

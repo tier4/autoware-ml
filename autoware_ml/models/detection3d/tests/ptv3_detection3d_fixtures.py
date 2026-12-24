@@ -64,25 +64,29 @@ POINT_CLOUD_RANGE = [0.0, 0.0, -2.0, 8.0, 8.0, 2.0]
 
 def build_ptv3_encoder(
     in_channels: int = SweepSplitVoxelFeatureEncoder.out_channels,
-    patch_sizes: Sequence[int] = (4, 4),
+    patch_sizes: Sequence[int] | None = None,
+    enc_channels: Sequence[int] = (8, 16),
 ) -> PointTransformerV3Encoder:
-    """Return a small PTv3 encoder suitable for unit tests.
+    """Return a small PTv3 encoder suitable for unit tests, one stage per encoder width.
 
     Args:
         in_channels: Channels of the voxel features the encoder embeds.
-        patch_sizes: Attention window of every level, the input level first.
+        patch_sizes: Attention window of every level, the input level first, 4 for every
+            level when None.
+        enc_channels: Width of every encoder level.
 
     Returns:
-        A two-level encoder with one block per level.
+        An encoder with one block per level.
     """
+    num_stages = len(enc_channels)
     return PointTransformerV3Encoder(
         in_channels=in_channels,
         order=("z",),
-        stride=(2,),
-        enc_depths=(1, 1),
-        enc_channels=(8, 16),
-        enc_num_head=(1, 2),
-        enc_patch_size=patch_sizes,
+        stride=(2,) * (num_stages - 1),
+        enc_depths=(1,) * num_stages,
+        enc_channels=tuple(enc_channels),
+        enc_num_head=tuple(channels // 8 for channels in enc_channels),
+        enc_patch_size=tuple(patch_sizes) if patch_sizes is not None else (4,) * num_stages,
         mlp_ratio=2.0,
         qkv_bias=True,
         qk_scale=None,
@@ -104,14 +108,17 @@ def build_seg3d_head(
     ignore_index: int = -1,
     class_names: Sequence[str] | None = None,
     class_sets: Mapping[str, Sequence[str]] | None = None,
-    patch_sizes: Sequence[int] = (4, 4),
+    patch_sizes: Sequence[int] | None = None,
+    enc_channels: Sequence[int] = (8, 16),
 ) -> PTv3Seg3DDecoderHead:
     """Return a small PTv3 segmentation decoder head matching the test encoder.
 
     Args:
         num_classes: Number of segmentation classes.
         dec_depths: Blocks of the one decoder level.
-        patch_sizes: Attention window of every encoder level; the decoder level uses the first.
+        patch_sizes: Attention window of every encoder level, the decoder levels use the leading
+            ones, 4 for every level when None.
+        enc_channels: Width of every encoder level, the decoder mirrors all but the deepest.
         ignore_index: Target value excluded from the loss.
         class_names: Class names in index order, needed to resolve ``class_sets``.
         class_sets: Label sets, set name to member class names.
@@ -125,11 +132,15 @@ def build_seg3d_head(
         class_names=class_names,
         class_sets=class_sets,
         order=("z",),
-        enc_channels=(8, 16),
+        enc_channels=tuple(enc_channels),
         dec_depths=dec_depths,
-        dec_channels=(8,),
-        dec_num_head=(1,),
-        dec_patch_size=(patch_sizes[0],),
+        dec_channels=tuple(enc_channels[:-1]),
+        dec_num_head=tuple(channels // 8 for channels in enc_channels[:-1]),
+        dec_patch_size=(
+            tuple(patch_sizes[: len(enc_channels) - 1])
+            if patch_sizes is not None
+            else (4,) * (len(enc_channels) - 1)
+        ),
         mlp_ratio=2.0,
         qkv_bias=True,
         qk_scale=None,
@@ -149,6 +160,8 @@ def build_seg3d_model(
     point_cloud_range: Sequence[float] = POINT_CLOUD_RANGE,
     voxel_encoder_type: type[VoxelFeatureEncoder] = SweepSplitVoxelFeatureEncoder,
     patch_sizes: Sequence[int] = (4, 4),
+    enc_channels: Sequence[int] = (8, 16),
+    dec_depths: Sequence[int] = (1,),
 ) -> PTv3Segmentation3DModel:
     """Return a small PTv3 segmentation model for tests.
 
@@ -156,6 +169,8 @@ def build_seg3d_model(
         point_cloud_range: Range the export geometry is derived from.
         voxel_encoder_type: Voxel feature encoder feeding the embedding stem.
         patch_sizes: Attention window of every level, the input level first.
+        enc_channels: Width of every encoder level.
+        dec_depths: Blocks of every decoder level.
 
     Returns:
         The segmentation model on the CPU.
@@ -163,9 +178,11 @@ def build_seg3d_model(
     return PTv3Segmentation3DModel(
         log_dict_configs=LogDictConfigs(prog_bar=False),
         data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
-        encoder=build_ptv3_encoder(voxel_encoder_type.out_channels, patch_sizes),
+        encoder=build_ptv3_encoder(voxel_encoder_type.out_channels, patch_sizes, enc_channels),
         voxel_encoder=voxel_encoder_type(),
-        seg3d_head=build_seg3d_head(patch_sizes=patch_sizes),
+        seg3d_head=build_seg3d_head(
+            dec_depths=dec_depths, patch_sizes=patch_sizes, enc_channels=enc_channels
+        ),
         optimizer=lambda params: torch.optim.AdamW(params, lr=1e-3),
         grid_size=1.0,
         point_cloud_range=list(point_cloud_range),
@@ -196,12 +213,30 @@ def build_bev_neck() -> PTv3Det3DBEVNeck:
 
 
 CLASS_NAMES = ("car", "pedestrian")
+SCORE_THRESHOLD_CONFIGS = (
+    ScoreThresholdConfig(class_names=list(CLASS_NAMES), score_threshold=0.1),
+)
 
 
 def build_transfusion_head(
     point_cloud_range: Sequence[float] = POINT_CLOUD_RANGE,
+    score_threshold_configs: Sequence[ScoreThresholdConfig] | None = SCORE_THRESHOLD_CONFIGS,
+    use_velocity: bool = True,
 ) -> TransFusionHead:
-    """Return a lightweight TransFusion head for PTv3 tests."""
+    """Return a lightweight TransFusion head for PTv3 tests.
+
+    Args:
+        point_cloud_range: Range of the BEV canvas the head decodes on.
+        score_threshold_configs: Score thresholds of the box coder, ``None`` to keep every
+            proposal.
+        use_velocity: Whether the head predicts the velocity of its boxes.
+
+    Returns:
+        The head on the CPU.
+    """
+    common_heads = {"centers": (2, 2), "heights": (1, 2), "dims": (3, 2), "rots": (2, 2)}
+    if use_velocity:
+        common_heads["vels"] = (2, 2)
     return TransFusionHead(
         num_proposals=8,
         auxiliary=False,
@@ -211,19 +246,12 @@ def build_transfusion_head(
         num_decoder_layers=1,
         num_heads=4,
         feedforward_channels=64,
-        common_heads={
-            "centers": (2, 2),
-            "heights": (1, 2),
-            "dims": (3, 2),
-            "rots": (2, 2),
-            "vels": (2, 2),
-        },
+        common_heads=common_heads,
+        use_velocity=use_velocity,
         bbox_coder=TransFusionBBoxCoder(
             pc_range=list(point_cloud_range[:2]),
             class_names=list(CLASS_NAMES),
-            score_threshold_configs=[
-                ScoreThresholdConfig(class_names=list(CLASS_NAMES), score_threshold=0.1)
-            ],
+            score_threshold_configs=score_threshold_configs,
             out_size_factor=1,
             voxel_size=[1.0, 1.0],
             post_center_range=[
@@ -234,7 +262,7 @@ def build_transfusion_head(
                 point_cloud_range[4] + 2.0,
                 5.0,
             ],
-            code_size=10,
+            code_size=10 if use_velocity else 8,
         ),
         assigner=HungarianAssigner3D(
             cls_cost=ClassificationCost(weight=0.15),
@@ -245,7 +273,7 @@ def build_transfusion_head(
         point_cloud_range=list(point_cloud_range),
         voxel_size=[1.0, 1.0, 4.0],
         out_size_factor=1,
-        code_weights=[1.0] * 8 + [0.2, 0.2],
+        code_weights=[1.0] * 8 + [0.2, 0.2] * use_velocity,
         min_radius=1,
         gaussian_overlap=0.1,
         post_max_size=10,
@@ -259,6 +287,8 @@ def build_trans_model(
     point_cloud_range: Sequence[float] = POINT_CLOUD_RANGE,
     voxel_encoder_type: type[VoxelFeatureEncoder] = SweepSplitVoxelFeatureEncoder,
     patch_sizes: Sequence[int] = (4, 4),
+    score_threshold_configs: Sequence[ScoreThresholdConfig] | None = SCORE_THRESHOLD_CONFIGS,
+    use_velocity: bool = True,
 ) -> PTv3Detection3DModel:
     """Return a PTv3 + TransFusionHead detection model for tests.
 
@@ -267,6 +297,9 @@ def build_trans_model(
         point_cloud_range: Range of the BEV canvas and of the export geometry.
         voxel_encoder_type: Voxel feature encoder feeding the embedding stem.
         patch_sizes: Attention window of every level, the input level first.
+        score_threshold_configs: Score thresholds of the box coder, ``None`` to keep every
+            proposal.
+        use_velocity: Whether the head predicts the velocity of its boxes.
 
     Returns:
         The detection model on the CPU.
@@ -277,7 +310,7 @@ def build_trans_model(
         encoder=build_ptv3_encoder(voxel_encoder_type.out_channels, patch_sizes),
         voxel_encoder=voxel_encoder_type(),
         bev_neck=build_bev_neck(),
-        bbox_head=build_transfusion_head(point_cloud_range),
+        bbox_head=build_transfusion_head(point_cloud_range, score_threshold_configs, use_velocity),
         freeze_encoder=freeze_encoder,
         grid_size=1.0,
         point_cloud_range=list(point_cloud_range),
@@ -342,6 +375,7 @@ def build_batch(with_segmentation3d: bool = True) -> ModelGTBatch:
                     bbox_labels=gt_labels[0].to(torch.int32),
                     bbox_label_names=["car"],
                     bbox_num_lidar_points=torch.tensor([8], dtype=torch.int32),
+                    bbox_instance_ids=torch.tensor([0]),
                     bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
                 )
             ],
@@ -500,3 +534,16 @@ def build_litept_seg3d_model(
         grid_size=1.0,
         point_cloud_range=list(point_cloud_range),
     )
+
+
+def build_point_chain() -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]]:
+    """Features of three stages, the pooling clusters and the voxel coordinates of a sample."""
+    generator = torch.Generator().manual_seed(0)
+    feats = [torch.randn((12, 4), generator=generator), torch.randn((6, 8), generator=generator)]
+    feats.append(torch.randn((3, 16), generator=generator))
+    clusters = [torch.arange(12) // 2, torch.arange(6) // 2]
+    grid_coords = [
+        torch.randint(0, 8, (12, 3), generator=generator),
+        torch.randint(0, 4, (6, 3), generator=generator),
+    ]
+    return feats, clusters, grid_coords

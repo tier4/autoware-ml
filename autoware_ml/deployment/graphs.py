@@ -22,6 +22,10 @@ those graphs: it takes the preprocessed batch ``forward()`` takes, runs each gra
 The same function serves export, where :func:`build_export_specs_from_deployment` runs it once
 in PyTorch and traces each graph on the tensors it was passed, and every later run on a backend.
 
+A model whose function keeps a state from run to run also gives ``reset``, which forgets it.
+The runs of one sequence follow each other on one backend, and whoever runs a sequence resets
+before its first run.
+
 :class:`DeploymentGraph` and :class:`DeploymentDeclaration` are what the model declares. A
 :class:`GraphExecutor` belongs to one run: it is what the function calls, by name and checked.
 A :data:`GraphRunner` is what a backend provides to it: positional tensors in, named tensors
@@ -213,10 +217,13 @@ class DeploymentDeclaration:
             artifact's file name).
         forward: The deployed inference,
             ``forward(multi_task_batch_inputs, executors, device) -> model outputs``.
+        reset: Forgets what ``forward`` keeps from run to run, so the next run starts a
+            sequence. Does nothing for a model that keeps no state.
     """
 
     graphs: tuple[DeploymentGraph, ...]
     forward: DeploymentForward
+    reset: Callable[[], None] = field(default=lambda: None)
 
     def __post_init__(self) -> None:
         """Refuse an empty declaration or a repeated graph name.
@@ -331,7 +338,10 @@ def build_export_specs_from_deployment(
 
     Each graph is traced on a copy of the tensors the function passed it, taken when the
     graph ran, so what the function does with those tensors afterwards does not reach the
-    trace.
+    trace. The deployment is reset before the run and after it, also when the run fails: the
+    graphs are traced on the first run of a sequence, and the example batch is not kept for a
+    later one. The graphs keep the shapes of that run outside their ``onnx_dynamic_axes``, so a
+    model with a state passes each graph those shapes on every run of a sequence.
 
     The graph modules are switched to eval first. An export wrapper starts in training
     mode, and ``torch.onnx.export`` restores the module's mode recursively when it is done:
@@ -359,7 +369,11 @@ def build_export_specs_from_deployment(
 
     for graph in deployment.graphs:
         graph.module.eval()
-    run_deployment(deployment, runner_for, multi_task_batch_inputs, device)
+    deployment.reset()
+    try:
+        run_deployment(deployment, runner_for, multi_task_batch_inputs, device)
+    finally:
+        deployment.reset()
     return {
         graph.name: export_spec_for_graph(graph, trace_inputs[graph.name])
         for graph in deployment.graphs

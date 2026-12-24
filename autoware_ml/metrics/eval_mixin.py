@@ -16,8 +16,9 @@
 
 ``MetricEvalMixin`` is mixed into ``BaseModel`` and drives the validation and
 test metric lifecycle for a list of :class:`~autoware_ml.metrics.base.MetricSuite`
-objects. A model only implements ``build_eval_output``, returning the typed
-:class:`~autoware_ml.metrics.eval_output.EvalOutput`. The mixin checks every
+objects. The mixin decodes the raw outputs of a batch with the model's ``decode_outputs`` and
+pairs the predictions with the ground truth in ``build_eval_output``, which gives the typed
+:class:`~autoware_ml.metrics.eval_output.EvalOutput`. It checks every
 suite's requirements against the first batch, resets each suite at epoch start,
 calls ``update`` per batch, and ``result`` at epoch end, logging under
 ``{split}/{prefix}/{key}``.
@@ -29,40 +30,86 @@ inside ``result`` at epoch end.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import torch.nn as nn
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
+from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.metrics.base import EvalStage, MetricSuite
+from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
 from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.metrics.segmentation3d.eval_output import segmentation3d_eval_output
 from autoware_ml.metrics.report import MetricReport
+
+logger = logging.getLogger(__name__)
+
+
+def resolve_metric_suites(
+    metric_suites: Sequence[MetricSuite] | None, metrics: Sequence[MetricSuite] | None
+) -> Sequence[MetricSuite] | None:
+    """The metric suites a model was given, under their name or the deprecated one.
+
+    ``metrics`` is a deprecated alias of ``metric_suites``; it logs a warning so a
+    config that still uses it shows up in the run's output.
+
+    Args:
+        metric_suites: Suites under their current name.
+        metrics: Suites under the deprecated name.
+
+    Returns:
+        Whichever of the two was given, ``None`` when neither was.
+
+    Raises:
+        ValueError: If both were given.
+    """
+    if metrics is None:
+        return metric_suites
+    if metric_suites is not None:
+        raise ValueError(
+            "Got metric suites as both `metric_suites` and `metrics`. Pass them as "
+            "`metric_suites` only, `metrics` is its deprecated name."
+        )
+    logger.warning(
+        "Passing metric suites as `metrics` is deprecated, pass them as `metric_suites` "
+        "(in a model config: `metric_suites: ${metric_suites}`)."
+    )
+    return metrics
 
 
 class MetricEvalMixin:
     """Owns the metric suites and the validation/test epoch lifecycle."""
 
     def __init__(
-        self, *args: Any, metrics: Sequence[MetricSuite] | None = None, **kwargs: Any
+        self,
+        *args: Any,
+        metric_suites: Sequence[MetricSuite] | None = None,
+        metrics: Sequence[MetricSuite] | None = None,
+        **kwargs: Any,
     ) -> None:
         """Clone the metric suites per stage and register them as submodules.
 
         Args:
-            metrics: Suites attached from config. Empty means only losses are
+            metric_suites: Suites attached from config. Empty means only losses are
                 logged.
+            metrics: Deprecated name of ``metric_suites``, still accepted with a logged
+                warning.
             *args: Positional arguments forwarded to the next base.
             **kwargs: Keyword arguments forwarded to the next base.
         """
         super().__init__(*args, **kwargs)
-        prototypes = list(metrics) if metrics else []
-        for metric in prototypes:
-            if not metric.prefix:
+        metric_suites = resolve_metric_suites(metric_suites, metrics)
+        prototypes = list(metric_suites) if metric_suites else []
+        for suite in prototypes:
+            if not suite.prefix:
                 raise ValueError(
-                    f"{type(metric).__name__} has an empty prefix, every suite attached "
+                    f"{type(suite).__name__} has an empty prefix, every suite attached "
                     "to a model needs one so its log keys are namespaced."
                 )
-        prefixes = [metric.prefix for metric in prototypes]
+        prefixes = [suite.prefix for suite in prototypes]
         duplicates = sorted({prefix for prefix in prefixes if prefixes.count(prefix) > 1})
         if duplicates:
             raise ValueError(
@@ -71,13 +118,13 @@ class MetricEvalMixin:
             )
         # A suite is cloned only for stages it actually reports at, so a heavy
         # test-only suite (and its deep-copied providers) never exists at val.
-        self._metrics_by_stage = nn.ModuleDict(
+        self._suites_by_stage = nn.ModuleDict(
             {
                 stage.value: nn.ModuleList(
                     [
-                        self._stage_clone(metric, stage)
-                        for metric in prototypes
-                        if metric.runs_at(stage)
+                        self._stage_clone(suite, stage)
+                        for suite in prototypes
+                        if suite.runs_at(stage)
                     ]
                 )
                 for stage in (EvalStage.VAL, EvalStage.TEST)
@@ -85,43 +132,81 @@ class MetricEvalMixin:
         )
 
     @staticmethod
-    def _stage_clone(metric: MetricSuite, stage: EvalStage) -> MetricSuite:
-        clone = metric.clone()
+    def _stage_clone(suite: MetricSuite, stage: EvalStage) -> MetricSuite:
+        clone = suite.clone()
         clone.bind_stage(stage)
         return clone
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
-        """Map raw forward outputs and the batch to the typed eval output the metrics read.
+    def decode_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
+    ) -> ModelPredictions:
+        """Convert the raw outputs of a batch into the predictions the metrics score.
 
-        Override in a model that attaches metrics. The default produces an empty
-        output, which is correct for a model with no metrics.
+        Declared here because the evaluation step calls it. ``ModuleBaseModel`` declares it
+        abstract, so only a class that mixes this one in without ``ModuleBaseModel`` gets this
+        version.
+
+        Args:
+            multi_task_batch_inputs: Batch the outputs were computed from.
+            outputs: Raw outputs of the model's ``forward()``.
+
+        Returns:
+            Task-level predictions.
+
+        Raises:
+            NotImplementedError: If the model does not implement it.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} must implement decode_outputs() to evaluate its outputs."
+        )
+
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
+        """Pair the predictions of a batch with its ground truth for the metric suites.
+
+        The default pairs the 3D detection and the 3D segmentation predictions the model
+        decoded, each with the ground truth of its task, which the batch has to carry for
+        every task the model predicts. Override in a model whose evaluation differs from its
+        predictions, such as one that scores a task on the annotated frames only.
 
         Args:
             batch: Model inputs as fed to the model.
-            outputs: Raw forward outputs.
+            predictions: Predictions :meth:`decode_outputs` gave for the batch.
 
         Returns:
             The eval output the attached metric suites read.
         """
-        return EvalOutput()
+        return EvalOutput(
+            detection3d=(
+                None
+                if predictions.detection3d_predictions is None
+                else detection3d_eval_output(predictions, batch)
+            ),
+            segmentation3d=(
+                None
+                if predictions.segmentation3d_predictions is None
+                else segmentation3d_eval_output(predictions, batch)
+            ),
+        )
 
-    def _stage_metrics(self, stage: EvalStage) -> nn.ModuleList:
-        return self._metrics_by_stage[stage.value]
+    def _stage_suites(self, stage: EvalStage) -> nn.ModuleList:
+        return self._suites_by_stage[stage.value]
 
     def on_validation_epoch_start(self) -> None:
         """Reset the validation metric state for a fresh epoch."""
-        for metric in self._stage_metrics(EvalStage.VAL):
-            metric.reset()
+        for suite in self._stage_suites(EvalStage.VAL):
+            suite.reset()
 
     def on_test_epoch_start(self) -> None:
         """Reset the test metric state for a fresh epoch."""
-        for metric in self._stage_metrics(EvalStage.TEST):
-            metric.reset()
+        for suite in self._stage_suites(EvalStage.TEST):
+            suite.reset()
 
     def on_validation_batch_end(
         self, outputs: Any, batch: Any, batch_idx: int, dataloader_idx: int = 0
     ) -> None:
-        """Accumulate one validation batch into every metric.
+        """Accumulate one validation batch into every suite.
 
         Args:
             outputs: Raw forward outputs of the batch.
@@ -134,7 +219,7 @@ class MetricEvalMixin:
     def on_test_batch_end(
         self, outputs: Any, batch: Any, batch_idx: int, dataloader_idx: int = 0
     ) -> None:
-        """Accumulate one test batch into every metric.
+        """Accumulate one test batch into every suite.
 
         Args:
             outputs: Raw forward outputs of the batch.
@@ -153,33 +238,33 @@ class MetricEvalMixin:
         self._log_metrics(EvalStage.TEST)
 
     def _update_metrics(self, stage: EvalStage, outputs: Any, batch: Any, batch_idx: int) -> None:
-        metrics = self._stage_metrics(stage)
-        if not len(metrics):
+        suites = self._stage_suites(stage)
+        if not len(suites):
             return
         raw_outputs = (
             outputs["model_outputs"]
             if isinstance(outputs, Mapping) and "model_outputs" in outputs
             else outputs
         )
-        eval_output = self.build_eval_output(batch, raw_outputs)
+        eval_output = self.build_eval_output(batch, self.decode_outputs(batch, raw_outputs))
         if batch_idx == 0:
-            self._check_requirements(list(metrics), eval_output)
-        for metric in metrics:
-            metric.update(eval_output)
+            self._check_requirements(list(suites), eval_output)
+        for suite in suites:
+            suite.update(eval_output)
 
-    def _check_requirements(self, metrics: list[MetricSuite], eval_output: EvalOutput) -> None:
-        for metric in metrics:
-            missing = metric.requirements().check_requirements(eval_output)
+    def _check_requirements(self, suites: list[MetricSuite], eval_output: EvalOutput) -> None:
+        for suite in suites:
+            missing = suite.requirements().check_requirements(eval_output)
             if missing:
                 raise ValueError(
-                    f"Metric {type(metric).__name__!r} needs {list(missing)}, not produced by "
-                    f"{type(self).__name__}.build_eval_output."
+                    f"Suite {type(suite).__name__!r} needs {list(missing)}, found neither in the "
+                    f"predictions of {type(self).__name__} nor in the batch."
                 )
 
     def _log_metrics(self, stage: EvalStage) -> None:
         report = MetricReport()
-        for metric in self._stage_metrics(stage):
-            report.merge(metric.result(stage), prefix=metric.prefix)
+        for suite in self._stage_suites(stage):
+            report.merge(suite.result(stage), prefix=suite.prefix)
         if not len(report):
             return
         # Values are already global and identical on every rank after sync, so no sync_dist.

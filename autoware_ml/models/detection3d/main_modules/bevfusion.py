@@ -46,8 +46,6 @@ from autoware_ml.deployment.graphs import (
     GraphTensor,
 )
 from autoware_ml.metrics.base import MetricSuite
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
-from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.detection3d.main_modules.bevfusions.bevfusion_lidar import (
     BEVFusionLidar,
 )
@@ -58,6 +56,7 @@ from autoware_ml.models.detection3d.main_modules.bevfusions.bevfusion_camera imp
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.heads.transfusions.transfusion_head import TransFusionHead
 from autoware_ml.models.detection3d.main_modules.bevfusions.export_wrappers import (
+    decode_exported_detection3d_outputs,
     export_detection3d_outputs,
 )
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
@@ -270,6 +269,7 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
         log_dict_configs: LogDictConfigs,
         optimizer: Callable[..., Optimizer] | None = None,
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
+        metric_suites: Sequence[MetricSuite] | None = None,
         metrics: Sequence[MetricSuite] | None = None,
         partial_annotations: PartialAnnotations | None = None,
     ) -> None:
@@ -286,7 +286,8 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
             log_dict_configs: Logging configuration for training and validation.
             optimizer: Optimizer factory.
             scheduler: Scheduler factory.
-            metrics: Detection metrics accumulated during validation and test.
+            metric_suites: Detection metric suites accumulated during validation and test.
+            metrics: Deprecated name of ``metric_suites``.
             partial_annotations: Maps the dataset's per-sample annotation flag to the classes
                 the head must not supervise in that sample. None supervises every class.
 
@@ -298,6 +299,7 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
             data_preprocessor=data_preprocessor,
             optimizer=optimizer,
             scheduler=scheduler,
+            metric_suites=metric_suites,
             metrics=metrics,
             log_dict_configs=log_dict_configs,
         )
@@ -354,20 +356,6 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
                 "BEVFusion image and lidar branches must share the same BEV shape. "
                 f"Got image BEV shape {image_bev_shape} and lidar BEV shape {lidar_bev_shape}."
             )
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode detections and pair them with ground truth for metrics."""
-        if outputs.detection3d_head_outputs is None:
-            raise ValueError(
-                "ModelOutputs must contain detection3d_head_outputs for BEVFusion build_eval_output pass."
-            )
-
-        return EvalOutput(
-            detection3d=detection3d_eval_output(
-                predictions=self.bbox_head.decode_outputs(outputs.detection3d_head_outputs),
-                batch_inputs=batch,
-            )
-        )
 
     def _forward_export(
         self,
@@ -595,6 +583,29 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
         )
         return executors["bevfusion_lidar"].run(
             voxels=voxels, coors=coors, num_points_per_voxel=num_points_per_voxel
+        )
+
+    def decode_deployed_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> ModelPredictions:
+        """Decode the deployed proposals with the head's post-processing, as
+        :meth:`decode_outputs` decodes ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed single-sample batch the run started
+                from, unused.
+            outputs: ``bbox_pred``, ``score`` and ``label_pred`` of the sample, as
+                :meth:`deployment_forward` returned them.
+
+        Returns:
+            The detections of the sample.
+
+        Raises:
+            KeyError: If ``outputs`` misses ``bbox_pred``, ``score`` or ``label_pred``.
+        """
+        del multi_task_batch_inputs
+        return decode_exported_detection3d_outputs(
+            self.bbox_head, outputs["bbox_pred"], outputs["score"], outputs["label_pred"]
         )
 
     def build_export_specs(

@@ -35,6 +35,7 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
+from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
 from autoware_ml.deployment.graphs import (
     DeploymentDeclaration,
@@ -88,10 +89,13 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
 
     A temporal model that carries a memory across batches sets ``requires_streaming``, and
     :meth:`setup` then requires a :class:`StreamingDataModule`, which streams scene-contiguous
-    frames.
+    frames. A model whose losses leave out the frames between key frames, which carry no
+    annotations, sets ``skips_unsupervised_frames``, and only such a model takes a batch holding
+    such frames outside of prediction.
     """
 
     requires_streaming: ClassVar[bool] = False
+    skips_unsupervised_frames: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -101,6 +105,7 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
         optimizer_group_overrides: Mapping[str, Mapping[str, Any]] | None = None,
         scheduler_config: Mapping[str, Any] | None = None,
+        metric_suites: Sequence[MetricSuite] | None = None,
         metrics: Sequence[MetricSuite] | None = None,
     ):
         """Initialize base model.
@@ -114,10 +119,11 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
                 model-defined optimizer group name.
             scheduler_config: Optional Lightning scheduler metadata such as
                 ``interval`` or ``monitor``.
-            metrics: Task metrics accumulated during validation and test. Empty
+            metric_suites: Metric suites accumulated during validation and test. Empty
                 or ``None`` logs only losses.
+            metrics: Deprecated name of ``metric_suites``.
         """
-        super().__init__(metrics=metrics)
+        super().__init__(metric_suites=metric_suites, metrics=metrics)
         self._data_preprocessor = data_preprocessor
         self.optimizer_partial = optimizer
         self.scheduler_partial = scheduler
@@ -134,24 +140,73 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         every scene in time order to each batch position. The plain DataModule and fitting on
         bare dataloaders give no such order.
 
+        A test run of a model whose losses do not skip the frames between key frames is refused
+        here when a test source serves such frames, before any record is read.
+
         Args:
             stage: Lightning stage being set up.
 
         Raises:
             ValueError: If the model requires streaming and the trainer runs without a
-                datamodule, or with one that is not a StreamingDataModule.
+                datamodule, or with one that is not a StreamingDataModule. Also if the model
+                does not skip the frames between key frames and a source of the test split
+                serves them.
         """
         super().setup(stage)
-        if not self.requires_streaming:
+        checks_test_sources = stage == "test" and not self.skips_unsupervised_frames
+        if not self.requires_streaming and not checks_test_sources:
             return
         datamodule = self.trainer.datamodule
-        if not isinstance(datamodule, StreamingDataModule):
+        if checks_test_sources and isinstance(datamodule, DataModule):
+            streamed = [
+                name
+                for name, source in datamodule.split_sources(SplitType.TEST).items()
+                if source.database.serves_non_key_frames(SplitType.TEST)
+            ]
+            if streamed:
+                raise ValueError(
+                    f"{type(self).__name__} computes its losses on every frame, but sources "
+                    f"{streamed} serve frames between key frames, which carry no annotations, "
+                    "to the test split. Serve key frames only."
+                )
+        if self.requires_streaming and not isinstance(datamodule, StreamingDataModule):
             found = "no datamodule" if datamodule is None else type(datamodule).__name__
             raise ValueError(
                 f"{type(self).__name__} carries temporal memory across batches, so the "
                 "datamodule must stream scene-contiguous frames; use a StreamingDataModule, "
                 f"got {found}."
             )
+
+    def reset_streams(self) -> None:
+        """Forget the memory a streaming model carries across batches.
+
+        The next frame of every lane then starts a new stream. A streaming model overrides it,
+        the epoch-start hooks call it. Lightning restores the training mode after validation by
+        setting ``training`` on every module rather than calling ``train()``, so the phase hooks
+        are the place to reset, not a ``train()`` override. After a validation inside a training
+        epoch, the training lanes find another scene in the memory and so start new streams as
+        well.
+        """
+
+    def on_train_epoch_start(self) -> None:
+        """Start new streams for the shuffled scenes of the epoch."""
+        super().on_train_epoch_start()
+        self.reset_streams()
+
+    def on_validation_epoch_start(self) -> None:
+        """Start new streams for the validation scenes, after the metrics are reset."""
+        super().on_validation_epoch_start()
+        self.reset_streams()
+
+    def on_test_epoch_start(self) -> None:
+        """Start new streams for the test scenes, after the metrics are reset."""
+        super().on_test_epoch_start()
+        self.reset_streams()
+
+    def on_predict_epoch_start(self) -> None:
+        """Start new streams for the predict scenes."""
+        super().on_predict_epoch_start()
+        self.reset_streams()
 
     def transfer_batch_to_device(
         self, batch: ModelGTBatch, device: torch.device, dataloader_idx: int
@@ -247,9 +302,9 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     def get_log_batch_size(self, multi_task_batch_inputs: ModelBatchInputs) -> int | None:
         """Infer the effective sample batch size for logging.
 
-        The ground-truth batch counts its samples, leaving out those that only pad a streaming
-        lane. Models with non-standard input structures should override this hook to provide
-        an explicit sample count.
+        The ground-truth batch counts the samples the losses learn from, the key frames that pad
+        no streaming lane. Models with non-standard input structures should override this hook to
+        provide an explicit sample count.
 
         Args:
             multi_task_batch_inputs: Full batch dictionary from the dataloader.
@@ -257,7 +312,7 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         Returns:
             Sample batch size when it can be inferred, otherwise ``None``.
         """
-        return multi_task_batch_inputs.multi_task_gt_batch.num_real_samples()
+        return multi_task_batch_inputs.multi_task_gt_batch.num_supervised_samples()
 
     def _core_step(
         self,
@@ -275,7 +330,19 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         Returns:
             Tuple of the metric dictionary (as a ``MappingProxyType``) and the raw model outputs.
             The metric dictionary contains at least a ``"loss"`` key.
+
+        Raises:
+            ValueError: If the batch holds a frame between key frames, which carries no
+                annotations, and the losses of the model do not skip such frames.
         """
+        if (
+            not self.skips_unsupervised_frames
+            and not multi_task_batch_inputs.multi_task_gt_batch.key_frame_mask().all()
+        ):
+            raise ValueError(
+                f"{type(self).__name__} computes its losses on every frame, but the batch holds "
+                "frames between key frames, which carry no annotations. Serve key frames only."
+            )
         outputs = self(multi_task_batch_inputs)
         metrics = self.compute_metrics(multi_task_batch_inputs, outputs)
         if "loss" not in metrics:
@@ -468,13 +535,48 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
             f"{type(self).__name__} declares deployment_graphs() but not deployment_forward()."
         )
 
+    def deployment_reset(self) -> None:
+        """Forget what :meth:`deployment_forward` keeps from run to run.
+
+        A model whose deployed inference continues the previous run, as a streaming model
+        does with its memory, overrides this to drop that state, so the next run starts a
+        sequence. The default does nothing.
+        """
+
     @final
     def deployment_declaration(self) -> DeploymentDeclaration | None:
         """Return the model's deployment, or ``None`` when it declares no graphs."""
         graphs = self.deployment_graphs()
         if graphs is None:
             return None
-        return DeploymentDeclaration(tuple(graphs), self.deployment_forward)
+        return DeploymentDeclaration(tuple(graphs), self.deployment_forward, self.deployment_reset)
+
+    def decode_deployed_outputs(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        outputs: Mapping[str, Shaped[torch.Tensor, "*shape"]],
+    ) -> ModelPredictions:
+        """Convert the outputs of a deployed run into task-level predictions.
+
+        The counterpart of :meth:`decode_outputs` for what :meth:`deployment_forward` returns:
+        the tensors the exported graphs give, by name, instead of the typed outputs of
+        ``forward()``. The predictions are the same kind, so whatever reads predictions, such
+        as :meth:`build_eval_output`, reads a deployed run alike.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from.
+            outputs: The model outputs :meth:`deployment_forward` returned, by name.
+
+        Returns:
+            Task-level predictions.
+
+        Raises:
+            NotImplementedError: When the model does not decode its deployed outputs.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement decode_deployed_outputs(), so the "
+            "outputs of its deployed function cannot be decoded into predictions."
+        )
 
     def build_export_specs(
         self, multi_task_batch_inputs: ModelBatchInputs
@@ -482,9 +584,10 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         """Build per-module deployment export specifications.
 
         A model that declares :meth:`deployment_graphs` gets one spec per ``DeploymentGraph``, keyed
-        by graph name. Otherwise the default implementation wraps :meth:`build_export_spec`
-        as a single ``end_to_end`` module. Models with separate exportable sub-graphs
-        override this to return one spec per architectural component.
+        by graph name, traced on one run of its deployment between two calls of
+        :meth:`deployment_reset`. Otherwise the default implementation wraps
+        :meth:`build_export_spec` as a single ``end_to_end`` module. Models with separate
+        exportable sub-graphs override this to return one spec per architectural component.
 
         Args:
             multi_task_batch_inputs: Example preprocessed batch used for export.

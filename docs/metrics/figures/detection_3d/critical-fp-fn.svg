@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 232" width="660" height="232" role="img" aria-labelledby="fig-b1-scene-title">
+  <title id="fig-b1-scene-title">
+    Two bird's-eye scenes. Left: a predicted box sits in the ego path with no real object there, so ego brakes for a ghost - a false positive, a usability failure. Right: a real object sits in the ego
+    path but the model missed it, so ego drives into it - a false negative, a safety failure.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <!-- ===== Panel A: phantom brake (FP) ===== -->
+  <rect x="8" y="8" width="310" height="216" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="163" y="32" class="svg-label strong" text-anchor="middle">Phantom brake - false positive</text>
+  <rect x="22" y="112" width="288" height="44" rx="10" fill="var(--ego)" opacity="0.14"/>
+  <text x="270" y="103" class="svg-label small" text-anchor="middle">ego path -></text>
+  <!-- skid marks + ego stopped short -->
+  <line x1="14" y1="126" x2="32" y2="126" stroke="var(--danger)" stroke-width="2.5"/>
+  <line x1="14" y1="150" x2="32" y2="150" stroke="var(--danger)" stroke-width="2.5"/>
+  <rect x="34" y="120" width="42" height="28" rx="4" fill="var(--ego)"/>
+  <text x="55" y="176" class="svg-label small" text-anchor="middle">ego brakes</text>
+  <!-- phantom prediction, no GT -->
+  <rect x="198" y="118" width="46" height="32" rx="3" fill="var(--obj)" opacity="0.14"/>
+  <rect x="198" y="118" width="46" height="32" rx="3" fill="none" stroke="var(--obj)" stroke-width="2"/>
+  <text x="221" y="110" class="svg-label small" fill="var(--obj)" text-anchor="middle">predicted box</text>
+  <text x="221" y="176" class="svg-label small" text-anchor="middle">no real object</text>
+  <text x="163" y="210" class="svg-label small" fill="var(--obj)" text-anchor="middle">FP in path -> phantom brake (usability)</text>
+  <!-- ===== Panel B: collision (FN) ===== -->
+  <rect x="342" y="8" width="310" height="216" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="497" y="32" class="svg-label strong" text-anchor="middle">Collision - false negative</text>
+  <rect x="356" y="112" width="288" height="44" rx="10" fill="var(--ego)" opacity="0.14"/>
+  <text x="604" y="103" class="svg-label small" text-anchor="middle">ego path -></text>
+  <rect x="366" y="120" width="42" height="28" rx="4" fill="var(--ego)"/>
+  <text x="387" y="176" class="svg-label small" text-anchor="middle">ego (no brake)</text>
+  <!-- ego drives on into the unseen object -->
+  <line x1="410" y1="134" x2="512" y2="134" stroke="var(--danger)" stroke-width="2" stroke-dasharray="6 4"/>
+  <path d="M 505 129 L 513 134 L 505 139" fill="none" stroke="var(--danger)" stroke-width="2"/>
+  <!-- real GT object, missed (dashed ink) -->
+  <rect x="520" y="118" width="34" height="32" rx="3" fill="none" stroke="var(--ink2)" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="537" y="110" class="svg-label small" text-anchor="middle">real object (GT)</text>
+  <text x="537" y="176" class="svg-label small" fill="var(--danger)" text-anchor="middle">model saw nothing</text>
+  <!-- collision spark at the near face -->
+  <g stroke="var(--danger)" stroke-width="2">
+    <line x1="520" y1="134" x2="506" y2="122"/>
+    <line x1="520" y1="134" x2="502" y2="134"/>
+    <line x1="520" y1="134" x2="506" y2="146"/>
+    <line x1="520" y1="134" x2="512" y2="118"/>
+    <line x1="520" y1="134" x2="512" y2="150"/>
+  </g>
+  <text x="497" y="210" class="svg-label small" fill="var(--danger)" text-anchor="middle">FN in path -> collision (safety)</text>
+</svg>

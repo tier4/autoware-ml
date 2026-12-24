@@ -18,12 +18,15 @@ from __future__ import annotations
 
 import unittest
 
+from jaxtyping import Shaped
 from pydantic import ValidationError
 import torch
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     CenterHeadOutputs,
     Detection3DHeadOutputs,
+    Sparse4DDenoisingOutputs,
+    Sparse4DHeadOutputs,
     StreamPETRDenoisingOutputs,
     StreamPETRHeadOutputs,
     TransFusionHeadOutputs,
@@ -38,7 +41,7 @@ class TestTransFusionSeparateHeadOutputs(unittest.TestCase):
         """Set up the proposal layout."""
         self.batch_size, self.num_classes, self.num_proposals = 2, 3, 4
 
-    def _build_tensors(self) -> dict[str, torch.Tensor]:
+    def _build_tensors(self) -> dict[str, Shaped[torch.Tensor, "*shape"]]:
         """Build a fresh, complete set of per-proposal output tensors, velocity included."""
         return {
             "heatmap": torch.zeros(self.batch_size, self.num_classes, self.num_proposals),
@@ -148,6 +151,73 @@ class TestTransFusionHeadOutputs(unittest.TestCase):
             tuple(outputs.dense_heatmap.shape),
             (self.batch_size, self.num_classes, self.height, self.width),
         )
+
+    def _export_tensors(self) -> dict[str, Shaped[torch.Tensor, "*shape"]]:
+        """Build the tensors of an export with a velocity branch, by name.
+
+        Returns:
+            The dense, the query and the six per-proposal tensors.
+        """
+        return {
+            "dense_heatmap": self.dense_heatmap,
+            "query_heatmap_score": self.query_heatmap_score,
+            "query_labels": self.query_labels,
+            "heatmap": self.separate_head_outputs.heatmap,
+            "center": self.separate_head_outputs.center,
+            "height": self.separate_head_outputs.height,
+            "dim": self.separate_head_outputs.dim,
+            "rot": self.separate_head_outputs.rot,
+            "vel": torch.ones(self.batch_size, 2, self.num_proposals),
+        }
+
+    def test_from_export_tensors_is_the_inverse_of_export_tensors(self) -> None:
+        """Test that the exported tensors build the outputs they were exported from.
+
+        Input: the nine tensors of an export with a velocity branch, with and without ``vel``
+            among the exported names.
+        Expected: every named tensor lands in its own field; ``vel`` is unset when the names
+            leave it out, although the mapping still holds it.
+        Check: ``export_tensors()`` of the built outputs returns the very tensors, and the
+            ``vel`` field.
+        """
+        tensors = self._export_tensors()
+        names = list(tensors)
+        outputs = TransFusionHeadOutputs.from_export_tensors(tensors, names)
+        for name, exported in zip(names, outputs.export_tensors(names)):
+            self.assertIs(exported, tensors[name], name)
+        self.assertIs(outputs.separate_head_outputs.vel, tensors["vel"])
+
+        without_velocity = TransFusionHeadOutputs.from_export_tensors(
+            tensors, [name for name in names if name != "vel"]
+        )
+        self.assertIsNone(without_velocity.separate_head_outputs.vel)
+
+    def test_from_export_tensors_needs_every_named_tensor(self) -> None:
+        """Test that a named output the tensors do not hold is refused.
+
+        Input: the exported names of a velocity head, and tensors without ``vel``.
+        Expected: KeyError for ``vel``, instead of outputs without velocity.
+        Check: the key of the error.
+        """
+        tensors = self._export_tensors()
+        names = list(tensors)
+        del tensors["vel"]
+        with self.assertRaises(KeyError) as raised:
+            TransFusionHeadOutputs.from_export_tensors(tensors, names)
+        self.assertEqual(raised.exception.args, ("vel",))
+
+    def test_from_export_tensors_needs_every_branch_but_velocity_among_the_names(self) -> None:
+        """Test that only the velocity branch may be left out of the exported names.
+
+        Input: the exported tensors, and the names without ``rot``.
+        Expected: ValidationError about ``rot``, which the head outputs require.
+        Check: the error message.
+        """
+        tensors = self._export_tensors()
+        with self.assertRaisesRegex(ValidationError, "rot"):
+            TransFusionHeadOutputs.from_export_tensors(
+                tensors, [name for name in tensors if name != "rot"]
+            )
 
     def test_batch_class_and_query_counts_must_match(self) -> None:
         """Test that the dense, query and per-proposal outputs must agree on shared dims."""
@@ -317,16 +387,15 @@ class TestCenterHeadOutputs(unittest.TestCase):
 
 
 def build_streampetr_denoising(
-    num_layers: int = 2, batch_size: int = 1, num_slots: int = 4, num_known: int = 4
+    num_layers: int = 2, batch_size: int = 1, num_slots: int = 4
 ) -> StreamPETRDenoisingOutputs:
-    """Build denoising outputs whose noised queries fill the given slots of sample 0."""
+    """Build denoising outputs whose slots are all drawn from a ground truth box."""
     return StreamPETRDenoisingOutputs(
         cls_scores=torch.zeros(num_layers, batch_size, num_slots, 3),
         bbox_preds=torch.zeros(num_layers, batch_size, num_slots, 10),
-        known_labels=torch.zeros(num_known, dtype=torch.int64),
-        known_boxes=torch.zeros(num_known, 9),
-        batch_indices=torch.zeros(num_known, dtype=torch.int64),
-        slot_indices=torch.arange(num_known, dtype=torch.int64),
+        known_labels=torch.zeros(batch_size, num_slots, dtype=torch.int64),
+        known_boxes=torch.zeros(batch_size, num_slots, 9),
+        valid_masks=torch.ones(batch_size, num_slots, dtype=torch.bool),
     )
 
 
@@ -394,6 +463,127 @@ class TestStreamPETRHeadOutputs(unittest.TestCase):
                 denoising=build_streampetr_denoising(num_layers=2),
             )
 
+    def test_denoising_targets_must_cover_the_slots_of_the_predictions(self) -> None:
+        """Test that the labels, the boxes and the valid mask must describe every denoising slot.
+
+        Input: predictions of one sample and four denoising slots, with the labels, the boxes
+        or the valid mask of three slots only.
+        Expected: the loss indexes the predictions with them, so each one is rejected.
+        Check: a ValidationError that names the field.
+        """
+        fields = {
+            "known_labels": torch.zeros(1, 3, dtype=torch.int64),
+            "known_boxes": torch.zeros(1, 3, 9),
+            "valid_masks": torch.ones(1, 3, dtype=torch.bool),
+        }
+        for name, value in fields.items():
+            arguments = {
+                "cls_scores": torch.zeros(2, 1, 4, 3),
+                "bbox_preds": torch.zeros(2, 1, 4, 10),
+                "known_labels": torch.zeros(1, 4, dtype=torch.int64),
+                "known_boxes": torch.zeros(1, 4, 9),
+                "valid_masks": torch.ones(1, 4, dtype=torch.bool),
+            }
+            arguments[name] = value
+            with self.subTest(field=name), self.assertRaisesRegex(ValidationError, name):
+                StreamPETRDenoisingOutputs.model_validate(arguments)
+
+
+def build_sparse4d_denoising(batch_size: int = 3, num_layers: int = 2) -> Sparse4DDenoisingOutputs:
+    """Build Sparse4D denoising outputs of four queries whose values name their sample."""
+    sample = torch.arange(batch_size, dtype=torch.float32)
+    return Sparse4DDenoisingOutputs(
+        classification=sample.view(-1, 1, 1, 1).expand(batch_size, num_layers, 4, 2).clone(),
+        prediction=sample.view(-1, 1, 1, 1).expand(batch_size, num_layers, 4, 10).clone(),
+        cls_targets=sample.view(-1, 1, 1).expand(batch_size, 4, 2).clone(),
+        box_targets=sample.view(-1, 1, 1).expand(batch_size, 4, 10).clone(),
+        cls_weights=sample.view(-1, 1).expand(batch_size, 4).clone(),
+    )
+
+
+def build_sparse4d_outputs(**overrides: object) -> Sparse4DHeadOutputs:
+    """Build Sparse4D outputs of three samples, two layers and seven queries named by sample."""
+    sample = torch.arange(3, dtype=torch.float32)
+    fields: dict[str, object] = {
+        "classification": sample.view(-1, 1, 1, 1).expand(3, 2, 7, 2).clone(),
+        "prediction": sample.view(-1, 1, 1, 1).expand(3, 2, 7, 10).clone(),
+        "quality": sample.view(-1, 1, 1, 1).expand(3, 2, 7, 2).clone(),
+        "instance_ids": sample.long().view(-1, 1).expand(3, 7).clone(),
+        "instance_feature": sample.view(-1, 1, 1).expand(3, 7, 32).clone(),
+        "denoising": build_sparse4d_denoising(),
+        "observed": [torch.full((index + 1,), True) for index in range(3)],
+    }
+    fields.update(overrides)
+    return Sparse4DHeadOutputs(**fields)
+
+
+class TestSparse4DHeadOutputs(unittest.TestCase):
+    """Unit tests for the Sparse4D head outputs."""
+
+    def test_select_samples_keeps_the_selected_sample_in_every_field(self) -> None:
+        """
+        Input: outputs of three samples with denoising queries and the mask [False, True, False].
+        Expected: every field, the denoising queries and the observed boxes included, keeps sample
+          1 only, and outputs without denoising queries keep none.
+        """
+        mask = torch.tensor([False, True, False])
+        for denoising in (build_sparse4d_denoising(), None):
+            with self.subTest(denoising=denoising is not None):
+                selected = build_sparse4d_outputs(denoising=denoising).select_samples(mask)
+                tensors = [
+                    selected.classification,
+                    selected.prediction,
+                    selected.quality,
+                    selected.instance_ids,
+                    selected.instance_feature,
+                ]
+                if denoising is not None:
+                    tensors += [
+                        selected.denoising.classification,
+                        selected.denoising.prediction,
+                        selected.denoising.cls_targets,
+                        selected.denoising.box_targets,
+                        selected.denoising.cls_weights,
+                    ]
+                else:
+                    self.assertIsNone(selected.denoising)
+                for tensor in tensors:
+                    self.assertEqual(tensor.shape[0], 1)
+                    self.assertTrue((tensor == 1).all())
+                self.assertEqual([masks.shape[0] for masks in selected.observed], [2])
+
+    def test_every_output_must_cover_the_batch_layers_and_queries(self) -> None:
+        """
+        Input: outputs of three samples, two layers and seven queries, with one output of another
+          batch, layer or query count at a time.
+        Expected: each mismatch raises a ValidationError that names the output.
+        """
+        cases = {
+            "prediction": {"prediction": torch.zeros(3, 2, 6, 10)},
+            "quality": {"quality": torch.zeros(3, 1, 7, 2)},
+            "instance_ids": {"instance_ids": torch.zeros(3, 6, dtype=torch.int64)},
+            "instance_feature": {"instance_feature": torch.zeros(3, 6, 32)},
+            "denoising": {"denoising": build_sparse4d_denoising(batch_size=2)},
+            "observed": {"observed": [torch.ones(1, dtype=torch.bool)]},
+        }
+        for name, overrides in cases.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ValidationError, name):
+                build_sparse4d_outputs(**overrides)
+
+    def test_denoising_targets_must_describe_the_denoising_queries(self) -> None:
+        """
+        Input: denoising outputs whose box targets cover five queries against four.
+        Expected: a ValidationError names box_targets.
+        """
+        with self.assertRaisesRegex(ValidationError, "box_targets"):
+            Sparse4DDenoisingOutputs(
+                classification=torch.zeros(1, 2, 4, 2),
+                prediction=torch.zeros(1, 2, 4, 10),
+                cls_targets=torch.zeros(1, 4, 2),
+                box_targets=torch.zeros(1, 5, 10),
+                cls_weights=torch.zeros(1, 4),
+            )
+
 
 class TestDetection3DHeadOutputs(unittest.TestCase):
     """Unit tests for the head-agnostic 3D detection output wrapper."""
@@ -440,13 +630,13 @@ class TestDetection3DHeadOutputs(unittest.TestCase):
         """
         Input: a wrapper with no head outputs set.
         Expected: exactly one head family produces the outputs, so an empty wrapper is rejected,
-        and the error names every head field, the StreamPETR one included.
-        Check: a ValidationError listing the three head fields and the empty set is raised.
+        and the error names every head field, the StreamPETR and Sparse4D ones included.
+        Check: a ValidationError listing the four head fields and the empty set is raised.
         """
         with self.assertRaisesRegex(
             ValidationError,
             "Exactly one of center_head_outputs, transfusion_head_outputs, "
-            r"streampetr_head_outputs must be set, got \[\]",
+            r"streampetr_head_outputs, sparse4d_head_outputs must be set, got \[\]",
         ):
             Detection3DHeadOutputs(center_head_outputs=None, transfusion_head_outputs=None)
 
@@ -482,6 +672,23 @@ class TestDetection3DHeadOutputs(unittest.TestCase):
             ValueError, "in center_head_outputs, not in streampetr_head_outputs"
         ):
             Detection3DHeadOutputs(center_head_outputs=self.center_head_outputs).streampetr_head()
+
+    def test_holds_sparse4d_outputs_and_names_them_to_other_readers(self) -> None:
+        """
+        Input: a wrapper holding Sparse4D outputs, and one holding CenterHead outputs.
+        Expected: the Sparse4D reader returns the outputs as given, and reading it from the
+        CenterHead outputs names the field that is set and the one requested.
+        Check: compare by identity, and match the ValueError of the Sparse4D reader on the
+        CenterHead outputs.
+        """
+        sparse4d_head_outputs = build_sparse4d_outputs(denoising=None)
+        outputs = Detection3DHeadOutputs(sparse4d_head_outputs=sparse4d_head_outputs)
+
+        self.assertIs(outputs.sparse4d_head(), sparse4d_head_outputs)
+        with self.assertRaisesRegex(
+            ValueError, "in center_head_outputs, not in sparse4d_head_outputs"
+        ):
+            Detection3DHeadOutputs(center_head_outputs=self.center_head_outputs).sparse4d_head()
 
     def test_rejects_streampetr_next_to_another_head_family(self) -> None:
         """

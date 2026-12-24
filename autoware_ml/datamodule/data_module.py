@@ -23,7 +23,7 @@ import lightning as L
 from torch.utils.data import DataLoader
 
 from autoware_ml.databases.base_database import BaseDatabase
-from autoware_ml.datamodule.base_dataset import ConcatDataset
+from autoware_ml.datamodule.base_dataset import BaseDataset, ConcatDataset
 from autoware_ml.datamodule.samplers import (
     DistributedWeightedRandomSampler,
     FrameSamplingConfig,
@@ -61,11 +61,6 @@ class DataLoaderConfig:
         persistent_workers: Whether worker processes stay alive across epochs.
         shuffle: Whether the dataloader shuffles samples.
         drop_last: Whether to drop the final incomplete batch.
-        stream_consistent_augmentation: Whether a streaming datamodule augments every frame of
-            a stream alike, with one draw per stream and epoch, instead of every frame on its
-            own. It only shares the draws between frames: whether the cameras of a frame
-            share one is an option of the image transform, see ``per_camera_augmentation`` of
-            ``ResizeCropFlipRotImage``.
     """
 
     batch_size: int = 1
@@ -74,7 +69,6 @@ class DataLoaderConfig:
     persistent_workers: bool = False
     shuffle: bool = False
     drop_last: bool = False
-    stream_consistent_augmentation: bool = False
 
     def to_dataloader_kwargs(self) -> dict[str, Any]:
         """Convert to keyword arguments accepted by ``DataLoader``.
@@ -132,6 +126,10 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
           allow_resume_layout_change: Let a resumed run use another number of GPUs, batch size
             or gradient accumulation than the checkpoint. Not recommended: changing the global
             batch changes the optimization. Off by default, such a resume fails.
+
+        Raises:
+          ValueError: If there is no source, or if a source serves cameras from a database that
+            serves the frames between its key frames, which hold no camera frames.
         """
         super().__init__()
 
@@ -140,6 +138,16 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
             raise ValueError("The datamodule needs at least one dataset source.")
 
         self.sources: dict[str, DatasetSource] = dict(sources)
+        for name, source in self.sources.items():
+            for split, dataset in source.datasets.items():
+                if dataset.serves_cameras and source.database.serves_non_key_frames(
+                    _RECORD_SPLIT[split]
+                ):
+                    raise ValueError(
+                        f"Source {name} serves cameras to split {split} from database "
+                        f"{source.database.version}, whose frames between key frames hold no "
+                        "camera frames."
+                    )
         self.datasets: dict[SplitType, ConcatDataset] = {}
         self.train_dataloader_config = train_dataloader
         self.validation_dataloader_config = validation_dataloader
@@ -207,11 +215,25 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
                 an empty split without failing: an empty validation split skips validation, and
                 the checkpoint callbacks save after validation only, so a training run would
                 end without a checkpoint, and a test on an empty split returns nothing. The run
-                stops here instead, naming the sources to fix.
+                stops here instead, naming the sources to fix. Also if a database serving the
+                frames between its key frames serves the training or validation split, whose
+                frames are all annotated.
         """
         split_records: dict[str, Mapping[SplitType, Any]] = {}
         for split in splits:
             sources = self.split_sources(split)
+            if split in (SplitType.TRAIN, SplitType.VAL):
+                unlabelled = [
+                    name
+                    for name, source in sources.items()
+                    if source.database.serves_non_key_frames(split)
+                ]
+                if unlabelled:
+                    raise ValueError(
+                        f"Sources {unlabelled} serve the frames between key frames to split "
+                        f"{split}. Models train and validate on annotated frames only, such a "
+                        "database serves the test and predict splits."
+                    )
             if not sources:
                 logger.info(f"No dataset source serves split {split}, skipping it.")
                 continue
@@ -253,6 +275,26 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
             self.datasets[split] = ConcatDataset(datasets=datasets, repeats=repeats)
             logger.info(f"Split {split} serves {len(self.datasets[split])} samples.")
 
+    def split_datasets(self, split: SplitType) -> list[tuple[BaseDatabase, BaseDataset]]:
+        """
+        Database and bound dataset of every source of a split, the data the anchors read.
+
+        The split is built like :meth:`setup` builds it, on the first call when setup has not.
+
+        Args:
+          split: Split to read.
+
+        Returns:
+          list[tuple[BaseDatabase, BaseDataset]]: The pairs in source order, none when no source
+          serves the split.
+        """
+        if split not in self.datasets:
+            self.setup_splits((split,))
+        if split not in self.datasets:
+            return []
+        databases = [source.database for source in self.split_sources(split).values()]
+        return list(zip(databases, self.datasets[split].datasets, strict=True))
+
     def prepare_data(self) -> None:
         """
         Build the record table of every database that has no cache yet.
@@ -286,12 +328,6 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
             )
         if config is None:
             raise ValueError(f"Split {split} has no dataloader settings.")
-        if config.stream_consistent_augmentation:
-            raise ValueError(
-                f"Split {split} sets stream_consistent_augmentation, which only the streaming "
-                "datamodule reads. Compose "
-                "/datamodule/streaming@datamodule: default_streaming_datamodule."
-            )
 
         if split == SplitType.TRAIN and self.resumable_train_sampler:
             return self._build_resumable_train_dataloader(dataset, config)
