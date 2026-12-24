@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The toy model, batches and metric suite the evaluation tests share."""
+"""The toy model, batches, suite, engine build and stand-in runner the evaluation tests share."""
 
 from __future__ import annotations
 
