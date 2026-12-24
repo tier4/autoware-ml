@@ -33,13 +33,18 @@ from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
 )
+from autoware_ml.deployment.engine_step import declared_deployment
 from autoware_ml.deployment.evaluation.report import (
     EvaluationBackend,
     EvaluationResult,
     headline_keys,
     log_comparison,
 )
-from autoware_ml.deployment.graphs import DeploymentRun, torch_deployment_run
+from autoware_ml.deployment.graphs import (
+    DeploymentDeclaration,
+    DeploymentRun,
+    torch_deployment_run,
+)
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.models.module_base_model import ModuleBaseModel
 
@@ -47,6 +52,38 @@ logger = logging.getLogger(__name__)
 
 #: What one backend does with a preprocessed batch: run it and decode the predictions.
 Predict = Callable[[ModelBatchInputs], ModelPredictions]
+
+
+def deployment_to_score(
+    model: ModuleBaseModel, stage: EvalStage, section: str
+) -> DeploymentDeclaration:
+    """Give the deployment a model declares, after checking that it can be scored.
+
+    Args:
+        model: The model whose deployed function is scored.
+        stage: The stage whose metric suites score it: ``val`` or ``test``.
+        section: The config section that asks for the scoring, which the errors name.
+
+    Returns:
+        The model's graphs and deployed function.
+
+    Raises:
+        ValueError: When the model declares no deployment graphs, does not decode its deployed
+            outputs, or has no metric suite that reports at the stage.
+    """
+    deployment = declared_deployment(model, section)
+    model_name = type(model).__name__
+    if type(model).decode_deployed_outputs is ModuleBaseModel.decode_deployed_outputs:
+        raise ValueError(
+            f"{section} scores the deployed outputs of {model_name}, which does not "
+            f"implement decode_deployed_outputs(). Implement it, or disable {section}."
+        )
+    if not model.clone_metric_suites(stage):
+        raise ValueError(
+            f"{section} scores the {stage.value} split, but {model_name} has no metric suite "
+            f"that reports at {stage.value}. Configure one, or disable {section}."
+        )
+    return deployment
 
 
 @torch.inference_mode()
