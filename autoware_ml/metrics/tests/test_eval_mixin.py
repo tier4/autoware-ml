@@ -142,7 +142,7 @@ class TestSuiteSteps(unittest.TestCase):
                     r"nor in the batch\.",
                 ),
             ):
-                _Host().raise_on_missing_requirements(suites, self.detection_only)
+                _Host().update_metric_suites(suites, self.detection_only, batch_idx=0)
 
     def test_the_results_of_every_suite_are_reported_under_its_prefix(self) -> None:
         """Test that one report holds the values of both suites, each under its prefix.

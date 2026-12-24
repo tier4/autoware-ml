@@ -46,14 +46,7 @@ class ScaleWithDropout(nn.Module):
         self.dropout = nn.Dropout(0.5)
 
     def forward(self, x: Float32[torch.Tensor, "*shape"]) -> Float32[torch.Tensor, "*shape"]:
-        """Scale the input and drop half of it in training mode.
-
-        Args:
-            x: The input.
-
-        Returns:
-            ``x`` times the scale, after the dropout.
-        """
+        """Scale the input and drop half of it in training mode."""
         return self.dropout(x * self.scale)
 
 
@@ -84,22 +77,11 @@ class ToyEvalBatch:
     num_unsupervised: int = 0
 
     def to_device(self, device: torch.device) -> ToyEvalBatch:
-        """Move the batch.
-
-        Args:
-            device: Where the batch goes.
-
-        Returns:
-            The batch on ``device``.
-        """
+        """Give the batch on the device."""
         return ToyEvalBatch(self.x.to(device), self.target.to(device), self.num_unsupervised)
 
     def num_supervised_samples(self) -> int:
-        """Give the number of samples of the batch that are scored.
-
-        Returns:
-            The length of ``x`` less the unsupervised samples.
-        """
+        """Give the number of samples of the batch that are scored."""
         return self.x.shape[0] - self.num_unsupervised
 
 
@@ -121,22 +103,11 @@ def toy_split(num_unsupervised: int = 0) -> list[ToyEvalBatch]:
 
 
 @dataclass(frozen=True)
-class ToyPredictions:
-    """The predictions of the toy model.
-
-    Attributes:
-        y: The decoded ``y``, None when a backend predicts none.
-    """
-
-    y: Float32[torch.Tensor, " n"] | None
-
-
-@dataclass(frozen=True)
 class ToyEvalOutput:
     """The eval output of the toy model.
 
     Attributes:
-        prediction: The predicted ``y``, None when the predictions carry none.
+        prediction: The predicted ``y``, None when a backend predicts none.
         target: The target of the batch.
     """
 
@@ -148,14 +119,7 @@ class ErrorRequirements:
     """What the toy suite needs from the eval output: the prediction."""
 
     def check_requirements(self, eval_output: ToyEvalOutput) -> Sequence[str]:
-        """Name what the eval output fails to provide.
-
-        Args:
-            eval_output: The eval output of one batch.
-
-        Returns:
-            ``["prediction"]`` when it is missing, nothing otherwise.
-        """
+        """Name what the eval output fails to provide."""
         return [] if eval_output.prediction is not None else ["prediction"]
 
 
@@ -176,15 +140,7 @@ class MeanError(Metric[ErrorState]):
     """The mean absolute error, and the number of elements it comes from."""
 
     def evaluate(self, state: ErrorState, stage: EvalStage) -> MetricReport:
-        """Report the error of the whole split.
-
-        Args:
-            state: The accumulated errors.
-            stage: The reporting stage, unused.
-
-        Returns:
-            ``error`` and ``count``.
-        """
+        """Report the error of the whole split."""
         report = MetricReport()
         report.record("error", state.total / state.count)
         report.record("count", state.count)
@@ -208,34 +164,18 @@ class ErrorSuite(MetricSuite[ErrorState]):
         self.add_state("count", default=torch.zeros((), dtype=torch.long), dist_reduce_fx="sum")
 
     def requirements(self) -> ErrorRequirements:
-        """Give what the suite reads.
-
-        Returns:
-            The requirement of a prediction.
-        """
+        """Give what the suite reads."""
         return ErrorRequirements()
 
     def update(self, eval_output: ToyEvalOutput) -> None:
-        """Accumulate the absolute errors of one batch.
-
-        Args:
-            eval_output: The eval output of the batch.
-        """
+        """Accumulate the absolute errors of one batch."""
         self.total += (eval_output.prediction - eval_output.target).abs().sum()
         self.count += eval_output.target.numel()
 
     def state_for(
         self, metric_range: MetricRange | None, metric_filter: MetricFilter
     ) -> ErrorState:
-        """Give the errors of the whole split, the only bucket of the suite.
-
-        Args:
-            metric_range: The range window, unused.
-            metric_filter: The filter, unused.
-
-        Returns:
-            The accumulated errors.
-        """
+        """Give the errors of the whole split, the only bucket of the suite."""
         return ErrorState(float(self.total), int(self.count))
 
 
@@ -268,62 +208,27 @@ class ToyEvalModel(ModuleBaseModel):
         self.eval()
 
     def on_after_batch_transfer(self, batch: ToyEvalBatch, dataloader_idx: int) -> ToyEvalBatch:
-        """Preprocess a collated batch, which the toy split needs nothing for.
-
-        Args:
-            batch: The collated batch.
-            dataloader_idx: The Lightning dataloader index.
-
-        Returns:
-            The batch.
-        """
+        """Preprocess a collated batch, which the toy split needs nothing for."""
         return batch
 
     def forward(self, multi_task_batch_inputs: ToyEvalBatch) -> _Outputs:
-        """Scale the input.
-
-        Args:
-            multi_task_batch_inputs: The batch.
-
-        Returns:
-            ``y``.
-        """
+        """Scale the input to ``y``."""
         return {"y": self.module(multi_task_batch_inputs.x)}
 
     def compute_metrics(
         self, multi_task_batch_inputs: ToyEvalBatch, outputs: _Outputs
     ) -> dict[str, Float32[torch.Tensor, ""]]:
-        """Give the mean absolute error as the loss.
-
-        Args:
-            multi_task_batch_inputs: The batch.
-            outputs: The outputs of ``forward()``.
-
-        Returns:
-            The loss.
-        """
+        """Give the mean absolute error as the loss."""
         return {"loss": (outputs["y"] - multi_task_batch_inputs.target).abs().mean()}
 
     def decode_outputs(
         self, multi_task_batch_inputs: ToyEvalBatch, outputs: _Outputs
-    ) -> ToyPredictions:
-        """Give ``y`` as the predictions.
-
-        Args:
-            multi_task_batch_inputs: The batch.
-            outputs: The outputs of ``forward()``.
-
-        Returns:
-            The predictions.
-        """
-        return ToyPredictions(outputs["y"])
+    ) -> Float32[torch.Tensor, " n"]:
+        """Give ``y`` as the predictions."""
+        return outputs["y"]
 
     def deployment_graphs(self) -> Sequence[DeploymentGraph] | None:
-        """Declare the module as the ``scale`` graph on ``x -> y``.
-
-        Returns:
-            The graph.
-        """
+        """Declare the module as the ``scale`` graph on ``x -> y``."""
         return (
             DeploymentGraph("scale", module=self.module, input_names=("x",), output_names=("y",)),
         )
@@ -334,16 +239,7 @@ class ToyEvalModel(ModuleBaseModel):
         executors: Mapping[str, GraphExecutor],
         device: torch.device,
     ) -> Mapping[str, GraphTensor]:
-        """Run the ``scale`` graph on the batch's ``x``.
-
-        Args:
-            multi_task_batch_inputs: The preprocessed batch.
-            executors: The ``scale`` executor.
-            device: The run device, unused.
-
-        Returns:
-            The graph's ``y``.
-        """
+        """Run the ``scale`` graph on the batch's ``x``."""
         return executors["scale"].run(x=multi_task_batch_inputs.x)
 
     def deployment_reset(self) -> None:
@@ -352,30 +248,16 @@ class ToyEvalModel(ModuleBaseModel):
 
     def decode_deployed_outputs(
         self, multi_task_batch_inputs: ToyEvalBatch, outputs: Mapping[str, GraphTensor]
-    ) -> ToyPredictions:
-        """Give the deployed ``y`` as the predictions.
-
-        Args:
-            multi_task_batch_inputs: The preprocessed batch.
-            outputs: The outputs of the deployed function.
-
-        Returns:
-            The predictions.
-        """
+    ) -> GraphTensor:
+        """Give the deployed ``y`` as the predictions."""
         self.inference_modes.append(torch.is_inference_mode_enabled())
-        return ToyPredictions(outputs["y"])
+        return outputs["y"]
 
-    def build_eval_output(self, batch: ToyEvalBatch, predictions: ToyPredictions) -> ToyEvalOutput:
-        """Pair the predictions with the target.
-
-        Args:
-            batch: The preprocessed batch.
-            predictions: The predictions of the batch.
-
-        Returns:
-            The eval output.
-        """
-        return ToyEvalOutput(predictions.y, batch.target)
+    def build_eval_output(
+        self, batch: ToyEvalBatch, predictions: Float32[torch.Tensor, " n"] | None
+    ) -> ToyEvalOutput:
+        """Pair the predictions with the target."""
+        return ToyEvalOutput(predictions, batch.target)
 
 
 class ValidationModel(ToyEvalModel):
