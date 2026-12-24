@@ -410,58 +410,40 @@ deploy, disabled by default:
 ```yaml
 deploy:
   tensorrt:
-    enabled: true
+    enabled: true      # needed, the evaluation runs the engines
   evaluation:
     enabled: true
     split: test        # or val
-    num_samples: -1    # the whole split; for a quick check, how many of its first samples
+    num_samples: -1    # the whole split; for a quick check, how many of its first key frames
 ```
 
-The split is run once per backend: first with every graph on its PyTorch
-module (`deployed_torch`), then with every graph on its engine (`tensorrt`),
-each pass between two deployment resets. A model that keeps a state between
-frames is so scored on its own sequence, and the split is loaded twice. The
-model decodes the outputs of both passes with `decode_deployed_outputs()`, pairs
-the predictions with the ground truth in `build_eval_output()` as a test run
-does, and copies of its own metric suites score them, so the two results differ
-only by what ran the graphs. The split is loaded one sample per batch, as the
-deployed functions and the Autoware nodes run, and in order, whatever the
-batch size and `shuffle` of its dataloader settings. The engines are loaded with
-the plugin libraries the build loaded, `deploy.tensorrt.plugin_libraries`.
-`num_samples` counts the scored samples: key frames that pad no lane.
+Each backend runs the split once, in order and one sample per batch, as the
+Autoware nodes run, whatever the batch size and `shuffle` of its dataloader
+settings. The model decodes the outputs of both with `decode_deployed_outputs()`,
+which [not every model implements](#model-owned-export-wrappers), and its metric
+suites score them as in a test run:
 
-`deployed_torch` is the deployed function, not the model's `forward()`: it runs
-the exported graph modules and decodes their outputs as the TensorRT pass does.
-A difference between the two backends is what the steps from the graph modules to
-the engines change: the ONNX export, `modify_graph`, `deploy.onnx.precision` and
-TensorRT. A difference between `deployed_torch` and a test run of the checkpoint
-is what the export wrappers change, plus what the test run does differently: it
-runs in the trainer's precision, and PTv3 shuffles its serialization orders at
-random in `forward()`, also in eval mode, so its test metrics depend on the seed.
+- `deployed_torch` runs every graph on its PyTorch module. It differs from a test
+  run of the checkpoint by the export wrappers, the trainer's precision and, for
+  PTv3, the serialization orders: `forward()` draws them at random, also in eval
+  mode, so the test metrics depend on the seed, while the export always takes `z`
+  and `z-trans`.
+- `tensorrt` runs every graph on its engine. It differs from `deployed_torch` by
+  the ONNX export, `modify_graph`, `deploy.onnx.precision` and TensorRT.
 
-The evaluation runs the engines on autoware-ml's preprocessing and scores them
-with the model's own Python post-processing. It measures how far the engines
-move the metrics, not what the Autoware nodes output: the nodes apply their own
-thresholds, NMS, class remapping and label mapping. It measures no latency: a
-Python wall time on the training host matches neither `trtexec` nor the node on
-the target.
+These are not the metrics of the Autoware nodes: the engines run on autoware-ml's
+preprocessing here, and the nodes apply their own thresholds, NMS, class
+remapping and label mapping. Latency is not measured: a Python wall time on the
+training host matches neither `trtexec` nor the node on the target.
 
-The log shows the headline metrics of the suites (`mAP` and
-`map_based_nds` for detection, `mIoU` and `fwIoU` for segmentation, in every
-range window, filter and view), one column per backend; a metric without a
-value on either backend is left out. Every metric is logged to the deploy run
-as `{split}/{backend}/{suite}/{metric}`, for example
-`test/tensorrt/det3d/mAP_0m_121m`. `evaluation.json`, next to the exports, holds
-the same metric names and the settings the scores depend on: the batch size,
-the GPU and the TensorRT version.
+The log compares the [headline metrics](../metrics/design.md#class-structure) of
+the two backends. Every metric is logged to the deploy run as
+`{split}/{backend}/{suite}/{metric}`, for example
+`test/tensorrt/det3d/mAP_0m_121m`, and written to `evaluation.json` next to the
+exports, with the batch size, the GPU and the TensorRT version.
 
-The evaluation is checked before anything is exported: an unknown key under
-`deploy.evaluation`, a limit of zero samples, the step enabled with
-`deploy.tensorrt` disabled, a model without `deployment_graphs()` or without
-`decode_deployed_outputs()`, a model without a metric suite for the split, and
-a split without dataloader settings, a dataset source or records each stop the
-deploy. An evaluation that fails later leaves the exported artifacts in place.
-Either way the deploy run ends as `FAILED`.
+The config, the model and the split are checked before anything is exported. An
+evaluation that fails later leaves the exported artifacts in place.
 
 ### Scoring an Existing Export
 

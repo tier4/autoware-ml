@@ -20,8 +20,10 @@ from collections.abc import Sequence
 from dataclasses import replace
 import logging
 from pathlib import Path
+from typing import Literal, Self
 
-from pydantic import Field, field_validator
+from omegaconf import DictConfig, OmegaConf
+from pydantic import BaseModel, ConfigDict, PositiveInt
 import tensorrt as trt
 import torch
 
@@ -29,7 +31,6 @@ from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
 )
-from autoware_ml.deployment.engine_step import EngineStepConfig
 from autoware_ml.deployment.evaluation.evaluator import (
     deployment_to_score,
     evaluate_tensorrt_deployment,
@@ -38,41 +39,53 @@ from autoware_ml.deployment.evaluation.report import EvaluationResult, write_res
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.types.dataset import SplitType
+from autoware_ml.utils.deploy import should_export_stage
 
 logger = logging.getLogger(__name__)
 
 _SECTION = "deploy.evaluation"
 
 
-class EvaluationConfig(EngineStepConfig):
-    """The ``deploy.evaluation`` section: it scores the engines the deploy built.
+class EvaluationConfig(BaseModel):
+    """The ``deploy.evaluation`` section. Unknown keys are refused.
 
     Attributes:
+        enabled: Whether the deploy scores the engines it built.
         split: The split to score on, ``test`` or ``val``.
         num_samples: How many samples to score, the first ones of the split; -1 for all.
     """
 
-    section = "evaluation"
-    split: EvalStage = EvalStage.TEST
-    num_samples: int = Field(default=-1, ge=-1)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
-    @field_validator("num_samples")
+    enabled: bool = False
+    split: EvalStage = EvalStage.TEST
+    num_samples: PositiveInt | Literal[-1] = -1
+
     @classmethod
-    def _scores_some_samples(cls, num_samples: int) -> int:
-        """Refuse a limit of zero samples, which would score nothing.
+    def from_deploy_cfg(cls, deploy_cfg: DictConfig) -> Self:
+        """Parse the section; a config without it leaves the evaluation disabled.
 
         Args:
-            num_samples: The parsed limit.
+            deploy_cfg: The ``deploy`` section of the Hydra configuration.
 
         Returns:
-            The limit.
+            The parsed section.
 
         Raises:
-            ValueError: When the limit is 0.
+            pydantic.ValidationError: On an unknown key or a value out of range.
+            ValueError: When the evaluation is enabled and the TensorRT export is not, so there
+                would be no engine to run.
         """
-        if num_samples == 0:
-            raise ValueError("num_samples=0 scores nothing; give -1 for the whole split.")
-        return num_samples
+        section = deploy_cfg.get("evaluation")
+        cfg = cls.model_validate(
+            {} if section is None else OmegaConf.to_container(section, resolve=True)
+        )
+        if cfg.enabled and not should_export_stage(deploy_cfg.get("tensorrt")):
+            raise ValueError(
+                f"{_SECTION}.enabled=true runs the TensorRT engines, but deploy.tensorrt is "
+                f"disabled. Enable deploy.tensorrt or disable {_SECTION}."
+            )
+        return cfg
 
     def dataloader_config(self, datamodule: DataModule) -> DataLoaderConfig | None:
         """Give the dataloader settings the data module has for the split.

@@ -144,8 +144,7 @@ def export_and_build_engine(graph: DeploymentGraph, artifacts_dir: Path) -> None
     """Export a toy graph, build its engine and move its module to CUDA.
 
     Args:
-        graph: The graph, whose module is in eval mode on the CPU and takes vectors of one
-            length, from 1 to 8.
+        graph: The graph, whose module is on the CPU and takes vectors of one length, from 1 to 8.
         artifacts_dir: Where ``<graph name>.onnx`` and ``<graph name>.engine`` go.
     """
     onnx_path = artifacts_dir / f"{graph.name}.onnx"

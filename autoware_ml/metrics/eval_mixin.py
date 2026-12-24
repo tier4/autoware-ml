@@ -210,26 +210,30 @@ class MetricEvalMixin:
             clone.reset()
         return clones
 
-    def raise_on_missing_requirements(
-        self, suites: Iterable[MetricSuite], eval_output: EvalOutput
+    def update_metric_suites(
+        self, suites: Iterable[MetricSuite], eval_output: EvalOutput, batch_idx: int
     ) -> None:
-        """Check that an eval output of this model provides what every suite reads.
+        """Accumulate the eval output of one batch into metric suites of this model.
 
         Args:
-            suites: The suites that will read the eval output.
-            eval_output: The eval output of one batch.
+            suites: The suites to update.
+            eval_output: The eval output of the batch.
+            batch_idx: Index of the batch in its run; the first one is checked against what the
+                suites read.
 
         Raises:
-            ValueError: When a suite needs a part the eval output lacks; it names the suite,
-                the missing parts and the model.
+            ValueError: When a suite needs a part the first eval output lacks; it names the
+                suite, the missing parts and the model.
         """
         for suite in suites:
-            missing = suite.requirements().check_requirements(eval_output)
-            if missing:
-                raise ValueError(
-                    f"Suite {type(suite).__name__!r} needs {list(missing)}, found neither in the "
-                    f"predictions of {type(self).__name__} nor in the batch."
-                )
+            if batch_idx == 0:
+                missing = suite.requirements().check_requirements(eval_output)
+                if missing:
+                    raise ValueError(
+                        f"Suite {type(suite).__name__!r} needs {list(missing)}, found neither in "
+                        f"the predictions of {type(self).__name__} nor in the batch."
+                    )
+            suite.update(eval_output)
 
     @staticmethod
     def collect_suite_results(suites: Iterable[MetricSuite], stage: EvalStage) -> MetricReport:
@@ -308,10 +312,7 @@ class MetricEvalMixin:
         else:
             predictions = self.decode_outputs(batch, outputs.get("model_outputs", outputs))
         eval_output = self.build_eval_output(batch, predictions)
-        if batch_idx == 0:
-            self.raise_on_missing_requirements(suites, eval_output)
-        for suite in suites:
-            suite.update(eval_output)
+        self.update_metric_suites(suites, eval_output, batch_idx)
 
     def _log_metrics(self, stage: EvalStage) -> None:
         report = self.collect_suite_results(self._stage_suites(stage), stage)

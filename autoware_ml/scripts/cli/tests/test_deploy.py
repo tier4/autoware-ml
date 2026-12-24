@@ -443,35 +443,21 @@ def test_run_deploy_without_logger_exports_into_the_experiment_run_dir(
     assert not (tmp_path / "mlruns" / "mlflow.db").exists()
 
 
-def _evaluation_results(num_class_metrics: int) -> list[EvaluationResult]:
-    """Build the results of an evaluation: the mAP and per-class values of the two backends.
+def _evaluation_result(backend: EvaluationBackend, mean_ap: float) -> EvaluationResult:
+    """Build the result of one backend on the test split, the mAP its only metric.
 
     Args:
-        num_class_metrics: How many per-class values each backend reports besides the mAP.
+        backend: The backend of the result.
+        mean_ap: The mAP.
 
     Returns:
-        The result of the graphs in PyTorch, mAP 0.5, then the TensorRT result, mAP 0.25.
+        The result.
     """
-    results = []
-    for backend, value in (
-        (EvaluationBackend.DEPLOYED_TORCH, 0.5),
-        (EvaluationBackend.TENSORRT, 0.25),
-    ):
-        metrics = MetricReport()
-        headline = MetricKey(name="mAP", prefix="det3d")
-        metrics.add(headline, value)
-        for index in range(num_class_metrics):
-            metrics.add(MetricKey(name=f"mAP_class{index}", prefix="det3d"), value)
-        results.append(
-            EvaluationResult(
-                backend=backend,
-                split=EvalStage.TEST,
-                num_samples=4,
-                metrics=metrics,
-                headline_keys=(headline,),
-            )
-        )
-    return results
+    metrics = MetricReport()
+    metrics.add(MetricKey(name="mAP", prefix="det3d"), mean_ap)
+    return EvaluationResult(
+        backend=backend, split=EvalStage.TEST, num_samples=4, metrics=metrics, headline_keys=()
+    )
 
 
 class TestDeployEvaluation(unittest.TestCase):
@@ -578,7 +564,7 @@ class TestDeployEvaluation(unittest.TestCase):
         self.cfg.deploy.tensorrt.plugin_libraries = [str(plugin_library)]
         datamodule, model, _ = self.built
 
-        evaluate_mock = self._run_deploy(_evaluation_results(num_class_metrics=0))
+        evaluate_mock = self._run_deploy([])
         evaluate_mock.assert_called_once_with(
             deploy_script.EvaluationConfig(enabled=True),
             model,
@@ -588,21 +574,25 @@ class TestDeployEvaluation(unittest.TestCase):
         )
 
         self.cfg.deploy.evaluation.enabled = False
-        evaluate_mock = self._run_deploy(_evaluation_results(num_class_metrics=0))
+        evaluate_mock = self._run_deploy([])
         evaluate_mock.assert_not_called()
 
     def test_the_evaluation_is_logged_to_the_deploy_run(self) -> None:
-        """Test that every metric of the evaluation lands in the deploy run.
+        """Test that the metrics of the evaluation land in the deploy run.
 
-        Input: MLflow enabled, and an evaluation that gives the results of the two backends
-            with 1201 metrics each, more than one MLflow request takes.
+        Input: MLflow enabled, and an evaluation that gives one mAP per backend.
         Expected: the engines of the run's ``exports`` directory are evaluated with the model
-            and the data module; the run holds every metric under ``test/<backend>/`` and ends
+            and the data module; the run holds both values under ``test/<backend>/`` and ends
             FINISHED.
-        Check: the arguments of the evaluation, the number of metrics of the run read back from
-            the store, four of them, and the run status.
+        Check: the arguments of the evaluation, the metrics of the run read back from the
+            store and the run status.
         """
-        evaluate_mock = self._run_deploy(_evaluation_results(num_class_metrics=1200))
+        evaluate_mock = self._run_deploy(
+            [
+                _evaluation_result(EvaluationBackend.DEPLOYED_TORCH, 0.5),
+                _evaluation_result(EvaluationBackend.TENSORRT, 0.25),
+            ]
+        )
 
         run = _only_run(self.cfg)
         exports_dir = Path(run.data.tags["artifact_dir"]) / "exports"
@@ -610,14 +600,10 @@ class TestDeployEvaluation(unittest.TestCase):
         evaluate_mock.assert_called_once_with(
             deploy_script.EvaluationConfig(enabled=True), model, datamodule, exports_dir, ()
         )
-        self.assertEqual(len(run.data.metrics), 2 * 1201)
-        expected = {
-            "test/deployed_torch/det3d/mAP": 0.5,
-            "test/tensorrt/det3d/mAP": 0.25,
-            "test/deployed_torch/det3d/mAP_class1199": 0.5,
-            "test/tensorrt/det3d/mAP_class0": 0.25,
-        }
-        self.assertEqual({name: run.data.metrics[name] for name in expected}, expected)
+        self.assertEqual(
+            run.data.metrics,
+            {"test/deployed_torch/det3d/mAP": 0.5, "test/tensorrt/det3d/mAP": 0.25},
+        )
         self.assertEqual(run.info.status, RunStatus.to_string(RunStatus.FINISHED))
 
     def test_a_failed_evaluation_fails_the_run_after_the_export_is_logged(self) -> None:
