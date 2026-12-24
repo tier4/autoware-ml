@@ -162,11 +162,12 @@ class TestRunDeployed(unittest.TestCase):
     def test_only_the_test_step_runs_the_deployed_function(self) -> None:
         """Test that a deployed run replaces ``forward()`` in the test step and nowhere else.
 
-        Input: a batch whose points sum to 12, and a model whose ``run_deployed`` gives 7.
-        Expected: the test step gives the decoded 7 as its predictions and logs nothing; the
-            validation step gives and logs the loss of ``forward()``, 12, which the checkpoint
-            callbacks of a training monitor.
-        Check: the returned values of both steps and what each logged.
+        Input: a batch whose points sum to 12, and a model whose ``run_deployed`` gives 7 and is
+            then unset.
+        Expected: while it is set, the test step gives the decoded 7 as its predictions and logs
+            nothing, and the validation step gives and logs the loss of ``forward()``, 12, which
+            the checkpoint callbacks of a training monitor; then the test step does so too.
+        Check: the returned values of the steps and what they logged.
         """
         model = _PointSumModel()
         model.decode_deployed_outputs = lambda multi_task_batch_inputs, outputs: outputs["sum"]
@@ -181,6 +182,11 @@ class TestRunDeployed(unittest.TestCase):
         validated = model.validation_step(_batch_inputs(), batch_idx=0)
         self.assertEqual(float(validated["loss"]), 12.0)
         self.assertEqual(logged, ["val/loss"])
+
+        model.run_deployed = None
+        tested = model.test_step(_batch_inputs(), batch_idx=0)
+        self.assertEqual(float(tested["loss"]), 12.0)
+        self.assertEqual(logged, ["val/loss", "test/loss"])
 
 
 def test_setup_accepts_a_streaming_datamodule_for_a_streaming_model() -> None:
