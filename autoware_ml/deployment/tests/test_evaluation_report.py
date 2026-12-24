@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import logging
 import math
@@ -29,7 +30,6 @@ from autoware_ml.deployment.evaluation.report import (
     RESULTS_FILE_NAME,
     EvaluationBackend,
     EvaluationResult,
-    flatten_results,
     headline_keys,
     log_comparison,
     write_results_json,
@@ -81,25 +81,6 @@ def _result(backend: EvaluationBackend, mean_ap: float = 0.45) -> EvaluationResu
         num_samples=10,
         metrics=report,
         headline_keys=(_MAP, _FAR_MAP),
-    )
-
-
-def _colliding_result() -> EvaluationResult:
-    """Build a result whose two metric keys render to one log name.
-
-    Returns:
-        A TensorRT result with ``mAP`` in the window ``0m_50m`` and a metric named
-        ``mAP_0m_50m``, both ``det3d/mAP_0m_50m``.
-    """
-    report = MetricReport()
-    report.add(MetricKey(name="mAP", range_suffix="0m_50m", prefix="det3d"), 0.1)
-    report.add(MetricKey(name="mAP_0m_50m", prefix="det3d"), 0.9)
-    return EvaluationResult(
-        backend=EvaluationBackend.TENSORRT,
-        split=EvalStage.TEST,
-        num_samples=1,
-        metrics=report,
-        headline_keys=(),
     )
 
 
@@ -217,21 +198,19 @@ class TestHeadlineKeys(unittest.TestCase):
 
 
 class TestReports(unittest.TestCase):
-    """The log lines, the flat mapping and the file of the evaluated backends."""
+    """The log names, the comparison and the file of the evaluated backends."""
 
     def test_the_log_names_carry_the_split_and_the_backend(self) -> None:
-        """Test that the flat mapping names every value by split, backend and metric.
+        """Test that a result names every value by split, backend and metric.
 
-        Input: the results of the two backends, six metrics each.
-        Expected: every metric under ``test/<backend>/``.
+        Input: a TensorRT result on the test split with six metrics.
+        Expected: every metric under ``test/tensorrt/``.
         Check: the number of entries and two of them.
         """
-        flat = flatten_results(
-            [_result(EvaluationBackend.DEPLOYED_TORCH), _result(EvaluationBackend.TENSORRT)]
-        )
-        self.assertEqual(len(flat), 12)
-        self.assertEqual(flat["test/deployed_torch/seg3d/mIoU"], 0.61)
-        self.assertEqual(flat["test/tensorrt/det3d/mAP_0m_121m"], 0.45)
+        entries = _result(EvaluationBackend.TENSORRT).log_dict()
+        self.assertEqual(len(entries), 6)
+        self.assertEqual(entries["test/tensorrt/seg3d/mIoU"], 0.61)
+        self.assertEqual(entries["test/tensorrt/det3d/mAP_0m_121m"], 0.45)
 
     def test_the_comparison_has_one_column_per_backend(self) -> None:
         """Test that the comparison shows the headline metrics only.
@@ -267,21 +246,11 @@ class TestReports(unittest.TestCase):
         report.add(MetricKey(name="mAP_car", prefix="det3d"), 0.5)
         report.add(MetricKey(name="mAP_bus", prefix="det3d"), math.nan)
         report.add(MetricKey(name="tp_error_velocity_car", prefix="det3d"), math.inf)
-        result = EvaluationResult(
-            backend=EvaluationBackend.TENSORRT,
-            split=EvalStage.TEST,
-            num_samples=2,
-            metrics=report,
-            headline_keys=(),
-        )
-        reference_report = MetricReport()
-        reference_report.add(MetricKey(name="mAP_car", prefix="det3d"), 0.6)
-        reference = EvaluationResult(
-            backend=EvaluationBackend.DEPLOYED_TORCH,
-            split=EvalStage.TEST,
-            num_samples=1,
-            metrics=reference_report,
-            headline_keys=(),
+        result = replace(_result(EvaluationBackend.TENSORRT), num_samples=2, metrics=report)
+        report = MetricReport()
+        report.add(MetricKey(name="mAP_car", prefix="det3d"), 0.6)
+        reference = replace(
+            _result(EvaluationBackend.DEPLOYED_TORCH), num_samples=1, metrics=report
         )
         settings = {"num_samples": 2, "device": "NVIDIA RTX"}
         with tempfile.TemporaryDirectory() as directory:
@@ -313,56 +282,32 @@ class TestReports(unittest.TestCase):
             },
         )
 
-    def test_two_keys_with_one_log_name_are_refused_by_both_reports(self) -> None:
-        """Test that a metric cannot silently take the place of another one in a report.
+    def test_two_keys_with_one_log_name_are_refused(self) -> None:
+        """Test that a metric cannot silently take the place of another one in the file.
 
         Input: a result whose ``mAP`` of the window ``0m_50m`` and whose metric
             ``mAP_0m_50m`` both render to ``det3d/mAP_0m_50m``.
-        Expected: the flat mapping and the results file each raise and name the log name;
-            no file is written.
-        Check: the error messages and that the file does not exist.
+        Expected: ValueError naming the log name; no file is written.
+        Check: the error message and that the file does not exist.
         """
-        message = "render to the same log name 'test/tensorrt/det3d/mAP_0m_50m'"
-        with self.assertRaisesRegex(ValueError, message):
-            flatten_results([_colliding_result()])
+        report = MetricReport()
+        report.add(MetricKey(name="mAP", range_suffix="0m_50m", prefix="det3d"), 0.1)
+        report.add(MetricKey(name="mAP_0m_50m", prefix="det3d"), 0.9)
+        result = replace(_result(EvaluationBackend.TENSORRT), metrics=report)
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(ValueError, message):
-                write_results_json([_colliding_result()], {}, Path(directory))
+            with self.assertRaisesRegex(
+                ValueError, "render to the same log name 'test/tensorrt/det3d/mAP_0m_50m'"
+            ):
+                write_results_json([result], {}, Path(directory))
             self.assertFalse((Path(directory) / RESULTS_FILE_NAME).exists())
 
-    def test_two_results_of_one_backend_and_split_are_refused_by_the_flat_mapping(self) -> None:
-        """Test that a second result of a backend on a split cannot overwrite the first one.
-
-        Input: two PyTorch results of the test split, then a PyTorch result of the val split
-            next to one of the test split.
-        Expected: ValueError naming the backend, the split, the six repeated log names and
-            one of them; the results of two splits are both kept.
-        Check: the error message, and the number of entries of the two splits.
-        """
-        deployed_torch = _result(EvaluationBackend.DEPLOYED_TORCH)
-        with self.assertRaisesRegex(
-            ValueError,
-            r"second result of backend 'deployed_torch' \(split 'test'\) repeats 6 log name\(s\), "
-            r"such as 'test/deployed_torch/",
-        ):
-            flatten_results([deployed_torch, deployed_torch])
-        validation = EvaluationResult(
-            backend=EvaluationBackend.DEPLOYED_TORCH,
-            split=EvalStage.VAL,
-            num_samples=10,
-            metrics=deployed_torch.metrics,
-            headline_keys=deployed_torch.headline_keys,
-        )
-        self.assertEqual(len(flatten_results([validation, deployed_torch])), 12)
-
-    def test_no_results_give_an_empty_mapping_and_a_file_without_results(self) -> None:
-        """Test that the flat mapping and the file of no results are empty, not an error.
+    def test_no_results_give_a_file_without_results(self) -> None:
+        """Test that the file of no results is empty, not an error.
 
         Input: an empty list of results and one setting.
-        Expected: an empty mapping, and a file with the setting and no result.
-        Check: the mapping and the parsed file.
+        Expected: a file with the setting and no result.
+        Check: the parsed file.
         """
-        self.assertEqual(flatten_results([]), {})
         with tempfile.TemporaryDirectory() as directory:
             written = json.loads(
                 write_results_json([], {"num_samples": 0}, Path(directory)).read_text()
@@ -390,15 +335,10 @@ class TestReports(unittest.TestCase):
         """
         extra = MetricKey(name="mAP", prefix="det2d")
         less = _result(EvaluationBackend.DEPLOYED_TORCH)
-        report = _result(EvaluationBackend.TENSORRT).metrics
-        report.add(extra, 0.5)
-        more = EvaluationResult(
-            backend=EvaluationBackend.TENSORRT,
-            split=EvalStage.TEST,
-            num_samples=10,
-            metrics=report,
-            headline_keys=(*less.headline_keys, extra),
+        more = replace(
+            _result(EvaluationBackend.TENSORRT), headline_keys=(*less.headline_keys, extra)
         )
+        more.metrics.add(extra, 0.5)
         for results in ([less, more], [more, less]):
             with self.subTest(first=results[0].backend.value):
                 with self.assertNoLogs(_LOGGER, logging.INFO):
@@ -426,13 +366,7 @@ class TestReports(unittest.TestCase):
         report = MetricReport()
         for key in keys:
             report.add(key, 0.5)
-        result = EvaluationResult(
-            backend=EvaluationBackend.TENSORRT,
-            split=EvalStage.TEST,
-            num_samples=10,
-            metrics=report,
-            headline_keys=keys,
-        )
+        result = replace(_result(EvaluationBackend.TENSORRT), metrics=report, headline_keys=keys)
         with self.assertLogs(_LOGGER, logging.INFO) as logs:
             log_comparison([result])
         lines = [record.getMessage() for record in logs.records]
