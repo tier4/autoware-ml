@@ -70,17 +70,17 @@ def deployment_to_score(
     if deployment is None:
         raise ValueError(
             f"{section} needs the deployment graphs of {model_name}, which declares none. "
-            f"Implement deployment_graphs() and deployment_forward(), or disable {section}."
+            f"Implement deployment_graphs() and deployment_forward(), or run without {section}."
         )
     if type(model).decode_deployed_outputs is ModuleBaseModel.decode_deployed_outputs:
         raise ValueError(
             f"{section} scores the deployed outputs of {model_name}, which does not "
-            f"implement decode_deployed_outputs(). Implement it, or disable {section}."
+            f"implement decode_deployed_outputs(). Implement it, or run without {section}."
         )
     if not model.clone_metric_suites(stage):
         raise ValueError(
             f"{section} scores the {stage.value} split, but {model_name} has no metric suite "
-            f"that reports at {stage.value}. Configure one, or disable {section}."
+            f"that reports at {stage.value}. Configure one, or run without {section}."
         )
     return deployment
 
