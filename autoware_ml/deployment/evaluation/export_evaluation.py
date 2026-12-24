@@ -149,7 +149,7 @@ def evaluate_export(
         cfg: The ``deploy.evaluation`` section, accepted by
             :func:`check_export_can_be_evaluated` for this model and data module.
         model: The exported model, in eval mode on a CUDA device.
-        datamodule: Data module the split comes from, with its record tables prepared.
+        datamodule: The data module on which the check built the split.
         artifacts_dir: Directory of the ``<graph name>.engine`` artifacts.
         plugin_libraries: The TensorRT plugin libraries the engines were built with
             (``deploy.tensorrt.plugin_libraries``).
@@ -164,10 +164,9 @@ def evaluate_export(
     """
     deployment = deployment_to_score(model, cfg.split, _SECTION)
     runner = TensorRTDeploymentRunner(deployment, artifacts_dir, model.device, plugin_libraries)
-    split = SplitType(cfg.split.value)
-    datamodule.split_datasets(split)  # builds the split unless the check did
     dataloader = datamodule.build_dataloader(
-        split, replace(cfg.dataloader_config(datamodule), batch_size=1, shuffle=False)
+        SplitType(cfg.split.value),
+        replace(cfg.dataloader_config(datamodule), batch_size=1, shuffle=False),
     )
     results = evaluate_tensorrt_deployment(model, runner, dataloader, cfg.split, cfg.num_samples)
     settings = {
