@@ -198,7 +198,7 @@ class TestReports(unittest.TestCase):
         """Test that the file keeps the settings and every metric, a non-finite one as null.
 
         Input: one TensorRT result with a finite, a NaN and an infinite metric, a PyTorch
-            result on one sample with the finite metric only, and two settings.
+            result on one validation sample with the finite metric only, and two settings.
         Expected: a JSON file without NaN or Infinity constants holding the settings and, per
             result in order, the backend, the split, the sample count and the metrics under
             their log names (the NaN and the infinite one as null).
@@ -212,7 +212,10 @@ class TestReports(unittest.TestCase):
         report = MetricReport()
         report.add(MetricKey(name="mAP_car", prefix="det3d"), 0.6)
         reference = replace(
-            _result(EvaluationBackend.DEPLOYED_TORCH), num_samples=1, metrics=report
+            _result(EvaluationBackend.DEPLOYED_TORCH),
+            split=EvalStage.VAL,
+            num_samples=1,
+            metrics=report,
         )
         settings = {"num_samples": 2, "device": "NVIDIA RTX"}
         with tempfile.TemporaryDirectory() as directory:
@@ -236,9 +239,9 @@ class TestReports(unittest.TestCase):
                     },
                     {
                         "backend": "deployed_torch",
-                        "split": "test",
+                        "split": "val",
                         "num_samples": 1,
-                        "metrics": {"test/deployed_torch/det3d/mAP_car": 0.6},
+                        "metrics": {"val/deployed_torch/det3d/mAP_car": 0.6},
                     },
                 ],
             },
@@ -338,19 +341,24 @@ class TestReports(unittest.TestCase):
     def test_a_metric_with_a_value_on_one_backend_keeps_its_row(self) -> None:
         """Test that a row is kept when any backend has a value, the others shown as nan.
 
-        Input: the results of the two backends, the PyTorch mAP without a value and the
-            TensorRT mAP 0.44.
-        Expected: the mAP row with ``nan`` and ``0.4400``.
-        Check: the logged metric row.
+        Input: the results of the two backends, once without the PyTorch mAP and once without
+            the TensorRT mAP.
+        Expected: the mAP row with the value of one backend and ``nan`` for the other.
+        Check: the logged metric row, for each backend without a value.
         """
-        results = [
-            _result(EvaluationBackend.DEPLOYED_TORCH, mean_ap=math.nan),
-            _result(EvaluationBackend.TENSORRT, mean_ap=0.44),
-        ]
-        with self.assertLogs(_LOGGER, logging.INFO) as logs:
-            log_comparison(results)
-        _, metric_row = (line.split() for line in logs.output)
-        self.assertEqual(metric_row[-3:], ["det3d/mAP_0m_121m", "nan", "0.4400"])
+        for torch_map, tensorrt_map, columns in (
+            (math.nan, 0.44, ["nan", "0.4400"]),
+            (0.45, math.nan, ["0.4500", "nan"]),
+        ):
+            with self.subTest(columns=columns):
+                results = [
+                    _result(EvaluationBackend.DEPLOYED_TORCH, mean_ap=torch_map),
+                    _result(EvaluationBackend.TENSORRT, mean_ap=tensorrt_map),
+                ]
+                with self.assertLogs(_LOGGER, logging.INFO) as logs:
+                    log_comparison(results)
+                _, metric_row = (line.split() for line in logs.output)
+                self.assertEqual(metric_row[-3:], ["det3d/mAP_0m_121m", *columns])
 
 
 if __name__ == "__main__":
