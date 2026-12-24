@@ -156,8 +156,8 @@ class TestCheckExportCanBeEvaluated(unittest.TestCase):
         """
         cases = (
             (_NoGraphsModel, "deploy.evaluation needs the deployment graphs of _NoGraphsModel"),
-            (_NoDecodingModel, "deploy.evaluation scores the deployed outputs of _NoDecodingModel"),
-            (UnscoredModel, "deploy.evaluation scores the test split, but UnscoredModel has no"),
+            (_NoDecodingModel, "deploy.evaluation .*_NoDecodingModel.* implement decode_deployed"),
+            (UnscoredModel, "deploy.evaluation .*UnscoredModel has no metric suite .* at test"),
         )
         for model_type, message in cases:
             with self.subTest(model=model_type.__name__):
