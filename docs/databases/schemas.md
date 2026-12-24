@@ -94,7 +94,7 @@ sweeps:
 | `lidar_sensor_to_ego_pose_matrix`              | `Array(Float32, 4x4)` | Transform from the `box3d_coordinate` frame to the ego pose    |
 | `lidar_frame_ego_pose_to_global_matrix`        | `Array(Float32, 4x4)` | Ego-to-global transform for this frame                         |
 | `lidar_sensor_to_lidar_sweep_matrix`           | `Array(Float32, 4x4)` | Transform from the current point file to this point file       |
-| `box3d_coordinate_to_lidar_sensor_matrix`      | `Array(Float32, 4x4)` | Transform from the `box3d_coordinate` frame to this point file |
+| `box3d_coordinate_to_lidar_sensor_matrix`      | `Array(Float32, 4x4)` | `box3d_coordinate` frame at the time of this frame to its file |
 | `lidar_pointcloud_semantic_mask_relative_path` | `String`              | LiDAR segmentation mask path, relative to the root (or null)   |
 | `lidar_pointcloud_t4pack_frame`                | `Struct`              | Location in its t4pack file (or null), see below               |
 
@@ -114,7 +114,16 @@ kept in the sensor frame the point clouds are stored in, x right and y forward. 
 frame moves the center, the yaw and the velocity of a box and leaves its length and width
 alone. Every lidar frame of a record declares the way to the sensor frame of its point file in
 `box3d_coordinate_to_lidar_sensor_matrix`, and the point loaders move the points into the frame of
-the parquet. The sweep transforms stay between the sensor frames of the point files.
+the parquet. The matrix of a lidar frame starts from the frame of the parquet at the time of that
+lidar frame, so only the one of the current lidar frame starts from the frame of the boxes. The
+sweep transforms stay between the sensor frames of the point files: a sweep reaches the frame of
+the boxes by the inverse of its `lidar_sensor_to_lidar_sweep_matrix` composed with
+`box3d_coordinate_to_lidar_sensor_matrix` of the current lidar frame.
+
+Every bound a task gives in the frame of its points follows `box3d_coordinate`. The bundled
+nuScenes task configs assume `lidar_forward`: their z range is about the lidar, and the ego box is
+`ego/renault_zoe`. A database in the `ego` frame takes `ego/renault_zoe_ego` and a z range from
+the ground.
 
 Every blob path of a record (point clouds, source indexes, semantic masks and the
 `image_relative_path` of the image frames) is stored relative to the root of the database that

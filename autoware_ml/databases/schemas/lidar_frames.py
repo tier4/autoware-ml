@@ -100,11 +100,14 @@ class LidarFrameDataModel(BaseModel, DataModelInterface):
       lidar_sensor_to_lidar_sweep_matrix: Transformation matrix from the frame the pointcloud of
         the current lidar frame is stored in to the frame the pointcloud of this lidar frame is
         stored in. The identity for the current lidar frame.
-      box3d_coordinate_to_lidar_sensor_matrix: Transformation matrix from the coordinate of the
-        3D boxes of the record, which its camera projections start from too, to the frame the
-        pointcloud file of this lidar frame stores its points in. The point loader applies its inverse to the points of
-        the file to bring them into the frame of the parquet. The identity when the file already
-        stores its points in the frame of the parquet.
+      box3d_coordinate_to_lidar_sensor_matrix: Transformation matrix from the frame of the
+        parquet, at the time of this lidar frame, to the frame the pointcloud file of this lidar
+        frame stores its points in. For the current lidar frame it starts at the frame of the 3D
+        boxes and the camera projections of the record, and the point loader applies its inverse
+        to the points of the file to bring them into that frame. A sweep is brought there by the
+        inverse of its ``lidar_sensor_to_lidar_sweep_matrix`` composed with this matrix of the
+        current lidar frame, not by its own. The identity when the file already stores its
+        points in the frame of the parquet.
       lidar_pointcloud_semantic_mask_relative_path: Lidar pointcloud semantic mask path,
         relative to the root of the database. Set to None if it's not available.
       lidar_pointcloud_t4pack_frame: Location of the frame in the t4pack file of its channel,

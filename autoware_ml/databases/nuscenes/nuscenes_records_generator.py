@@ -274,15 +274,15 @@ class NuScenesRecordsGenerator:
         # NuScenes.box_velocity() returns velocity in the **global** frame, unlike the boxes,
         # which are already in the frame of the parquet.
         global_to_ego_rotation = lidar_frame_ego_pose_to_global_matrix[:3, :3].T
-        ego_to_sensor_rotation = lidar_sensor_to_ego_pose_matrix[:3, :3].T
-        global_to_sensor_rotation = ego_to_sensor_rotation @ global_to_ego_rotation
+        ego_to_parquet_frame_rotation = lidar_sensor_to_ego_pose_matrix[:3, :3].T
+        global_to_parquet_frame_rotation = ego_to_parquet_frame_rotation @ global_to_ego_rotation
 
         boxes_3d_data_model = []
         for box3d in boxes_3d:
             sample_annotation_record = self.nusc.get("sample_annotation", box3d.token)
             velocity = self.nusc.box_velocity(box3d.token)
             velocity = np.nan_to_num(velocity, nan=0.0)
-            velocity = global_to_sensor_rotation @ velocity
+            velocity = global_to_parquet_frame_rotation @ velocity
 
             # Convert the box3d to the Box3DFieldIndex format.
             box3d_params = np.asarray(
@@ -443,12 +443,13 @@ class NuScenesRecordsGenerator:
         self, lidar_sensor_to_ego_pose_matrix: Float64[np.ndarray, "4 4"]
     ) -> Float64[np.ndarray, "4 4"]:
         """
-        Transformation from the new frame to the original one: it takes a point given in the
-        frame of the parquet (``lidar_forward`` or ``ego``, x forward) and returns it in the
-        sensor frame of LIDAR_TOP (y forward), the frame the lidar file stores its points in.
+        Transformation from the frame of the parquet to the sensor frame of the point file: it
+        takes a point given in the frame of the parquet (``lidar_forward`` or ``ego``, x
+        forward) and returns it in the sensor frame of LIDAR_TOP (y forward), the frame the
+        lidar file stores its points in.
 
         The point loader applies the inverse to the points it reads from the file, which moves
-        them from the original frame into the frame of the parquet.
+        them from the sensor frame of the point file into the frame of the parquet.
 
         Args:
           lidar_sensor_to_ego_pose_matrix: Mounting of the lidar, from its sensor frame to the
