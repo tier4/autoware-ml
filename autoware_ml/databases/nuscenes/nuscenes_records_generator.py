@@ -407,7 +407,7 @@ class NuScenesRecordsGenerator:
             lidar_pointcloud_relative_path=self.relative_to_database_root(lidar_path),
             lidar_pointcloud_source_relative_path=None,
             lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-            lidar_sensor_to_ego_pose_matrix=self.lidar_sensor_to_ego_pose_matrix(
+            lidar_sensor_to_ego_pose_matrix=self.box3d_coordinate_to_ego_pose_matrix(
                 lidar_sensor_to_ego_matrix
             ),
             lidar_frame_ego_pose_to_global_matrix=lidar_frame_ego_pose_to_global_matrix,
@@ -419,7 +419,7 @@ class NuScenesRecordsGenerator:
         )
         return lidar_frame_data_model, box3d
 
-    def lidar_sensor_to_ego_pose_matrix(
+    def box3d_coordinate_to_ego_pose_matrix(
         self, lidar_sensor_to_ego_pose_matrix: Float64[np.ndarray, "4 4"]
     ) -> Float64[np.ndarray, "4 4"]:
         """
@@ -588,7 +588,7 @@ class NuScenesRecordsGenerator:
                     lidar_pointcloud_relative_path=lidar_sweep_pointcloud_path,
                     lidar_pointcloud_source_relative_path=None,
                     lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-                    lidar_sensor_to_ego_pose_matrix=self.lidar_sensor_to_ego_pose_matrix(
+                    lidar_sensor_to_ego_pose_matrix=self.box3d_coordinate_to_ego_pose_matrix(
                         current_lidar_sensor_to_ego_matrix
                     ),
                     lidar_frame_ego_pose_to_global_matrix=lidar_sweep_frame_ego_pose_to_global_matrix,
@@ -817,7 +817,7 @@ class NuScenesRecordsGenerator:
             current_lidar_cs_record = self.nusc.get(
                 "calibrated_sensor", current_lidar_sd_record["calibrated_sensor_token"]
             )
-            current_lidar_sensor_to_ego_pose_matrix = self.lidar_sensor_to_ego_pose_matrix(
+            current_lidar_sensor_to_ego_pose_matrix = self.box3d_coordinate_to_ego_pose_matrix(
                 convert_quaternion_to_matrix(
                     rotation_quaternion=Quaternion(current_lidar_cs_record["rotation"]),
                     translation=np.asarray(
