@@ -91,7 +91,7 @@ sweeps:
 | `lidar_pointcloud_relative_path`               | `String`              | Point cloud file path, relative to the database root           |
 | `lidar_pointcloud_source_relative_path`        | `String`              | Per-point source index path, relative to the root (or null)    |
 | `lidar_pointcloud_num_features`                | `Int32`               | Number of features per point (configured on the database)      |
-| `lidar_sensor_to_ego_pose_matrix`              | `Array(Float32, 4x4)` | Transform from the `box3d_coordinate` frame to the ego pose    |
+| `box3d_coordinate_to_ego_pose_matrix`          | `Array(Float32, 4x4)` | Transform from the `box3d_coordinate` frame to the ego pose    |
 | `lidar_frame_ego_pose_to_global_matrix`        | `Array(Float32, 4x4)` | Ego-to-global transform for this frame                         |
 | `lidar_sensor_to_lidar_sweep_matrix`           | `Array(Float32, 4x4)` | Transform from the current point file to this point file       |
 | `box3d_coordinate_to_lidar_sensor_matrix`      | `Array(Float32, 4x4)` | `box3d_coordinate` frame at the time of this frame to its file |
@@ -99,10 +99,10 @@ sweeps:
 | `lidar_pointcloud_t4pack_frame`                | `Struct`              | Location in its t4pack file (or null), see below               |
 
 The parquet has one frame: the boxes, the lidar to camera projections,
-`lidar_sensor_to_ego_pose_matrix` and `box3d_coordinate_to_lidar_sensor_matrix` start from it. For the
-T4 databases it is the frame of the merged cloud, base_link, which is also the frame of the point
-files, so `box3d_coordinate_to_lidar_sensor_matrix` is the identity. The nuScenes database chooses it
-with `box3d_coordinate`:
+`box3d_coordinate_to_ego_pose_matrix` and `box3d_coordinate_to_lidar_sensor_matrix` start from it.
+For the T4 databases it is the frame of the merged cloud, base_link, which is also the frame of the
+point files, so `box3d_coordinate_to_lidar_sensor_matrix` is the identity. The nuScenes database
+chooses it with `box3d_coordinate`:
 
 | `box3d_coordinate` | Frame of the parquet                                                       |
 | ------------------ | -------------------------------------------------------------------------- |

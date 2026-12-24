@@ -434,7 +434,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         forward_to_ego = np.eye(4)
         forward_to_ego[:3, 3] = _LIDAR_TRANSLATION
         np.testing.assert_allclose(
-            lidar_frame.lidar_sensor_to_ego_pose_matrix, forward_to_ego, atol=1e-9
+            lidar_frame.box3d_coordinate_to_ego_pose_matrix, forward_to_ego, atol=1e-9
         )
         np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_lidar_sweep_matrix, np.eye(4))
         np.testing.assert_array_equal(
@@ -457,7 +457,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         )
         self.assertEqual(box.box3d_coordinate, CoordinateSystem.EGO.name)
         lidar_frame = record.lidar_frame_data_models[0]
-        np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_ego_pose_matrix, np.eye(4))
+        np.testing.assert_array_equal(lidar_frame.box3d_coordinate_to_ego_pose_matrix, np.eye(4))
         np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_lidar_sweep_matrix, np.eye(4))
         ego_to_sensor = lidar_frame.box3d_coordinate_to_lidar_sensor_matrix
         np.testing.assert_allclose(
@@ -512,7 +512,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         self.assertGreater(abs(velocity[1]), 0.2)
         lidar_frame = record.lidar_frame_data_models[0]
         np.testing.assert_allclose(
-            lidar_frame.lidar_sensor_to_ego_pose_matrix @ [10.0, -2.0, -1.0, 1.0],
+            lidar_frame.box3d_coordinate_to_ego_pose_matrix @ [10.0, -2.0, -1.0, 1.0],
             mounting @ [2.0, 10.0, -1.0, 1.0],
             atol=1e-9,
         )
@@ -551,7 +551,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
         self.assertGreater(abs(yaw), 0.04)
         np.testing.assert_allclose(box.box3d_params[7:], [_SPEED, 0.0, 0.0], atol=1e-9)
         lidar_frame = record.lidar_frame_data_models[0]
-        np.testing.assert_array_equal(lidar_frame.lidar_sensor_to_ego_pose_matrix, np.eye(4))
+        np.testing.assert_array_equal(lidar_frame.box3d_coordinate_to_ego_pose_matrix, np.eye(4))
         np.testing.assert_allclose(
             lidar_frame.box3d_coordinate_to_lidar_sensor_matrix @ center,
             [2.0, 10.0, -1.0, 1.0],
@@ -585,7 +585,7 @@ class TestNuScenesRecordFrame(unittest.TestCase):
                     sweep.lidar_sensor_to_lidar_sweep_matrix, current_to_sweep, atol=1e-9
                 )
                 np.testing.assert_allclose(
-                    sweep.lidar_sensor_to_ego_pose_matrix, frame_to_ego, atol=1e-9
+                    sweep.box3d_coordinate_to_ego_pose_matrix, frame_to_ego, atol=1e-9
                 )
                 np.testing.assert_allclose(
                     sweep.box3d_coordinate_to_lidar_sensor_matrix @ frame_point,
