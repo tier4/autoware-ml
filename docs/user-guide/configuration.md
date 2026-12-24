@@ -319,7 +319,7 @@ deploy:
             max_shape: [1, 5, 2160, 3840]
 
   evaluation:
-    enabled: true  # Score the export on ground truth, off by default
+    enabled: false  # Set to true to score the export on ground truth
     split: test
     num_samples: -1  # The whole split
 ```

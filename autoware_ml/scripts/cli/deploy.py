@@ -45,7 +45,6 @@ from autoware_ml.deployment.evaluation.export_evaluation import (
     check_export_can_be_evaluated,
     evaluate_export,
 )
-from autoware_ml.deployment.evaluation.report import flatten_results
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.loggers.run import RunContext, resolve_deploy_lineage, write_run_records
 from autoware_ml.utils.onnx_meta import release_to_model_version
@@ -217,10 +216,10 @@ def run_deploy(cfg: DictConfig) -> None:
             )
             output_dir = _export(cfg, config_name, model, export_specs, release, run=run)
             if evaluation_cfg.enabled:
-                results = evaluate_export(
+                for result in evaluate_export(
                     evaluation_cfg, model, datamodule, output_dir, plugin_libraries
-                )
-                trainer_logger.log_metrics(flatten_results(results), step=0)
+                ):
+                    trainer_logger.log_metrics(result.log_dict(), step=0)
 
 
 def _build(
