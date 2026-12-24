@@ -146,7 +146,7 @@ def write_results_json(
             # NaN (a class without ground truth) and infinity are not JSON; null is.
             "metrics": {
                 name: value if math.isfinite(value) else None
-                for name, value in sorted(result.log_dict().items())
+                for name, value in result.log_dict().items()
             },
         }
         for result in results
