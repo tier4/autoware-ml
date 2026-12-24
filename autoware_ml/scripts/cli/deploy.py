@@ -219,7 +219,7 @@ def run_deploy(cfg: DictConfig) -> None:
                 for result in evaluate_export(
                     evaluation_cfg, model, datamodule, output_dir, plugin_libraries
                 ):
-                    trainer_logger.log_metrics(result.log_dict(), step=0)
+                    trainer_logger.log_metrics(result.log_dict())
 
 
 def _build(
