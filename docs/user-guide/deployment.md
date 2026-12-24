@@ -477,7 +477,8 @@ as in the deploy; the two ways differ in what they run on and where they report:
 | Reported in  | the deploy run and `evaluation.json` | a test run, without a loss                    |
 
 The run parameters `deployed_test/backend` and `deployed_test/artifacts_dir` tell
-what a test run scored.
+what a test run scored. Its `test/batch_forward_time_*` is the wall time of a test
+step with one sample, not the latency of the engines.
 
 The command forces one sample per batch and `trainer.precision=32-true`; the
 engines keep the precision they were built with. The run refuses a model without
