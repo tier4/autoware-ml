@@ -22,7 +22,7 @@ import logging
 from enum import StrEnum
 from importlib.metadata import version
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import click
 import typer
@@ -501,7 +501,7 @@ def test(
         ),
     ] = False,
     deployed: Annotated[
-        str | None,
+        Literal["tensorrt", "deployed_torch"] | None,
         typer.Option(
             "--deployed",
             help="Evaluate the deployed function of the model instead of its forward pass, with "

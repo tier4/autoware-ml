@@ -821,6 +821,19 @@ class TestDeployedTestOptions(unittest.TestCase):
             "+deployed_test.artifacts_dir=exports", self._overrides("--artifacts-dir", "exports")
         )
 
+    def test_an_unknown_backend_starts_no_run(self) -> None:
+        """Test that a misspelled backend is refused before the entrypoint records a run.
+
+        Input: ``--deployed torch``.
+        Expected: a usage error, and the entrypoint is not started.
+        Check: the exit code and the calls of the entrypoint.
+        """
+        options = ["--config-name", SAMPLE_CONFIG_NAME, "--weights", "det3d.ckpt"]
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            result = CliRunner().invoke(app, ["test", *options, "--deployed", "torch"])
+        self.assertEqual(result.exit_code, 2, result.output)
+        run_lazy_script_mock.assert_not_called()
+
 
 class TestCliRuntime:
     def test_run_hydra_entrypoint_uses_runtime_script_argv_for_distributed_launches(self) -> None:
