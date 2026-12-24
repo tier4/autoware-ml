@@ -267,7 +267,7 @@ class TestReports(unittest.TestCase):
             self.assertFalse((Path(directory) / RESULTS_FILE_NAME).exists())
 
     def test_no_results_give_a_file_without_results(self) -> None:
-        """Test that the file of no results is empty, not an error.
+        """Test that no results give a file with an empty list of results, not an error.
 
         Input: an empty list of results and one setting.
         Expected: a file with the setting and no result.

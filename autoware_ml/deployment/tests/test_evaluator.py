@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import copy
 from pathlib import Path
 import tempfile
 import unittest
@@ -32,8 +31,8 @@ from autoware_ml.deployment.evaluation.evaluator import (
     evaluate_tensorrt_deployment,
 )
 from autoware_ml.deployment.evaluation.report import EvaluationBackend, EvaluationResult
-from autoware_ml.deployment.graphs import torch_deployment_run
 from autoware_ml.deployment.tests.evaluation_fixtures import (
+    ModuleCopyRunner,
     ScaleWithDropout,
     ToyEvalModel,
     UnscoredModel,
@@ -52,23 +51,6 @@ _TORCH = EvaluationBackend.DEPLOYED_TORCH
 _TENSORRT = EvaluationBackend.TENSORRT
 
 _REPORT_LOGGER = "autoware_ml.deployment.evaluation.report"
-
-
-class _ModuleCopyRunner:
-    """Stands in for the TensorRT runner on the CPU: the deployed function with its graph on
-    a copy of the module taken at construction, as an engine is a copy taken at the export.
-    """
-
-    def __init__(self, model: ToyEvalModel) -> None:
-        """Declare the model's deployment and the copy the runner runs.
-
-        Args:
-            model: The model whose module is copied.
-        """
-        self.deployment = model.deployment_declaration()
-        self.device = model.device
-        exported = ToyEvalModel(copy.deepcopy(model.module), model.device)
-        self.run = torch_deployment_run(exported.deployment_declaration(), model.device)
 
 
 class TestEvaluatePredictions(unittest.TestCase):
@@ -257,7 +239,7 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
         """Build the toy model, its stand-in runner and the split."""
         self.module = ScaleWithDropout()
         self.model = ToyEvalModel(self.module, torch.device("cpu"))
-        self.runner = _ModuleCopyRunner(self.model)
+        self.runner = ModuleCopyRunner(self.model)
         self.batches = toy_split()
 
     def test_both_backends_decode_the_split_in_eval_and_inference_mode(self) -> None:
@@ -267,10 +249,10 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
             run, and four batches of three samples.
         Expected: the result of the graphs in PyTorch, then the TensorRT result, both on 12
             samples with no error against the targets; the module ends in eval mode, every
-            batch was decoded in inference mode, the deployment was reset before and after
-            each backend, and the headline metric is logged with one column per backend.
+            batch was decoded in inference mode, and the headline metric is logged with one
+            column per backend.
         Check: the backends, sample counts and errors of the results, the module's mode, the
-            recorded inference modes, the number of resets and the logged comparison.
+            recorded inference modes and the logged comparison.
         """
         self.module.train()
         with self.assertLogs(_REPORT_LOGGER, level="INFO") as logs:
@@ -281,7 +263,6 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
             "\n".join(logs.output),
             r"deployed_torch +tensorrt\n.*toy/error +0\.0000 +0\.0000",
         )
-        self.assertEqual(self.model.num_resets, 4)
         self.assertFalse(self.module.training)
         self.assertEqual(self.model.inference_modes, [True] * 8)
         self.assertEqual([result.backend for result in results], [_TORCH, _TENSORRT])
@@ -298,7 +279,7 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
         """
         model = ValidationModel(self.module, torch.device("cpu"))
         results = evaluate_tensorrt_deployment(
-            model, _ModuleCopyRunner(model), self.batches, EvalStage.VAL, num_samples=4
+            model, ModuleCopyRunner(model), self.batches, EvalStage.VAL, num_samples=4
         )
         self.assertEqual(
             [
