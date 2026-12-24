@@ -190,13 +190,13 @@ class TestEvaluatePredictions(unittest.TestCase):
         """Test that the sample count and the limit leave out the samples that are not scored.
 
         Input: four batches of three samples of which one is a padding slot or a frame
-            between key frames, without a limit and with a limit of four samples.
+            between key frames, without a limit and with a limit of three samples.
         Expected: eight samples over the whole split; two batches, four samples, under the
-            limit, where counting every sample would stop at six.
+            limit, where counting every sample would stop after the first batch.
         Check: the sample count of both results, for each limit.
         """
         batches = toy_split(num_unsupervised=1)
-        for num_samples, expected in ((-1, 8), (4, 4)):
+        for num_samples, expected in ((-1, 8), (3, 4)):
             with self.subTest(num_samples=num_samples):
                 results = self._evaluate(dataloader=batches, num_samples=num_samples)
                 self.assertEqual([result.num_samples for result in results], [expected] * 2)

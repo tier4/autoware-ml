@@ -58,7 +58,7 @@ class EvaluationResult:
         backend: What ran the deployed function.
         split: The evaluated split.
         num_samples: Number of evaluated samples.
-        metrics: The value of every metric, keyed as the suites report it.
+        metrics: The values of the suites, each under its prefix.
         headline_keys: The keys of ``metrics`` that :func:`log_comparison` shows.
     """
 
@@ -146,7 +146,7 @@ def write_results_json(
             # NaN (a class without ground truth) and infinity are not JSON; null is.
             "metrics": {
                 name: value if math.isfinite(value) else None
-                for name, value in sorted(result.log_dict().items())
+                for name, value in result.log_dict().items()
             },
         }
         for result in results
