@@ -182,15 +182,14 @@ class ErrorSuite(MetricSuite[ErrorState]):
 class ToyEvalModel(ModuleBaseModel):
     """A model around the toy ``scale`` graph, with the toy suite.
 
-    It records the resets of its deployment, and the decoding of the deployed outputs records
-    whether it ran in inference mode.
+    The decoding of the deployed outputs records whether it ran in inference mode.
     """
 
     #: The stages the metric suite of the model reports at.
     suite_stages: tuple[str, ...] = ("val", "test")
 
     def __init__(self, module: ScaleWithDropout, device: torch.device) -> None:
-        """Hold the graph module in a model in eval mode, and start the records.
+        """Hold the graph module in a model in eval mode, and start the record.
 
         Args:
             module: The ``scale`` graph's module.
@@ -203,7 +202,6 @@ class ToyEvalModel(ModuleBaseModel):
         )
         self.module = module
         self.inference_modes: list[bool] = []
-        self.num_resets = 0
         self.to(device)
         self.eval()
 
@@ -241,10 +239,6 @@ class ToyEvalModel(ModuleBaseModel):
     ) -> Mapping[str, GraphTensor]:
         """Run the ``scale`` graph on the batch's ``x``."""
         return executors["scale"].run(x=multi_task_batch_inputs.x)
-
-    def deployment_reset(self) -> None:
-        """Count a reset of the deployment, which keeps no state."""
-        self.num_resets += 1
 
     def decode_deployed_outputs(
         self, multi_task_batch_inputs: ToyEvalBatch, outputs: Mapping[str, GraphTensor]

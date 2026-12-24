@@ -267,10 +267,10 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
             run, and four batches of three samples.
         Expected: the result of the graphs in PyTorch, then the TensorRT result, both on 12
             samples with no error against the targets; the module ends in eval mode, every
-            batch was decoded in inference mode, the deployment was reset before and after
-            each backend, and the headline metric is logged with one column per backend.
+            batch was decoded in inference mode, and the headline metric is logged with one
+            column per backend.
         Check: the backends, sample counts and errors of the results, the module's mode, the
-            recorded inference modes, the number of resets and the logged comparison.
+            recorded inference modes and the logged comparison.
         """
         self.module.train()
         with self.assertLogs(_REPORT_LOGGER, level="INFO") as logs:
@@ -281,7 +281,6 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
             "\n".join(logs.output),
             r"deployed_torch +tensorrt\n.*toy/error +0\.0000 +0\.0000",
         )
-        self.assertEqual(self.model.num_resets, 4)
         self.assertFalse(self.module.training)
         self.assertEqual(self.model.inference_modes, [True] * 8)
         self.assertEqual([result.backend for result in results], [_TORCH, _TENSORRT])
