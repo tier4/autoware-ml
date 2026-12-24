@@ -149,8 +149,8 @@ class TestCheckExportCanBeEvaluated(unittest.TestCase):
     def test_a_model_that_cannot_be_scored_is_refused(self) -> None:
         """Test that each missing piece of the model is named.
 
-        Input: a model without deployment graphs, one without
-            ``decode_deployed_outputs()`` and one without metric suites.
+        Input: a model without deployment graphs, one without ``decode_deployed_outputs()`` and
+            one whose metric suite reports at no stage.
         Expected: ValueError naming the section and what the model lacks.
         Check: the error message of each.
         """
@@ -253,7 +253,8 @@ class TestEvaluateExport(unittest.TestCase):
     def test_the_results_are_written_next_to_the_engines(self) -> None:
         """Test that the step writes its settings and both results to ``evaluation.json``.
 
-        Input: the validation split, limited to six samples.
+        Input: the validation split, limited to six samples, and a model whose suite reports at
+            that stage only.
         Expected: the dataloader of the validation split, with batch size 1; the file holds the
             settings (batch size, GPU and TensorRT version) and the entries of the two backends
             on six ``val`` samples with their metrics; its path is logged.
@@ -261,8 +262,9 @@ class TestEvaluateExport(unittest.TestCase):
             the configuration and the returned results.
         """
         cfg = EvaluationConfig(enabled=True, split="val", num_samples=6)
+        model = ValidationModel(self.module, torch.device("cuda"))
         with self.assertLogs(_LOGGER, level="INFO") as logs:
-            results = evaluate_export(cfg, self.model, self.datamodule, self.artifacts_dir)
+            results = evaluate_export(cfg, model, self.datamodule, self.artifacts_dir)
         path = self.artifacts_dir / "evaluation.json"
         self.assertIn(str(path), logs.output[-1])
         self.datamodule.build_dataloader.assert_called_once_with(
@@ -273,7 +275,7 @@ class TestEvaluateExport(unittest.TestCase):
             written["settings"],
             {
                 "batch_size": 1,
-                "device": torch.cuda.get_device_name(self.model.device),
+                "device": torch.cuda.get_device_name(model.device),
                 "tensorrt_version": tensorrt.__version__,
             },
         )
