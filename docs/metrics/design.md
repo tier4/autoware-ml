@@ -442,6 +442,8 @@ predictions with the ground truth of the batch into the `EvalOutput` the suites 
 default pairs the 3D detection and the 3D segmentation predictions, each with the ground truth
 of its task, and the shared builders pass through the per-frame metadata the dataset supplies
 (ego pose, scene token, lanelet map path). A model that decodes its outputs needs nothing else.
+A run that scores the deployed function decodes with `decode_deployed_outputs()` instead, and
+everything after the decoding is the same.
 
 A model overrides `build_eval_output()` only when its evaluation differs from its predictions.
 `PTv3Det3DSeg3DModel` does, to score the boxes on the frames with detection annotations only:

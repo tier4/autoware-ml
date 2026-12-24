@@ -156,6 +156,51 @@ class TestDecodeDeployedOutputs(unittest.TestCase):
             _PointSumModel().decode_deployed_outputs(_batch_inputs(), {})
 
 
+class _DeployedPointSumModel(_PointSumModel):
+    """The point sum model with a decoding of its deployed outputs."""
+
+    def decode_deployed_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Any
+    ) -> Any:
+        """Give the deployed sum as the prediction.
+
+        Args:
+            multi_task_batch_inputs: The batch, unused.
+            outputs: The deployed outputs.
+
+        Returns:
+            The sum.
+        """
+        del multi_task_batch_inputs
+        return outputs["sum"]
+
+
+class TestRunDeployed(unittest.TestCase):
+    """Unit tests for the steps of a model whose ``run_deployed`` is set."""
+
+    def test_only_the_test_step_runs_the_deployed_function(self) -> None:
+        """Test that a deployed run replaces ``forward()`` in the test step and nowhere else.
+
+        Input: a batch whose points sum to 12, and a model whose ``run_deployed`` gives 7.
+        Expected: the test step gives the decoded 7 as its predictions and logs nothing; the
+            validation step gives and logs the loss of ``forward()``, 12, which the checkpoint
+            callbacks of a training monitor.
+        Check: the returned values of both steps and what each logged.
+        """
+        model = _DeployedPointSumModel()
+        model.run_deployed = lambda multi_task_batch_inputs: {"sum": torch.tensor(7.0)}
+        logged: list[str] = []
+        model.log_dict = lambda values, **kwargs: logged.extend(values)
+
+        tested = model.test_step(_batch_inputs(), batch_idx=0)
+        self.assertEqual(tested, {"predictions": torch.tensor(7.0)})
+        self.assertEqual(logged, [])
+
+        validated = model.validation_step(_batch_inputs(), batch_idx=0)
+        self.assertEqual(float(validated["loss"]), 12.0)
+        self.assertEqual(logged, ["val/loss"])
+
+
 def test_setup_accepts_a_streaming_datamodule_for_a_streaming_model() -> None:
     """
     Input: a streaming model set up with a StreamingDataModule.

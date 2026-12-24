@@ -500,6 +500,21 @@ def test(
             "single device for deterministic evaluation that avoids distributed-sampler padding.",
         ),
     ] = False,
+    deployed: Annotated[
+        str | None,
+        typer.Option(
+            "--deployed",
+            help="Evaluate the deployed function of the model instead of its forward pass, with "
+            "its graphs on: tensorrt (the engines in --artifacts-dir) or deployed_torch (PyTorch)",
+        ),
+    ] = None,
+    artifacts_dir: Annotated[
+        str | None,
+        typer.Option(
+            "--artifacts-dir",
+            help="Directory of the TensorRT engines for --deployed tensorrt",
+        ),
+    ] = None,
 ) -> None:
     """Run model evaluation through the Hydra-backed test entrypoint.
 
@@ -512,11 +527,18 @@ def test(
     the distributed-sampler padding that slightly skews multi-GPU metrics. Pass
     ``--use-config-devices`` to honor ``trainer.devices`` from the config instead.
 
+    Pass ``--deployed`` to evaluate the deployed function of the model, on engines a deploy built
+    or in PyTorch, with the same data and metrics. It runs one sample per batch, as the Autoware
+    nodes do, and without the mixed precision of the trainer.
+
     Args:
         ctx: Typer context containing additional Hydra overrides.
         config_name: Config name or config file path to evaluate.
         weights: One or more checkpoint paths to load into the model for evaluation.
         use_config_devices: Keep the config's ``trainer.devices`` instead of forcing one device.
+        deployed: What runs the graphs of the deployed function, ``None`` to evaluate the
+            model's forward pass.
+        artifacts_dir: Directory of the engines, for the ``tensorrt`` backend only.
     """
     if not weights:
         raise typer.BadParameter("--weights <path> (repeatable) must be specified.")
@@ -526,6 +548,14 @@ def test(
     if not use_config_devices:
         # Applied after the user's extra args, so it wins: test defaults to one device.
         hydra_overrides.append("++trainer.devices=1")
+    if deployed is not None:
+        hydra_overrides += [
+            f"+deployed_test.backend={deployed}",
+            "++datamodule.test_dataloader.batch_size=1",
+            "++trainer.precision=32-true",
+        ]
+    if artifacts_dir is not None:
+        hydra_overrides.append(f"+deployed_test.artifacts_dir={artifacts_dir}")
     primary_checkpoint = weights[-1]
 
     run_lazy_script(

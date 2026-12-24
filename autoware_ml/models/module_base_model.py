@@ -40,6 +40,7 @@ from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
 from autoware_ml.deployment.graphs import (
     DeploymentDeclaration,
     DeploymentGraph,
+    DeploymentRun,
     GraphExecutor,
     build_export_specs_from_deployment,
 )
@@ -92,6 +93,11 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     frames. A model whose losses leave out the frames between key frames, which carry no
     annotations, sets ``skips_unsupervised_frames``, and only such a model takes a batch holding
     such frames outside of prediction.
+
+    A test run scores :meth:`forward`. While ``run_deployed`` is set, it scores the deployed
+    function that ``run_deployed`` runs on a backend instead. The
+    :class:`~autoware_ml.deployment.evaluation.deployed_test_callback.DeployedTest` callback sets
+    it for the duration of a test run.
     """
 
     requires_streaming: ClassVar[bool] = False
@@ -132,6 +138,7 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         )
         self.scheduler_config = dict(scheduler_config) if scheduler_config else {}
         self.log_dict_configs = log_dict_configs
+        self.run_deployed: DeploymentRun | None = None
 
     def setup(self, stage: str) -> None:
         """Check the datamodule against the needs of the model.
@@ -416,6 +423,9 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     ) -> dict[str, Any]:
         """Test step.
 
+        While ``run_deployed`` is set, the step runs the deployed function in place of
+        :meth:`forward`. It then logs no loss, which only the outputs of :meth:`forward` give.
+
         Args:
             multi_task_batch_inputs: Inputs/features from multiple samples in the current batch
                 required for the model.
@@ -423,8 +433,16 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
 
         Returns:
             Dictionary with at least a ``"loss"`` key and a ``"model_outputs"``
-            key containing the raw forward outputs.
+            key containing the raw forward outputs, or with only a ``"predictions"`` key
+            containing the decoded outputs of the deployed function.
         """
+        if self.run_deployed is not None:
+            deployed_outputs = self.run_deployed(multi_task_batch_inputs)
+            return {
+                "predictions": self.decode_deployed_outputs(
+                    multi_task_batch_inputs, deployed_outputs
+                )
+            }
         metrics, outputs = self._core_step(
             multi_task_batch_inputs,
             step_prefix=SplitType.TEST.value,

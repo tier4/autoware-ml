@@ -450,6 +450,9 @@ The base class handles:
   test decodes the outputs with `decode_outputs()` and feeds `build_eval_output()` into the
   attached metric suites
 - **Predict step** - Runs forward and formats predictions via `decode_outputs()`
+- **Deployed test runs** - While `run_deployed` is set, the test step runs it in place of
+  `forward()` and decodes with `decode_deployed_outputs()`. The `DeployedTest` callback sets it
+  for a [test of an export](../user-guide/deployment.md#scoring-an-existing-export)
 - **Export contract** - Derives one export specification per declared graph by running
   `deployment_forward()` once on the model inputs
 

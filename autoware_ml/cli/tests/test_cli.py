@@ -17,6 +17,7 @@
 import os
 import subprocess
 import sys
+import unittest
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -766,6 +767,59 @@ class TestCliCommands:
 
         assert exit_info.value.code == 1
         assert "A command is required" in capsys.readouterr().err
+
+
+class TestDeployedTestOptions(unittest.TestCase):
+    """The options of ``autoware-ml test`` that score the deployed function of the model."""
+
+    def _overrides(self, *options: str) -> list[str]:
+        """Give the Hydra overrides the test command adds for its options.
+
+        Args:
+            *options: The options after the config name and the weights.
+
+        Returns:
+            The overrides.
+        """
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            result = CliRunner().invoke(
+                app,
+                ["test", "--config-name", SAMPLE_CONFIG_NAME, "--weights", "det3d.ckpt", *options],
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        return run_lazy_script_mock.call_args.kwargs["hydra_overrides"]
+
+    def test_the_run_is_configured_as_the_deployment_runs(self) -> None:
+        """Test that the options win over a configuration for the checkpoint.
+
+        Input: ``--deployed tensorrt --artifacts-dir exports``, on a config whose test loads
+            four samples per batch in mixed precision.
+        Expected: the composed config names the backend and the engines, and tests one sample
+            per batch in full precision.
+        Check: the ``deployed_test`` section, the batch size and the precision.
+        """
+        overrides = self._overrides("--deployed", "tensorrt", "--artifacts-dir", "exports")
+        extra_args = ["datamodule.test_dataloader.batch_size=4", "trainer.precision=bf16-mixed"]
+        GlobalHydra.instance().clear()
+        with initialize_config_dir(version_base=None, config_dir=str(CONFIGS_ROOT)):
+            cfg = compose(
+                config_name=f"tasks/{SAMPLE_CONFIG_NAME}", overrides=extra_args + overrides
+            )
+        self.assertEqual(cfg.deployed_test, {"backend": "tensorrt", "artifacts_dir": "exports"})
+        self.assertEqual(cfg.datamodule.test_dataloader.batch_size, 1)
+        self.assertEqual(cfg.trainer.precision, "32-true")
+
+    def test_engines_without_a_backend_are_handed_on(self) -> None:
+        """Test that a forgotten ``--deployed`` does not silently test the checkpoint.
+
+        Input: ``--artifacts-dir exports`` alone.
+        Expected: the directory reaches the ``deployed_test`` section, which the test entrypoint
+            refuses without a backend.
+        Check: the overrides.
+        """
+        self.assertIn(
+            "+deployed_test.artifacts_dir=exports", self._overrides("--artifacts-dir", "exports")
+        )
 
 
 class TestCliRuntime:

@@ -43,6 +43,7 @@ from autoware_ml.builders.model_builder import (
     build_weight_checkpoint_paths,
 )
 from autoware_ml.datamodule.data_module import DataModule
+from autoware_ml.deployment.evaluation.deployed_test_callback import DeployedTest
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.loggers.run import RunContext, resolve_parent_run_id, write_run_records
 from autoware_ml.utils.runtime import (
@@ -101,6 +102,9 @@ def run_evaluation(
 ) -> list[dict[str, Any]]:
     """Build the data module, the model and the trainer, then evaluate.
 
+    With a ``deployed_test`` section, the run scores the deployed function of the model on the
+    backend the section names, see :class:`DeployedTest`.
+
     Args:
         cfg: Hydra configuration
         weight_paths: Checkpoint paths loaded into the model
@@ -110,6 +114,9 @@ def run_evaluation(
     Returns:
         Per-dataloader metric dictionaries reported by the trainer.
     """
+    # First, so that a wrong section stops the run before anything is built.
+    deployed_test = DeployedTest.from_cfg(cfg)
+
     # Build datamodule
     datamodule = build_datamodule(cfg)
 
@@ -127,6 +134,8 @@ def run_evaluation(
 
     logger.info("Instantiating callbacks...")
     callbacks = instantiate_callbacks(cfg, logger_enabled=trainer_logger is not None)
+    if deployed_test is not None:
+        callbacks.append(deployed_test)
 
     logger.info("Instantiating trainer...")
     trainer_root_dir = run.artifact_dir if run is not None else cfg.experiment_run_dir

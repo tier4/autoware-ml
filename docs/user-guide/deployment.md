@@ -463,6 +463,48 @@ a split without dataloader settings, a dataset source or records each stop the
 deploy. An evaluation that fails later leaves the exported artifacts in place.
 Either way the deploy run ends as `FAILED`.
 
+### Scoring an Existing Export
+
+The step above scores the engines the deploy has just built. To score engines
+that already exist, or one backend alone, pass `--deployed` to the test command:
+
+```bash
+autoware-ml test --config-name <task>/<model>/<config> \
+    --weights <checkpoint the engines were built from> \
+    --deployed tensorrt \
+    --artifacts-dir <directory of the .engine files>
+```
+
+Engines with custom ops, such as those of BEVFusion and PTv3, need the
+[`deploy.tensorrt.plugin_libraries`](#tensorrt-settings) of their build here too.
+
+`--deployed deployed_torch` runs the graphs in PyTorch and takes no
+`--artifacts-dir`. Either way the test loop of the trainer runs
+`deployment_forward()` in place of `forward()`, from one deployment reset on, and
+decodes its outputs with `decode_deployed_outputs()`. A backend scores the same
+as in the deploy; the two ways differ in what they run on and where they report:
+
+|              | `deploy.evaluation`                  | `autoware-ml test --deployed`                 |
+| ------------ | ------------------------------------ | --------------------------------------------- |
+| Engines      | those the deploy has just built      | those in `--artifacts-dir`                    |
+| Backends     | both, side by side                   | one per run                                   |
+| Split        | `test` or `val`                      | `test`                                        |
+| Fewer frames | `deploy.evaluation.num_samples`      | `trainer.limit_test_batches`                  |
+| GPUs         | one                                  | one, or more with `--use-config-devices`      |
+| Metric names | `test/tensorrt/det3d/mAP`            | `test/det3d/mAP`, as a test of the checkpoint |
+| Reported in  | the deploy run and `evaluation.json` | a test run                                    |
+
+The names of the metrics do not tell the backend, so a test run of the engines
+compares with one of the checkpoint name by name. The parameters of the run tell
+it: `deployed_test/backend` and `deployed_test/artifacts_dir`. The run logs no
+loss, which only the outputs of `forward()` give.
+
+The command forces one sample per batch and `trainer.precision=32-true`, whatever
+the config says, and the run refuses anything else. The engines keep the
+precision they were built with. The run also refuses a model without
+`deployment_graphs()`, without `decode_deployed_outputs()` or without a metric
+suite for the test split.
+
 ## Overriding at Runtime
 
 Override deployment settings from CLI:
