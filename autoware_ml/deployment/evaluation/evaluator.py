@@ -33,7 +33,6 @@ from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
 )
-from autoware_ml.deployment.engine_step import declared_deployment
 from autoware_ml.deployment.evaluation.report import (
     EvaluationBackend,
     EvaluationResult,
@@ -71,8 +70,13 @@ def deployment_to_score(
         ValueError: When the model declares no deployment graphs, does not decode its deployed
             outputs, or has no metric suite that reports at the stage.
     """
-    deployment = declared_deployment(model, section)
     model_name = type(model).__name__
+    deployment = model.deployment_declaration()
+    if deployment is None:
+        raise ValueError(
+            f"{section} needs the deployment graphs of {model_name}, which declares none. "
+            f"Implement deployment_graphs() and deployment_forward(), or disable {section}."
+        )
     if type(model).decode_deployed_outputs is ModuleBaseModel.decode_deployed_outputs:
         raise ValueError(
             f"{section} scores the deployed outputs of {model_name}, which does not "
