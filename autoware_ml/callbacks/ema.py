@@ -14,11 +14,8 @@
 
 """Exponential moving average of the model weights, with a warmup of the decay.
 
-The decay follows the ``ModelEMA`` of RT-DETR (lyuwenyu/RT-DETR@df2a96c:
-rtdetrv2_pytorch/src/optim/ema.py): it rises from 0 towards ``decay`` with a time constant
-of ``warmup_steps`` updates, reaching 63% of ``decay`` after ``warmup_steps`` updates and 99%
-after five times as many, so the average follows the model closely early in training and
-smooths it more and more later.
+The decay rises from 0 towards ``decay`` with a time constant of ``warmup_steps`` updates, so
+the average follows the model closely early in training and smooths it more later.
 """
 
 from __future__ import annotations
@@ -36,35 +33,20 @@ from torch import Tensor
 class ExponentialMovingAverage(WeightAveraging):
     """Keep an exponential moving average of the model weights and validate with it.
 
-    The ``n``-th update, counted from 1, moves every floating-point weight of the average by
+    The first update copies the model. The ``n``-th one, counted from 1, moves the average by
 
         average = d * average + (1 - d) * weight,  d = decay * (1 - exp(-n / warmup_steps))
 
-    towards the model, as a ``lerp``, so a value that does not change stays exact; integer
-    buffers, such as the batch counts of the batch norms, are copied. The first update copies
-    the model, where RT-DETR keeps about 5e-4 of the initial weights in its first update; the
-    later updates are the ones of RT-DETR.
+    with ``d = decay`` when ``warmup_steps`` is 0. One update follows every optimizer step.
+    Parameters and persistent floating-point buffers are averaged; integer and non-persistent
+    buffers are copied from the model.
 
-    Only the state a checkpoint saves is averaged: the parameters and the persistent buffers,
-    such as the running statistics of the batch norms. Non-persistent buffers are taken to be
-    values derived from the configuration, such as the anchors of the RT-DETRv2 decoder, so
-    they are copied from the model after every update: the ``lerp`` would turn the +inf that
-    masks the border anchors into NaN, and Lightning copies the average back into the model
-    for validation and when training ends. The non-persistent buffers are listed when fitting
-    begins, so a buffer registered later is not copied, and a persistent buffer holding an
-    infinite value is not supported.
+    The average keeps the dtype of the model, which must be float32 (``32-true`` or
+    ``bf16-mixed`` precision): in ``bf16-true`` its small steps round away.
 
-    The average follows the model after every optimizer step, the default of
-    ``WeightAveraging``; updates once per epoch are not supported. It is kept in the dtype of
-    the model, so the model must keep float32 weights, as ``32-true`` and ``bf16-mixed``
-    precision do: in ``bf16-true`` the small steps of the average round away and it stops
-    moving.
-
-    Lightning's ``WeightAveraging`` does the rest: the average replaces the model weights for
-    validation, a checkpoint saves it as its ``state_dict`` and the model weights as
-    ``current_model_state``, so that evaluating or exporting the checkpoint uses the average
-    and resuming continues from the model, and the average replaces the model weights when
-    training ends.
+    ``WeightAveraging`` validates with the average, saves it as the ``state_dict`` of a
+    checkpoint, with the model weights as ``current_model_state`` to resume from, and copies it
+    into the model when training ends.
     """
 
     def __init__(
@@ -77,18 +59,17 @@ class ExponentialMovingAverage(WeightAveraging):
 
         Args:
             decay: Decay the warmup converges to.
-            warmup_steps: Time constant of the warmup, in updates; one update follows every
-                optimizer step.
+            warmup_steps: Time constant of the warmup, in updates; 0 keeps the decay constant.
             use_buffers: Whether the floating-point buffers, such as the running statistics
                 of the batch norms, are averaged too, rather than copied from the model.
 
         Raises:
-            ValueError: If ``decay`` is not in [0, 1) or ``warmup_steps`` is not positive.
+            ValueError: If ``decay`` is not in [0, 1) or ``warmup_steps`` is negative.
         """
         if not 0.0 <= decay < 1.0:
             raise ValueError(f"decay must be in [0, 1), got {decay}.")
-        if warmup_steps <= 0:
-            raise ValueError(f"warmup_steps must be positive, got {warmup_steps}.")
+        if warmup_steps < 0:
+            raise ValueError(f"warmup_steps must be at least 0, got {warmup_steps}.")
         self.decay = decay
         self.warmup_steps = warmup_steps
         super().__init__(use_buffers=use_buffers, multi_avg_fn=self._update)
@@ -132,6 +113,9 @@ class ExponentialMovingAverage(WeightAveraging):
     def _copy_derived_buffers(self, pl_module: LightningModule) -> None:
         """Copy the non-persistent buffers of the model into the average.
 
+        They hold values derived from the configuration, where averaging an infinite value
+        would give NaN.
+
         Args:
             pl_module: The model.
         """
@@ -150,6 +134,8 @@ class ExponentialMovingAverage(WeightAveraging):
         Returns:
             Weight of the average in the update.
         """
+        if self.warmup_steps == 0:
+            return self.decay
         return self.decay * (1.0 - math.exp(-update / self.warmup_steps))
 
     @torch.no_grad()

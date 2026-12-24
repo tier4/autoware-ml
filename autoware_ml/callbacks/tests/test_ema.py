@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from lightning.pytorch import LightningModule, Trainer
-from lightning.pytorch.callbacks import ModelCheckpoint
+from lightning.pytorch.callbacks import EMAWeightAveraging, ModelCheckpoint, WeightAveraging
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
@@ -37,7 +37,7 @@ class _Regression(LightningModule):
         """Start the weight at 0, with a batch norm for its buffers.
 
         A non-persistent buffer holding +inf stands for values derived from the
-        configuration, such as the masked anchors of the RT-DETRv2 decoder.
+        configuration, such as masked anchors.
         """
         super().__init__()
         self.layer = nn.Linear(1, 1, bias=False)
@@ -105,6 +105,66 @@ class TestExponentialMovingAverage(unittest.TestCase):
         """
         ones = torch.ones(4, 1)
         return DataLoader(TensorDataset(ones, ones), batch_size=1)
+
+    @staticmethod
+    def _average_after_each_update(callback: WeightAveraging, num_updates: int) -> torch.Tensor:
+        """Average a random sequence of weights and batch norm means with a callback.
+
+        Args:
+            callback: The callback that averages.
+            num_updates: Number of updates.
+
+        Returns:
+            The averaged weight and running mean after each update, of shape (num_updates, 2),
+            in float64. The sequence is the same in every call.
+        """
+        module = _Regression().double()
+        callback.setup(MagicMock(), module, "fit")
+        average = callback._average_model.module
+        generator = torch.Generator().manual_seed(0)
+        averages = []
+        for weight, mean in torch.randn(
+            num_updates, 2, dtype=torch.float64, generator=generator
+        ).tolist():
+            with torch.no_grad():
+                module.layer.weight.fill_(weight)
+                module.norm.running_mean.fill_(mean)
+            callback._average_model.update_parameters(module)
+            averages.append([average.layer.weight.item(), average.norm.running_mean.item()])
+        return torch.tensor(averages, dtype=torch.float64)
+
+    def test_without_warmup_every_update_is_the_one_of_lightning(self) -> None:
+        """Test that without a warmup every update equals the one of Lightning.
+
+        Input: 50 random weights and batch norm means, averaged with ``decay=0.9`` by this
+        callback with ``warmup_steps=0`` and by ``EMAWeightAveraging``.
+        Expected: the same averages after every update, up to float64 rounding.
+        Check: the averaged weight and running mean after each update.
+        """
+        averages = self._average_after_each_update(
+            ExponentialMovingAverage(decay=0.9, warmup_steps=0), 50
+        )
+        lightning = self._average_after_each_update(EMAWeightAveraging(decay=0.9), 50)
+
+        torch.testing.assert_close(averages, lightning, rtol=0.0, atol=1e-12)
+
+    def test_long_after_the_warmup_the_average_is_the_one_of_lightning(self) -> None:
+        """Test that the average converges to the one of Lightning after the warmup.
+
+        Input: 2000 random weights and batch norm means, averaged with ``decay=0.9`` by this
+        callback with ``warmup_steps=100`` and by ``EMAWeightAveraging``. 2000 updates are 20
+        warmups, and 200 times the 10 updates the average remembers.
+        Expected: averages that differ during the warmup and agree at the end, where the decay
+        is within 0.9 * exp(-19) = 5e-9 of 0.9 over the last 100 updates.
+        Check: the largest difference over the first 100 updates and over the last 100.
+        """
+        averages = self._average_after_each_update(
+            ExponentialMovingAverage(decay=0.9, warmup_steps=100), 2000
+        )
+        lightning = self._average_after_each_update(EMAWeightAveraging(decay=0.9), 2000)
+
+        self.assertGreater((averages[:100] - lightning[:100]).abs().max().item(), 1.0)
+        torch.testing.assert_close(averages[-100:], lightning[-100:], rtol=0.0, atol=1e-6)
 
     def test_decay_rises_from_zero_towards_its_limit(self) -> None:
         """Test that the decay rises from zero towards its limit.
@@ -271,14 +331,14 @@ class TestExponentialMovingAverage(unittest.TestCase):
         self.assertTrue(torch.equal(module.val_derived[0], expected))
         self.assertTrue(torch.equal(module.derived, expected))
 
-    def test_rejects_a_decay_outside_0_to_1_and_a_non_positive_warmup(self) -> None:
-        """Test that a decay outside [0, 1) and a non-positive warmup are refused.
+    def test_rejects_a_decay_outside_0_to_1_and_a_negative_warmup(self) -> None:
+        """Test that a decay outside [0, 1) and a negative warmup are refused.
 
-        Input: ``decay=1.0``, ``decay=-0.1`` and ``warmup_steps=0``.
+        Input: ``decay=1.0``, ``decay=-0.1`` and ``warmup_steps=-1``.
         Expected: each is refused at construction.
         Check: a ValueError is raised for each.
         """
-        for decay, warmup_steps in ((1.0, 2000), (-0.1, 2000), (0.9999, 0)):
+        for decay, warmup_steps in ((1.0, 2000), (-0.1, 2000), (0.9999, -1)):
             with (
                 self.subTest(decay=decay, warmup_steps=warmup_steps),
                 self.assertRaises(ValueError),
