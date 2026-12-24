@@ -865,7 +865,7 @@ class TestCloneMetrics(unittest.TestCase):
             updated with one frame.
         Expected: one clone, empty before its update; afterwards it holds one frame and
             reports its mAP, and the model's suite still holds its own two frames.
-        Check: ``frames_seen`` of the clone and of the model's suite, and the clone's mAP.
+        Check: ``pred_boxes`` of the clone and of the model's suite, and the clone's mAP.
         """
         model = _DummyDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
         batch = {"gt_boxes": [_boxes([(0.0, 0.0)])], "gt_labels": [torch.tensor([0])]}
@@ -874,7 +874,7 @@ class TestCloneMetrics(unittest.TestCase):
             model.on_test_batch_end([_prediction([(0.0, 0.0)], [0.9], [0])], batch, index)
 
         (clone,) = model.clone_metric_suites(EvalStage.TEST)
-        self.assertEqual(int(clone.frames_seen), 0)
+        self.assertEqual(len(clone.pred_boxes), 0)
         _update(
             clone,
             predictions=[_prediction([(0.0, 0.0)], [0.9], [0])],
@@ -883,7 +883,7 @@ class TestCloneMetrics(unittest.TestCase):
         )
 
         (own,) = model._stage_suites(EvalStage.TEST)
-        self.assertEqual((int(clone.frames_seen), int(own.frames_seen)), (1, 2))
+        self.assertEqual((len(clone.pred_boxes), len(own.pred_boxes)), (1, 2))
         result = clone.result(EvalStage.TEST)
         self.assertAlmostEqual(result.metric_value(MetricKey(name="mAP")), 1.0)
 
