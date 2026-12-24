@@ -46,6 +46,7 @@ from autoware_ml.deployment.tests.evaluation_fixtures import (
     UnscoredModel,
     ValidationModel,
     build_scale_engine,
+    toy_split,
 )
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.metrics.report import MetricKey
@@ -161,30 +162,13 @@ class _ModuleCopyRunner:
         return run_deployment_in_torch(self._exported, batch, self.device)
 
 
-def _split(num_unsupervised: int) -> list[ToyEvalBatch]:
-    """Build the toy split: four batches of three samples, ``x`` from 1 to 4, targets 2x.
-
-    Args:
-        num_unsupervised: How many samples of each batch are not scored.
-
-    Returns:
-        The batches.
-    """
-    return [
-        ToyEvalBatch(
-            torch.full((3,), float(index)), torch.full((3,), 2.0 * index), num_unsupervised
-        )
-        for index in range(1, 5)
-    ]
-
-
 class TestEvaluatePredictions(unittest.TestCase):
     """Every backend is scored on its own predictions, one pass of the split each."""
 
     def setUp(self) -> None:
         """Build the toy model, the split and two backends that share a record of events."""
         self.model = ToyEvalModel(ScaleWithDropout(), torch.device("cpu"))
-        self.batches = _split(num_unsupervised=0)
+        self.batches = toy_split()
         self.events: list[str] = []
         self.exact = _SequencePredictor(2.0, self.events)
         self.off = _SequencePredictor(3.0, self.events)
@@ -333,7 +317,7 @@ class TestEvaluatePredictions(unittest.TestCase):
             limit, where counting every sample would stop at six.
         Check: the sample count of the result, for each limit.
         """
-        batches = _split(num_unsupervised=1)
+        batches = toy_split(num_unsupervised=1)
         for num_samples, expected in ((-1, 8), (4, 4)):
             with self.subTest(num_samples=num_samples):
                 (result,) = evaluate_predictions(
@@ -359,7 +343,7 @@ class TestEvaluatePredictions(unittest.TestCase):
         for name, batches, num_samples, backend in (
             ("empty", [], -1, _TORCH),
             ("limit of zero", self.batches, 0, _TORCH),
-            ("no key frame", _split(num_unsupervised=3), -1, _TORCH),
+            ("no key frame", toy_split(num_unsupervised=3), -1, _TORCH),
             ("iterated once", iter(self.batches), -1, _TENSORRT),
         ):
             with self.subTest(split=name):
@@ -435,7 +419,7 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
         self.module = ScaleWithDropout()
         self.model = ToyEvalModel(self.module, torch.device("cpu"))
         self.runner = _ModuleCopyRunner(self.model)
-        self.batches = _split(num_unsupervised=0)
+        self.batches = toy_split()
 
     def test_both_backends_decode_the_split_in_eval_and_inference_mode(self) -> None:
         """Test that the split is scored on both backends, in eval and inference mode.
@@ -524,7 +508,7 @@ class TestEvaluateTensorRTDeployment(unittest.TestCase):
             module.scale.fill_(3.0)
         module.train()
         deployed_torch, tensorrt = evaluate_tensorrt_deployment(
-            model, runner, _split(num_unsupervised=0), EvalStage.TEST, num_samples=-1
+            model, runner, toy_split(), EvalStage.TEST, num_samples=-1
         )
         self.assertFalse(module.training)
         self.assertEqual((deployed_torch.num_samples, tensorrt.num_samples), (12, 12))

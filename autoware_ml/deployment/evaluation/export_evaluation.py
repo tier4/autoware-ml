@@ -21,8 +21,7 @@ from dataclasses import replace
 import logging
 from pathlib import Path
 
-from omegaconf import DictConfig, OmegaConf
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 import tensorrt as trt
 import torch
 
@@ -30,31 +29,30 @@ from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
 from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
     TensorRTDeploymentRunner,
 )
-from autoware_ml.deployment.evaluation.evaluator import evaluate_tensorrt_deployment
+from autoware_ml.deployment.engine_step import EngineStepConfig
+from autoware_ml.deployment.evaluation.evaluator import (
+    deployment_to_score,
+    evaluate_tensorrt_deployment,
+)
 from autoware_ml.deployment.evaluation.report import EvaluationResult, write_results_json
-from autoware_ml.deployment.graphs import DeploymentDeclaration
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.types.dataset import SplitType
-from autoware_ml.utils.deploy import should_export_stage
 
 logger = logging.getLogger(__name__)
 
 _SECTION = "deploy.evaluation"
 
 
-class EvaluationConfig(BaseModel):
-    """The ``deploy.evaluation`` section. Unknown keys are refused.
+class EvaluationConfig(EngineStepConfig):
+    """The ``deploy.evaluation`` section: it scores the engines the deploy built.
 
     Attributes:
-        enabled: Whether the deploy scores the engines it built.
         split: The split to score on, ``test`` or ``val``.
         num_samples: How many samples to score, the first ones of the split; -1 for all.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    enabled: bool = False
+    section = "evaluation"
     split: EvalStage = EvalStage.TEST
     num_samples: int = Field(default=-1, ge=-1)
 
@@ -76,32 +74,6 @@ class EvaluationConfig(BaseModel):
             raise ValueError("num_samples=0 scores nothing; give -1 for the whole split.")
         return num_samples
 
-    @classmethod
-    def from_deploy_cfg(cls, deploy_cfg: DictConfig) -> EvaluationConfig:
-        """Parse ``deploy.evaluation``; a config without the section leaves it disabled.
-
-        Args:
-            deploy_cfg: The ``deploy`` section of the Hydra configuration.
-
-        Returns:
-            The parsed section.
-
-        Raises:
-            pydantic.ValidationError: On an unknown key or a value out of range.
-            ValueError: When the evaluation is enabled and the TensorRT export is not, so
-                there would be no engine to score.
-        """
-        section = deploy_cfg.get("evaluation")
-        cfg = cls.model_validate(
-            {} if section is None else OmegaConf.to_container(section, resolve=True)
-        )
-        if cfg.enabled and not should_export_stage(deploy_cfg.get("tensorrt")):
-            raise ValueError(
-                f"{_SECTION}.enabled=true scores the TensorRT engines, but deploy.tensorrt is "
-                f"disabled. Enable deploy.tensorrt or disable {_SECTION}."
-            )
-        return cfg
-
     def dataloader_config(self, datamodule: DataModule) -> DataLoaderConfig | None:
         """Give the dataloader settings the data module has for the split.
 
@@ -114,28 +86,6 @@ class EvaluationConfig(BaseModel):
         if self.split is EvalStage.VAL:
             return datamodule.validation_dataloader_config
         return datamodule.test_dataloader_config
-
-
-def declared_deployment(model: ModuleBaseModel) -> DeploymentDeclaration:
-    """Give the deployment a model declares, which the evaluation runs.
-
-    Args:
-        model: The exported model.
-
-    Returns:
-        The model's graphs and deployed function.
-
-    Raises:
-        ValueError: When the model declares no deployment graphs.
-    """
-    deployment = model.deployment_declaration()
-    if deployment is None:
-        raise ValueError(
-            f"{_SECTION} needs the deployment graphs of {type(model).__name__}, which declares "
-            f"none. Implement deployment_graphs() and deployment_forward(), or disable "
-            f"{_SECTION}."
-        )
-    return deployment
 
 
 def check_export_can_be_evaluated(
@@ -154,19 +104,8 @@ def check_export_can_be_evaluated(
             deployed outputs, has no metric suite for the split, or the data module has no
             dataloader settings, no dataset source or no record for the split.
     """
-    declared_deployment(model)
-    model_name = type(model).__name__
+    deployment_to_score(model, cfg.split, _SECTION)
     split = cfg.split.value
-    if type(model).decode_deployed_outputs is ModuleBaseModel.decode_deployed_outputs:
-        raise ValueError(
-            f"{_SECTION} scores the deployed outputs of {model_name}, which does not "
-            f"implement decode_deployed_outputs(). Implement it, or disable {_SECTION}."
-        )
-    if not model.clone_metric_suites(cfg.split):
-        raise ValueError(
-            f"{_SECTION} scores the {split} split, but {model_name} has no metric suite "
-            f"that reports at {split}. Configure one, or disable {_SECTION}."
-        )
     if cfg.dataloader_config(datamodule) is None:
         raise ValueError(
             f"{_SECTION} scores the {split} split, but the data module has no dataloader "
@@ -206,13 +145,12 @@ def evaluate_export(
         The result of the graphs in PyTorch, then the TensorRT result.
 
     Raises:
-        ValueError: When the model declares no deployment graphs, no sample was scored or two
-            metric keys render to one name.
+        ValueError: When the deployment of the model cannot be scored, no sample was scored or
+            two metric keys render to one name.
         FileNotFoundError: When an engine or a plugin library does not exist.
     """
-    runner = TensorRTDeploymentRunner(
-        declared_deployment(model), artifacts_dir, model.device, plugin_libraries
-    )
+    deployment = deployment_to_score(model, cfg.split, _SECTION)
+    runner = TensorRTDeploymentRunner(deployment, artifacts_dir, model.device, plugin_libraries)
     split = SplitType(cfg.split.value)
     datamodule.split_datasets(split)  # builds the split unless the check did
     dataloader = datamodule.build_dataloader(

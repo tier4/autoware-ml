@@ -103,6 +103,23 @@ class ToyEvalBatch:
         return self.x.shape[0] - self.num_unsupervised
 
 
+def toy_split(num_unsupervised: int = 0) -> list[ToyEvalBatch]:
+    """Build the toy split: four batches of three samples, ``x`` from 1 to 4, targets 2x.
+
+    Args:
+        num_unsupervised: How many samples of each batch are not scored.
+
+    Returns:
+        The batches.
+    """
+    return [
+        ToyEvalBatch(
+            torch.full((3,), float(index)), torch.full((3,), 2.0 * index), num_unsupervised
+        )
+        for index in range(1, 5)
+    ]
+
+
 @dataclass(frozen=True)
 class ToyPredictions:
     """The predictions of the toy model.

@@ -207,6 +207,9 @@ DeploymentForward = Callable[
     [ModelBatchInputs, Mapping[str, GraphExecutor], torch.device], Mapping[str, GraphTensor]
 ]
 
+#: One run of the deployed inference on a backend: ``run(multi_task_batch_inputs) -> model outputs``.
+DeploymentRun = Callable[[ModelBatchInputs], Mapping[str, GraphTensor]]
+
 
 @dataclass(frozen=True)
 class DeploymentDeclaration:
@@ -306,6 +309,23 @@ def run_deployment_in_torch(
         multi_task_batch_inputs,
         device,
     )
+
+
+def torch_deployment_run(deployment: DeploymentDeclaration, device: torch.device) -> DeploymentRun:
+    """Give the run that scores the deployed function in PyTorch.
+
+    The graph modules are switched to eval mode, the mode they are exported in.
+
+    Args:
+        deployment: The model's graphs and deployed function.
+        device: Device the graphs run on.
+
+    Returns:
+        :func:`run_deployment_in_torch` of the deployment on the device.
+    """
+    for graph in deployment.graphs:
+        graph.module.eval()
+    return partial(run_deployment_in_torch, deployment, device=device)
 
 
 def export_spec_for_graph(graph: DeploymentGraph, args: tuple[GraphTensor, ...]) -> ExportSpec:
