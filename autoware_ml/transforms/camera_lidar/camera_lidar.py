@@ -481,8 +481,9 @@ class LidarCameraFusion(BaseTransform):
         Args:
             max_depth: Maximum depth of the projected points in meters.
             dilation_size: Half size of the square patch painted around every projected point.
-            ego_box: Ego vehicle box ``[x_min, y_min, z_min, x_max, y_max, z_max]`` in the lidar
-                frame used to drop occluded points, ``None`` to keep every point.
+            ego_box: Ego vehicle box ``[x_min, y_min, z_min, x_max, y_max, z_max]`` in the frame
+                the points are served in, the frame of the parquet, used to drop occluded
+                points, ``None`` to keep every point.
             occlusion_adjust_margin: Distance in meters kept between a camera lying inside the
                 ego box and the box wall moved behind it.
 
