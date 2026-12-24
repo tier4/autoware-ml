@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 import copy
 from pathlib import Path
 import tempfile
@@ -39,10 +38,8 @@ from autoware_ml.deployment.evaluation.deployed_test_callback import (
 )
 from autoware_ml.deployment.evaluation.evaluator import evaluate_tensorrt_deployment
 from autoware_ml.deployment.evaluation.report import EvaluationBackend
-from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor, GraphTensor
 from autoware_ml.deployment.tests.evaluation_fixtures import (
     ScaleWithDropout,
-    ToyEvalBatch,
     ToyEvalModel,
     ValidationModel,
     build_scale_engine,
@@ -54,68 +51,6 @@ REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs C
 
 _CPU = torch.device("cpu")
 _IN_TORCH = DeployedTestConfig(backend=EvaluationBackend.DEPLOYED_TORCH)
-
-
-class _PositionModel(ToyEvalModel):
-    """A toy model whose deployed function adds its position in the sequence to ``y``.
-
-    Its predictions depend on the runs since the last reset, as those of a streaming model do.
-    """
-
-    def __init__(self, module: ScaleWithDropout, device: torch.device) -> None:
-        """Start a sequence.
-
-        Args:
-            module: The ``scale`` graph's module.
-            device: The device the model runs on.
-        """
-        super().__init__(module, device)
-        self.num_runs_in_sequence = 0
-
-    def deployment_forward(
-        self,
-        multi_task_batch_inputs: ToyEvalBatch,
-        executors: Mapping[str, GraphExecutor],
-        device: torch.device,
-    ) -> Mapping[str, GraphTensor]:
-        """Run the graph and add the position of the run.
-
-        Args:
-            multi_task_batch_inputs: The preprocessed batch.
-            executors: The ``scale`` executor.
-            device: The run device.
-
-        Returns:
-            The shifted ``y``.
-        """
-        outputs = super().deployment_forward(multi_task_batch_inputs, executors, device)
-        y = outputs["y"] + self.num_runs_in_sequence
-        self.num_runs_in_sequence += 1
-        return {"y": y}
-
-    def deployment_reset(self) -> None:
-        """Start the sequence again."""
-        super().deployment_reset()
-        self.num_runs_in_sequence = 0
-
-
-class _CopiedGraphModel(ToyEvalModel):
-    """A toy model that exports a copy of its module, made when it declares its graphs."""
-
-    def deployment_graphs(self) -> Sequence[DeploymentGraph]:
-        """Declare a copy of the module as the ``scale`` graph.
-
-        Returns:
-            The graph.
-        """
-        return (
-            DeploymentGraph(
-                "scale",
-                module=copy.deepcopy(self.module),
-                input_names=("x",),
-                output_names=("y",),
-            ),
-        )
 
 
 def _trainer(
@@ -249,19 +184,19 @@ class TestDeployedTestRun(unittest.TestCase):
     def test_the_run_scores_one_sequence_of_the_deployed_function(self) -> None:
         """Test that the test loop runs the deployed function, reset once before the first batch.
 
-        Input: a model whose deployed function adds the number of runs since its last reset to
-            ``y``, already five runs into a sequence, and the split of four batches that
-            ``forward()`` predicts exactly.
-        Expected: the runs are at the positions 0 to 3, so the mean error is 1.5, logged under
-            the names a test of the checkpoint uses; the deployment was reset once, and the
-            test step runs ``forward()`` again after the run.
-        Check: the logged metrics, the number of resets and ``run_deployed``.
+        Input: a model whose deployed function predicts one more than ``forward()``, which
+            predicts the four batches of the split exactly.
+        Expected: a reset, then the four runs; the mean error is 1, logged under the names a
+            test of the checkpoint uses; the test step runs ``forward()`` again after the run.
+        Check: the logged metrics, the recorded reset and runs, and ``run_deployed``.
         """
-        model = _PositionModel(ScaleWithDropout(), _CPU)
-        model.num_runs_in_sequence = 5
+        model = ToyEvalModel(ScaleWithDropout(), _CPU)
+        deployed, calls = model.deployment_forward, MagicMock()
+        calls.run.side_effect = lambda *args: {"y": deployed(*args)["y"] + 1}
+        model.deployment_reset, model.deployment_forward = calls.reset, calls.run
         (metrics,) = _trainer(_IN_TORCH).test(model, _toy_loader(), verbose=False)
-        self.assertEqual(metrics, {"test/toy/error": 1.5, "test/toy/count": 12.0})
-        self.assertEqual(model.num_resets, 1)
+        self.assertEqual(metrics, {"test/toy/error": 1.0, "test/toy/count": 12.0})
+        self.assertEqual([call[0] for call in calls.mock_calls], ["reset", *["run"] * 4])
         self.assertIsNone(model.run_deployed)
 
     def test_a_run_that_raises_leaves_the_model_as_it_was(self) -> None:
@@ -359,7 +294,9 @@ class TestDeployedTestOnCuda(unittest.TestCase):
         Expected: the copy is made on the GPU, where the batches are, and the run scores.
         Check: the mean error, zero.
         """
-        model = _CopiedGraphModel(ScaleWithDropout(), _CPU)
+        model = ToyEvalModel(ScaleWithDropout(), _CPU)
+        live_graphs = model.deployment_graphs
+        model.deployment_graphs = lambda: copy.deepcopy(live_graphs())
         (metrics,) = _trainer(_IN_TORCH, accelerator="gpu").test(
             model, _toy_loader(), verbose=False
         )
