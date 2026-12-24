@@ -52,7 +52,7 @@ def build_lidar_frame(
         lidar_pointcloud_relative_path=pointcloud_path,
         lidar_pointcloud_source_relative_path=source_path,
         lidar_pointcloud_num_features=5,
-        lidar_sensor_to_ego_pose_matrix=np.eye(4),
+        box3d_coordinate_to_ego_pose_matrix=np.eye(4),
         lidar_frame_ego_pose_to_global_matrix=np.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
         box3d_coordinate_to_lidar_sensor_matrix=np.eye(4),
@@ -84,7 +84,7 @@ def test_every_matrix_round_trips_through_the_record_table_under_its_own_name() 
     matrices = {}
     for shift, name in enumerate(
         (
-            "lidar_sensor_to_ego_pose_matrix",
+            "box3d_coordinate_to_ego_pose_matrix",
             "lidar_frame_ego_pose_to_global_matrix",
             "lidar_sensor_to_lidar_sweep_matrix",
             "box3d_coordinate_to_lidar_sensor_matrix",
