@@ -58,7 +58,7 @@ class EvaluationResult:
         backend: What ran the deployed function.
         split: The evaluated split.
         num_samples: Number of evaluated samples.
-        metrics: The value of every metric, keyed as the suites report it.
+        metrics: The values of the suites, each under its prefix.
         headline_keys: The keys of ``metrics`` that :func:`log_comparison` shows.
     """
 
