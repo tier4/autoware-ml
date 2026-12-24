@@ -96,33 +96,6 @@ def headline_keys(report: MetricReport, suites: Iterable[MetricSuite]) -> tuple[
     return tuple(key for key in report.metric_names() if (key.prefix, key.name) in headlines)
 
 
-def flatten_results(results: Sequence[EvaluationResult]) -> dict[str, float]:
-    """Give every metric of every backend under its log name.
-
-    Args:
-        results: The results of the evaluated backends.
-
-    Returns:
-        ``{split}/{backend}/{prefix}/{metric}`` to value.
-
-    Raises:
-        ValueError: When two metric keys render to one log name, or two results give one log
-            name, as two results of one backend and split do.
-    """
-    flat: dict[str, float] = {}
-    for result in results:
-        entries = result.log_dict()
-        duplicates = flat.keys() & entries.keys()
-        if duplicates:
-            raise ValueError(
-                f"A second result of backend {result.backend.value!r} (split "
-                f"{result.split.value!r}) repeats {len(duplicates)} log name(s), such as "
-                f"{min(duplicates)!r}. Give each backend one result per split."
-            )
-        flat.update(entries)
-    return flat
-
-
 def log_comparison(results: Sequence[EvaluationResult]) -> None:
     """Log the headline metrics of the backends side by side, in report order.
 
