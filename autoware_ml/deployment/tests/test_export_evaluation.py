@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from omegaconf import OmegaConf
 from pydantic import ValidationError
@@ -238,7 +238,9 @@ class TestEvaluateExport(unittest.TestCase):
             results = evaluate_export(
                 cfg, model, self.datamodule, self.artifacts_dir, ("plugins.so",)
             )
-        runner_type.assert_called_once_with(ANY, self.artifacts_dir, _CPU, ("plugins.so",))
+        runner_type.assert_called_once_with(
+            model.deployment_declaration(), self.artifacts_dir, _CPU, ("plugins.so",)
+        )
         self.datamodule.build_dataloader.assert_called_once_with(
             SplitType.VAL, DataLoaderConfig(batch_size=1, num_workers=3)
         )
