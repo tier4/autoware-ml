@@ -417,5 +417,305 @@ class TestLoadImagesFromFile(unittest.TestCase):
         )
 
 
+# A stored camera whose pixels are half as wide as tall, and the square-pixel geometry it is
+# served in: the same principal point, twice the horizontal focal length.
+WIDE_INTRINSIC = [[1.0, 0.0, 4.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]]
+SQUARE_INTRINSIC = [[2.0, 0.0, 4.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]]
+MARKER_HEIGHT, MARKER_WIDTH = 8, 12
+# Column and row of the only lit pixel of the marker image.
+MARKER_PIXEL = (5, 2)
+
+
+class TestLoadImagesFromFileTargetIntrinsics(unittest.TestCase):
+    """Unit tests for serving every camera of LoadImagesFromFile in one pinhole geometry."""
+
+    def setUp(self) -> None:
+        """Create the temporary directory the test images are written to."""
+        self._temporary_directory = tempfile.TemporaryDirectory()
+        self.image_root = Path(self._temporary_directory.name)
+        self.addCleanup(self._temporary_directory.cleanup)
+
+    def build_marker_sample(
+        self, camera_name: str, intrinsic: list[list[float]], background: int = 0
+    ) -> ImageSample:
+        """Write an image with one lit pixel and build the sample of a camera looking along z.
+
+        Args:
+            camera_name: Name of the camera, also the name of the image file.
+            intrinsic: 3x3 intrinsics the image is stored with.
+            background: Value of every pixel but the lit one.
+
+        Returns:
+            ImageSample whose lidar frame is the camera frame, so its lidar2image is the
+            intrinsics in homogeneous coordinates.
+        """
+        pixels = torch.full((3, MARKER_HEIGHT, MARKER_WIDTH), background, dtype=torch.uint8)
+        column, row = MARKER_PIXEL
+        pixels[:, row, column] = 255
+        image_path = self.image_root / f"{camera_name}.png"
+        write_png(pixels, str(image_path))
+        camera_intrinsic = torch.tensor(intrinsic, dtype=torch.float32)
+        lidar2image = torch.eye(4, dtype=torch.float32)
+        lidar2image[:3, :3] = camera_intrinsic
+        return ImageSample(
+            image_path=str(image_path),
+            camera_name=camera_name,
+            timestamp=1.5,
+            camera_intrinsic=camera_intrinsic,
+            lidar2cam=torch.eye(4, dtype=torch.float32),
+            lidar2image=lidar2image,
+            distortion_model="plumb_bob",
+            distortion_coefficients=torch.zeros(5, dtype=torch.float32),
+        )
+
+    def load(self, image_samples: list[ImageSample], **arguments: object) -> BaseImages:
+        """Run the loader on a sample holding the given cameras.
+
+        Args:
+            image_samples: Image metadata the loading transform reads.
+            **arguments: Arguments of LoadImagesFromFile.
+
+        Returns:
+            The loaded camera image data.
+        """
+        sample = ModelGTSample(
+            lidar_point_cloud_samples=None,
+            image_samples=image_samples,
+            point_cloud_data=None,
+            camera_image_data=None,
+            detection3d_gt_bboxes_3d=None,
+            segmentation3d_gt_sample=None,
+        )
+        output = LoadImagesFromFile(normalize_to_unit=False, **arguments)(sample)
+        assert output.camera_image_data is not None
+        return output.camera_image_data
+
+    def test_a_camera_already_in_the_target_geometry_is_served_as_stored(self) -> None:
+        """Test that a camera whose intrinsics are the target ones is not resampled.
+
+        Input: one 8x12 image stored with the square-pixel intrinsics, loaded with those as
+        ``target_intrinsics`` and without a target.
+        Expected: both loads serve the same pixels and the same calibration.
+        """
+        image_sample = self.build_marker_sample("camera0", SQUARE_INTRINSIC, background=7)
+
+        output = self.load([image_sample], target_intrinsics=SQUARE_INTRINSIC)
+        reference = self.load([image_sample])
+
+        self.assertTrue(torch.equal(output.images, reference.images))
+        self.assertTrue(torch.equal(output.camera_intrinsics, reference.camera_intrinsics))
+        self.assertTrue(torch.equal(output.lidar2images, reference.lidar2images))
+
+    def test_the_pixels_move_to_where_the_target_geometry_sees_them(self) -> None:
+        """Test that a stored pixel lands on the pixel the target intrinsics project it to.
+
+        Input: one black 8x12 image with column 5 of row 2 lit, stored with half the horizontal
+        focal length of the target.
+        Expected: an 8x12 image with the lit pixel on column 6 of row 2, half of it on each
+        neighbouring column, and black elsewhere.
+        """
+        output = self.load(
+            [self.build_marker_sample("camera0", WIDE_INTRINSIC)],
+            target_intrinsics=SQUARE_INTRINSIC,
+        )
+
+        # x' = 2 * (x - 4) + 4 and y' = y: column 5 moves to column 6, the row stays.
+        image = output.images[0]
+        self.assertEqual(image.shape, (3, MARKER_HEIGHT, MARKER_WIDTH))
+        self.assertTrue(torch.equal(image[:, 2, 6], torch.full((3,), 255.0)))
+        # Twice as wide after the change: half of it on each neighbour, nothing further.
+        self.assertTrue(torch.allclose(image[:, 2, 5], torch.full((3,), 127.5), atol=1.0))
+        self.assertTrue(torch.allclose(image[:, 2, 7], torch.full((3,), 127.5), atol=1.0))
+        self.assertEqual(image[:, 2, :5].abs().sum().item(), 0.0)
+        self.assertEqual(image[:, 2, 8:].abs().sum().item(), 0.0)
+        self.assertEqual(image[:, :2].abs().sum().item(), 0.0)
+        self.assertEqual(image[:, 3:].abs().sum().item(), 0.0)
+
+    def test_the_calibration_becomes_that_of_the_target_geometry(self) -> None:
+        """Test that the raw intrinsics and the lidar2image are those of the served image.
+
+        Input: one image stored with half the horizontal focal length of the target.
+        Expected: raw and augmented intrinsics equal to the target, an identity augmentation
+        matrix, and a lidar2image that projects the point behind the lit pixel onto its new
+        place, column 6 of row 2.
+        """
+        output = self.load(
+            [self.build_marker_sample("camera0", WIDE_INTRINSIC)],
+            target_intrinsics=SQUARE_INTRINSIC,
+        )
+
+        target = torch.tensor(SQUARE_INTRINSIC)
+        self.assertTrue(torch.equal(output.camera_intrinsics[0], target))
+        self.assertTrue(torch.equal(output.augmented_camera_intrinsics[0], target))
+        # The served image is the raw image of the pipeline: no augmentation is recorded.
+        self.assertTrue(torch.equal(output.image_augmentation_matrices[0], torch.eye(4)))
+        # The point the stored image shows on the lit pixel projects onto its new place.
+        point = torch.tensor([1.0, -0.5, 1.0, 1.0])
+        projected = output.lidar2images[0] @ point
+        self.assertTrue(torch.allclose(projected[:2] / projected[2], torch.tensor([6.0, 2.0])))
+
+    def test_what_the_stored_image_does_not_hold_is_black(self) -> None:
+        """Test that the part of the target view outside the stored image is filled with 0.
+
+        Input: one 8x12 image of value 200, served with half its horizontal focal length, so
+        its 12 columns land on columns 2 to 7.5 of the target view.
+        Expected: columns 0, 1 and 9 onward are 0, columns 2 to 7 keep the stored value.
+        """
+        # Half the focal length: x' = 0.5 * (x - 4) + 4, the 12 stored columns cover 2 to 7.5.
+        output = self.load(
+            [self.build_marker_sample("camera0", WIDE_INTRINSIC, background=200)],
+            target_intrinsics=[[0.5, 0.0, 4.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]],
+        )
+
+        image = output.images[0]
+        self.assertEqual(image[:, :, :2].abs().sum().item(), 0.0)
+        self.assertEqual(image[:, :, 9:].abs().sum().item(), 0.0)
+        self.assertTrue(bool((image[:, :, 2:8] >= 200.0).all()))
+
+    def test_only_the_cameras_that_differ_are_resampled(self) -> None:
+        """Test that a sample mixing both geometries is served in the target one throughout.
+
+        Input: two cameras with the same lit pixel, the first stored with the target
+        intrinsics and the second with half the horizontal focal length.
+        Expected: both carry the target intrinsics and the same lidar2image; the lit pixel
+        stays on column 5 for the first camera and moves to column 6 for the second.
+        """
+        output = self.load(
+            [
+                self.build_marker_sample("camera0", SQUARE_INTRINSIC),
+                self.build_marker_sample("camera1", WIDE_INTRINSIC),
+            ],
+            target_intrinsics=SQUARE_INTRINSIC,
+        )
+
+        target = torch.tensor(SQUARE_INTRINSIC)
+        self.assertTrue(torch.equal(output.camera_intrinsics, target.expand(2, 3, 3)))
+        self.assertEqual(output.images[0, 0, 2, 5].item(), 255.0)
+        self.assertEqual(output.images[1, 0, 2, 6].item(), 255.0)
+        self.assertTrue(torch.equal(output.lidar2images[0], output.lidar2images[1]))
+
+    def test_cover_size_downscales_the_image_of_the_target_geometry(self) -> None:
+        """Test that the downscale follows the change of geometry and is the only augmentation.
+
+        Input: one 8x12 image stored with half the horizontal focal length of the target and a
+        ``cover_size`` of 4x6.
+        Expected: a 4x6 image, raw intrinsics equal to the target, augmented intrinsics,
+        augmentation matrix and lidar2image scaled by a half, and the lit pixel in the cell of
+        column 3 and row 1.
+        """
+        output = self.load(
+            [self.build_marker_sample("camera0", WIDE_INTRINSIC)],
+            target_intrinsics=SQUARE_INTRINSIC,
+            cover_size=[MARKER_HEIGHT // 2, MARKER_WIDTH // 2],
+        )
+
+        target = torch.tensor(SQUARE_INTRINSIC)
+        scale = torch.tensor([[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]])
+        self.assertEqual(output.images.shape, (1, 3, MARKER_HEIGHT // 2, MARKER_WIDTH // 2))
+        self.assertTrue(torch.equal(output.camera_intrinsics[0], target))
+        self.assertTrue(torch.allclose(output.augmented_camera_intrinsics[0], scale @ target))
+        expected_augmentation = torch.eye(4)
+        expected_augmentation[:3, :3] = scale
+        self.assertTrue(
+            torch.allclose(output.image_augmentation_matrices[0], expected_augmentation)
+        )
+        expected_lidar2image = torch.eye(4)
+        expected_lidar2image[:3, :3] = scale @ target
+        self.assertTrue(torch.allclose(output.lidar2images[0], expected_lidar2image))
+        # The lit pixel, now on column 6 of row 2, falls in the cell of column 3 and row 1.
+        self.assertEqual(output.images[0, 0].argmax().item(), 1 * (MARKER_WIDTH // 2) + 3)
+
+    def test_a_camera_within_a_hundredth_of_a_pixel_of_the_target_is_served_as_stored(self) -> None:
+        """Test that intrinsics that differ from the target by rounding are not resampled.
+
+        Input: one image whose stored focal lengths and principal point are 0.005 px off the
+        target, and one that is 0.05 px off.
+        Expected: the first keeps its pixels and its stored intrinsics; the second gets the
+        target intrinsics.
+        """
+        near = [[2.005, 0.0, 4.005], [0.0, 2.005, 3.005], [0.0, 0.0, 1.0]]
+        off = [[2.05, 0.0, 4.05], [0.0, 2.05, 3.05], [0.0, 0.0, 1.0]]
+        near_sample = self.build_marker_sample("camera0", near, background=7)
+
+        output = self.load(
+            [near_sample, self.build_marker_sample("camera1", off, background=7)],
+            target_intrinsics=SQUARE_INTRINSIC,
+        )
+        reference = self.load([near_sample])
+
+        self.assertTrue(torch.equal(output.images[0], reference.images[0]))
+        self.assertTrue(torch.equal(output.camera_intrinsics[0], torch.tensor(near)))
+        self.assertTrue(torch.equal(output.lidar2images[0], reference.lidar2images[0]))
+        self.assertTrue(torch.equal(output.camera_intrinsics[1], torch.tensor(SQUARE_INTRINSIC)))
+
+    def test_the_stored_calibration_of_the_sample_is_left_alone(self) -> None:
+        """Test that the change of geometry does not write into the records of the sample.
+
+        Input: one image stored with half the horizontal focal length of the target.
+        Expected: the intrinsics and the lidar2image of its image sample are unchanged after
+        the load, so a second load of the same record resamples it again.
+        """
+        image_sample = self.build_marker_sample("camera0", WIDE_INTRINSIC)
+        stored_intrinsic = image_sample.camera_intrinsic.clone()
+        stored_lidar2image = image_sample.lidar2image.clone()
+
+        first = self.load([image_sample], target_intrinsics=SQUARE_INTRINSIC)
+        second = self.load([image_sample], target_intrinsics=SQUARE_INTRINSIC)
+
+        self.assertTrue(torch.equal(image_sample.camera_intrinsic, stored_intrinsic))
+        self.assertTrue(torch.equal(image_sample.lidar2image, stored_lidar2image))
+        self.assertTrue(torch.equal(first.images, second.images))
+        self.assertTrue(torch.equal(first.lidar2images, second.lidar2images))
+
+    def test_the_2d_boxes_of_the_sample_move_to_the_target_geometry(self) -> None:
+        """Test that the 2D boxes a sample already carries follow the resampling of the loader.
+
+        Input: one 8x12 image stored with half the horizontal focal length of the target and a
+        sample carrying one 2D box in pixels of the stored image, from (5, 1) to (6, 3) with its
+        center at (5.5, 2).
+        Expected: the box moves like the pixels, x' = 2 * (x - 4) + 4 and y' = y, to (6, 1),
+        (8, 3) with its center at (7, 2), and its label is kept.
+        """
+        sample = ModelGTSample(
+            lidar_point_cloud_samples=None,
+            image_samples=[self.build_marker_sample("camera0", WIDE_INTRINSIC)],
+            point_cloud_data=None,
+            camera_image_data=None,
+            detection3d_gt_bboxes_3d=None,
+            segmentation3d_gt_sample=None,
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[torch.tensor([[5.0, 1.0, 6.0, 3.0, 5.5, 2.0]])],
+                gt_labels_2d=[torch.tensor([5], dtype=torch.int32)],
+            ),
+        )
+
+        output = LoadImagesFromFile(target_intrinsics=SQUARE_INTRINSIC)(sample)
+
+        self.assertIsNotNone(output.detection2d_gt_sample)
+        self.assertTrue(
+            torch.allclose(
+                output.detection2d_gt_sample.gt_bboxes_2d[0],
+                torch.tensor([[6.0, 1.0, 8.0, 3.0, 7.0, 2.0]]),
+            )
+        )
+        self.assertEqual(output.detection2d_gt_sample.gt_labels_2d[0].tolist(), [5])
+
+    def test_a_target_that_is_not_a_pinhole_matrix_raises(self) -> None:
+        """Test that a target that is not a pinhole matrix is rejected.
+
+        Input: a skewed target, one with a zero focal length, one whose last row is not
+        ``[0, 0, 1]`` and a 2x3 one.
+        Expected: each raises ValueError when the transform is built.
+        """
+        for target in (
+            [[2.0, 0.1, 4.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]],
+            [[0.0, 0.0, 4.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]],
+            [[2.0, 0.0, 4.0], [0.0, 2.0, 3.0], [0.0, 0.0, 2.0]],
+            [[2.0, 0.0, 4.0], [0.0, 2.0, 3.0]],
+        ):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                LoadImagesFromFile(target_intrinsics=target)
+
+
 if __name__ == "__main__":
     unittest.main()

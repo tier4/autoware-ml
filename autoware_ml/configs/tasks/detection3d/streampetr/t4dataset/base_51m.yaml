@@ -36,6 +36,13 @@ filter_attributes:
   - [motorcycle, cycle_state.without_rider]
   - [motorcycle, motorcycle_state.without_rider]
 
+# One pinhole geometry every camera is served in: 3x3 intrinsics in pixels of the stored images.
+# The stored intrinsics are the projection matrix of the calibration file of each vehicle, and the
+# vehicles of a platform do not have to agree on it; a camera that differs is resampled when it is
+# loaded. null, the default, serves every camera with its stored intrinsics. With it set, the ego
+# vehicle polygons below are those of the target geometry.
+camera_target_intrinsics: null
+
 # Regions of the raw images where the ego vehicle occludes a camera, for every database and
 # camera: [[x0, y0], [x1, y1], ...] polygons in normalized raw-image coordinates. A database is
 # named without its version (db_j6gen2) or with it (db_j6gen2_v11), which replaces the unversioned
@@ -86,6 +93,7 @@ datasets:
           _convert_: all
 
           cover_size: ${image_size}
+          target_intrinsics: ${camera_target_intrinsics}
 
         # The reference T4 recipe shuffles the camera order of every training frame.
         - _target_: autoware_ml.transforms.camera.permutation.ShuffleCameraOrder
@@ -163,6 +171,7 @@ datasets:
           _convert_: all
 
           cover_size: ${image_size}
+          target_intrinsics: ${camera_target_intrinsics}
 
         # The deployed node paints the same regions black, so the model is evaluated on the
         # images it is given in the car. The boxes stay: the metrics score every box.
