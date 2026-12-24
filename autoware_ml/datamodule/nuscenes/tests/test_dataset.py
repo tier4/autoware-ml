@@ -71,7 +71,7 @@ def lidar_frame(frame_id: str, relative_path: str, keyframe: bool) -> dict:
         lidar_pointcloud_relative_path=relative_path,
         lidar_pointcloud_source_relative_path=None,
         lidar_pointcloud_num_features=5,
-        box3d_coordinate_to_ego_pose_matrix=np.eye(4),
+        lidar_sensor_to_ego_pose_matrix=np.eye(4),
         lidar_frame_ego_pose_to_global_matrix=np.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=np.eye(4) if keyframe else _LIDAR_SENSOR_TO_LIDAR_SWEEP,
         box3d_coordinate_to_lidar_sensor_matrix=_BOX3D_COORDINATE_TO_LIDAR_SENSOR,

@@ -121,7 +121,7 @@ def test_the_sweep_window_stops_at_the_scene_start(generator: T4RecordsGenerator
         ),
         lidar_pointcloud_source_relative_path=None,
         lidar_pointcloud_num_features=5,
-        box3d_coordinate_to_ego_pose_matrix=np.eye(4),
+        lidar_sensor_to_ego_pose_matrix=np.eye(4),
         lidar_frame_ego_pose_to_global_matrix=np.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
         box3d_coordinate_to_lidar_sensor_matrix=np.eye(4),
