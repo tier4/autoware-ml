@@ -103,7 +103,7 @@ class TestMetricSuitesArgument(unittest.TestCase):
 
 
 class TestSuiteSteps(unittest.TestCase):
-    """The check and the merge the Lightning loop and the evaluation of an export share."""
+    """The update and the merge the Lightning loop and the evaluation of an export share."""
 
     def setUp(self) -> None:
         """Build two suites and the eval output of one frame with one matched car."""
@@ -159,9 +159,9 @@ class TestSuiteSteps(unittest.TestCase):
             detection3d=self.detection_only.detection3d,
             segmentation3d=Segmentation3DEvalOutput(frames=[points]),
         )
-        for suite in (self.detection, self.segmentation):
-            suite.update(eval_output)
-        report = _Host.collect_suite_results([self.detection, self.segmentation], EvalStage.TEST)
+        suites = [self.detection, self.segmentation]
+        _Host().update_metric_suites(suites, eval_output, batch_idx=0)
+        report = _Host.collect_suite_results(suites, EvalStage.TEST)
         values = {str(key): report.metric_value(key) for key in report.metric_names()}
         self.assertEqual({name.split("/")[0] for name in values}, {"det3d", "seg3d"})
         self.assertAlmostEqual(values["det3d/mAP"], 1.0)

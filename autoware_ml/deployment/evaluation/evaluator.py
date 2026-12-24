@@ -14,15 +14,15 @@
 
 """Scoring of an export: its graphs in PyTorch and on TensorRT, on ground truth.
 
-Each backend turns a preprocessed batch into the model's predictions, which go through the
-model's ``build_eval_output()`` into copies of its metric suites, as a test run does. The
-backends run the same deployed function and decode its outputs with the same
-``decode_deployed_outputs()``, so two results differ only by what ran the graphs.
+Both backends run the same deployed function. The model decodes its outputs with
+``decode_deployed_outputs()`` and pairs the predictions with the ground truth in
+``build_eval_output()``, and copies of its metric suites score them, as in a test run. So two
+results differ only by what ran the graphs.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 import logging
 
 import torch
@@ -48,22 +48,21 @@ logger = logging.getLogger(__name__)
 def evaluate_predictions(
     model: ModuleBaseModel,
     runs: Mapping[EvaluationBackend, DeploymentRun],
-    reset: Callable[[], None],
     dataloader: Iterable[ModelGTBatch],
     stage: EvalStage,
     num_samples: int,
 ) -> list[EvaluationResult]:
     """Score the predictions of every backend on ground truth, one pass of a split each.
 
-    Each backend runs the split in turn as one sequence, in inference mode, between two
-    resets, so a model that keeps a state from batch to batch is scored on its own sequence
-    and leaves no state behind, also when a run raises.
+    Each backend runs the split in turn as one sequence, in inference mode, between two calls
+    of ``deployment_reset()``, so a model that keeps a state from batch to batch is scored on
+    its own sequence and leaves no state behind, also when a run raises.
 
     Args:
-        model: The model, in eval mode. It preprocesses the batches, pairs the predictions
-            with the ground truth and gives the metric suites.
+        model: The model, in eval mode. It preprocesses the batches, decodes the outputs of the
+            runs with ``decode_deployed_outputs()``, pairs the predictions with the ground truth
+            and gives the metric suites.
         runs: The deployed function on each backend.
-        reset: Forgets what the deployed function keeps from run to run.
         dataloader: The collated batches of the split, with ground truth. It is iterated
             once per backend and gives the same batches each time.
         stage: The stage whose metric suites score the predictions: ``val`` or ``test``.
@@ -91,7 +90,7 @@ def evaluate_predictions(
                 f"{type(model).__name__} has no metric suite that reports at {stage.value}."
             )
         num_scored = 0
-        reset()
+        model.deployment_reset()
         try:
             for index, collated in enumerate(dataloader):
                 if 0 <= num_samples <= num_scored:
@@ -104,7 +103,7 @@ def evaluate_predictions(
                 model.update_metric_suites(suites, eval_output, index)
                 num_scored += collated.num_supervised_samples()
         finally:
-            reset()
+            model.deployment_reset()
         if num_scored == 0:
             raise ValueError(
                 f"The evaluation scored no sample on {backend.value}: the dataloader is "
@@ -144,8 +143,7 @@ def evaluate_tensorrt_deployment(
     The headline metrics of the two backends are logged side by side.
 
     Args:
-        model: The exported model, in eval mode on the runner's device. It decodes the
-            deployed outputs with ``decode_deployed_outputs()``.
+        model: The exported model, in eval mode on the runner's device.
         runner: The deployment on its TensorRT engines.
         dataloader: The collated batches of the split, as :func:`evaluate_predictions`, of a
             batch size the deployed function takes; several models take one sample only.
@@ -158,14 +156,14 @@ def evaluate_tensorrt_deployment(
     Raises:
         ValueError: As :func:`evaluate_predictions`.
     """
-    deployment = runner.deployment
     results = evaluate_predictions(
         model,
         {
-            EvaluationBackend.DEPLOYED_TORCH: torch_deployment_run(deployment, runner.device),
+            EvaluationBackend.DEPLOYED_TORCH: torch_deployment_run(
+                runner.deployment, runner.device
+            ),
             EvaluationBackend.TENSORRT: runner.run,
         },
-        deployment.reset,
         dataloader,
         stage,
         num_samples,
