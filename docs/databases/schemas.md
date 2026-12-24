@@ -109,8 +109,10 @@ chooses it with `box3d_coordinate`:
 | `lidar_forward`    | Sensor frame of `LIDAR_TOP` turned to x forward and y left, origin unmoved |
 | `ego`              | Ego frame: x forward from the rear axle on the ground, as base_link        |
 
-Both give nuScenes the axes of the T4 databases, so a model trains both together. No record is
-kept in the sensor frame the point clouds are stored in, x right and y forward. A turn of the
+Both give nuScenes the axes of the T4 databases. Only `ego` also shares their origin, so a model
+trained on both with one `point_cloud_range` needs `ego`: `lidar_forward` keeps the origin and the
+tilt of LIDAR_TOP, about 1.84 m above the ground. No record is kept in the sensor frame the point
+clouds are stored in, x right and y forward. A turn of the
 frame moves the center, the yaw and the velocity of a box and leaves its length and width
 alone. Every lidar frame of a record declares the way to the sensor frame of its point file in
 `box3d_coordinate_to_lidar_sensor_matrix`, and the point loaders move the points into the frame of
