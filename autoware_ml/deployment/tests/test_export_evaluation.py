@@ -45,7 +45,7 @@ from autoware_ml.deployment.tests.evaluation_fixtures import (
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.types.dataset import SplitType
-from autoware_ml.utils.runtime import get_config_path
+from autoware_ml.utils.config.settings import CONFIGS_ROOT
 
 REQUIRES_CUDA = unittest.skipUnless(torch.cuda.is_available(), "TensorRT needs CUDA")
 
@@ -122,7 +122,7 @@ class TestEvaluationConfig(unittest.TestCase):
             overridden on the command line.
         Check: the section equals the fields of the default model.
         """
-        defaults = OmegaConf.load(Path(get_config_path()) / "defaults/modules/deploy.yaml")
+        defaults = OmegaConf.load(CONFIGS_ROOT / "defaults/modules/deploy.yaml")
         self.assertEqual(
             OmegaConf.to_container(defaults.deploy.evaluation), EvaluationConfig().model_dump()
         )

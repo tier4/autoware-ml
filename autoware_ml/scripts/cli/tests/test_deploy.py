@@ -224,13 +224,13 @@ def test_run_deploy_records_the_config_overrides_metadata_and_params(
     assert mlflow_run.data.params["experiment_name"] == "base"
 
 
-def test_run_deploy_refuses_configured_tensor_names_before_the_run_exists(
+def test_run_deploy_refuses_configured_tensor_names_before_the_model_is_built(
     tmp_path: Path,
 ) -> None:
     """
     Input: MLflow enabled and a deploy config whose module entry names the outputs.
     Expected: the deploy fails naming the entry before the checkpoints are resolved, the
-        deploy run is created or the model is built.
+        model is built or it creates a run of its own.
     Check: the raised error, that nothing after the config checks ran, and the absence of the
         SQLite store.
     """
@@ -249,14 +249,14 @@ def test_run_deploy_refuses_configured_tensor_names_before_the_run_exists(
     assert not (tmp_path / "mlruns" / "mlflow.db").exists()
 
 
-def test_run_deploy_refuses_a_module_without_an_entry_before_the_run_exists(
+def test_run_deploy_refuses_a_module_without_an_entry_before_the_export(
     tmp_path: Path, hydra_runtime: HydraRuntime
 ) -> None:
     """
     Input: MLflow enabled, a model exporting ``head`` and a config whose ``modules`` has an
         entry of ``misspelled_head`` only.
-    Expected: the deploy fails naming the missing entry after the model is built but before
-        the MLflow run is created, so no FAILED run is left behind.
+    Expected: the deploy fails naming the missing entry after the model is built, before it
+        creates a run of its own or exports.
     Check: the raised error, the export not running and the absence of the SQLite store.
     """
     cfg = _deploy_cfg(tmp_path)
@@ -279,7 +279,7 @@ def test_run_deploy_refuses_a_module_without_an_entry_before_the_run_exists(
     assert not (tmp_path / "mlruns" / "mlflow.db").exists()
 
 
-def test_run_deploy_checks_the_plugin_libraries_of_an_enabled_build_before_the_run_exists(
+def test_run_deploy_checks_the_plugin_libraries_of_an_enabled_build_before_the_checkpoints(
     tmp_path: Path, hydra_runtime: HydraRuntime
 ) -> None:
     """Test that the listed plugin libraries are checked before anything runs, if TensorRT builds.
@@ -287,7 +287,7 @@ def test_run_deploy_checks_the_plugin_libraries_of_an_enabled_build_before_the_r
     Input: MLflow enabled and a ``deploy.tensorrt`` listing a library that was never built,
         enabled, then disabled.
     Expected: enabled, FileNotFoundError naming the library before the checkpoints are
-        resolved or the MLflow run is created; disabled, the deploy goes on to the checkpoints.
+        resolved, and no run of its own; disabled, the deploy goes on to the checkpoints.
     Check: the raised errors, the checkpoint lookup and the absence of the SQLite store.
     """
     cfg = _deploy_cfg(tmp_path)
@@ -503,12 +503,12 @@ class TestDeployEvaluation(unittest.TestCase):
             deploy_script.run_deploy(self.cfg)
         return mock
 
-    def test_evaluation_without_engines_is_refused_before_the_run_exists(self) -> None:
+    def test_evaluation_without_engines_is_refused_before_the_model_is_built(self) -> None:
         """Test that the evaluation enabled without the TensorRT export stops the deploy early.
 
         Input: MLflow enabled, ``deploy.evaluation.enabled`` with ``deploy.tensorrt`` disabled.
         Expected: the deploy fails before the checkpoints are resolved, the model is built or
-            the MLflow run is created.
+            it creates a run of its own.
         Check: the raised error, that nothing after the config checks ran, and the absence of
             the SQLite store.
         """
@@ -524,13 +524,13 @@ class TestDeployEvaluation(unittest.TestCase):
         export_mock.assert_not_called()
         self.assertFalse((self.tmp_path / "mlruns" / "mlflow.db").exists())
 
-    def test_a_model_without_graphs_is_refused_before_the_run_exists(self) -> None:
+    def test_a_model_without_graphs_is_refused_before_the_export(self) -> None:
         """Test that the evaluation of a model without deployment graphs stops the deploy early.
 
         Input: MLflow enabled, the evaluation enabled and a built model whose
             ``deployment_declaration()`` returns ``None``.
-        Expected: the deploy fails after the model is built, before it creates its MLflow run
-            and exports.
+        Expected: the deploy fails after the model is built, before it creates a run of its own
+            or exports.
         Check: the raised error, the export not running and the absence of the SQLite store.
         """
         self.built[1].deployment_declaration.return_value = None
