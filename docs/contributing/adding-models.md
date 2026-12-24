@@ -110,7 +110,9 @@ class MyModel(ModuleBaseModel):
    with `decode_outputs()` and pairs the predictions with the ground truth in
    `build_eval_output()`, whose typed `EvalOutput` goes into every attached metric suite. The
    default pairs the 3D detection and 3D segmentation predictions, so most models do not
-   override it, see [Metrics](../metrics/design.md).
+   override it, see [Metrics](../metrics/design.md). A
+   [test with `--deployed`](../user-guide/deployment.md#scoring-an-existing-export) decodes
+   with `decode_deployed_outputs()` instead.
 
 6. **Optimizer and scheduler** - Passed as factory functions to `ModuleBaseModel.__init__()`, marked
    `_partial_: true` in the YAML config. Override `build_optimizer_groups()` to expose parameter
