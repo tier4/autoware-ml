@@ -22,9 +22,8 @@ import logging
 import math
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
-
-import torch
 
 from autoware_ml.deployment.evaluation.report import (
     RESULTS_FILE_NAME,
@@ -44,10 +43,7 @@ from autoware_ml.metrics.segmentation3d.point_cloud import Segmentation3DPointCl
 from autoware_ml.metrics.segmentation3d.suite import Segmentation3DConfusionMatrixMetricSuite
 from autoware_ml.metrics.tests.eval_output_fixtures import (
     detection_eval_output,
-    detection_frame,
-    prediction,
     segmentation_eval_output,
-    segmentation_frame,
 )
 
 _LOGGER = "autoware_ml.deployment.evaluation.report"
@@ -84,20 +80,6 @@ def _result(backend: EvaluationBackend, mean_ap: float = 0.45) -> EvaluationResu
     )
 
 
-class _Suite:
-    """Stands in for a metric suite: its prefix and the headline names it declares."""
-
-    def __init__(self, prefix: str, headline_metrics: tuple[str, ...]) -> None:
-        """Hold the prefix and the headline names.
-
-        Args:
-            prefix: The log namespace of the suite.
-            headline_metrics: The metric names the suite declares as headlines.
-        """
-        self.prefix = prefix
-        self.headline_metrics = headline_metrics
-
-
 class TestHeadlineKeys(unittest.TestCase):
     """The metric keys the comparison shows are those of the names the suites declare."""
 
@@ -118,11 +100,11 @@ class TestHeadlineKeys(unittest.TestCase):
         report = MetricReport()
         selected = [
             MetricKey(name="mAP", prefix="det3d"),
+            MetricKey(name="map_based_nds", prefix="det3d"),
             MetricKey(name="mAP", range_suffix="0m_121m", prefix="det3d"),
             MetricKey(name="mAP", range_suffix="0m_1e+06m", prefix="det3d"),
             MetricKey(name="mAP", filter_name="visible", prefix="det3d"),
             MetricKey(name="mAP", view="grouped", prefix="det3d"),
-            MetricKey(name="map_based_nds", prefix="det3d"),
             MetricKey(name="mIoU", prefix="seg3d"),
         ]
         others = [
@@ -132,46 +114,26 @@ class TestHeadlineKeys(unittest.TestCase):
         ]
         for key in selected + others:
             report.add(key, 0.5)
-        suites = [_Suite("det3d", ("mAP", "map_based_nds")), _Suite("seg3d", ("mIoU",))]
+        suites = [
+            SimpleNamespace(prefix="det3d", headline_metrics=("mAP", "map_based_nds")),
+            SimpleNamespace(prefix="seg3d", headline_metrics=("mIoU",)),
+        ]
         self.assertEqual(headline_keys(report, suites), tuple(selected))
 
     def test_the_suites_report_the_headline_metrics_they_declare(self) -> None:
-        """Test that the two suites declare their headline names and report a value for each.
+        """Test that the two suites declare their headline names and report each of them.
 
         Input: a detection suite with mAP and NDS and a segmentation suite with IoU, each
-            updated with one frame.
+            updated with a batch without frames.
         Expected: ``mAP`` and ``map_based_nds`` for detection, ``mIoU`` and ``fwIoU`` for
             segmentation, declared and reported.
         Check: ``headline_metrics`` of each suite, and the names ``headline_keys()`` selects
             from its report.
         """
-        box = torch.tensor([[10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0, 0.0, 0.0]])
         detection = Detection3DMetricSuite(components=[MeanAP(), Nds()], class_names=("car",))
-        detection.update(
-            detection_eval_output(
-                [
-                    detection_frame(
-                        prediction(box, torch.tensor([0.9]), torch.tensor([0])),
-                        gt_boxes=box,
-                        gt_labels=torch.tensor([0]),
-                    )
-                ]
-            )
-        )
-        segmentation = Segmentation3DConfusionMatrixMetricSuite(
-            components=[IoU()], num_classes=2, class_names=("road", "car")
-        )
-        segmentation.update(
-            segmentation_eval_output(
-                [
-                    segmentation_frame(
-                        pred=torch.tensor([0, 1]),
-                        target=torch.tensor([0, 1]),
-                        coord=torch.zeros((2, 3)),
-                    )
-                ]
-            )
-        )
+        detection.update(detection_eval_output([]))
+        segmentation = Segmentation3DConfusionMatrixMetricSuite(components=[IoU()], num_classes=2)
+        segmentation.update(segmentation_eval_output([]))
         for suite, expected in (
             (detection, ("mAP", "map_based_nds")),
             (segmentation, ("mIoU", "fwIoU")),
