@@ -27,6 +27,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import typer.main
 from click.shell_completion import get_completion_class
+from click.testing import Result
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 from omegaconf import DictConfig, OmegaConf
@@ -37,6 +38,7 @@ import autoware_ml.cli.cli as cli
 import autoware_ml.cli.runtime as cli_runtime
 import autoware_ml.utils.cli.helpers as helpers
 from autoware_ml.cli.cli import app
+from autoware_ml.deployment.evaluation.report import EvaluationBackend
 from autoware_ml.loggers.experiment_logger import ExperimentLogger
 from autoware_ml.utils.config.settings import CONFIGS_ROOT, Settings
 from autoware_ml.utils.cli.helpers import (
@@ -772,22 +774,18 @@ class TestCliCommands:
 class TestDeployedTestOptions(unittest.TestCase):
     """The options of ``autoware-ml test`` that score the deployed function of the model."""
 
-    def _overrides(self, *options: str) -> list[str]:
-        """Give the Hydra overrides the test command adds for its options.
+    def _invoke(self, *options: str) -> tuple[Result, MagicMock]:
+        """Run the test command up to its entrypoint.
 
         Args:
             *options: The options after the config name and the weights.
 
         Returns:
-            The overrides.
+            The result of the command, and the mock that stands in for the entrypoint.
         """
+        command = ["test", "--config-name", SAMPLE_CONFIG_NAME, "--weights", "det3d.ckpt"]
         with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
-            result = CliRunner().invoke(
-                app,
-                ["test", "--config-name", SAMPLE_CONFIG_NAME, "--weights", "det3d.ckpt", *options],
-            )
-        self.assertEqual(result.exit_code, 0, result.output)
-        return run_lazy_script_mock.call_args.kwargs["hydra_overrides"]
+            return CliRunner().invoke(app, [*command, *options]), run_lazy_script_mock
 
     def test_the_run_is_configured_as_the_deployment_runs(self) -> None:
         """Test that the options win over a configuration for the checkpoint.
@@ -798,7 +796,9 @@ class TestDeployedTestOptions(unittest.TestCase):
             per batch in full precision.
         Check: the ``deployed_test`` section, the batch size and the precision.
         """
-        overrides = self._overrides("--deployed", "tensorrt", "--artifacts-dir", "exports")
+        result, entrypoint = self._invoke("--deployed", "tensorrt", "--artifacts-dir", "exports")
+        self.assertEqual(result.exit_code, 0, result.output)
+        overrides = entrypoint.call_args.kwargs["hydra_overrides"]
         extra_args = ["datamodule.test_dataloader.batch_size=4", "trainer.precision=bf16-mixed"]
         GlobalHydra.instance().clear()
         with initialize_config_dir(version_base=None, config_dir=str(CONFIGS_ROOT)):
@@ -809,30 +809,34 @@ class TestDeployedTestOptions(unittest.TestCase):
         self.assertEqual(cfg.datamodule.test_dataloader.batch_size, 1)
         self.assertEqual(cfg.trainer.precision, "32-true")
 
-    def test_engines_without_a_backend_are_handed_on(self) -> None:
-        """Test that a forgotten ``--deployed`` does not silently test the checkpoint.
+    def test_wrong_options_start_no_run(self) -> None:
+        """Test that the command refuses wrong options before the entrypoint records a run.
 
-        Input: ``--artifacts-dir exports`` alone.
-        Expected: the directory reaches the ``deployed_test`` section, which the test entrypoint
-            refuses without a backend.
-        Check: the overrides.
-        """
-        self.assertIn(
-            "+deployed_test.artifacts_dir=exports", self._overrides("--artifacts-dir", "exports")
-        )
-
-    def test_an_unknown_backend_starts_no_run(self) -> None:
-        """Test that a misspelled backend is refused before the entrypoint records a run.
-
-        Input: ``--deployed torch``.
+        Input: an unknown backend, ``tensorrt`` without engines, and engines without ``tensorrt``.
         Expected: a usage error, and the entrypoint is not started.
         Check: the exit code and the calls of the entrypoint.
         """
-        options = ["--config-name", SAMPLE_CONFIG_NAME, "--weights", "det3d.ckpt"]
-        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
-            result = CliRunner().invoke(app, ["test", *options, "--deployed", "torch"])
-        self.assertEqual(result.exit_code, 2, result.output)
-        run_lazy_script_mock.assert_not_called()
+        for options in (
+            ["--deployed", "torch"],
+            ["--deployed", "tensorrt"],
+            ["--deployed", "deployed_torch", "--artifacts-dir", "exports"],
+            ["--artifacts-dir", "exports"],
+        ):
+            with self.subTest(options=options):
+                result, entrypoint = self._invoke(*options)
+                self.assertEqual(result.exit_code, 2, result.output)
+                entrypoint.assert_not_called()
+
+    def test_the_option_lists_the_backends_of_the_section(self) -> None:
+        """Test that ``--deployed`` takes what the ``deployed_test`` section takes.
+
+        Input: the choices of the option, which the CLI lists itself to start without PyTorch.
+        Expected: the values of ``EvaluationBackend``.
+        Check: the two sets.
+        """
+        options = typer.main.get_command(app).commands["test"].params
+        deployed = next(option for option in options if option.name == "deployed")
+        self.assertEqual(set(deployed.type.choices), set(EvaluationBackend))
 
 
 class TestCliRuntime:

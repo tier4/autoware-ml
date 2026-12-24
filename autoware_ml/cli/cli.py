@@ -543,6 +543,8 @@ def test(
     """
     if not weights:
         raise typer.BadParameter("--weights <path> (repeatable) must be specified.")
+    if (deployed == "tensorrt") != (artifacts_dir is not None):
+        raise typer.BadParameter("--deployed tensorrt and --artifacts-dir require each other.")
 
     weights_list = "[" + ",".join(weights) + "]"
     hydra_overrides = [f"+weights={weights_list}"]
