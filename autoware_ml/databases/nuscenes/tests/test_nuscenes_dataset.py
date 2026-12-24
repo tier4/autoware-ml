@@ -17,9 +17,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import tempfile
 from types import MappingProxyType
-
-import pytest
+import unittest
+from unittest import mock
 
 from autoware_ml.databases.nuscenes import nuscenes_dataset
 from autoware_ml.databases.nuscenes.nuscenes_dataset import NuScenesDataset
@@ -28,12 +29,12 @@ from autoware_ml.databases.taxonomy import LabelVocabulary
 from autoware_ml.types.spatial import CoordinateSystem
 
 
-def build_database(tmp_path: Path, box3d_coordinate: CoordinateSystem) -> NuScenesDataset:
+def build_database(cache_root: Path, box3d_coordinate: CoordinateSystem) -> NuScenesDataset:
     """
     nuScenes database without scenarios, which need the devkit tables.
 
     Args:
-      tmp_path: Directory of the cache.
+      cache_root: Directory of the cache.
       box3d_coordinate: Frame of the parquet.
 
     Returns:
@@ -43,7 +44,7 @@ def build_database(tmp_path: Path, box3d_coordinate: CoordinateSystem) -> NuScen
         version="v1.0-mini",
         root_path="/data/nuscenes",
         scenarios={},
-        cache_path=str(tmp_path / "cache"),
+        cache_path=str(cache_root / "cache"),
         cache_file_prefix_name="database",
         num_workers=1,
         lidar_pointcloud_num_features=5,
@@ -52,22 +53,6 @@ def build_database(tmp_path: Path, box3d_coordinate: CoordinateSystem) -> NuScen
         lidar_intensity_scale=255.0,
         box3d_coordinate=box3d_coordinate,
     )
-
-
-@pytest.mark.parametrize(
-    "box3d_coordinate", [CoordinateSystem.LIDAR_COMMON, CoordinateSystem.GLOBAL]
-)
-def test_a_frame_the_records_cannot_be_kept_in_is_rejected_by_the_database(
-    tmp_path: Path, box3d_coordinate: CoordinateSystem
-) -> None:
-    """
-    Input: a database asked to keep its records in the sensor frame of the lidar files, with
-        y forward, and one asked for the global frame.
-    Expected: both raise when the database is built, before a cache is named after the frame
-        and before a worker reads a scene.
-    """
-    with pytest.raises(ValueError, match="kept in one of"):
-        build_database(tmp_path, box3d_coordinate)
 
 
 class _RecordingGenerator:
@@ -90,27 +75,52 @@ class _RecordingGenerator:
         return []
 
 
-@pytest.mark.parametrize("box3d_coordinate", [CoordinateSystem.LIDAR_FORWARD, CoordinateSystem.EGO])
-def test_the_records_generator_of_a_scene_gets_the_frame_of_the_database(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, box3d_coordinate: CoordinateSystem
-) -> None:
-    """
-    Input: a database keeping its records in the forward frame of the lidar or in the ego
-        frame, generating the records of one scene.
-    Expected: the records generator of the scene is built with the frame of the database, so
-        the records under the hash of a frame are in that frame.
-    """
-    monkeypatch.setattr(_RecordingGenerator, "box3d_coordinates", [])
-    monkeypatch.setattr(nuscenes_dataset, "NuScenesRecordsGenerator", _RecordingGenerator)
-    scenario = ScenarioData(
-        dataset_params=DatasetParams(dataset_name="nuscenes", sample_steps=1),
-        scenario_id="scene-0061",
-        scenario_version="v1.0-mini",
-    )
+class TestNuScenesDatasetFrame(unittest.TestCase):
+    """The database takes the frames its records can be kept in and hands its frame on."""
 
-    records = build_database(tmp_path, box3d_coordinate)._run_nuscenes_records_generator(
-        MappingProxyType({"scene-0061": scenario})
-    )
+    def test_a_frame_the_records_cannot_be_kept_in_is_rejected_by_the_database(self) -> None:
+        """
+        Input: a database asked to keep its records in the sensor frame of the lidar files, with
+            y forward, and one asked for the global frame.
+        Expected: both raise when the database is built, before a cache is named after the frame
+            and before a worker reads a scene.
+        """
+        for box3d_coordinate in (CoordinateSystem.LIDAR_COMMON, CoordinateSystem.GLOBAL):
+            with self.subTest(box3d_coordinate=box3d_coordinate):
+                with tempfile.TemporaryDirectory() as cache_root:
+                    with self.assertRaisesRegex(ValueError, "kept in one of"):
+                        build_database(Path(cache_root), box3d_coordinate)
 
-    assert records == []
-    assert _RecordingGenerator.box3d_coordinates == [box3d_coordinate]
+    def test_the_records_generator_of_a_scene_gets_the_frame_of_the_database(self) -> None:
+        """
+        Input: a database keeping its records in the forward frame of the lidar or in the ego
+            frame, generating the records of one scene.
+        Expected: the records generator of the scene is built with the frame of the database, so
+            the records under the hash of a frame are in that frame.
+        """
+        scenario = ScenarioData(
+            dataset_params=DatasetParams(dataset_name="nuscenes", sample_steps=1),
+            scenario_id="scene-0061",
+            scenario_version="v1.0-mini",
+        )
+        for box3d_coordinate in (CoordinateSystem.LIDAR_FORWARD, CoordinateSystem.EGO):
+            with (
+                self.subTest(box3d_coordinate=box3d_coordinate),
+                tempfile.TemporaryDirectory() as cache_root,
+                mock.patch.object(_RecordingGenerator, "box3d_coordinates", []),
+                mock.patch.object(
+                    nuscenes_dataset, "NuScenesRecordsGenerator", _RecordingGenerator
+                ),
+            ):
+                database = build_database(Path(cache_root), box3d_coordinate)
+
+                records = database._run_nuscenes_records_generator(
+                    MappingProxyType({"scene-0061": scenario})
+                )
+
+                self.assertEqual(records, [])
+                self.assertEqual(_RecordingGenerator.box3d_coordinates, [box3d_coordinate])
+
+
+if __name__ == "__main__":
+    unittest.main()
