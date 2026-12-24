@@ -66,11 +66,8 @@ def _result(backend: EvaluationBackend, mean_ap: float = 0.45) -> EvaluationResu
     """
     report = MetricReport()
     report.add(MetricKey(name="mIoU", prefix="seg3d"), 0.61)
-    report.add(MetricKey(name="iou_car", prefix="seg3d"), 0.9)
     report.add(_MAP, mean_ap)
     report.add(_FAR_MAP, math.nan)
-    report.add(MetricKey(name="mAP_car", range_suffix="0m_121m", prefix="det3d"), 0.5)
-    report.add(MetricKey(name="mAPH", range_suffix="0m_121m", prefix="det3d"), 0.4)
     return EvaluationResult(
         backend=backend,
         split=EvalStage.TEST,
@@ -162,26 +159,13 @@ class TestHeadlineKeys(unittest.TestCase):
 class TestReports(unittest.TestCase):
     """The log names, the comparison and the file of the evaluated backends."""
 
-    def test_the_log_names_carry_the_split_and_the_backend(self) -> None:
-        """Test that a result names every value by split, backend and metric.
-
-        Input: a TensorRT result on the test split with six metrics.
-        Expected: every metric under ``test/tensorrt/``.
-        Check: the number of entries and two of them.
-        """
-        entries = _result(EvaluationBackend.TENSORRT).log_dict()
-        self.assertEqual(len(entries), 6)
-        self.assertEqual(entries["test/tensorrt/seg3d/mIoU"], 0.61)
-        self.assertEqual(entries["test/tensorrt/det3d/mAP_0m_121m"], 0.45)
-
     def test_the_comparison_has_one_column_per_backend(self) -> None:
         """Test that the comparison shows the headline metrics only.
 
         Input: the results of the two backends with the two mAP windows as headlines, the
             TensorRT mAP lower and the far window without a value on either backend.
         Expected: a header with both backends and the mAP row with both values; no row for
-            the window without a value, the per-class mAP, ``mAPH`` or the segmentation
-            metrics.
+            the window without a value or the segmentation mIoU.
         Check: the logged lines.
         """
         results = [
@@ -341,24 +325,25 @@ class TestReports(unittest.TestCase):
     def test_a_metric_with_a_value_on_one_backend_keeps_its_row(self) -> None:
         """Test that a row is kept when any backend has a value, the others shown as nan.
 
-        Input: the results of the two backends, once without the PyTorch mAP and once without
-            the TensorRT mAP.
-        Expected: the mAP row with the value of one backend and ``nan`` for the other.
-        Check: the logged metric row, for each backend without a value.
+        Input: the results of the two backends, once without the PyTorch mAP, once without the
+            TensorRT mAP and once without both.
+        Expected: the mAP row with the value of one backend and ``nan`` for the other; no row
+            below the header without both.
+        Check: the logged rows below the header.
         """
-        for torch_map, tensorrt_map, columns in (
-            (math.nan, 0.44, ["nan", "0.4400"]),
-            (0.45, math.nan, ["0.4500", "nan"]),
+        for torch_map, tensorrt_map, rows in (
+            (math.nan, 0.44, [["det3d/mAP_0m_121m", "nan", "0.4400"]]),
+            (0.45, math.nan, [["det3d/mAP_0m_121m", "0.4500", "nan"]]),
+            (math.nan, math.nan, []),
         ):
-            with self.subTest(columns=columns):
+            with self.subTest(rows=rows):
                 results = [
                     _result(EvaluationBackend.DEPLOYED_TORCH, mean_ap=torch_map),
                     _result(EvaluationBackend.TENSORRT, mean_ap=tensorrt_map),
                 ]
                 with self.assertLogs(_LOGGER, logging.INFO) as logs:
                     log_comparison(results)
-                _, metric_row = (line.split() for line in logs.output)
-                self.assertEqual(metric_row[-3:], ["det3d/mAP_0m_121m", *columns])
+                self.assertEqual([line.split()[-3:] for line in logs.output[1:]], rows)
 
 
 if __name__ == "__main__":

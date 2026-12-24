@@ -176,7 +176,7 @@ classDiagram
     }
     class MetricSuite {
         +prefix : str
-        +headline_metrics : tuple[str]
+        +headline_metrics : tuple[str, ...]
         +components : list[Metric]
         +requirements()
         +update(eval_out)*
