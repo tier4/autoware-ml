@@ -16,11 +16,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import copy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import MagicMock
 
 import torch
 
@@ -31,18 +31,11 @@ from autoware_ml.deployment.evaluation.evaluator import (
     evaluate_predictions,
     evaluate_tensorrt_deployment,
 )
-from autoware_ml.deployment.evaluation.report import EvaluationBackend
-from autoware_ml.deployment.graphs import (
-    DeploymentDeclaration,
-    DeploymentGraph,
-    GraphTensor,
-    run_deployment_in_torch,
-)
+from autoware_ml.deployment.evaluation.report import EvaluationBackend, EvaluationResult
+from autoware_ml.deployment.graphs import torch_deployment_run
 from autoware_ml.deployment.tests.evaluation_fixtures import (
     ScaleWithDropout,
-    ToyEvalBatch,
     ToyEvalModel,
-    ToyPredictions,
     UnscoredModel,
     ValidationModel,
     build_scale_engine,
@@ -61,74 +54,6 @@ _TENSORRT = EvaluationBackend.TENSORRT
 _REPORT_LOGGER = "autoware_ml.deployment.evaluation.report"
 
 
-class _SequencePredictor:
-    """A backend that keeps a state: it predicts ``scale * x`` plus the number of runs since
-    its last reset, as a streaming model's output depends on the frames before it.
-
-    It records its runs and resets in ``events``, and raises on the run ``fails_at``.
-    """
-
-    def __init__(self, scale: float, events: list[str], fails_at: int = -1) -> None:
-        """Start a sequence.
-
-        Args:
-            scale: What ``x`` is multiplied with.
-            events: Where every run and reset is recorded, shared with the other backends.
-            fails_at: The position in the sequence at which a run raises, -1 for never.
-        """
-        self.scale = scale
-        self.events = events
-        self.fails_at = fails_at
-        self.num_runs_in_sequence = 0
-
-    def predict(self, batch: ToyEvalBatch) -> ToyPredictions:
-        """Predict one batch and count the run.
-
-        Args:
-            batch: The preprocessed batch.
-
-        Returns:
-            ``scale * x`` plus the position of the run in its sequence.
-
-        Raises:
-            RuntimeError: On the run ``fails_at``.
-        """
-        if self.num_runs_in_sequence == self.fails_at:
-            raise RuntimeError("the backend failed")
-        self.events.append(f"run {self.scale}")
-        y = self.scale * batch.x + self.num_runs_in_sequence
-        self.num_runs_in_sequence += 1
-        return ToyPredictions(y)
-
-    def reset(self) -> None:
-        """Start the sequence again."""
-        self.events.append("reset")
-        self.num_runs_in_sequence = 0
-
-
-class _ShrinkingSplit:
-    """A dataloader that gives one batch less each time it is iterated."""
-
-    def __init__(self, batches: list[ToyEvalBatch]) -> None:
-        """Hold the batches of the first pass.
-
-        Args:
-            batches: The batches.
-        """
-        self.batches = batches
-        self.num_passes = 0
-
-    def __iter__(self) -> Iterator[ToyEvalBatch]:
-        """Give the batches, less one per earlier pass.
-
-        Returns:
-            The batches of this pass.
-        """
-        batches = self.batches[: len(self.batches) - self.num_passes]
-        self.num_passes += 1
-        return iter(batches)
-
-
 class _ModuleCopyRunner:
     """Stands in for the TensorRT runner on the CPU: the deployed function with its graph on
     a copy of the module taken at construction, as an engine is a copy taken at the export.
@@ -142,62 +67,60 @@ class _ModuleCopyRunner:
         """
         self.deployment = model.deployment_declaration()
         self.device = model.device
-        graph = DeploymentGraph(
-            "scale",
-            module=copy.deepcopy(model.module).eval(),
-            input_names=("x",),
-            output_names=("y",),
-        )
-        self._exported = DeploymentDeclaration((graph,), model.deployment_forward)
-
-    def run(self, batch: ToyEvalBatch) -> dict[str, GraphTensor]:
-        """Run the deployed function on the copy.
-
-        Args:
-            batch: The preprocessed batch.
-
-        Returns:
-            The outputs by name.
-        """
-        return run_deployment_in_torch(self._exported, batch, self.device)
+        exported = ToyEvalModel(copy.deepcopy(model.module), model.device)
+        self.run = torch_deployment_run(exported.deployment_declaration(), model.device)
 
 
 class TestEvaluatePredictions(unittest.TestCase):
     """Every backend is scored on its own predictions, one pass of the split each."""
 
     def setUp(self) -> None:
-        """Build the toy model, the split and two backends that share a record of events."""
+        """Build the toy model, the split, and two backends whose runs and resets are recorded."""
         self.model = ToyEvalModel(ScaleWithDropout(), torch.device("cpu"))
         self.batches = toy_split()
-        self.events: list[str] = []
-        self.exact = _SequencePredictor(2.0, self.events)
-        self.off = _SequencePredictor(3.0, self.events)
+        self.backends = MagicMock()
+        self.backends.exact.side_effect = lambda batch: {"y": 2 * batch.x}
+        self.backends.off.side_effect = lambda batch: {"y": 3 * batch.x}
 
-    def _reset(self) -> None:
-        """Reset both backends, as the reset of a deployment does."""
-        self.exact.reset()
-        self.off.reset()
+    def _evaluate(self, **changes: object) -> list[EvaluationResult]:
+        """Score both backends on the whole split at the test stage.
+
+        Args:
+            **changes: The arguments of ``evaluate_predictions()`` the test gives itself.
+
+        Returns:
+            One result per backend.
+        """
+        arguments = {
+            "model": self.model,
+            "runs": {_TORCH: self.backends.exact, _TENSORRT: self.backends.off},
+            "reset": self.backends.reset,
+            "dataloader": self.batches,
+            "stage": EvalStage.TEST,
+            "num_samples": -1,
+        }
+        return evaluate_predictions(**(arguments | changes))
+
+    def _events(self) -> list[str]:
+        """Give the runs and the resets so far, in order.
+
+        Returns:
+            ``exact`` or ``off`` per run and ``reset`` per reset.
+        """
+        return [call[0] for call in self.backends.mock_calls]
 
     def test_each_backend_gets_a_result_of_its_own_predictions(self) -> None:
         """Test that the results come in the order of the backends, each from its own runs.
 
-        Input: a backend that predicts ``2x + position`` and one that predicts
-            ``3x + position``, four batches of three samples with targets ``2x``.
-        Expected: one result per backend on 12 test samples; the mean error is the mean
-            position, 1.5, for the first and 1.5 plus the mean ``x``, 2.5, for the second;
-            ``error`` is the headline.
+        Input: a backend that predicts ``2x`` and one that predicts ``3x``, four batches of
+            three samples with targets ``2x``.
+        Expected: one result per backend on 12 test samples; the first has no error, the
+            second the mean of ``x``, 2.5; ``error`` is the headline.
         Check: the backends, splits, sample counts, log names, errors and headline keys.
         """
-        results = evaluate_predictions(
-            self.model,
-            {_TORCH: self.exact.predict, _TENSORRT: self.off.predict},
-            self._reset,
-            self.batches,
-            EvalStage.TEST,
-            num_samples=-1,
-        )
+        results = self._evaluate()
         self.assertEqual([result.backend for result in results], [_TORCH, _TENSORRT])
-        for result, error in zip(results, (1.5, 4.0), strict=True):
+        for result, error in zip(results, (0.0, 2.5), strict=True):
             with self.subTest(backend=result.backend):
                 self.assertEqual((result.split, result.num_samples), (EvalStage.TEST, 12))
                 self.assertEqual(
@@ -212,43 +135,29 @@ class TestEvaluatePredictions(unittest.TestCase):
     def test_each_backend_runs_between_two_resets(self) -> None:
         """Test that a backend starts from a reset and leaves none of its state behind.
 
-        Input: two backends that record their runs and resets, two batches.
-        Expected: per backend a reset of both, its two runs, and a reset of both.
-        Check: the recorded events.
+        Input: the four batches of the split.
+        Expected: per backend a reset, its four runs, and a reset.
+        Check: the recorded runs and resets.
         """
-        evaluate_predictions(
-            self.model,
-            {_TORCH: self.exact.predict, _TENSORRT: self.off.predict},
-            self._reset,
-            self.batches[:2],
-            EvalStage.TEST,
-            num_samples=-1,
-        )
-        resets = ["reset", "reset"]
+        self._evaluate()
         self.assertEqual(
-            self.events,
-            resets + ["run 2.0"] * 2 + resets + resets + ["run 3.0"] * 2 + resets,
+            self._events(), ["reset", *["exact"] * 4, "reset", "reset", *["off"] * 4, "reset"]
         )
 
     def test_a_backend_that_raises_is_reset(self) -> None:
         """Test that the state of a backend is dropped when one of its runs raises.
 
         Input: a backend that raises on its second run.
-        Expected: the error is raised, and the last event is a reset after the one run.
-        Check: the raised error and the recorded events.
+        Expected: the error is raised, and a reset follows the run that failed.
+        Check: the raised error and the recorded runs and resets.
         """
-        failing = _SequencePredictor(2.0, self.events, fails_at=1)
+        self.backends.exact.side_effect = [
+            {"y": self.batches[0].x},
+            RuntimeError("the backend failed"),
+        ]
         with self.assertRaisesRegex(RuntimeError, "the backend failed"):
-            evaluate_predictions(
-                self.model,
-                {_TORCH: failing.predict},
-                failing.reset,
-                self.batches,
-                EvalStage.TEST,
-                num_samples=-1,
-            )
-        self.assertEqual(self.events, ["reset", "run 2.0", "reset"])
-        self.assertEqual(failing.num_runs_in_sequence, 0)
+            self._evaluate()
+        self.assertEqual(self._events(), ["reset", "exact", "exact", "reset"])
 
     def test_backends_scored_on_different_samples_are_refused(self) -> None:
         """Test that a comparison of backends that did not score the same samples raises.
@@ -258,36 +167,24 @@ class TestEvaluatePredictions(unittest.TestCase):
         Expected: ValueError naming both backends with their sample counts, 12 and 9.
         Check: the error message.
         """
+        batches = MagicMock()
+        batches.__iter__.side_effect = [iter(self.batches), iter(self.batches[:3])]
         with self.assertRaisesRegex(
             ValueError, r"scored 12 sample\(s\) on deployed_torch and 9 on tensorrt"
         ):
-            evaluate_predictions(
-                self.model,
-                {_TORCH: self.exact.predict, _TENSORRT: self.off.predict},
-                self._reset,
-                _ShrinkingSplit(self.batches),
-                EvalStage.TEST,
-                num_samples=-1,
-            )
+            self._evaluate(dataloader=batches)
 
     def test_a_model_in_training_mode_is_refused(self) -> None:
         """Test that a model that would preprocess the batches as in training raises.
 
         Input: the toy model in training mode.
         Expected: ValueError naming the model, before any backend runs.
-        Check: the error message and that no event was recorded.
+        Check: the error message and that no run or reset was recorded.
         """
         self.model.train()
         with self.assertRaisesRegex(ValueError, "ToyEvalModel is in training mode"):
-            evaluate_predictions(
-                self.model,
-                {_TORCH: self.exact.predict},
-                self._reset,
-                self.batches,
-                EvalStage.TEST,
-                num_samples=-1,
-            )
-        self.assertEqual(self.events, [])
+            self._evaluate()
+        self.assertEqual(self._events(), [])
 
     def test_the_sample_limit_stops_after_the_batch_that_reaches_it(self) -> None:
         """Test that ``num_samples`` is checked per batch and the stage names the split.
@@ -295,18 +192,12 @@ class TestEvaluatePredictions(unittest.TestCase):
         Input: four batches of three samples, a limit of four samples, the validation stage
             and a model whose suite reports at that stage only.
         Expected: two batches are scored, six samples, under the ``val`` split.
-        Check: the sample count, the split and the scored element count.
+        Check: the sample count, the split and the scored element count, for both backends.
         """
-        (result,) = evaluate_predictions(
-            ValidationModel(ScaleWithDropout(), torch.device("cpu")),
-            {_TORCH: self.exact.predict},
-            self._reset,
-            self.batches,
-            EvalStage.VAL,
-            num_samples=4,
-        )
-        self.assertEqual((result.split, result.num_samples), (EvalStage.VAL, 6))
-        self.assertEqual(result.metrics.metric_value(_COUNT), 6.0)
+        model = ValidationModel(ScaleWithDropout(), torch.device("cpu"))
+        for result in self._evaluate(model=model, stage=EvalStage.VAL, num_samples=4):
+            self.assertEqual((result.split, result.num_samples), (EvalStage.VAL, 6))
+            self.assertEqual(result.metrics.metric_value(_COUNT), 6.0)
 
     def test_unsupervised_samples_are_not_counted(self) -> None:
         """Test that the sample count and the limit leave out the samples that are not scored.
@@ -315,20 +206,13 @@ class TestEvaluatePredictions(unittest.TestCase):
             between key frames, without a limit and with a limit of four samples.
         Expected: eight samples over the whole split; two batches, four samples, under the
             limit, where counting every sample would stop at six.
-        Check: the sample count of the result, for each limit.
+        Check: the sample count of both results, for each limit.
         """
         batches = toy_split(num_unsupervised=1)
         for num_samples, expected in ((-1, 8), (4, 4)):
             with self.subTest(num_samples=num_samples):
-                (result,) = evaluate_predictions(
-                    self.model,
-                    {_TORCH: self.exact.predict},
-                    self._reset,
-                    batches,
-                    EvalStage.TEST,
-                    num_samples,
-                )
-                self.assertEqual(result.num_samples, expected)
+                results = self._evaluate(dataloader=batches, num_samples=num_samples)
+                self.assertEqual([result.num_samples for result in results], [expected] * 2)
 
     def test_a_split_without_samples_is_refused(self) -> None:
         """Test that an evaluation that scored nothing raises instead of reporting nothing.
@@ -348,33 +232,19 @@ class TestEvaluatePredictions(unittest.TestCase):
         ):
             with self.subTest(split=name):
                 with self.assertRaisesRegex(ValueError, f"scored no sample on {backend.value}"):
-                    evaluate_predictions(
-                        self.model,
-                        {_TORCH: self.exact.predict, _TENSORRT: self.off.predict},
-                        self._reset,
-                        batches,
-                        EvalStage.TEST,
-                        num_samples,
-                    )
+                    self._evaluate(dataloader=batches, num_samples=num_samples)
 
     def test_a_model_without_a_suite_for_the_stage_is_refused(self) -> None:
         """Test that an evaluation without a metric suite raises instead of reporting nothing.
 
         Input: a model that has no suite for the validation stage.
         Expected: ValueError naming the model and the stage, before any backend runs.
-        Check: the error message and that no event was recorded.
+        Check: the error message and that no run or reset was recorded.
         """
         model = UnscoredModel(ScaleWithDropout(), torch.device("cpu"))
         with self.assertRaisesRegex(ValueError, "UnscoredModel has no metric suite .* at val"):
-            evaluate_predictions(
-                model,
-                {_TORCH: self.exact.predict},
-                self._reset,
-                self.batches,
-                EvalStage.VAL,
-                num_samples=-1,
-            )
-        self.assertEqual(self.events, [])
+            self._evaluate(model=model, stage=EvalStage.VAL)
+        self.assertEqual(self._events(), [])
 
     def test_an_eval_output_without_a_required_part_names_the_model(self) -> None:
         """Test that a model whose eval output lacks what a suite reads is named.
@@ -384,31 +254,13 @@ class TestEvaluatePredictions(unittest.TestCase):
         Expected: ValueError naming the suite, the missing part and the model.
         Check: the error message.
         """
-
-        def predict_nothing(batch: ToyEvalBatch) -> ToyPredictions:
-            """Give predictions without ``y``.
-
-            Args:
-                batch: The preprocessed batch, unused.
-
-            Returns:
-                The empty predictions.
-            """
-            return ToyPredictions(None)
-
+        self.backends.off.side_effect = lambda batch: {"y": None}
         with self.assertRaisesRegex(
             ValueError,
             r"'ErrorSuite' needs \['prediction'\], found neither in the predictions of "
             r"ToyEvalModel nor in the batch\.",
         ):
-            evaluate_predictions(
-                self.model,
-                {_TORCH: self.exact.predict, _TENSORRT: predict_nothing},
-                self._reset,
-                self.batches,
-                EvalStage.TEST,
-                num_samples=-1,
-            )
+            self._evaluate()
 
 
 class TestEvaluateDeploymentOnCPU(unittest.TestCase):
@@ -459,7 +311,7 @@ class TestEvaluateDeploymentOnCPU(unittest.TestCase):
         """
         model = ValidationModel(self.module, torch.device("cpu"))
         results = evaluate_tensorrt_deployment(
-            model, self.runner, self.batches, EvalStage.VAL, num_samples=4
+            model, _ModuleCopyRunner(model), self.batches, EvalStage.VAL, num_samples=4
         )
         self.assertEqual(
             [(result.split, result.num_samples) for result in results], [(EvalStage.VAL, 6)] * 2

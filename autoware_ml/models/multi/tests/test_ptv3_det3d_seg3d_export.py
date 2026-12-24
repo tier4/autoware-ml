@@ -528,11 +528,7 @@ class TestJointDeployedPredictions(unittest.TestCase):
         """
         (result,) = evaluate_predictions(
             self.model,
-            {
-                EvaluationBackend.TENSORRT: lambda batch: self.model.decode_deployed_outputs(
-                    batch, self.deployed_outputs
-                )
-            },
+            {EvaluationBackend.TENSORRT: lambda batch: self.deployed_outputs},
             self.model.deployment_reset,
             [self.collated, self.collated],
             EvalStage.TEST,

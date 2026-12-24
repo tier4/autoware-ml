@@ -287,7 +287,7 @@ def run_deployment_in_torch(
 ) -> dict[str, GraphTensor]:
     """Run the deployed function once in PyTorch, every graph on its own module.
 
-    Modules run in their current mode; export switches them to eval first.
+    Modules run in their current mode; the export and the evaluation switch them to eval first.
 
     Args:
         deployment: The model's graphs and deployed function.
@@ -312,7 +312,7 @@ def run_deployment_in_torch(
 
 
 def torch_deployment_run(deployment: DeploymentDeclaration, device: torch.device) -> DeploymentRun:
-    """Give the run that scores the deployed function in PyTorch.
+    """Give the run of the deployed function in PyTorch.
 
     The graph modules are switched to eval mode, the mode they are exported in.
 
