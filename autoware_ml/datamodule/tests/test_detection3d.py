@@ -338,10 +338,14 @@ def test_the_cone_and_barrier_flag_is_read_from_the_record(status: bool) -> None
     assert task.get_data_sample(0).detection3d_traffic_cone_barrier_bbox_status is status
 
 
-def test_a_record_without_the_cone_and_barrier_flag_serves_none() -> None:
+def test_a_record_without_the_cone_and_barrier_flag_counts_as_annotated() -> None:
+    """
+    Input: a record whose scenario has no cone and barrier status.
+    Expected: its sample carries True, as a record flagged as annotated.
+    """
     task = build_task_with_status([box("a", "car")], None)
 
-    assert task.get_data_sample(0).detection3d_traffic_cone_barrier_bbox_status is None
+    assert task.get_data_sample(0).detection3d_traffic_cone_barrier_bbox_status is True
 
 
 def test_str_names_the_task() -> None:
