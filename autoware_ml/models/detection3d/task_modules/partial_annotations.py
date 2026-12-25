@@ -83,9 +83,9 @@ class PartialAnnotations:
             raise ValueError(
                 "PartialAnnotations is configured for "
                 f"{[self.class_names[i] for i in self.partial_ignore_class_ids]} but the batch "
-                "carries no gt_traffic_cone_barrier_bbox_status. Either the database has no "
-                "annotation status for its scenarios or the flag was dropped on the way to the "
-                "model; remove partial_annotations to supervise every class."
+                "carries no gt_traffic_cone_barrier_bbox_status. Either its samples come from "
+                "a dataset without the 3D detection task or the flag was dropped on the way to "
+                "the model; remove partial_annotations to supervise every class."
             )
         status = gt_traffic_cone_barrier_bbox_status.to(dtype=torch.bool)
         if status.ndim != 1:

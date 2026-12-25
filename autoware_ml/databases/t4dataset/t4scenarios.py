@@ -97,7 +97,8 @@ class T4Scenarios(Scenarios):
         """
         Build scenario data from a scenario ID, either ``<scene>/<version>`` or
         ``<scene>/<version>/<location>/<vehicle_type>/<cone_barrier_status>`` where the last
-        segment is ``true``, ``false`` or ``none`` (annotation status unknown).
+        segment is ``true``, ``false`` or ``none`` (annotation status unknown). A scenario with an
+        unknown status is read as annotated by the 3D detection dataset.
 
         Args:
           scenario_id: Scenario ID.
