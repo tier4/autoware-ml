@@ -286,16 +286,19 @@ class TestCollateTrafficConeBarrierBBoxStatus(Detection3DGTBatchTestCase):
         self.assertEqual(status.dtype, torch.bool)
         self.assertEqual(status.tolist(), [True, False, True])
 
-    def test_mixed_flags_raise(self) -> None:
+    def test_mixed_flags_count_missing_as_annotated(self) -> None:
         """
-        Input: one True flag and one None flag.
-        Expected: a batch cannot mix annotated and unannotated samples, so the helper rejects it.
-        Check: a ValueError mentioning that all samples must have the flag is raised.
+        Input: the flags True, None, False, as in a batch mixing NuScenes and T4Dataset samples.
+        Expected: the sample without a status counts as annotated, the known flags are kept.
+        Check: the helper returns the boolean tensor True, True, False.
         """
-        with self.assertRaisesRegex(ValueError, "All samples must have"):
-            Detection3DGTBatch.collate_traffic_cone_barrier_bbox_status(
-                [True, None], device=self.device
-            )
+        status = Detection3DGTBatch.collate_traffic_cone_barrier_bbox_status(
+            [True, None, False], device=self.device
+        )
+
+        assert status is not None
+        self.assertEqual(status.dtype, torch.bool)
+        self.assertEqual(status.tolist(), [True, True, False])
 
     def test_collate_gt_samples_without_flags_leaves_status_none(self) -> None:
         """
@@ -329,14 +332,16 @@ class TestCollateTrafficConeBarrierBBoxStatus(Detection3DGTBatchTestCase):
         self.assertEqual(batch.gt_traffic_cone_barrier_bbox_status.dtype, torch.bool)
         self.assertEqual(batch.gt_traffic_cone_barrier_bbox_status.tolist(), [False, True])
 
-    def test_collate_gt_samples_with_mixed_flags_raises(self) -> None:
+    def test_collate_gt_samples_with_mixed_flags_counts_missing_as_annotated(self) -> None:
         """
-        Input: the fixture samples with the flags True and None.
-        Expected: the mixed-flag rejection also applies when collating through the batch API.
-        Check: a ValueError mentioning that all samples must have the flag is raised.
+        Input: the fixture samples with the flags False and None.
+        Expected: the missing flag also counts as annotated when collating through the batch API.
+        Check: the batch status is False, True.
         """
-        with self.assertRaisesRegex(ValueError, "All samples must have"):
-            self.collate(status=[True, None])
+        batch = self.collate(status=[False, None])
+
+        assert batch.gt_traffic_cone_barrier_bbox_status is not None
+        self.assertEqual(batch.gt_traffic_cone_barrier_bbox_status.tolist(), [False, True])
 
     def test_collate_gt_samples_with_wrong_flag_count_raises(self) -> None:
         """
