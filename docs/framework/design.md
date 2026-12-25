@@ -277,13 +277,14 @@ These draw for every frame on its own, with the flag on as well:
 | `RandomDropout`                 | points dropped                                                |
 | `PointsRandomShuffle`           | order of the points                                           |
 | `LoadMultiSweepPointsFromFile`  | sweeps picked with a random `selection`                       |
+| `SensorCalibrationError`        | axis and direction of the error, from `seed` and timestamp    |
 | their `probability`             | whether the transform is applied                              |
 
-Every other transform draws nothing. `CalibrationMisalignment` therefore gives every frame of a
-scene another miscalibration, which a real drive does not have. `ShuffleCameraOrder` has to run
-after a per-camera `ResizeCropFlipRotImage` or `CoverResizeCropFlipRotImage` in a consistent
-stream: the image augmentation of a camera belongs to its position in the camera order, which the
-shuffle changes from frame to frame.
+Every other transform draws nothing. `CalibrationMisalignment` and `SensorCalibrationError`
+therefore give every frame of a scene another miscalibration, which a real drive does not have.
+`ShuffleCameraOrder` has to run after a per-camera `ResizeCropFlipRotImage` or
+`CoverResizeCropFlipRotImage` in a consistent stream: the image augmentation of a camera belongs
+to its position in the camera order, which the shuffle changes from frame to frame.
 
 `ResizeCropFlipRotImage` and `CoverResizeCropFlipRotImage` have `per_camera_augmentation`, true by
 default, to choose whether the cameras of one frame draw their own augmentation or share one. It
@@ -332,6 +333,59 @@ class MyTransform(BaseTransform):
 
 Every draw has to come from `random_state`, in an order and a number that do not depend on the
 sample, so every frame of a scene draws the same values.
+
+#### Putting the sensors off their calibration at test time
+
+`SensorCalibrationError` (`autoware_ml/transforms/camera_lidar/calibration_error.py`) evaluates a
+camera-LiDAR model with its extrinsics off by a known amount, for a miscalibration sensitivity
+test: a rotation by a fixed angle about a random axis and a shift by a fixed length in a random
+direction. The axis and the direction come from `seed`, the camera name or the LiDAR, and the
+timestamp of the image or point cloud, not from a random state, so a sweep over magnitudes keeps
+every frame's axis and only the size changes.
+
+| Argument               | Effect                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------- |
+| `camera_rotation_deg`  | every camera's extrinsics rotated, acting in the camera frame                          |
+| `camera_translation_m` | every camera's extrinsics shifted, acting in the camera frame                          |
+| `lidar_rotation_deg`   | the points rotated about the LiDAR origin, the cameras follow them                     |
+| `lidar_translation_m`  | the points shifted, the cameras follow them                                            |
+| `seed`                 | seed of the axes and directions, the same for every magnitude of a sweep               |
+
+A camera error changes only the extrinsics, so the model projects between points and images with a
+wrong calibration. It is recorded in `noises` like the noise of `CalibrationMisalignment`, so
+`LidarCameraFusion` still finds the true camera center, and when the sample carries
+`calibration_statuses` every camera is marked miscalibrated. It may go before or after
+`CalibrationMisalignment`: each composes its noise with the one already there, and
+`CalibrationMisalignment` keeps a sample that already carries a noise miscalibrated when it skips
+it. A LiDAR error moves the points and changes every camera by the inverse, so points and images
+still agree while the whole rig is off against the ground truth, which stays where it is: a wrong
+LiDAR-to-vehicle calibration. The transform goes before the range filter and
+`LiDARDepthSparseTransform`, so the filtered cloud and the depth maps follow the error. With its
+defaults it changes nothing. Hydra replaces a list as a whole, so a config that adds the transform
+repeats the whole test pipeline it inherits, with the transform in its place:
+
+```yaml
+camera_rotation_deg: 0.0
+lidar_translation_m: 0.0
+
+datasets:
+  test:
+    transforms:
+      pipeline:
+        # ... loading and image-space transforms
+        - _target_: autoware_ml.transforms.camera_lidar.calibration_error.SensorCalibrationError
+          camera_rotation_deg: ${camera_rotation_deg}
+          lidar_translation_m: ${lidar_translation_m}
+        # ... range filter, depth maps and the rest of the test pipeline
+```
+
+```bash
+autoware-ml test --config-name <task>/<model>/<config> --weights <path> camera_rotation_deg=1.0
+```
+
+Every frame is off along its own axis, so a score averages over directions. In a stream the
+error changes from frame to frame, unlike a real miscalibration. `CalibrationMisalignment` is the
+training-time augmentation: it draws the magnitude of every axis at random.
 
 ### Runtime Data Preprocessing
 

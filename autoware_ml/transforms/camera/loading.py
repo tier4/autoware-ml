@@ -109,6 +109,6 @@ class LoadImagesFromFile(BaseTransform):
             image_augmentation_matrices=BaseImages.identity_image_augmentation_matrices(
                 camera_intrinsics
             ),
-            noises=None,  # Set once the misalignment augmentation has run
+            noises=None,  # Set by CalibrationMisalignment or a SensorCalibrationError camera error
         )
         return model_gt_sample._replace(camera_image_data=camera_image_data)
