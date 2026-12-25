@@ -25,6 +25,7 @@ dependencies = [
     "numpy==1.26.4",
     "nuscenes-devkit==1.2.0",
     "nvidia-ml-py==13.610.43",
+    "nvidia-modelopt==0.49.0",
     "onnx==1.23.2",
     "onnxconverter-common==1.16.0",
     "onnxruntime-gpu==1.27.0",
