@@ -98,6 +98,11 @@ class AnchorFilling(Callback):
             )
         # A resumed run restores the anchors from its checkpoint after this hook
         if self.resume_checkpoint is not None:
+            if trainer.local_rank == 0:
+                logger.info(
+                    f"The anchors of {list(self.builders)} come from the resumed checkpoint "
+                    f"{self.resume_checkpoint}, skip building them"
+                )
             return
         pending = []
         for path, builder in self.builders.items():
@@ -106,6 +111,8 @@ class AnchorFilling(Callback):
                 raise TypeError(f"{path} is a {type(anchors).__name__}, not an Anchors module.")
             if not bool(anchors.ready):
                 pending.append((anchors, builder))
+            elif trainer.local_rank == 0:
+                logger.info(f"The {path} anchors are already filled by weights, skip building them")
         if not pending:
             return
         datamodule = trainer.datamodule
@@ -120,6 +127,8 @@ class AnchorFilling(Callback):
             if trainer.local_rank == 0:
                 self.prepare(cache_file, builder, [dataset for _, dataset in sources])
             trainer.strategy.barrier()
+            if trainer.local_rank == 0:
+                logger.info(f"Loading the {builder.name} anchors from {cache_file}")
             anchors.fill(np.load(cache_file))
 
     def sources(
@@ -192,6 +201,7 @@ class AnchorFilling(Callback):
         if cache_file.exists():
             logger.info(f"Anchors {cache_file} already exist, skip building them")
             return
+        logger.info(f"Building the {builder.name} anchors into {cache_file}")
         anchors = np.asarray(builder.build(datasets), dtype=np.float32)
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         # Renamed into place, so a concurrent reader never sees a partial file. A plain exclusive
