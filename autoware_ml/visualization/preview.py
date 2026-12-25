@@ -371,9 +371,9 @@ def _same_scene(sample: ModelGTSample, other: ModelGTSample) -> bool:
 def _reanchor_on_frame(metadata: ModelGTSample, frame_index: int) -> ModelGTSample:
     """Make one stored lidar frame of a record the current frame of an unlabeled sample.
 
-    The stored frames carry their transform from the record's own frame, so every one is
-    re-expressed from the new current frame: a point maps to frame ``X`` through
-    ``M_X @ inv(M_F)`` when ``M`` maps the record's frame to each stored one. The sweep
+    The stored frames carry their transform from the point file of the record's own frame, so
+    every one is re-expressed from the new current frame: a point maps to frame ``X`` through
+    ``M_X @ inv(M_F)`` when ``M`` maps that point file to each stored one. The sweep
     loader then splits the frames into past and future around the new current frame, and the
     frame metadata takes the pose and the time of the new current frame. Annotations belong
     to the record's frame, so the boxes are emptied and the semantic mask is dropped, and the

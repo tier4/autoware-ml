@@ -78,6 +78,7 @@ class SweepLoadingTestCase(unittest.TestCase):
             sensor_to_ego_pose_matrix=torch.eye(4, dtype=torch.float32),
             lidar_to_ego_pose_to_global_matrix=torch.eye(4, dtype=torch.float32),
             lidar_sensor_to_lidar_sweep_matrix=torch.eye(4, dtype=torch.float32),
+            box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
         )
 
     def build_sample(
@@ -309,6 +310,50 @@ class TestLoadMultiSweepPointsFromFile(SweepLoadingTestCase):
             future_block, torch.tensor([-1.0, -2.0, 1.5]).expand(NUM_POINTS, 3)
         )
 
+    def test_sweeps_follow_the_current_frame_into_the_frame_of_its_parquet(self) -> None:
+        """
+        Input: a current frame stored at (1, 1, 1) and a past sweep stored at (2, 2, 2), 3 m
+        along y from the current point file, of a record kept with x forward, 2 m below the
+        sensor frame of the files, which have y forward.
+        The row of the sweep carries its own way from the frame of the parquet at the time of
+        the sweep to its file, 5 m off along x.
+        Expected: the sweep is first moved into the frame of the current point file, to
+        (2, -1, 2), then both blocks are served in the frame of the parquet: a point (x, y, z) of
+        the file becomes (y, -x, z + 2). The matrix of the current frame brings both there, the
+        one of the row of the sweep is not applied.
+        """
+        box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)
+        box3d_coordinate_to_sensor[:3, :3] = torch.tensor(
+            [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+        )
+        box3d_coordinate_to_sensor[2, 3] = -2.0
+        current_to_sweep = torch.eye(4, dtype=torch.float32)
+        current_to_sweep[1, 3] = 3.0
+        sweep_box3d_coordinate_to_sensor = box3d_coordinate_to_sensor.clone()
+        sweep_box3d_coordinate_to_sensor[0, 3] = 5.0
+        frames = [
+            self.write_frame(1, time_offset=0.0)._replace(
+                box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor
+            ),
+            self.write_frame(2, time_offset=0.05)._replace(
+                lidar_sensor_to_lidar_sweep_matrix=current_to_sweep,
+                box3d_coordinate_to_lidar_sensor_matrix=sweep_box3d_coordinate_to_sensor,
+            ),
+        ]
+
+        loaded = LoadMultiSweepPointsFromFile(past=self.window(num=1), bev_remove_radius=0.0)(
+            self.build_sample(frames)
+        )
+
+        assert loaded.point_cloud_data is not None
+        coordinates = loaded.point_cloud_data.points[:, :3]
+        torch.testing.assert_close(
+            coordinates[:NUM_POINTS], torch.tensor([1.0, -1.0, 3.0]).expand(NUM_POINTS, 3)
+        )
+        torch.testing.assert_close(
+            coordinates[NUM_POINTS:], torch.tensor([-1.0, -2.0, 4.0]).expand(NUM_POINTS, 3)
+        )
+
     def test_the_sweeps_take_the_ignore_label(self) -> None:
         """
         Input: a labeled sample with a past and a future window of one sweep each.
@@ -343,6 +388,66 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
 
         assert loaded.point_cloud_data is not None
         self.assertEqual(len(loaded.point_cloud_data), NUM_POINTS)
+
+    def test_moves_the_current_frame_into_the_frame_of_its_parquet(self) -> None:
+        """
+        Input: a current frame whose points are stored at (1, 1, 1) in a sensor frame with y
+        forward, 2 m above the frame of its parquet, which has x forward.
+        Expected: the points are served in the frame of the parquet, where the boxes are: 1 m
+        ahead, 1 m to the right and 3 m up.
+        """
+        box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)
+        box3d_coordinate_to_sensor[:3, :3] = torch.tensor(
+            [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+        )
+        box3d_coordinate_to_sensor[2, 3] = -2.0
+        frames = [
+            self.write_frame(1, time_offset=0.0)._replace(
+                box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor
+            )
+        ]
+
+        loaded = self.build_sample(frames)
+
+        assert loaded.point_cloud_data is not None
+        torch.testing.assert_close(
+            loaded.point_cloud_data.points[:, :3],
+            torch.tensor([1.0, -1.0, 3.0]).expand(NUM_POINTS, 3),
+        )
+
+    def test_removes_the_points_around_the_sensor_of_a_record_kept_in_another_frame(self) -> None:
+        """
+        Input: a point 0.5 m from the sensor and a point 10 m behind it, of a record whose frame
+        has its origin 10 m behind the sensor, read with a removal radius of 1 m.
+        Expected: the removal radius is centred on the sensor: the point next to it is removed
+        and the point at the origin of the record is kept.
+        """
+        path = self.root / "offset.bin"
+        points = np.zeros((2, 5), dtype=np.float32)
+        points[0, :2] = 0.5
+        points[1, 0] = -10.0
+        points.tofile(path)
+        box3d_coordinate_to_sensor = torch.eye(4, dtype=torch.float32)
+        box3d_coordinate_to_sensor[0, 3] = -10.0
+        frame = self.write_frame(0, time_offset=0.0)._replace(
+            point_cloud_path=str(path),
+            box3d_coordinate_to_lidar_sensor_matrix=box3d_coordinate_to_sensor,
+        )
+        sample = ModelGTSample(
+            lidar_point_cloud_samples=[frame],
+            image_samples=None,
+            point_cloud_data=None,
+            camera_image_data=None,
+            detection3d_gt_bboxes_3d=None,
+            segmentation3d_gt_sample=None,
+        )
+
+        loaded = LoadPointsFromFile(use_dim=(0, 1, 2, 3), bev_remove_radius=1.0)(sample)
+
+        assert loaded.point_cloud_data is not None
+        torch.testing.assert_close(
+            loaded.point_cloud_data.points[:, :3], torch.tensor([[0.0, 0.0, 0.0]])
+        )
 
     def test_rejects_a_column_the_frame_does_not_store(self) -> None:
         """
@@ -456,6 +561,7 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
             sensor_to_ego_pose_matrix=torch.eye(4, dtype=torch.float32),
             lidar_to_ego_pose_to_global_matrix=torch.eye(4, dtype=torch.float32),
             lidar_sensor_to_lidar_sweep_matrix=torch.eye(4, dtype=torch.float32),
+            box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
         )
         sample = ModelGTSample(
             lidar_point_cloud_samples=[frame],
@@ -499,6 +605,7 @@ class TestLoadPointsFromFile(SweepLoadingTestCase):
             sensor_to_ego_pose_matrix=torch.eye(4, dtype=torch.float32),
             lidar_to_ego_pose_to_global_matrix=torch.eye(4, dtype=torch.float32),
             lidar_sensor_to_lidar_sweep_matrix=torch.eye(4, dtype=torch.float32),
+            box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4, dtype=torch.float32),
             source_view=LidarSourceView(
                 point_index_begin=2, num_points=3, sensor_to_frame_matrix=sensor_to_frame
             ),
