@@ -787,11 +787,13 @@ class T4RecordsGenerator:
             lidar_pointcloud_relative_path=self.relative_to_database_root(lidar_path),
             lidar_pointcloud_source_relative_path=lidar_pointcloud_source_relative_path,
             lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-            lidar_sensor_to_ego_pose_matrix=lidar_sensor_to_ego_matrix,
+            box3d_coordinate_to_ego_pose_matrix=lidar_sensor_to_ego_matrix,
             lidar_frame_ego_pose_to_global_matrix=lidar_frame_ego_pose_to_global_matrix,
             lidar_sensor_to_lidar_sweep_matrix=np.eye(
                 4
             ),  # Always the identity matrix for the main lidar sensor
+            # The merged cloud is stored in the frame of the parquet
+            box3d_coordinate_to_lidar_sensor_matrix=np.eye(4),
             lidar_pointcloud_semantic_mask_relative_path=lidar_pointcloud_semantic_mask_path,
             lidar_pointcloud_t4pack_frame=self._find_t4pack_frame(lidar_path),
             lidar_pointcloud_frame_index=self._frame_index(sd_record),
@@ -896,7 +898,7 @@ class T4RecordsGenerator:
             # Get the current lidar sweep frame ego pose
             lidar_sweep_transformations = self._compute_sensor_transformation_matrices(
                 sensor_sample_data_record=current_sample_data_record,
-                selected_sensor_to_ego_pose_matrix=lidar_frame_data_model.lidar_sensor_to_ego_pose_matrix,
+                selected_sensor_to_ego_pose_matrix=lidar_frame_data_model.box3d_coordinate_to_ego_pose_matrix,
                 selected_sensor_frame_ego_pose_to_global_matrix=lidar_frame_data_model.lidar_frame_ego_pose_to_global_matrix,
             )
             lidar_sweep_frame_ego_pose_to_global_matrix, lidar_sweep_to_lidar_sensor_matrix = (
@@ -925,9 +927,10 @@ class T4RecordsGenerator:
                     ),
                     lidar_pointcloud_source_relative_path=None,  # Always None for lidar sweeps
                     lidar_pointcloud_num_features=self.lidar_pointcloud_num_features,
-                    lidar_sensor_to_ego_pose_matrix=current_lidar_sensor_to_ego_matrix,
+                    box3d_coordinate_to_ego_pose_matrix=current_lidar_sensor_to_ego_matrix,
                     lidar_frame_ego_pose_to_global_matrix=lidar_sweep_frame_ego_pose_to_global_matrix,
                     lidar_sensor_to_lidar_sweep_matrix=lidar_sensor_to_lidar_sweep_matrix,
+                    box3d_coordinate_to_lidar_sensor_matrix=np.eye(4),
                     lidar_pointcloud_semantic_mask_relative_path=None,  # Always None for lidar sweeps
                     lidar_pointcloud_t4pack_frame=self._find_t4pack_frame(
                         lidar_sweep_pointcloud_path
@@ -1056,7 +1059,7 @@ class T4RecordsGenerator:
         self,
         sample: Sample,
         camera_channel_name: str,
-        lidar_sensor_to_ego_pose_matrix: npt.NDArray[np.float64],
+        box3d_coordinate_to_ego_pose_matrix: npt.NDArray[np.float64],
         lidar_frame_ego_pose_to_global_matrix: npt.NDArray[np.float64],
     ) -> ImageFrameDataModel:
         """
@@ -1065,7 +1068,8 @@ class T4RecordsGenerator:
         Args:
           sample: T4 Sample.
           camera_channel_name: Camera channel name.
-          lidar_sensor_to_ego_pose_matrix: Transformation matrix from LiDAR sensor to ego pose.
+          box3d_coordinate_to_ego_pose_matrix: Transformation matrix from the frame of the parquet
+            to the ego pose of its lidar frame.
           lidar_frame_ego_pose_to_global_matrix: Transformation matrix from LiDAR ego pose to
             global.
 
@@ -1111,7 +1115,7 @@ class T4RecordsGenerator:
 
         cam2global = image_frame_ego_pose_to_global_matrix @ image_sensor_to_ego_matrix
         global2cam = np.linalg.inv(cam2global)
-        lidar2global = lidar_frame_ego_pose_to_global_matrix @ lidar_sensor_to_ego_pose_matrix
+        lidar2global = lidar_frame_ego_pose_to_global_matrix @ box3d_coordinate_to_ego_pose_matrix
         lidar2cam = global2cam @ lidar2global
 
         cam2img_4x4 = np.eye(4, dtype=np.float64)
@@ -1159,7 +1163,7 @@ class T4RecordsGenerator:
             self._extract_image_frame(
                 sample=sample,
                 camera_channel_name=camera_channel_name,
-                lidar_sensor_to_ego_pose_matrix=lidar_frame_data_model.lidar_sensor_to_ego_pose_matrix,
+                box3d_coordinate_to_ego_pose_matrix=lidar_frame_data_model.box3d_coordinate_to_ego_pose_matrix,
                 lidar_frame_ego_pose_to_global_matrix=lidar_frame_data_model.lidar_frame_ego_pose_to_global_matrix,
             )
             for camera_channel_name in camera_channel_names
@@ -1195,7 +1199,7 @@ class T4RecordsGenerator:
                 SchemaName.SAMPLE_DATA, current_sample.data[self.lidar_channel]
             )
             current_lidar_cs_record = self._calibration_record(current_lidar_sd_record)
-            current_lidar_sensor_to_ego_pose_matrix = convert_quaternion_to_matrix(
+            current_box3d_coordinate_to_ego_pose_matrix = convert_quaternion_to_matrix(
                 rotation_quaternion=current_lidar_cs_record.rotation,
                 translation=current_lidar_cs_record.translation,
                 convert_to_float32=False,
@@ -1216,7 +1220,7 @@ class T4RecordsGenerator:
                     self._extract_image_frame(
                         sample=current_sample,
                         camera_channel_name=camera_channel_name,
-                        lidar_sensor_to_ego_pose_matrix=current_lidar_sensor_to_ego_pose_matrix,
+                        box3d_coordinate_to_ego_pose_matrix=current_box3d_coordinate_to_ego_pose_matrix,
                         lidar_frame_ego_pose_to_global_matrix=current_lidar_frame_ego_pose_to_global_matrix,
                     )
                     for camera_channel_name in camera_channel_names

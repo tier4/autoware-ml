@@ -54,9 +54,10 @@ def build_records_dataframe(
         "lidar_pointcloud_relative_path": "db_v1/scene/dataset_v1/data/lidar_token/0.pcd.bin",
         "lidar_pointcloud_source_relative_path": None,
         "lidar_pointcloud_num_features": 5,
-        "lidar_sensor_to_ego_pose_matrix": np.eye(4).tolist(),
+        "box3d_coordinate_to_ego_pose_matrix": np.eye(4).tolist(),
         "lidar_frame_ego_pose_to_global_matrix": np.eye(4).tolist(),
         "lidar_sensor_to_lidar_sweep_matrix": np.eye(4).tolist(),
+        "box3d_coordinate_to_lidar_sensor_matrix": np.eye(4).tolist(),
         "lidar_pointcloud_semantic_mask_relative_path": mask_path,
         "lidar_pointcloud_frame_index": frame_index,
     }

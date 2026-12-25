@@ -440,9 +440,10 @@ class TestT4V1RecordsGenerator(unittest.TestCase):
             lidar_pointcloud_relative_path=f"scene/{_CHANNEL_FILE}",
             lidar_pointcloud_source_relative_path=None,
             lidar_pointcloud_num_features=5,
-            lidar_sensor_to_ego_pose_matrix=np.eye(4),
+            box3d_coordinate_to_ego_pose_matrix=np.eye(4),
             lidar_frame_ego_pose_to_global_matrix=np.eye(4),
             lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
+            box3d_coordinate_to_lidar_sensor_matrix=np.eye(4),
             lidar_pointcloud_semantic_mask_relative_path=None,
             lidar_pointcloud_frame_index=1,
         )

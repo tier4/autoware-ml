@@ -92,5 +92,44 @@ class TestTimestampDifferenceDim(unittest.TestCase):
         self.assertEqual(points.detach().timestamp_difference_dim, 4)
 
 
+class TestApplyInverseRigidTransform(unittest.TestCase):
+    """The points are moved to the frame a rigid transformation starts from."""
+
+    def test_moves_the_points_to_the_frame_the_transformation_starts_from(self) -> None:
+        """
+        Input: one point at (2, 10, -1) with an intensity, in a frame reached from a source
+        frame by a quarter turn about z, (x, y, z) to (-y, x, z), and then a shift of 3 m
+        along x, which the turn does not commute with.
+        Expected: the point is given in the source frame, at (10, 1, -1), where the
+        transformation takes it back to (2, 10, -1). Its intensity is untouched.
+        """
+        source_to_points = torch.eye(4)
+        source_to_points[:3, :3] = torch.tensor(
+            [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+        )
+        source_to_points[0, 3] = 3.0
+        points = LiDARPoints(torch.tensor([[2.0, 10.0, -1.0, 0.5]]), XYZI, timestamp=1.0)
+
+        points.apply_inverse_rigid_transform(source_to_points)
+
+        torch.testing.assert_close(points.points, torch.tensor([[10.0, 1.0, -1.0, 0.5]]))
+
+    def test_an_empty_cloud_passes_through(self) -> None:
+        """
+        Input: a cloud without points and a transformation with a turn and a shift.
+        Expected: the cloud stays empty with its four features, shape (0, 4).
+        """
+        source_to_points = torch.eye(4)
+        source_to_points[:3, :3] = torch.tensor(
+            [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+        )
+        source_to_points[0, 3] = 3.0
+        points = LiDARPoints(torch.zeros((0, 4)), XYZI, timestamp=1.0)
+
+        points.apply_inverse_rigid_transform(source_to_points)
+
+        self.assertEqual(points.points.shape, (0, 4))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -393,13 +393,13 @@ class T4Dataset(BaseDataset):
         lidar_frame = LidarFrameDataModel.load_from_dictionary(
             self.dataset_records_dataframe.item(idx, DatasetTableSchema.LIDAR_FRAMES.name)[0]
         )
-        sensor_to_ego = lidar_frame.lidar_sensor_to_ego_pose_matrix_fp32
+        sensor_to_ego = lidar_frame.box3d_coordinate_to_ego_pose_matrix_fp32
         if source_view is not None:
             sensor_to_ego = sensor_to_ego @ source_view.sensor_to_frame_matrix.numpy()
         scene_token = self.scene_token(idx, lidar_frame)
         return FrameMetaSample(
-            # The boxes and the points live in the lidar sensor frame, so the map transform
-            # composes the sensor mounting with the ego pose of the frame
+            # The boxes and the points live in the frame of the parquet, so the map transform
+            # composes its transformation to the ego pose with the ego pose of the frame
             ego2global=torch.tensor(
                 lidar_frame.lidar_frame_ego_pose_to_global_matrix_fp32 @ sensor_to_ego,
                 dtype=torch.float32,
@@ -525,9 +525,11 @@ class T4Dataset(BaseDataset):
             lidar_pointcloud_metadata_samples = lidar_pointcloud_metadata_samples[:1]
         lidar_pointcloud_samples = []
         for lidar_pointcloud_metadata in lidar_pointcloud_metadata_samples:
-            lidar_sensor_to_ego_pose_matrix: Float32[np.ndarray, "4 4"] = lidar_pointcloud_metadata[
-                LidarFrameDatasetSchema.lidar_sensor_to_ego_pose_matrix.name
-            ]
+            box3d_coordinate_to_ego_pose_matrix: Float32[np.ndarray, "4 4"] = (
+                lidar_pointcloud_metadata[
+                    LidarFrameDatasetSchema.box3d_coordinate_to_ego_pose_matrix.name
+                ]
+            )
             lidar_to_ego_pose_to_global_matrix: Float32[np.ndarray, "4 4"] = (
                 lidar_pointcloud_metadata[
                     LidarFrameDatasetSchema.lidar_frame_ego_pose_to_global_matrix.name
@@ -538,14 +540,19 @@ class T4Dataset(BaseDataset):
                     LidarFrameDatasetSchema.lidar_sensor_to_lidar_sweep_matrix.name
                 ]
             )
+            box3d_coordinate_to_lidar_sensor_matrix: Float32[np.ndarray, "4 4"] = (
+                lidar_pointcloud_metadata[
+                    LidarFrameDatasetSchema.box3d_coordinate_to_lidar_sensor_matrix.name
+                ]
+            )
             lidar_pointcloud_path = self._update_frame_path(
                 lidar_pointcloud_metadata[
                     LidarFrameDatasetSchema.lidar_pointcloud_relative_path.name
                 ]
             )
             if source_view is not None:
-                lidar_sensor_to_ego_pose_matrix = (
-                    lidar_sensor_to_ego_pose_matrix @ source_view.sensor_to_frame_matrix.numpy()
+                box3d_coordinate_to_ego_pose_matrix = (
+                    box3d_coordinate_to_ego_pose_matrix @ source_view.sensor_to_frame_matrix.numpy()
                 )
 
             lidar_pointcloud_samples.append(
@@ -559,7 +566,7 @@ class T4Dataset(BaseDataset):
                     ],
                     intensity_scale=self.lidar_intensity_scale,
                     sensor_to_ego_pose_matrix=torch.tensor(
-                        lidar_sensor_to_ego_pose_matrix,
+                        box3d_coordinate_to_ego_pose_matrix,
                         dtype=torch.float32,
                     ),
                     lidar_to_ego_pose_to_global_matrix=torch.tensor(
@@ -568,6 +575,10 @@ class T4Dataset(BaseDataset):
                     ),
                     lidar_sensor_to_lidar_sweep_matrix=torch.tensor(
                         lidar_sensor_to_lidar_sweep_matrix,
+                        dtype=torch.float32,
+                    ),
+                    box3d_coordinate_to_lidar_sensor_matrix=torch.tensor(
+                        box3d_coordinate_to_lidar_sensor_matrix,
                         dtype=torch.float32,
                     ),
                     t4pack_frame=LidarFrameDataModel.load_t4pack_frame(

@@ -55,6 +55,7 @@ def _record(path: Path, i: int, frame_index: int | None) -> LiDARPointCloudSampl
         sensor_to_ego_pose_matrix=torch.eye(4),
         lidar_to_ego_pose_to_global_matrix=torch.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=torch.eye(4),
+        box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4),
         frame_index=frame_index,
     )
 
