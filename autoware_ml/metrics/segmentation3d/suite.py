@@ -27,9 +27,9 @@ filter axis at all. It knows nothing about which metrics run: it hands each a ``
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Any
 
-import numpy as np
 import torch
 
 from autoware_ml.metrics.base import IDENTITY, Metric, MetricFilter, MetricRange, MetricSuite
@@ -152,18 +152,17 @@ class Segmentation3DConfusionMatrixMetricSuite(MetricSuite[ConfusionState]):
             self._note_frame()
             self._accumulate(0, predictions, targets, coord)
             if not active_filter_keys:
-                # No region filter is active at this stage (they are test-only):
-                # skip the device-to-host copy entirely on validation epochs.
+                # No region filter is active at this stage (they are test-only).
                 continue
-            coord_np = coord[:, :3].cpu().numpy()  # xyz only, filters convert dtype themselves
+            xyz = coord[:, :3]  # filters convert the dtype themselves
+            # Copied to the host only for a filter that does not accept tensors, once.
+            host_xyz = cache(lambda: xyz.cpu().numpy())
             for index, metric_filter in enumerate(self._component_filters):
                 if metric_filter.cache_key not in active_filter_keys:
                     continue
                 if not self._frame_available(index, metric_filter, frame.frame_meta):
                     continue  # scene without a lanelet map, excluded from this slice
-                keep = torch.from_numpy(
-                    np.asarray(metric_filter.keep_points(coord_np, frame.frame_meta), dtype=bool)
-                ).to(predictions.device)
+                keep = self._keep_points(metric_filter, xyz, frame.frame_meta, host_xyz)
                 self._accumulate(index + 1, predictions[keep], targets[keep], coord[keep])
 
     def _accumulate(

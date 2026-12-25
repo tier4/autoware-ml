@@ -33,11 +33,6 @@ from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.segmentation3d.head_outputs import Segmentation3DHeadOutputs
 from autoware_ml.dataclasses.models.segmentation3d.predictions import Segmentation3DPredictions
-from autoware_ml.metrics.eval_output import EvalOutput
-from autoware_ml.metrics.segmentation3d.eval_output import (
-    concat_frame_ids,
-    segmentation3d_frames_eval_output,
-)
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.utils.deploy import ExportSpec
 
@@ -285,36 +280,6 @@ class FRNet(ModuleBaseModel):
         metrics["loss"] = total_loss
         return metrics
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Pair per-frame point predictions with targets for the segmentation suites.
-
-        FRNet's logits are already at the original point level, so each point's
-        frame is its own position in the concatenated points, bucketed by the
-        point offsets of the batch.
-
-        Args:
-            batch: Model inputs as fed to the model.
-            outputs: Raw forward outputs.
-
-        Returns:
-            The eval output with the per-frame segmentation frames the suites read.
-        """
-        point_logits = outputs.segmentation3d().logits
-        point_batch = _point_cloud_batch(batch)
-        offset = point_batch.offsets()
-        point_index = torch.arange(point_logits.shape[0], device=point_logits.device)
-        return EvalOutput(
-            segmentation3d=segmentation3d_frames_eval_output(
-                coord=point_batch.points[:, :3],
-                pred_labels=point_logits.argmax(dim=1),
-                target_labels=_point_labels(batch),
-                scores=torch.softmax(point_logits, dim=1),
-                frame_ids=concat_frame_ids(offset, point_index),
-                num_frames=int(offset.shape[0]),
-                batch_inputs=batch,
-            )
-        )
-
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
@@ -324,18 +289,22 @@ class FRNet(ModuleBaseModel):
         ``inverse_map``, so no voxel-to-point scatter is needed here.
 
         Args:
-            multi_task_batch_inputs: Model inputs of the batch, unused because FRNet's logits
-                are already at point level.
+            multi_task_batch_inputs: Model inputs of the batch, whose points the mask covers.
             outputs: Segmentation head outputs returned by :meth:`forward`.
 
         Returns:
-            The predicted class and the class probabilities of every point.
+            The predicted class and the class probabilities of every point, and the mask of
+            those points, which selects all of them.
         """
-        del multi_task_batch_inputs
-        pred_probs = torch.softmax(outputs.segmentation3d().logits, dim=1)
+        points = _point_cloud_batch(multi_task_batch_inputs).points
+        # The metrics decode outside autocast, where the softmax would keep half precision,
+        # whose rows miss a sum of one by more than the point cloud suite accepts.
+        pred_probs = torch.softmax(outputs.segmentation3d().logits, dim=1, dtype=torch.float32)
         return ModelPredictions(
             segmentation3d_predictions=Segmentation3DPredictions(
-                pred_labels=pred_probs.argmax(dim=1), pred_probs=pred_probs
+                pred_labels=pred_probs.argmax(dim=1),
+                pred_probs=pred_probs,
+                point_mask=torch.ones(points.shape[0], dtype=torch.bool, device=points.device),
             )
         )
 

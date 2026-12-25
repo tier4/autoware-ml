@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from jaxtyping import Bool, Float, Int64
+from jaxtyping import Bool, Float, Int64, Shaped
 from pydantic import BaseModel, ConfigDict, model_validator
 
 import torch
@@ -163,6 +163,39 @@ class TransFusionHeadOutputs(BaseModel):
         } | {name: getattr(separate, name) for name in type(separate).model_fields}
         return _pick_export_tensors(tensors, names)
 
+    @classmethod
+    def from_export_tensors(
+        cls, tensors: Mapping[str, Shaped[torch.Tensor, "*shape"]], names: Sequence[str]
+    ) -> TransFusionHeadOutputs:
+        """
+        Build the outputs from the tensors :meth:`export_tensors` gave, by name.
+
+        Args:
+            tensors: The exported tensors by name. ``dense_heatmap``, ``query_heatmap_score``
+                and ``query_labels`` are always read; a per-proposal branch only when
+                ``names`` lists it.
+            names: The exported output names. ``vel`` is unset when they leave it out; every
+                other per-proposal branch is required.
+
+        Returns:
+            The outputs holding the tensors of the names.
+
+        Raises:
+            KeyError: If ``tensors`` misses ``dense_heatmap``, ``query_heatmap_score``,
+                ``query_labels`` or a per-proposal branch ``names`` lists.
+            ValidationError: If ``names`` leave out a required branch.
+        """
+        branches = {
+            name: tensors[name] if name in names else None
+            for name in TransFusionSeparateHeadOutputs.model_fields
+        }
+        return cls(
+            dense_heatmap=tensors["dense_heatmap"],
+            query_heatmap_score=tensors["query_heatmap_score"],
+            query_labels=tensors["query_labels"],
+            separate_head_outputs=TransFusionSeparateHeadOutputs.model_validate(branches),
+        )
+
 
 class CenterHeadOutputs(BaseModel):
     """
@@ -222,6 +255,156 @@ class CenterHeadOutputs(BaseModel):
         return _pick_export_tensors(tensors, names)
 
 
+class Sparse4DDenoisingOutputs(BaseModel):
+    """
+    Dataclass to save the denoising queries of a Sparse4D-based head and their targets.
+
+    Targets are fixed at construction, padding queries carry zero weights.
+
+    Attributes:
+      classification: Class logits of every denoising query for every decoder layer.
+      prediction: Anchor states of every denoising query for every decoder layer.
+      cls_targets: One-hot class targets of every denoising query.
+      box_targets: Anchor state targets of every denoising query, read for the positives only.
+      cls_weights: Classification weight of every denoising query.
+    """
+
+    model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
+
+    classification: Float[torch.Tensor, "batch_size num_layers num_dn_queries num_classes"]
+    prediction: Float[torch.Tensor, "batch_size num_layers num_dn_queries anchor_dim"]
+    cls_targets: Float[torch.Tensor, "batch_size num_dn_queries num_classes"]
+    box_targets: Float[torch.Tensor, "batch_size num_dn_queries anchor_dim"]
+    cls_weights: Float[torch.Tensor, "batch_size num_dn_queries"]
+
+    @model_validator(mode="after")
+    def _check_queries(self) -> Sparse4DDenoisingOutputs:
+        """Check that the outputs and the targets describe the same denoising queries."""
+        batch_size, _, num_queries, num_classes = self.classification.shape
+        anchor_dim = self.prediction.shape[-1]
+        expected = {
+            "prediction": (batch_size, self.classification.shape[1], num_queries, anchor_dim),
+            "cls_targets": (batch_size, num_queries, num_classes),
+            "box_targets": (batch_size, num_queries, anchor_dim),
+            "cls_weights": (batch_size, num_queries),
+        }
+        for name, shape in expected.items():
+            if tuple(getattr(self, name).shape) != shape:
+                raise ValueError(
+                    f"{name} must have shape {shape}, got {tuple(getattr(self, name).shape)}."
+                )
+        return self
+
+    def select_samples(self, mask: Bool[torch.Tensor, " batch_size"]) -> Sparse4DDenoisingOutputs:
+        """
+        Keep the denoising queries of the samples a mask selects.
+
+        Args:
+            mask: True for every sample to keep.
+
+        Returns:
+            The denoising queries of the selected samples.
+        """
+        return Sparse4DDenoisingOutputs(
+            classification=self.classification[mask],
+            prediction=self.prediction[mask],
+            cls_targets=self.cls_targets[mask],
+            box_targets=self.box_targets[mask],
+            cls_weights=self.cls_weights[mask],
+        )
+
+
+class Sparse4DHeadOutputs(BaseModel):
+    """
+    Dataclass to save Sparse4D-based outputs from a 3D detection model.
+
+    Anchor states are ``[cx, cy, cz, ln l, ln w, ln h, sin yaw, cos yaw, vx, vy]``.
+
+    Attributes:
+      classification: Class logits of every query for every decoder layer.
+      prediction: Anchor states of every query for every decoder layer.
+      quality: Predicted centerness and yawness logits of every query for every decoder layer.
+      instance_ids: Track id of every query of the last layer, -1 without a track.
+      instance_feature: Instance features of the last decoder layer, read by the heads that
+        build on the detections.
+      denoising: Denoising queries of the training step, None when the head adds none.
+      observed: Per sample mask of the ground truth boxes whose instance was observed in the
+        stream so far, the boxes the loss supervises. None when the head got no ground truth.
+    """
+
+    model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
+
+    classification: Float[torch.Tensor, "batch_size num_layers num_queries num_classes"]
+    prediction: Float[torch.Tensor, "batch_size num_layers num_queries anchor_dim"]
+    quality: Float[torch.Tensor, "batch_size num_layers num_queries 2"]
+    instance_ids: Int64[torch.Tensor, "batch_size num_queries"]
+    instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"]
+    denoising: Sparse4DDenoisingOutputs | None
+    observed: list[Bool[torch.Tensor, " _num_gt_boxes"]] | None
+
+    @model_validator(mode="after")
+    def _check_layers_and_queries(self) -> Sparse4DHeadOutputs:
+        """Check that every output covers the same batch, decoder layers and queries."""
+        leading = tuple(self.classification.shape[:3])
+        for name in ("prediction", "quality"):
+            if tuple(getattr(self, name).shape[:3]) != leading:
+                raise ValueError(
+                    f"{name} must lead with (batch_size, num_layers, num_queries)={leading}, "
+                    f"got {tuple(getattr(self, name).shape)}."
+                )
+        if tuple(self.instance_ids.shape) != (
+            self.classification.shape[0],
+            self.classification.shape[2],
+        ):
+            raise ValueError(
+                "instance_ids must have shape (batch_size, num_queries), got "
+                f"{tuple(self.instance_ids.shape)}."
+            )
+        if tuple(self.instance_feature.shape[:2]) != (
+            self.classification.shape[0],
+            self.classification.shape[2],
+        ):
+            raise ValueError(
+                "instance_feature must lead with (batch_size, num_queries), got "
+                f"{tuple(self.instance_feature.shape)}."
+            )
+        if self.observed is not None and len(self.observed) != self.classification.shape[0]:
+            raise ValueError(
+                f"observed must hold one mask per sample, got {len(self.observed)} for "
+                f"{self.classification.shape[0]} samples."
+            )
+        if self.denoising is not None and (
+            self.denoising.classification.shape[:2] != self.classification.shape[:2]
+        ):
+            raise ValueError(
+                "The denoising queries must cover the batch and the decoder layers of the "
+                f"regular queries, got {tuple(self.denoising.classification.shape)}."
+            )
+        return self
+
+    def select_samples(self, mask: Bool[torch.Tensor, " batch_size"]) -> Sparse4DHeadOutputs:
+        """
+        Keep the outputs of the samples a mask selects.
+
+        Args:
+            mask: True for every sample to keep.
+
+        Returns:
+            The outputs of the selected samples.
+        """
+        return Sparse4DHeadOutputs(
+            classification=self.classification[mask],
+            prediction=self.prediction[mask],
+            quality=self.quality[mask],
+            instance_ids=self.instance_ids[mask],
+            instance_feature=self.instance_feature[mask],
+            denoising=None if self.denoising is None else self.denoising.select_samples(mask),
+            observed=None
+            if self.observed is None
+            else [masks for masks, keep in zip(self.observed, mask.tolist(), strict=True) if keep],
+        )
+
+
 class StreamPETRDenoisingOutputs(BaseModel):
     """
     Dataclass to save the denoising queries of a StreamPETR head in training.
@@ -234,40 +417,40 @@ class StreamPETRDenoisingOutputs(BaseModel):
       cls_scores: Class logits of every denoising slot, per decoder layer.
       bbox_preds: Encoded boxes of every denoising slot, per decoder layer, in the layout of
         ``StreamPETRHeadOutputs.all_bbox_preds``.
-      known_labels: Class of every noised query, ``num_classes`` for a query noised beyond the
-        radius that keeps it a positive.
-      known_boxes: Metric box ``[cx, cy, cz, l, w, h, yaw, vx, vy]`` every noised query was drawn
-        from.
-      batch_indices: Sample of every noised query.
-      slot_indices: Denoising slot of every noised query inside its sample.
+      known_labels: Class of every valid denoising slot, ``num_classes`` for a query noised
+        beyond the radius that keeps it a positive.
+      known_boxes: Metric box ``[cx, cy, cz, l, w, h, yaw, vx, vy]`` every valid denoising slot
+        was drawn from.
+      valid_masks: Denoising slots that were drawn from a ground truth box; the labels and the
+        boxes of the other slots are not used.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
 
     cls_scores: Float[torch.Tensor, "num_layers batch_size num_slots num_classes"]
     bbox_preds: Float[torch.Tensor, "num_layers batch_size num_slots 10"]
-    known_labels: Int64[torch.Tensor, " num_known"]
-    known_boxes: Float[torch.Tensor, "num_known 9"]
-    batch_indices: Int64[torch.Tensor, " num_known"]
-    slot_indices: Int64[torch.Tensor, " num_known"]
+    known_labels: Int64[torch.Tensor, "batch_size num_slots"]
+    known_boxes: Float[torch.Tensor, "batch_size num_slots 9"]
+    valid_masks: Bool[torch.Tensor, "batch_size num_slots"]
 
     @model_validator(mode="after")
-    def _check_layers_and_known_queries(self) -> StreamPETRDenoisingOutputs:
-        """Check that the logits and the boxes cover the same slots and every query is indexed."""
+    def _check_layers_and_slots(self) -> StreamPETRDenoisingOutputs:
+        """Check that the logits, the boxes and the targets cover the same slots."""
         if self.cls_scores.shape[:3] != self.bbox_preds.shape[:3]:
             raise ValueError(
                 "cls_scores and bbox_preds must cover the same layers, samples and slots, got "
                 f"{tuple(self.cls_scores.shape)} and {tuple(self.bbox_preds.shape)}."
             )
-        num_known = self.known_labels.shape[0]
+        slots = self.cls_scores.shape[1:3]
         for name, tensor in (
+            ("known_labels", self.known_labels),
             ("known_boxes", self.known_boxes),
-            ("batch_indices", self.batch_indices),
-            ("slot_indices", self.slot_indices),
+            ("valid_masks", self.valid_masks),
         ):
-            if tensor.shape[0] != num_known:
+            if tensor.shape[:2] != slots:
                 raise ValueError(
-                    f"{name} must describe the {num_known} noised queries, got {tensor.shape[0]}."
+                    f"{name} must describe the {tuple(slots)} samples and slots, got "
+                    f"{tuple(tensor.shape[:2])}."
                 )
         return self
 
@@ -330,6 +513,7 @@ class Detection3DHeadOutputs(BaseModel):
       center_head_outputs: Outputs from a CenterHead-based 3D detection model.
       transfusion_head_outputs: Outputs from a TransFusion-based 3D detection model.
       streampetr_head_outputs: Outputs from a StreamPETR-based 3D detection model.
+      sparse4d_head_outputs: Outputs from a Sparse4D-based 3D detection model.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
@@ -337,6 +521,7 @@ class Detection3DHeadOutputs(BaseModel):
     center_head_outputs: CenterHeadOutputs | None = None
     transfusion_head_outputs: TransFusionHeadOutputs | None = None
     streampetr_head_outputs: StreamPETRHeadOutputs | None = None
+    sparse4d_head_outputs: Sparse4DHeadOutputs | None = None
 
     def center_head(self) -> CenterHeadOutputs:
         """
@@ -370,6 +555,17 @@ class Detection3DHeadOutputs(BaseModel):
         if self.streampetr_head_outputs is None:
             raise self._other_head_error("streampetr_head_outputs")
         return self.streampetr_head_outputs
+
+    def sparse4d_head(self) -> Sparse4DHeadOutputs:
+        """
+        Read the outputs of a Sparse4D-based model.
+
+        Raises:
+            ValueError: If another head family produced the outputs.
+        """
+        if self.sparse4d_head_outputs is None:
+            raise self._other_head_error("sparse4d_head_outputs")
+        return self.sparse4d_head_outputs
 
     def _set_head_fields(self) -> list[str]:
         """Name the set fields; every field of the wrapper holds the outputs of one head family."""

@@ -354,7 +354,7 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             if frame.scores is None:
                 raise ValueError(
                     "The point cloud suite reads the per-class scores of every point, the "
-                    "model's build_eval_output must attach them to the segmentation frames."
+                    "segmentation predictions of the model must carry them."
                 )
             coord = frame.coord.detach().to(dtype=torch.float32)
             pred = frame.pred.detach().reshape(-1).to(dtype=torch.long)
@@ -443,9 +443,11 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             self.gt_boxes.append(boxes_cpu)
             self.gt_box_labels.append(labels_cpu)
             if self._component_filters and active:
-                # filters convert the coordinates to float64 themselves
+                # The points go in on the device the model left them on, so a filter that
+                # accepts tensors masks them there; any other gets the host copy. Filters
+                # convert to float64 themselves.
                 point_masks, box_masks, available = self._filter_masks(
-                    frame.frame_meta, coord_cpu.numpy(), self.gt_boxes[-1].numpy(), active
+                    frame.frame_meta, coord, coord_cpu, self.gt_boxes[-1].numpy(), active
                 )
                 self.region_masks.append(point_masks)
                 self.box_region_masks.append(box_masks)
@@ -614,10 +616,15 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
     def _filter_masks(
         self,
         frame_meta: FrameMetaSample | None,
-        coord_np: np.ndarray,
+        coord: Float[torch.Tensor, "num_points dims"],
+        coord_cpu: Float[torch.Tensor, "num_points dims"],
         boxes_np: np.ndarray,
         active: Any,
-    ) -> tuple[torch.Tensor, torch.Tensor, list[bool]]:
+    ) -> tuple[
+        Bool[torch.Tensor, "num_points num_filters"],
+        Bool[torch.Tensor, "num_boxes num_filters"],
+        list[bool],
+    ]:
         """Resolve every configured filter to one keep-mask column, for points and boxes.
 
         A filter the stage does not read, and a scene the filter has no map for, keep
@@ -626,14 +633,19 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
 
         Args:
             frame_meta: Metadata of the frame, read by the filters.
-            coord_np: ``(N, 3+)`` point coordinates of the frame.
+            coord: ``(N, 3+)`` point coordinates of the frame, on any device.
+            coord_cpu: The same coordinates on the CPU, read by the filters that do not
+                accept tensors.
             boxes_np: ``(M, 7+)`` detection GT boxes of the frame.
             active: Cache keys of the filters this stage reads.
 
         Returns:
             The ``(N, F)`` point mask, the ``(M, F)`` box mask, one column per filter,
-            and per filter whether it covered this frame.
+            both on the CPU, and per filter whether it covered this frame.
         """
+        num_points = coord.shape[0]
+        xyz = coord[:, :3]
+        host_xyz = coord_cpu[:, :3].numpy()
         columns = []
         box_columns = []
         available = []
@@ -643,34 +655,37 @@ class Segmentation3DPointCloudMetricSuite(MetricSuite[PointCloudSeg3DState]):
             )
             available.append(is_available)
             if not is_available:
-                columns.append(np.zeros(coord_np.shape[0], dtype=bool))
-                box_columns.append(np.zeros(boxes_np.shape[0], dtype=bool))
+                columns.append(torch.zeros(num_points, dtype=torch.bool, device=coord.device))
+                box_columns.append(torch.zeros(boxes_np.shape[0], dtype=torch.bool))
                 continue
             # Points go in as xyz only, boxes as full rows for footprint-overlap membership.
-            columns.append(metric_filter.keep_points(coord_np[:, :3], frame_meta))
-            box_columns.append(metric_filter.keep_boxes(boxes_np, frame_meta))
+            columns.append(self._keep_points(metric_filter, xyz, frame_meta, lambda: host_xyz))
+            box_columns.append(
+                torch.as_tensor(metric_filter.keep_boxes(boxes_np, frame_meta), dtype=torch.bool)
+            )
         return (
-            self._stack_masks(columns, coord_np.shape[0]),
+            self._stack_masks(columns, num_points),
             self._stack_masks(box_columns, boxes_np.shape[0]),
             available,
         )
 
-    def _stack_masks(self, columns: list[np.ndarray], num_rows: int) -> torch.Tensor:
-        """Stack one keep-mask column per filter into a ``(num_rows, F)`` tensor.
+    def _stack_masks(
+        self, columns: list[Bool[torch.Tensor, " num_rows"]], num_rows: int
+    ) -> Bool[torch.Tensor, "num_rows num_filters"]:
+        """Stack one keep-mask column per filter into a ``(num_rows, F)`` tensor on the CPU.
+
+        The columns of a frame's points come stacked off their device in one copy.
 
         Args:
-            columns: One boolean column per configured filter.
+            columns: One boolean column per configured filter, all on one device.
             num_rows: Rows the masks cover, points or boxes of the frame.
 
         Returns:
-            The stacked mask.
+            The stacked mask, on the CPU.
         """
-        stacked = (
-            np.stack(columns, axis=1)
-            if num_rows
-            else np.zeros((0, len(self._component_filters)), dtype=bool)
-        )
-        return torch.from_numpy(np.asarray(stacked, dtype=bool))
+        if not num_rows:
+            return torch.zeros((0, len(self._component_filters)), dtype=torch.bool)
+        return torch.stack(columns, dim=1).cpu()
 
     @staticmethod
     def _range_mask(

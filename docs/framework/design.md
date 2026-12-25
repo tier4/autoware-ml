@@ -148,13 +148,13 @@ the key frames, with their sweeps but no camera frames, no boxes and no masks, a
 between them, so a fully annotated scene can stream at its lidar rate and be scored at a lower one.
 The dataset writes the ignore index on the points of these frames, so a segmentation loss that
 honours it learns nothing from them. `ModelGTBatch.supervised_mask()` flags the key frames that pad
-no lane: it sets the logged batch size (`num_supervised_samples()`) and masks no loss. The metrics
-score the key frames only. Such a dataset serves the test and predict splits only: models train and
-validate on annotated frames, so the datamodule refuses a training or validation split that holds
-one, and no dataset naming cameras reads a split that holds one. The other datasets of the database
-are not affected. A model whose losses leave these frames out sets `skips_unsupervised_frames`.
-Every other model refuses a test run on such frames when it is set up, and a batch that holds one
-outside of prediction.
+no lane. It sets the logged batch size (`num_supervised_samples()`), and the point loss of the PTv3
+segmentation heads ignores the other samples. The metrics score the key frames only. Such a dataset
+serves the test and predict splits only: models train and validate on annotated frames, so the
+datamodule refuses a training or validation split that holds one, and no dataset naming cameras
+reads a split that holds one. The other datasets of the database are not affected. A model whose
+losses leave these frames out sets `skips_unsupervised_frames`. Every other model refuses a test run
+on such frames when it is set up, and a batch that holds one outside of prediction.
 
 ### Dataset
 
@@ -361,7 +361,7 @@ changes replaced. The model inputs are a typed `ModelBatchInputs`. It holds the 
 `ModuleBaseModel.on_after_batch_transfer()` applies the preprocessor. Output-side
 shaping (e.g., logits -> probabilities, voxel-to-point scatter) lives
 **inside the model**, not in a framework pipeline: each model handles it in
-its own `forward()`, `compute_metrics()`, `build_eval_output()` and `decode_outputs()`.
+its own `forward()`, `compute_metrics()` and `decode_outputs()`.
 Keeping this logic in the model class avoids invisible load-bearing dependencies
 between config composition and metric correctness.
 
@@ -394,13 +394,15 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     ) -> MappingProxyType[str, Float32[torch.Tensor, " num_losses"]]:
         ...  # abstract, returns at least "loss"
 
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: Any) -> EvalOutput:
-        ...  # the typed eval output the metric suites read, empty by default
-
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
-        ...  # abstract, used by the predict step
+        ...  # abstract, the predictions of the predict step and of the metric suites
+
+    def build_eval_output(
+        self, batch: ModelBatchInputs, predictions: ModelPredictions
+    ) -> EvalOutput:
+        ...  # pairs the predictions with the ground truth for the metric suites
 
     def get_log_batch_size(self, multi_task_batch_inputs: ModelBatchInputs) -> int | None:
         ...
@@ -422,6 +424,13 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     def deployment_reset(self) -> None:
         ...  # forget what deployment_forward() keeps, so the next run starts a sequence
 
+    def decode_deployed_outputs(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        outputs: Mapping[str, Shaped[torch.Tensor, "*shape"]],
+    ) -> ModelPredictions:
+        ...  # the predictions of a deployed run, from the outputs of deployment_forward()
+
     def build_export_specs(self, multi_task_batch_inputs: ModelBatchInputs) -> dict[str, ExportSpec]:
         ...  # one spec per declared graph; hand-written specs for the models without graphs
 
@@ -437,8 +446,9 @@ The base class handles:
 - **Unified step logic** - All models share the same training, validation, test, and predict execution path
 - **Runtime data preprocessing** - Applies the `DataPreprocessor` of the model after batch transfer
 - **Metric logging** - Logs every entry of `compute_metrics()` under the stage prefix per epoch,
-  additionally per training step when `log_dict_configs` asks for it, and feeds
-  `build_eval_output()` into the attached metric suites at validation and test
+  additionally per training step when `log_dict_configs` asks for it, and at validation and
+  test decodes the outputs with `decode_outputs()` and feeds `build_eval_output()` into the
+  attached metric suites
 - **Predict step** - Runs forward and formats predictions via `decode_outputs()`
 - **Export contract** - Derives one export specification per declared graph by running
   `deployment_forward()` once on the model inputs
