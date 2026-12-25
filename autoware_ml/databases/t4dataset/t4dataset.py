@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import importlib.metadata
+import json
 import logging
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -31,10 +33,6 @@ from autoware_ml.databases.database_interface import DatabaseInterface
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.dataset_schemas import DatasetRecord
 from autoware_ml.databases.t4dataset.t4records_generator import MAX_SWEEPS, T4RecordsGenerator
-from autoware_ml.databases.t4dataset.t4v1_records_generator import (
-    T4V1RecordsGenerator,
-    devkit_reads_t4dataset_v1,
-)
 from autoware_ml.databases.t4dataset.t4scenarios import T4Scenarios
 from autoware_ml.databases.box3d_pipelines.box3d_pipeline import Box3DPipeline
 from autoware_ml.databases.taxonomy import LabelVocabulary
@@ -84,6 +82,21 @@ class T4ScenarioRecords:
     mask_category_names: frozenset[str]
 
 
+def t4_devkit_revision() -> str:
+    """
+    Identify the installed t4-devkit, by its version and by its commit when it is installed
+    from a git revision, where the version alone does not tell two revisions apart.
+
+    Returns:
+      str: The version, followed by the commit if the installation records one.
+    """
+
+    distribution = importlib.metadata.distribution("t4-devkit")
+    direct_url = distribution.read_text("direct_url.json")
+    commit = json.loads(direct_url).get("vcs_info", {}).get("commit_id") if direct_url else None
+    return distribution.version if commit is None else f"{distribution.version}+{commit}"
+
+
 def _apply_t4_records_generator(
     t4_records_generator_worker_params: T4RecordsGeneratorWorkerParams,
 ) -> T4ScenarioRecords:
@@ -97,10 +110,7 @@ def _apply_t4_records_generator(
     """
 
     # Construct T4 records generator
-    # A t4-devkit that reads T4dataset 1.0 hands out 1.0 records for every scene, 0.x ones
-    # included, so it decides the generator. An older devkit cannot load a 1.0 scene at all.
-    generator_class = T4V1RecordsGenerator if devkit_reads_t4dataset_v1() else T4RecordsGenerator
-    t4_records_generator = generator_class(
+    t4_records_generator = T4RecordsGenerator(
         database_root_path=t4_records_generator_worker_params.database_root_path,
         scenario_data=t4_records_generator_worker_params.scenario_data,
         lidar_channel=t4_records_generator_worker_params.lidar_channel,
@@ -200,8 +210,9 @@ class T4Dataset(BaseDatabase):
         Get the explicit content fields that identify the cached records of the database.
 
         Extends the base fields with the lidar channel and annotation directory the records
-        are built from, and the sweep window the records generator stores per sample. The
-        root path stays out: the records store paths relative to it and are re-rooted when read.
+        are built from, the sweep window the records generator stores per sample, and the
+        t4-devkit the scenes are loaded with: another devkit can load the same scene as other
+        records. The root path stays out: the records store paths relative to it and are re-rooted when read.
 
         Returns:
           Mapping[str, str]: Field name to its content representation, in a fixed order.
@@ -212,6 +223,7 @@ class T4Dataset(BaseDatabase):
             "lidar_channel": self._lidar_channel.value,
             "box_annotation_dir": self._box_annotation_dir,
             "max_sweeps": str(MAX_SWEEPS),
+            "t4_devkit": t4_devkit_revision(),
         }
 
     def __eq__(self, other: DatabaseInterface) -> bool:

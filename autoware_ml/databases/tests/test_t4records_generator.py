@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from pyquaternion import Quaternion
-from t4_devkit.schema import SchemaName
+from t4_devkit.schema.v1 import SchemaName
 
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
@@ -43,16 +43,16 @@ class _SampleData:
     token: str
     prev: str
     next: str
-    calibrated_sensor_token: str = "sensor"
+    sensor_token: str = "sensor"
     ego_pose_token: str = "pose"
     is_key_frame: bool = True
     timestamp: int = 0
-    info_filename: str | None = None
+    frame_index: int | None = None
 
 
 @dataclass(frozen=True)
 class _Pose:
-    """Calibrated sensor or ego pose record at the origin."""
+    """Sensor or ego pose record at the origin."""
 
     token: str
     rotation: Quaternion = Quaternion()
@@ -76,7 +76,7 @@ class _ChainDevkit:
         self.lidarseg = []
         self._tables = {
             SchemaName.SAMPLE_DATA: sample_data,
-            SchemaName.CALIBRATED_SENSOR: {"sensor": _Pose(token="sensor")},
+            SchemaName.SENSOR: {"sensor": _Pose(token="sensor")},
             SchemaName.EGO_POSE: {"pose": _Pose(token="pose")},
         }
 

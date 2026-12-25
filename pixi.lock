@@ -59,7 +59,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2025c-hc9c84f9_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/wheel-0.46.3-pyhd8ed1ab_0.conda
       - pypi: direct+https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.10.0/flash_attn-2.8.3+cu130torch2.14-cp311-cp311-linux_x86_64.whl#sha256=6e9f24d362a4c3cd80f30c76b40ef81e35f6c7353cc4103c708d9f4e004088bc
-      - pypi: git+https://github.com/tier4/t4-devkit.git?rev=v0.8.0#f49f47829c83acb751e1dec1141b075bc7f9b51d
+      - pypi: git+https://github.com/tier4/t4-devkit.git?rev=9335f39e9f13f5c9c0853fb0db0a140f96caa41d#9335f39e9f13f5c9c0853fb0db0a140f96caa41d
       - pypi: https://download-r2.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp311-cp311-manylinux_2_28_x86_64.whl
       - pypi: https://download-r2.pytorch.org/whl/cu130/torchvision-0.29.1%2Bcu130-cp311-cp311-manylinux_2_28_x86_64.whl
       - pypi: https://download-r2.pytorch.org/whl/triton-3.8.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
@@ -317,7 +317,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2025c-hc9c84f9_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/wheel-0.46.3-pyhd8ed1ab_0.conda
       - pypi: direct+https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.10.0/flash_attn-2.8.3+cu130torch2.14-cp311-cp311-linux_x86_64.whl#sha256=6e9f24d362a4c3cd80f30c76b40ef81e35f6c7353cc4103c708d9f4e004088bc
-      - pypi: git+https://github.com/tier4/t4-devkit.git?rev=v0.8.0#f49f47829c83acb751e1dec1141b075bc7f9b51d
+      - pypi: git+https://github.com/tier4/t4-devkit.git?rev=9335f39e9f13f5c9c0853fb0db0a140f96caa41d#9335f39e9f13f5c9c0853fb0db0a140f96caa41d
       - pypi: https://download-r2.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp311-cp311-manylinux_2_28_x86_64.whl
       - pypi: https://download-r2.pytorch.org/whl/cu130/torchvision-0.29.1%2Bcu130-cp311-cp311-manylinux_2_28_x86_64.whl
       - pypi: https://download-r2.pytorch.org/whl/triton-3.8.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
@@ -649,7 +649,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2025c-hc9c84f9_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/wheel-0.46.3-pyhd8ed1ab_0.conda
       - pypi: direct+https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.10.0/flash_attn-2.8.3+cu130torch2.14-cp311-cp311-linux_x86_64.whl#sha256=6e9f24d362a4c3cd80f30c76b40ef81e35f6c7353cc4103c708d9f4e004088bc
-      - pypi: git+https://github.com/tier4/t4-devkit.git?rev=v0.8.0#f49f47829c83acb751e1dec1141b075bc7f9b51d
+      - pypi: git+https://github.com/tier4/t4-devkit.git?rev=9335f39e9f13f5c9c0853fb0db0a140f96caa41d#9335f39e9f13f5c9c0853fb0db0a140f96caa41d
       - pypi: git+ssh://git@github.com/tier4/t4sparse.git?tag=v0.2.0#2c49e1cb78f6edee49f47798e18d9908567a729a
       - pypi: https://download-r2.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp311-cp311-manylinux_2_28_x86_64.whl
       - pypi: https://download-r2.pytorch.org/whl/cu130/torchvision-0.29.1%2Bcu130-cp311-cp311-manylinux_2_28_x86_64.whl
@@ -2217,7 +2217,7 @@ packages:
   - torch
   - einops
   requires_python: '>=3.9'
-- pypi: git+https://github.com/tier4/t4-devkit.git?rev=v0.8.0#f49f47829c83acb751e1dec1141b075bc7f9b51d
+- pypi: git+https://github.com/tier4/t4-devkit.git?rev=9335f39e9f13f5c9c0853fb0db0a140f96caa41d#9335f39e9f13f5c9c0853fb0db0a140f96caa41d
   name: t4-devkit
   version: 0.8.0
   requires_dist:
@@ -2233,6 +2233,8 @@ packages:
   - returns>=0.26.0
   - pyarrow<24.0.0
   - pypcd4>=1.4.3,<2
+  - av>=13.1
+  - zstandard>=0.23.0
   requires_python: '>=3.10,<3.13'
 - pypi: git+ssh://git@github.com/tier4/t4sparse.git?tag=v0.2.0#2c49e1cb78f6edee49f47798e18d9908567a729a
   name: t4sparse

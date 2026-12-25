@@ -24,7 +24,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import polars as pl
-from t4_devkit.schema import SchemaName
+from t4_devkit.schema.v1 import SchemaName
 
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.category_mapping import CategoryMappingDataModel

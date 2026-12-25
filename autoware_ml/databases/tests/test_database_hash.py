@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -277,6 +278,38 @@ class TestT4DatabaseHash(unittest.TestCase):
 
         self.assertNotEqual(reference, narrowed)
 
+    def test_hash_tracks_the_t4_devkit_the_scenes_are_loaded_with(self) -> None:
+        """
+        Input: the same database, built with t4-devkit 1.0.0 installed and with another commit
+          of the same version.
+        Expected: the two hashes differ, so the records another devkit loaded are not reused.
+        """
+        with patch.object(t4dataset, "t4_devkit_revision", lambda: "1.0.0"):
+            reference = self._build_database().database_hash
+        with patch.object(t4dataset, "t4_devkit_revision", lambda: "1.0.0+0123abc"):
+            other_commit = self._build_database().database_hash
+
+        self.assertNotEqual(reference, other_commit)
+
+    def test_the_t4_devkit_revision_names_the_commit_of_a_git_installation(self) -> None:
+        """
+        Input: a t4-devkit 0.8.0 installed from a release, which records no direct URL, and one
+          installed from a git revision, whose direct URL records the commit.
+        Expected: the version alone for the release, the version and the commit for the git
+          revision.
+        """
+        direct_urls = {
+            "0.8.0": None,
+            "0.8.0+0123abc": '{"url": "https://example.com", "vcs_info": {"commit_id": "0123abc"}}',
+        }
+        for expected, direct_url in direct_urls.items():
+            with self.subTest(expected=expected):
+                distribution = SimpleNamespace(version="0.8.0", read_text=lambda name: direct_url)
+                with patch.object(
+                    t4dataset.importlib.metadata, "distribution", lambda name: distribution
+                ):
+                    self.assertEqual(t4dataset.t4_devkit_revision(), expected)
+
     def test_hash_is_built_from_explicit_fields_not_the_debug_representation(self) -> None:
         """
         Test that the hash lists its content fields by name and does not depend on ``__str__``,
@@ -296,6 +329,7 @@ class TestT4DatabaseHash(unittest.TestCase):
                 "lidar_channel",
                 "box_annotation_dir",
                 "max_sweeps",
+                "t4_devkit",
             ],
         )
         self.assertEqual(fields["version"], database.version)

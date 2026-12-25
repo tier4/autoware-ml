@@ -241,60 +241,32 @@ See `autoware_ml/databases/t4pack/t4pack.py`.
 
 ### T4dataset 1.0 scenes
 
-T4dataset 1.0 (a scene with a `manifest.json`) keeps every frame of a sensor channel in one
-file and addresses a frame by its index:
+T4dataset 1.0 keeps every frame of a sensor channel in one file (a Parquet file per LiDAR
+channel, one for its point labels, a video per camera) and addresses a frame by its index. The
+format is specified in the [t4-devkit documentation](https://tier4.github.io/t4-devkit/), and
+t4-devkit reads the files. It also loads a 0.x scene as 1.0 records, so one records generator
+serves both formats.
 
-| Data         | T4dataset 0.x                     | T4dataset 1.0                                             |
-| ------------ | --------------------------------- | --------------------------------------------------------- |
-| LiDAR frame  | `data/<channel>/<n>.pcd.bin`      | row group `n` of `data/<channel>/<channel>.parquet`       |
-| Point labels | `lidarseg/annotation/<token>.bin` | row group `n` of `annotation/lidarseg/<channel>.parquet`  |
-| Camera frame | `data/<channel>/<n>.jpg`          | frame `n` of the AV1 video `data/<channel>/<channel>.mp4` |
+What the database adds:
 
-The point labels are a file of their own, laid out like the LiDAR file: the `label` column of
-row group `n` holds one category index per point of frame `n`, null on every point of a frame
-without labels. The `lidarseg` table has a record for every labelled frame, which names the
-file.
+- The records carry the index in `lidar_pointcloud_frame_index` and `image_frame_index`, and
+  the path columns name the file of the channel. The same transforms then load the frames.
+- The loaders rebuild the float32 point matrix of the 0.x layout from the named columns. A
+  ring column the migration dropped, because it held `-1` on every point, is filled back.
+- The annotated samples are the ones whose LiDAR frame is a key frame: the sample table lists
+  a sample for every frame of the recording.
+- A box whose LiDAR point count is null (not counted) gets its points counted from the frame.
+  The number of boxes counted is logged per scenario.
+- The lidar source of a 0.x scene keeps its 0.x sensor token, which the per-point source
+  index files are keyed by. A 1.0 frame names no such file, so a dataset that serves single
+  lidar sources (`lidar_sources`) rejects a 1.0 scene.
+- The distortion model is derived from the number of coefficients, so an `equidistant`
+  (fisheye) camera is not supported yet.
 
-The records carry the index in `lidar_pointcloud_frame_index` and `image_frame_index`, and the
-path columns name the file of the channel. The frames then load through the same transforms.
-The points and the point labels are the ones of the 0.x scene they were migrated from, the
-images are close to them:
+The database hash includes the installed t4-devkit, since another devkit can load the same
+scene as other records.
 
-- `LoadPointsFromFile` and `LoadMultiSweepPointsFromFile` rebuild the float32 point matrix of
-  the 0.x layout from the named columns of the row group. The migration drops a ring column
-  that holds `-1` on every point; the matrix gets it back.
-- `T4Segmentation3DTask` reads the `label` column of the frame when the record names the
-  label file of the channel as the semantic mask of the frame.
-- `LoadImagesFromFile` decodes the indexed frame of the video. Every frame is a keyframe, so a
-  frame decodes on its own. The video is lossy, so the pixels differ slightly from the 0.x image.
-
-Reading a 1.0 scene needs a t4-devkit that ships the 1.0 schema (`t4_devkit.schema.v1`). The
-camera videos are decoded with PyAV (`av`). With such a devkit installed the database generates the records
-with `T4V1RecordsGenerator`, for 0.x scenes as well: that devkit loads every scene as 1.0
-records. It differs from `T4RecordsGenerator` in what the 1.0 tables changed:
-
-- `sensor` and `calibrated_sensor` are one table. The 1.0 sensor token is the 0.x calibrated
-  sensor token, so `lidar_sensor_id` and `image_sensor_id` are unchanged. The `sensor_token` of a
-  lidar source is the 1.0 sensor token for a 1.0 scene; for a 0.x scene it stays the 0.x sensor
-  token, which the per-point source index files are keyed by, so the records of a 0.x scene are
-  the same from both generators.
-- `sample` lists every frame of the recording. The annotated samples are the ones whose LiDAR
-  frame is a key frame, which are the samples of the 0.x scene. A scene where no sample has a
-  frame of the lidar channel of the database fails record generation, and so does a scene
-  none of whose lidar frames is a key frame, with `non_key_frames` as well.
-- A 1.0 frame names no per-point source index file (`lidar_pointcloud_source_relative_path` is
-  null): the source of a point is a column of the LiDAR file, which no transform reads yet. A
-  dataset that serves single lidar sources (`lidar_sources`) therefore rejects a 1.0 scene.
-- A box whose point count T4dataset 1.0 leaves null is recorded with no points and as invalid.
-- The distortion model is derived from the number of coefficients as for 0.x, not read from the
-  1.0 camera record, so an `equidistant` (fisheye) camera is not supported yet.
-
-The camera visualization reads image files only and cannot show the frames of a 1.0 video yet.
-A t4-devkit with the 1.0 schema is not part of the project environment yet and has to be
-installed on top of it.
-
-See `autoware_ml/databases/t4channel/channel_files.py` and
-`autoware_ml/databases/t4dataset/t4v1_records_generator.py`.
+See `autoware_ml/databases/t4channel/channel_files.py`.
 
 ### Record Generation
 

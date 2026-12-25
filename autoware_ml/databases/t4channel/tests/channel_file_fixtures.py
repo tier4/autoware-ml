@@ -12,16 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Writers of small T4dataset 1.0 channel files for the tests, on the writers of t4-devkit."""
 
-"""Writers of small T4dataset 1.0 channel files for the tests."""
-
-from fractions import Fraction
 from pathlib import Path
 
-import av
 import numpy as np
-import pyarrow as pa
-import pyarrow.parquet as pq
+from t4_devkit.common.io import save_point_labels, save_pointcloud, save_video
+
+# Columns the T4dataset 1.0 migration writes for a 0.x frame of five features
+_LIDAR_FIELDS = (
+    ("x", "float32"),
+    ("y", "float32"),
+    ("z", "float32"),
+    ("intensity", "uint8"),
+    ("channel", "uint16"),
+)
 
 
 def random_channel_frame(rng: np.random.Generator, num_points: int) -> np.ndarray:
@@ -55,29 +60,22 @@ def write_channel_file(path: Path, frames: list[np.ndarray], with_ring: bool = T
         driver recorded none.
     """
 
-    fields = [
-        ("x", pa.float32()),
-        ("y", pa.float32()),
-        ("z", pa.float32()),
-        ("intensity", pa.uint8()),
-    ]
-    if with_ring:
-        fields.append(("channel", pa.uint16()))
-    schema = pa.schema(fields)
+    fields = _LIDAR_FIELDS if with_ring else _LIDAR_FIELDS[:4]
     path.parent.mkdir(parents=True, exist_ok=True)
-    with pq.ParquetWriter(path, schema) as writer:
-        for frame in frames:
-            columns = [pa.array(frame[:, column], schema.field(column).type) for column in range(4)]
-            if with_ring:
-                columns.append(pa.array(frame[:, 4].astype(np.uint16), pa.uint16()))
-            writer.write_table(pa.table(columns, schema=schema), row_group_size=max(len(frame), 1))
+    save_pointcloud(
+        path,
+        [
+            {name: frame[:, column].astype(dtype) for column, (name, dtype) in enumerate(fields)}
+            for frame in frames
+        ],
+        fields,
+    )
 
 
 def write_point_label_file(path: Path, labels: list[list[int] | int]) -> None:
     """
     Write the point labels of a lidar channel the way the T4dataset 1.0 migration does: one row
-    group per frame of the channel, the columns ``label`` and ``instance`` null on every point
-    of a frame without labels.
+    group per frame of the channel, null on every point of a frame without labels.
 
     Args:
       path: Path of the Parquet file to write.
@@ -85,21 +83,14 @@ def write_point_label_file(path: Path, labels: list[list[int] | int]) -> None:
         without labels.
     """
 
-    schema = pa.schema([("label", pa.uint8()), ("instance", pa.int16())])
     path.parent.mkdir(parents=True, exist_ok=True)
-    with pq.ParquetWriter(path, schema) as writer:
-        for frame_labels in labels:
-            if isinstance(frame_labels, int):
-                columns = [pa.nulls(frame_labels, field.type) for field in schema]
-            else:
-                # The migration of a 0.x scene, whose labels are semantic only, writes no object
-                columns = [
-                    pa.array(frame_labels, pa.uint8()),
-                    pa.array([-1] * len(frame_labels), pa.int16()),
-                ]
-            writer.write_table(
-                pa.table(columns, schema=schema), row_group_size=max(len(columns[0]), 1)
-            )
+    save_point_labels(
+        path,
+        [
+            frame if isinstance(frame, int) else {"label": np.asarray(frame, dtype=np.uint8)}
+            for frame in labels
+        ],
+    )
 
 
 def write_channel_video(
@@ -117,19 +108,8 @@ def write_channel_video(
     """
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with av.open(str(path), mode="w", options={"video_track_timescale": "10"}) as container:
-        stream = container.add_stream("libsvtav1", rate=10)
-        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
-        stream.time_base = Fraction(1, 10)
-        stream.codec_context.gop_size = 1
-        stream.codec_context.options = {
-            "preset": "8",
-            "crf": "20",
-            "svtav1-params": "pred-struct=0",
-        }
-        for index, color in enumerate(colors_rgb):
-            image = np.full((height, width, 3), color, dtype=np.uint8)
-            frame = av.VideoFrame.from_ndarray(image, format="rgb24").reformat(format="yuv420p")
-            frame.pts = index
-            container.mux(stream.encode(frame))
-        container.mux(stream.encode())
+    save_video(
+        path,
+        [np.full((height, width, 3), color, dtype=np.uint8) for color in colors_rgb],
+        frame_rate=10,
+    )

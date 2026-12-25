@@ -36,8 +36,7 @@ from autoware_ml.geometry.points.lidar_points import LiDARPoints
 from autoware_ml.transforms.base import BaseTransform
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.geometry.point_clouds import LiDARPointCloudSample
-from autoware_ml.databases.t4channel.channel_files import read_channel_frame
-from autoware_ml.databases.t4pack.t4pack import T4Pack
+from autoware_ml.databases.t4channel.channel_files import read_lidar_points
 from autoware_ml.types.dataset import PCDFileFormat
 from autoware_ml.types.geometry import PointFeatureName, PointFieldIndex
 
@@ -196,11 +195,12 @@ class LoadPointsFromFile(BaseTransform):
             return self._read_parquet_points(lidar_point_cloud_sample)
         # AUTO: the Parquet file when the record has a frame index, the pack when it has a pack
         # location, the .pcd.bin file otherwise
-        if lidar_point_cloud_sample.frame_index is not None:
-            return self._read_parquet_points(lidar_point_cloud_sample)
-        if lidar_point_cloud_sample.t4pack_frame is None:
-            return self._read_bin_points(lidar_point_cloud_sample)
-        return self._read_t4pack_points(lidar_point_cloud_sample)
+        return read_lidar_points(
+            lidar_point_cloud_sample.point_cloud_path,
+            lidar_point_cloud_sample.num_features,
+            lidar_point_cloud_sample.frame_index,
+            lidar_point_cloud_sample.t4pack_frame,
+        )
 
     def _read_bin_points(
         self, lidar_point_cloud_sample: LiDARPointCloudSample
@@ -224,8 +224,8 @@ class LoadPointsFromFile(BaseTransform):
                 ".pcd.bin file. Set pcd_file_format to PCDFileFormat.PARQUET or "
                 "PCDFileFormat.AUTO."
             )
-        return np.fromfile(lidar_point_cloud_sample.point_cloud_path, dtype=np.float32).reshape(
-            -1, lidar_point_cloud_sample.num_features
+        return read_lidar_points(
+            lidar_point_cloud_sample.point_cloud_path, lidar_point_cloud_sample.num_features
         )
 
     def _read_t4pack_points(
@@ -248,8 +248,10 @@ class LoadPointsFromFile(BaseTransform):
                 "location. Generate the records with the pack in place, or set "
                 "pcd_file_format to PCDFileFormat.BIN or PCDFileFormat.AUTO."
             )
-        return T4Pack.from_point_cloud_path(lidar_point_cloud_sample.point_cloud_path).read_frame(
-            lidar_point_cloud_sample.t4pack_frame, lidar_point_cloud_sample.num_features
+        return read_lidar_points(
+            lidar_point_cloud_sample.point_cloud_path,
+            lidar_point_cloud_sample.num_features,
+            t4pack_frame=lidar_point_cloud_sample.t4pack_frame,
         )
 
     def _read_parquet_points(
@@ -272,10 +274,10 @@ class LoadPointsFromFile(BaseTransform):
                 "Generate the records from the T4dataset 1.0 scene, or set pcd_file_format to "
                 "PCDFileFormat.BIN or PCDFileFormat.AUTO."
             )
-        return read_channel_frame(
+        return read_lidar_points(
             lidar_point_cloud_sample.point_cloud_path,
-            lidar_point_cloud_sample.frame_index,
             lidar_point_cloud_sample.num_features,
+            frame_index=lidar_point_cloud_sample.frame_index,
         )
 
     def load_points_from_samples(

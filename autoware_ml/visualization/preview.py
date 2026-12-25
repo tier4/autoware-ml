@@ -753,6 +753,7 @@ def _camera_calibrations(
             image_path=image_sample.image_path,
             intrinsics=_to_numpy(image_sample.camera_intrinsic),
             lidar_to_camera=_to_numpy(lidar_to_camera),
+            frame_index=image_sample.frame_index,
         )
     return cameras
 
