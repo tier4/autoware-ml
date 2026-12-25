@@ -58,8 +58,8 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
     layers = select_convolutions(model, cfg.modules)
     batches = calibration_batches(model, cfg.calibration_samples, datamodule)
     if model.device.type == "cuda":
-        # Compiled on first use, which takes minutes. Without them the export would end in a
-        # segmentation fault.
+        # ModelOpt only warns when it cannot compile its CUDA kernels, and the export then ends in
+        # a segmentation fault. The first build takes minutes.
         get_cuda_ext(raise_if_failed=True)
 
     activation = {"num_bits": 8, "calibrator": HistogramMseCalibrator}
@@ -133,7 +133,7 @@ def calibration_batches(
         datamodule: Data module of the split.
 
     Returns:
-        The preprocessed batches, each loaded when it is taken.
+        The preprocessed batches. The workers of the dataloader start with this call.
 
     Raises:
         ValueError: When the split has fewer samples.

@@ -29,7 +29,7 @@ class HistogramMseCalibrator(_Calibrator):
     fixes the width of its bins. ``MseCalibrator`` only refines a range that is already known.
     """
 
-    # A step of INT8 is wider than a bin, even when the range is 1/100 of the largest value.
+    # A step of INT8 is wider than a bin, even when the range is 1/64 of the largest value.
     _NUM_BINS = 16384
 
     def __init__(self) -> None:
@@ -52,8 +52,10 @@ class HistogramMseCalibrator(_Calibrator):
         """
         if not x.isfinite().all():
             raise ValueError("A calibration sample gives a layer an input that is not finite.")
+        # Flat, because a mask with four dimensions takes several times the memory.
+        values = x.flatten().abs().float()
         # Every range represents 0.
-        values = x[x != 0].abs().float()
+        values = values[values != 0]
         if not len(values):
             return
         largest = values.max().item()
@@ -68,7 +70,7 @@ class HistogramMseCalibrator(_Calibrator):
         self._counts += torch.histc(values, self._NUM_BINS, min=0, max=self._limit)
 
     def compute_amax(self) -> Float[torch.Tensor, ""] | None:
-        """Search the range from the largest value down to 1/256 of it.
+        """Search the range from the end of the histogram down to 1/256 of it.
 
         Returns:
             The largest absolute value INT8 should represent, None when nothing was collected.
