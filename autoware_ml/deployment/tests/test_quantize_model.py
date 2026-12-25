@@ -20,9 +20,10 @@ from collections.abc import Sequence
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from jaxtyping import Float32
+import lightning as L
 from modelopt.torch.quantization.nn import TensorQuantizer
 from omegaconf import OmegaConf
 import onnx
@@ -38,8 +39,6 @@ from autoware_ml.deployment.quantization.config import QuantizationConfig
 from autoware_ml.deployment.quantization.histogram_mse_calibrator import HistogramMseCalibrator
 from autoware_ml.deployment.quantization.quantize_model import quantize_model
 from autoware_ml.deployment.tests.tensorrt_fixtures import build_engine
-from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
-from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.types.dataset import SplitType
 from autoware_ml.utils.deploy import ExportSpec, export_to_onnx
 from autoware_ml.utils.onnx_precision import OnnxPrecision, convert_onnx_precision
@@ -63,14 +62,11 @@ class _Batch:
         return _Batch(self.image.to(device))
 
 
-class _Model(ModuleBaseModel):
+class _Model(L.LightningModule):
     """Two convolutions, a transposed convolution and a linear head, all of them in use."""
 
     def __init__(self) -> None:
-        super().__init__(
-            log_dict_configs=LogDictConfigs(prog_bar=False),
-            data_preprocessor=DataPreprocessor(preprocessor_modules=[]),
-        )
+        super().__init__()
         self.backbone = nn.Sequential(nn.Conv2d(2, 4, 3), nn.ReLU(), nn.Conv2d(4, 5, 3))
         self.neck = nn.ConvTranspose2d(5, 3, 2, stride=2)
         self.head = nn.Linear(3, 2)
@@ -104,77 +100,19 @@ class _Model(ModuleBaseModel):
         """
         return self.head(self.neck(self.backbone(image)).permute(0, 2, 3, 1))
 
-    def decode_outputs(
-        self,
-        multi_task_batch_inputs: Float32[torch.Tensor, "1 2 height width"],
-        outputs: Float32[torch.Tensor, "1 height width 2"],
-    ) -> Float32[torch.Tensor, "1 height width 2"]:
-        """Give the outputs as the predictions.
 
-        Args:
-            multi_task_batch_inputs: The model input.
-            outputs: The head's output.
+def _data_module(images: Sequence[Float32[torch.Tensor, "1 2 height width"]]) -> Mock:
+    """Mock a data module whose validation split holds given images.
 
-        Returns:
-            The outputs.
-        """
-        del multi_task_batch_inputs
-        return outputs
+    Args:
+        images: The images, one per sample.
 
-    def compute_metrics(
-        self,
-        multi_task_batch_inputs: Float32[torch.Tensor, "1 2 height width"],
-        outputs: Float32[torch.Tensor, "1 height width 2"],
-    ) -> dict[str, Float32[torch.Tensor, ""]]:
-        """Give a loss, which no test reads.
-
-        Args:
-            multi_task_batch_inputs: The model input.
-            outputs: The head's output.
-
-        Returns:
-            The loss.
-        """
-        del multi_task_batch_inputs
-        return {"loss": outputs.sum()}
-
-
-class _DataModule:
-    """A data module whose validation split holds given images.
-
-    It records the calls that set it up and the dataloaders it built.
+    Returns:
+        The data module, which records its calls.
     """
-
-    def __init__(self, images: Sequence[Float32[torch.Tensor, "1 2 height width"]]) -> None:
-        self.validation_dataloader_config = DataLoaderConfig(batch_size=4, shuffle=True)
-        self.images = images
-        self.setup_calls: list[str] = []
-        self.built: list[tuple[SplitType, DataLoaderConfig]] = []
-
-    def prepare_data(self) -> None:
-        """Record the call."""
-        self.setup_calls.append("prepare_data")
-
-    def setup(self, stage: str) -> None:
-        """Record the stage.
-
-        Args:
-            stage: The Lightning stage.
-        """
-        self.setup_calls.append(f"setup {stage}")
-
-    def build_dataloader(self, split: SplitType, config: DataLoaderConfig) -> list[_Batch]:
-        """Record the split and the settings, and give one batch per image.
-
-        Args:
-            split: The split to load.
-            config: The dataloader settings.
-
-        Returns:
-            The batches.
-        """
-        self.built.append((split, config))
-        return [_Batch(image) for image in self.images]
+    datamodule = Mock(validation_dataloader_config=DataLoaderConfig(batch_size=4, shuffle=True))
+    datamodule.build_dataloader.return_value = [_Batch(image) for image in images]
+    return datamodule
 
 
 class TestQuantizeModel(unittest.TestCase):
@@ -186,7 +124,7 @@ class TestQuantizeModel(unittest.TestCase):
         self.model = _Model().eval().requires_grad_(False)
         self.image = torch.rand(1, 2, 8, 8) * 2 - 1
         self.image[0, 0, 0, 0] = 1
-        self.datamodule = _DataModule([self.image * peak for peak in (1, 2, 3, 4)])
+        self.datamodule = _data_module([self.image * peak for peak in (1, 2, 3, 4)])
 
     def _quantize(self, modules: tuple[str, ...], calibration_samples: int = 4) -> None:
         """Quantize the model on the split.
@@ -258,25 +196,29 @@ class TestQuantizeModel(unittest.TestCase):
         amax = self.model.backbone[0].input_quantizer.amax.item()
         self.assertGreater(amax, 2)
         self.assertLessEqual(amax, 4)
-        self.assertEqual(self.datamodule.setup_calls, ["prepare_data", "setup validate"])
-        [(split, config)] = self.datamodule.built
-        self.assertIs(split, SplitType.VAL)
-        self.assertEqual((config.batch_size, config.shuffle), (1, False))
+        self.assertEqual(
+            self.datamodule.mock_calls[:3],
+            [
+                call.prepare_data(),
+                call.setup("validate"),
+                call.build_dataloader(SplitType.VAL, DataLoaderConfig(batch_size=1, shuffle=False)),
+            ],
+        )
 
     def test_the_range_of_an_input_is_not_its_largest_value(self) -> None:
-        """Test that an activation range is the one with the lowest squared error.
+        """Test that the range of an input comes from the search, not from its largest value.
 
         Input: an image of values up to 1 with a single value of 40, which the preprocessing
             doubles.
-        Expected: a range below 80, the largest value.
+        Expected: a range far below 80, the largest value.
         Check: the range.
         """
-        image = torch.rand(1, 2, 64, 64) * 2 - 1
+        image = torch.rand(1, 2, 256, 256) * 2 - 1
         image[0, 0, 0, 0] = 40
-        self.datamodule = _DataModule([image])
+        self.datamodule = _data_module([image])
         self._quantize(("backbone.0",), calibration_samples=1)
 
-        self.assertLess(self.model.backbone[0].input_quantizer.amax.item(), 78)
+        self.assertLess(self.model.backbone[0].input_quantizer.amax.item(), 60)
 
     def test_a_config_without_modules_leaves_the_model_as_it_is(self) -> None:
         """Test that a deploy without INT8 pays nothing for it.
@@ -288,28 +230,35 @@ class TestQuantizeModel(unittest.TestCase):
         self._quantize(())
 
         self.assertIs(type(self.model.backbone[0]), nn.Conv2d)
-        self.assertEqual(self.datamodule.setup_calls, [])
+        self.assertEqual(self.datamodule.mock_calls, [])
 
     def test_too_few_validation_samples_are_refused(self) -> None:
         """Test that a calibration does not run on fewer samples than configured.
 
         Input: a split of four images and five calibration samples.
-        Expected: ValueError with both numbers, before a layer is replaced.
-        Check: the message, and the type of a convolution.
+        Expected: ValueError with both numbers, before the kernels are compiled and a layer is
+            replaced.
+        Check: the message, that no kernel was compiled, and the type of a convolution.
         """
-        with self.assertRaisesRegex(ValueError, "is 5, but the validation split has 4 samples"):
+        with (
+            patch.object(_Model, "device", torch.device("cuda")),
+            patch.object(quantize_script, "get_cuda_ext") as build_mock,
+            self.assertRaisesRegex(ValueError, "is 5, but the validation split has 4 samples"),
+        ):
             self._quantize(("backbone",), calibration_samples=5)
+        build_mock.assert_not_called()
         self.assertIs(type(self.model.backbone[0]), nn.Conv2d)
 
     def test_a_submodule_without_a_convolution_is_refused(self) -> None:
         """Test that a name that would quantize nothing is an error.
 
         Input: the linear head next to the backbone.
-        Expected: ValueError naming the head.
-        Check: the message.
+        Expected: ValueError naming the head, before the validation split is set up.
+        Check: the message, and the calls that set up the data module.
         """
         with self.assertRaisesRegex(ValueError, "'head' holds no 2D convolution"):
             self._quantize(("backbone", "head"))
+        self.assertEqual(self.datamodule.mock_calls, [])
 
     def test_a_convolution_without_activations_is_refused(self) -> None:
         """Test that a layer whose range the samples cannot give is an error.
@@ -323,7 +272,7 @@ class TestQuantizeModel(unittest.TestCase):
             self._quantize(("auxiliary",))
 
         self.model = _Model().eval()
-        self.datamodule = _DataModule([torch.zeros(1, 2, 8, 8)])
+        self.datamodule = _data_module([torch.zeros(1, 2, 8, 8)])
         with self.assertRaisesRegex(ValueError, "'backbone.0' no input other than zero"):
             self._quantize(("backbone.0",), calibration_samples=1)
 
@@ -394,7 +343,7 @@ class TestQuantizeModel(unittest.TestCase):
         """
         self.model.cuda()
         self.image = self.image.cuda()
-        self.datamodule = _DataModule([32 * self.image.cpu()])
+        self.datamodule = _data_module([32 * self.image.cpu()])
         self._quantize(("backbone", "neck"), calibration_samples=1)
         path = convert_onnx_precision(self._export(), OnnxPrecision.FP16)
 
@@ -455,15 +404,15 @@ class TestHistogramMseCalibrator(unittest.TestCase):
     def test_the_range_has_the_lowest_squared_error(self) -> None:
         """Test that no other range rounds the activations better, wherever an outlier comes.
 
-        Input: a million normal values and as many with an outlier of -100, in both orders. The
-            best range is less than a tenth of the outlier.
+        Input: 100 samples of the same 100000 negative values, and one of a single outlier of 100
+            after or before them. The best range is less than 1/20 of the outlier.
         Expected: a range whose error on the values themselves no other range undercuts by more
             than 1 %.
         Check: the error against those of 100 ranges up to 50.
         """
         torch.manual_seed(0)
-        samples = [torch.randn(1000000), torch.cat([torch.randn(1000000), torch.tensor([-100.0])])]
-        values = torch.cat(samples)
+        negative, outlier = -torch.randn(100000).abs(), torch.tensor([100.0])
+        samples = [negative] * 100 + [outlier]
 
         def error(amax: float) -> float:
             """Round the values themselves with a range.
@@ -472,14 +421,17 @@ class TestHistogramMseCalibrator(unittest.TestCase):
                 amax: The range.
 
             Returns:
-                The mean squared error.
+                The sum of the squared errors.
             """
-            rounded = torch.fake_quantize_per_tensor_affine(values, amax / 127, 0, -127, 127)
-            return (rounded - values).square().mean().item()
+            total = 0
+            for count, values in ((100, negative), (1, outlier)):
+                rounded = torch.fake_quantize_per_tensor_affine(values, amax / 127, 0, -127, 127)
+                total += count * (rounded - values).square().sum().item()
+            return total
 
         lowest = min(error(amax) for amax in torch.linspace(0.5, 50, 100).tolist())
         for order in (samples, samples[::-1]):
-            with self.subTest(first_sample_reaches=order[0].abs().max().item()):
+            with self.subTest(outlier_first=order[0] is outlier):
                 self.assertLess(error(self._range(order)), 1.01 * lowest)
 
     def test_samples_of_zeros_do_not_count(self) -> None:
