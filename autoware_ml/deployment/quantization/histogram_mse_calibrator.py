@@ -62,7 +62,7 @@ class HistogramMseCalibrator(_Calibrator):
             self._limit = largest
         while largest > self._limit:
             # Merge the bins in pairs, so that the histogram reaches twice as far.
-            merged = self._counts.unflatten(0, (-1, 2)).sum(dim=1)
+            merged = self._counts.view(-1, 2).sum(dim=1)
             self._counts = torch.cat([merged, torch.zeros_like(merged)])
             self._limit *= 2
         self._counts += torch.histc(values, self._NUM_BINS, min=0, max=self._limit)
@@ -78,7 +78,7 @@ class HistogramMseCalibrator(_Calibrator):
         device = self._counts.device
         centers = (torch.arange(self._NUM_BINS, device=device) + 0.5) * self._limit / self._NUM_BINS
         # Each range is 0.5 % larger than the one before.
-        ranges = self._limit * torch.logspace(-8, 0, 1025, base=2, device=device)
+        ranges = self._limit * 2 ** torch.linspace(-8, 0, 1025, device=device)
         steps = ranges[:, None] / 127
         rounded = (centers / steps).round().clamp(max=127) * steps
         errors = ((rounded - centers) ** 2 * self._counts).sum(dim=1)
