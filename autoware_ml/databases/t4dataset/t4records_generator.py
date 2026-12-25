@@ -878,16 +878,16 @@ class T4RecordsGenerator:
 
     def _extract_image_frame(
         self,
-        sample: Sample,
+        camera_sample_data_token: str,
         camera_channel_name: str,
         box3d_coordinate_to_ego_pose_matrix: npt.NDArray[np.float64],
         lidar_frame_ego_pose_to_global_matrix: npt.NDArray[np.float64],
     ) -> ImageFrameDataModel:
         """
-        Extract image frame from a T4 sample.
+        Extract one camera frame, with its calibration against a lidar frame.
 
         Args:
-          sample: T4 Sample.
+          camera_sample_data_token: Sample data token of the camera frame.
           camera_channel_name: Camera channel name.
           box3d_coordinate_to_ego_pose_matrix: Transformation matrix from the frame of the parquet
             to the ego pose of its lidar frame.
@@ -895,10 +895,10 @@ class T4RecordsGenerator:
             global.
 
         Returns:
-          ImageFrameDataModel: Image frame data model of the T4 sample.
+          ImageFrameDataModel: Image frame data model of the camera frame.
         """
 
-        calibrated_camera_sample_data_token = sample.data[camera_channel_name]
+        calibrated_camera_sample_data_token = camera_sample_data_token
         sd_record: SampleData = self.t4_devkit_dataset.get(
             SchemaName.SAMPLE_DATA, calibrated_camera_sample_data_token
         )
@@ -982,7 +982,7 @@ class T4RecordsGenerator:
 
         return [
             self._extract_image_frame(
-                sample=sample,
+                camera_sample_data_token=sample.data[camera_channel_name],
                 camera_channel_name=camera_channel_name,
                 box3d_coordinate_to_ego_pose_matrix=lidar_frame_data_model.box3d_coordinate_to_ego_pose_matrix,
                 lidar_frame_ego_pose_to_global_matrix=lidar_frame_data_model.lidar_frame_ego_pose_to_global_matrix,
@@ -1044,7 +1044,7 @@ class T4RecordsGenerator:
             image_channel_sweep_data_models.append(
                 [
                     self._extract_image_frame(
-                        sample=current_sample,
+                        camera_sample_data_token=current_sample.data[camera_channel_name],
                         camera_channel_name=camera_channel_name,
                         box3d_coordinate_to_ego_pose_matrix=current_box3d_coordinate_to_ego_pose_matrix,
                         lidar_frame_ego_pose_to_global_matrix=current_lidar_frame_ego_pose_to_global_matrix,
@@ -1053,6 +1053,60 @@ class T4RecordsGenerator:
                 ]
             )
         return image_channel_sweep_data_models
+
+    def _extract_image_channel_history(
+        self,
+        image_channel_frame_data_models: Sequence[ImageFrameDataModel],
+        lidar_frame_data_model: LidarFrameDataModel,
+    ) -> Sequence[Sequence[ImageFrameDataModel]]:
+        """
+        Extract the earlier frames of every camera of a T4 sample, key frames or not.
+
+        Each camera walks its own ``sample_data.prev`` chain back from its frame at the sample
+        time, for ``camera_history_frames`` steps, up to the start of the scene or up to the first
+        frame the dataset marks invalid, whose image may be missing. Every earlier frame is
+        calibrated against the lidar frame of the sample, with the ego pose at its own capture
+        time, so a test can serve it in place of the frame at the sample time.
+
+        Args:
+          image_channel_frame_data_models: Frame of every camera at the sample time.
+          lidar_frame_data_model: Lidar frame of the sample.
+
+        Returns:
+          Sequence[Sequence[ImageFrameDataModel]]: One list per step back, nearest first, each
+            holding the frame of every camera that has one that many steps back, in the order
+            of the frames at the sample time. The lists end where no camera has an earlier frame.
+        """
+        num_frames = self.scenario_data.dataset_params.camera_history_frames
+        history_by_camera = []
+        for image_frame in image_channel_frame_data_models:
+            camera_history = []
+            sd_record: SampleData = self.t4_devkit_dataset.get(
+                SchemaName.SAMPLE_DATA, image_frame.image_frame_id
+            )
+            while len(camera_history) < num_frames and sd_record.prev:
+                sd_record = self.t4_devkit_dataset.get(SchemaName.SAMPLE_DATA, sd_record.prev)
+                if not sd_record.is_valid:
+                    break
+                camera_history.append(
+                    self._extract_image_frame(
+                        camera_sample_data_token=sd_record.token,
+                        camera_channel_name=image_frame.image_sensor_channel_name,
+                        lidar_sensor_to_ego_pose_matrix=lidar_frame_data_model.lidar_sensor_to_ego_pose_matrix,
+                        lidar_frame_ego_pose_to_global_matrix=lidar_frame_data_model.lidar_frame_ego_pose_to_global_matrix,
+                    )
+                )
+            history_by_camera.append(camera_history)
+
+        num_steps = max((len(camera_history) for camera_history in history_by_camera), default=0)
+        return [
+            [
+                camera_history[step]
+                for camera_history in history_by_camera
+                if step < len(camera_history)
+            ]
+            for step in range(num_steps)
+        ]
 
     def _extract_category_mapping(self) -> CategoryMappingDataModel:
         """
@@ -1307,7 +1361,14 @@ class T4RecordsGenerator:
         image_channel_frame_data_models = self._extract_image_channel_frames(
             sample=sample, lidar_frame_data_model=lidar_frame_data_model
         )
-        image_channel_sweep_data_models = self._extract_image_channel_sweeps(sample=sample)
+        # The earlier frames of every camera replace the past key frames when the dataset asks
+        # for them
+        if self.scenario_data.dataset_params.camera_history_frames:
+            image_channel_sweep_data_models = self._extract_image_channel_history(
+                image_channel_frame_data_models, lidar_frame_data_model
+            )
+        else:
+            image_channel_sweep_data_models = self._extract_image_channel_sweeps(sample=sample)
 
         # Concat image channel frame data models and image channel sweep data models
         image_frame_data_models = [

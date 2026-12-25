@@ -119,7 +119,7 @@ class DatasetParams(BaseModel):
     Parameters for a dataset, for example, sampling steps
     when preprocessing it.
 
-    The last three fields are dataset options: settings that change which records are built
+    The last four fields are dataset options: settings that change which records are built
     from the dataset and what they hold. Only an option that differs from its default enters
     the cache hash (see :meth:`_options_hash_repr`), so a dataset that keeps the defaults keeps
     its record table.
@@ -142,6 +142,12 @@ class DatasetParams(BaseModel):
         so a temporal model can run on the full stream of a key frame annotated scene. Every
         ``sample_steps``-th key frame keeps its annotations, the other key frames are served
         like the frames between them. Served by T4Dataset only, the other databases refuse it.
+      camera_history_frames: Number of earlier frames of every camera stored with a record, in
+        place of the past key frames. The earlier frames of a camera are all its frames before
+        the one at the sample time, key frames or not, so a test can serve a camera late by
+        any multiple of its frame period. Their calibration is composed against the lidar
+        frame of the record. 0 stores the past key frames. Read by the T4Dataset records
+        generator only; the other databases reject it.
     """
 
     model_config = ConfigDict(frozen=True, strict=True)
@@ -151,12 +157,14 @@ class DatasetParams(BaseModel):
     require_semantic_mask: bool = False
     category_aliases: CategoryAliases = Field(default_factory=CategoryAliases)
     non_key_frames: bool = False
+    camera_history_frames: int = Field(default=0, ge=0)
 
     def __str__(self) -> str:
         """String representation of the database version."""
         return (
             f"DatasetParams(dataset_name={self.dataset_name}, sample_steps={self.sample_steps}, "
-            f"non_key_frames={self.non_key_frames})"
+            f"non_key_frames={self.non_key_frames}, "
+            f"camera_history_frames={self.camera_history_frames})"
         )
 
     @property
@@ -204,6 +212,7 @@ class DatasetParams(BaseModel):
             "require_semantic_mask": self.require_semantic_mask,
             "category_aliases": self.category_aliases,
             "non_key_frames": self.non_key_frames,
+            "camera_history_frames": self.camera_history_frames,
         }
         set_options = [name for name, value in options.items() if value]
         if set_options:
@@ -230,6 +239,8 @@ class DatasetParams(BaseModel):
             options.append(f", category_aliases={sorted(self.category_aliases.items())}")
         if self.non_key_frames:
             options.append(f", non_key_frames={self.non_key_frames}")
+        if self.camera_history_frames:
+            options.append(f", camera_history_frames={self.camera_history_frames}")
         return "".join(options)
 
 

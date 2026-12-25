@@ -17,7 +17,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
+import unittest
 from unittest.mock import patch
 
 import numpy as np
@@ -36,23 +37,25 @@ _ROOT = "/data/t4dataset"
 _SCENE = "db_test_v1/0a1b2c3d-0000-4000-8000-000000000000/0"
 
 
-def camera_frame(channel: str) -> dict:
+def camera_frame(channel: str, step: int = 0) -> dict:
     """
-    Record table row of one camera keyframe, with the calibration a projection needs.
+    Record table row of one camera frame, with the calibration a projection needs.
 
     Args:
       channel: Camera channel name.
+      step: Number of frames before the sample time, 0 for the frame at the sample time.
 
     Returns:
-      dict: Image frame as the record table stores it.
+      dict: Image frame as the record table stores it, taken ``step`` tenths of a second
+        before the sample time.
     """
     return ImageFrameDataModel(
-        image_frame_id=f"{channel}-token",
-        image_keyframe=True,
+        image_frame_id=f"{channel}-token-{step}",
+        image_keyframe=step == 0,
         image_sensor_id=f"{channel}-sensor",
         image_sensor_channel_name=channel,
-        image_timestamp_seconds=0.0,
-        image_relative_path=f"{_SCENE}/data/{channel}/00000.jpg",
+        image_timestamp_seconds=-0.1 * step,
+        image_relative_path=f"{_SCENE}/data/{channel}/{step:05d}.jpg",
         image_height=1080,
         image_width=1920,
         cam2img=np.eye(3),
@@ -70,6 +73,7 @@ def build_dataset(
     camera_names: list[str] | None = None,
     camera_sources: list[str] | None = None,
     map_provider: object | None = None,
+    camera_history_frames: int = 0,
 ) -> T4Dataset:
     """
     Dataset over records that carry the given camera frames.
@@ -80,6 +84,7 @@ def build_dataset(
       camera_names: Cameras the dataset serves, None for every camera of a record.
       camera_sources: Cameras the dataset serves one by one.
       map_provider: Map provider of the database, None when it ships no maps.
+      camera_history_frames: Earlier frames of every served camera each sample carries.
 
     Returns:
       T4Dataset: Dataset serving those records, with no task datasets attached.
@@ -100,6 +105,7 @@ def build_dataset(
         camera_names=camera_names,
         camera_sources=camera_sources,
         map_provider=map_provider,
+        camera_history_frames=camera_history_frames,
     )
 
 
@@ -209,6 +215,161 @@ def test_a_record_without_a_camera_at_the_sample_time_carries_no_image() -> None
 
     assert dataset.get_image_data_samples(0, 0) is None
     assert dataset.get_image_data_samples(1, 0) is None
+
+
+def history_record(cameras: dict[str, int]) -> list[list[dict]]:
+    """
+    Camera frames of one record built with earlier camera frames.
+
+    Args:
+      cameras: Number of earlier frames of every camera, in the order of the record.
+
+    Returns:
+      list[list[dict]]: The frames at the sample time, then one list per step back holding
+        the cameras that have a frame that many steps back.
+    """
+    return [
+        [
+            camera_frame(channel, step)
+            for channel, num_frames in cameras.items()
+            if step <= num_frames
+        ]
+        for step in range(max(cameras.values()) + 1)
+    ]
+
+
+class TestCameraHistory(unittest.TestCase):
+    def test_that_every_served_camera_gets_its_earlier_frames_nearest_first(self) -> None:
+        """
+        Test that the history of a sample holds the asked number of frames of every camera.
+
+        Input: a record with 3 earlier frames of CAM_FRONT and CAM_BACK, served with 2 earlier
+          frames for CAM_BACK then CAM_FRONT.
+        Expected: both cameras, by name, with the frames 1 and 2 steps back.
+        Check: the camera names, image paths and timestamps.
+        """
+        dataset = build_dataset(
+            [history_record({"CAM_FRONT": 3, "CAM_BACK": 3})], camera_history_frames=2
+        )
+
+        history = dataset.get_image_history_samples(0, ["CAM_BACK", "CAM_FRONT"])
+
+        self.assertEqual(list(history), ["CAM_BACK", "CAM_FRONT"])
+        self.assertEqual(
+            [Path(sample.image_path).name for sample in history["CAM_FRONT"]],
+            ["00001.jpg", "00002.jpg"],
+        )
+        self.assertEqual([sample.timestamp for sample in history["CAM_BACK"]], [-0.1, -0.2])
+
+    def test_that_records_short_of_history_are_left_out(self) -> None:
+        """
+        Test that a record whose served camera has fewer earlier frames than asked is dropped.
+
+        Input: records with (CAM_FRONT, CAM_BACK) earlier frames (2, 2), (2, 1), (1, 2), a
+          record without any and a record without camera frames, as a frame between key frames
+          stores, served with 2 earlier frames of every camera, then of CAM_FRONT only.
+        Expected: every camera: the first record only; CAM_FRONT only: the first two.
+        Check: the number of served records.
+        """
+        records = [
+            history_record({"CAM_FRONT": 2, "CAM_BACK": 2}),
+            history_record({"CAM_FRONT": 2, "CAM_BACK": 1}),
+            history_record({"CAM_FRONT": 1, "CAM_BACK": 2}),
+            history_record({"CAM_FRONT": 0, "CAM_BACK": 0}),
+            [],
+        ]
+
+        self.assertEqual(len(build_dataset(records, camera_history_frames=2)), 1)
+        self.assertEqual(
+            len(build_dataset(records, camera_names=["CAM_FRONT"], camera_history_frames=2)), 2
+        )
+
+    def test_that_a_dataset_serving_earlier_frames_serves_cameras(self) -> None:
+        """
+        Test that asking for earlier camera frames counts as serving cameras.
+
+        Input: a dataset over every camera of its records, without image-loading transforms,
+          with 1 earlier frame and with none.
+        Expected: it serves cameras with the earlier frame only, so the datamodule refuses it
+          on a database of frames between key frames, which hold no camera frames.
+        Check: serves_cameras of both datasets.
+        """
+        record = history_record({"CAM_FRONT": 1})
+
+        self.assertTrue(build_dataset([record], camera_history_frames=1).serves_cameras)
+        self.assertFalse(build_dataset([record]).serves_cameras)
+
+    def test_that_a_corpus_without_enough_history_is_refused(self) -> None:
+        """
+        Test that serving more earlier frames than any record holds fails.
+
+        Input: a record with 1 earlier frame of CAM_FRONT, served with 2.
+        Expected: a ValueError naming the number of frames.
+        """
+        with self.assertRaisesRegex(ValueError, "2 earlier frames"):
+            build_dataset([history_record({"CAM_FRONT": 1})], camera_history_frames=2)
+
+    def test_that_invalid_settings_are_refused(self) -> None:
+        """
+        Test that a negative count and a history for single lidar sources are refused.
+
+        Input: -1 earlier frames; 1 earlier frame with a lidar source served.
+        Expected: a ValueError each.
+        """
+        for settings in (
+            {"camera_history_frames": -1},
+            {"camera_history_frames": 1, "lidar_sources": ["LIDAR_TOP"]},
+        ):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                T4Dataset(
+                    lidar_intensity_scale=255.0,
+                    database_root_path=_ROOT,
+                    transforms=None,
+                    dataset_tasks=MappingProxyType({}),
+                    **settings,
+                )
+
+    def test_that_a_sample_carries_the_history_of_its_served_cameras(self) -> None:
+        """
+        Test that the sample carries the history of the cameras it serves, and none by default.
+
+        Input: a record with 2 earlier frames of CAM_FRONT and CAM_BACK, served one camera per
+          sample with 1 earlier frame, and served without history.
+        Expected: the CAM_BACK sample carries the CAM_BACK frame 1 step back only; without
+          history the sample carries none.
+        Check: the history of the samples.
+        """
+        record = history_record({"CAM_FRONT": 2, "CAM_BACK": 2})
+        for camera_history_frames, expected in ((1, {"CAM_BACK": ["00001.jpg"]}), (0, None)):
+            dataset = build_dataset(
+                [record],
+                camera_sources=["CAM_FRONT", "CAM_BACK"],
+                camera_history_frames=camera_history_frames,
+            )
+            with (
+                patch.object(
+                    dataset,
+                    "get_frame_meta_sample",
+                    lambda record_index, source_view: SimpleNamespace(key_frame=True),
+                ),
+                patch.object(
+                    dataset,
+                    "get_lidar_pointcloud_data_samples",
+                    lambda record_index, source_view: [],
+                ),
+            ):
+                history = dataset.get_data_sample(1).image_history_samples
+
+            with self.subTest(camera_history_frames=camera_history_frames):
+                served = (
+                    None
+                    if history is None
+                    else {
+                        name: [Path(sample.image_path).name for sample in samples]
+                        for name, samples in history.items()
+                    }
+                )
+                self.assertEqual(served, expected)
 
 
 def test_lidar_sources_multiply_the_samples_of_every_record() -> None:

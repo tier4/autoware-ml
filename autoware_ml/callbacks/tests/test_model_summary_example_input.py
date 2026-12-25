@@ -91,6 +91,7 @@ def _datamodule(train_dataset: BaseDataset | None) -> DataModule:
     database.version = "v1"
     database.database_hash = "h"
     database.serves_non_key_frames.return_value = False
+    database.camera_history_frames.return_value = 0
     datamodule = DataModule(
         splitter=MagicMock(spec=SplitterInterface),
         sources={

@@ -76,6 +76,7 @@ class T4Dataset(BaseDataset):
         lidar_sources: Sequence[str] | None = None,
         camera_names: Sequence[str] | None = None,
         camera_sources: Sequence[str] | None = None,
+        camera_history_frames: int = 0,
         map_provider: LaneletMapProvider | None = None,
     ) -> None:
         """
@@ -109,6 +110,11 @@ class T4Dataset(BaseDataset):
           camera_sources: Channel names of the cameras to serve one by one, each camera of a
             record as its own sample. The records missing one of them at the sample time are
             left out. It replaces camera_names and cannot be combined with lidar_sources.
+          camera_history_frames: Number of earlier frames of every served camera each sample
+            carries in ``image_history_samples``, for a test that serves a camera late. The
+            records must be built with at least as many (``DatasetParams.camera_history_frames``),
+            and the records with fewer for a served camera, at the start of a scene, are left
+            out, so every delay up to that number is scored on the same records. 0 serves none.
           map_provider: Resolves a scene token of this database to its lanelet map. The
             dataset resolves every frame's map path with it into the frame metadata the
             map-backed evaluation filters read. None when the database ships no maps.
@@ -128,6 +134,14 @@ class T4Dataset(BaseDataset):
             raise ValueError("Set camera_names or camera_sources, not both.")
         if camera_sources is not None and lidar_sources is not None:
             raise ValueError("lidar_sources and camera_sources cannot be combined.")
+        if camera_history_frames < 0:
+            raise ValueError(
+                f"camera_history_frames must not be negative, got {camera_history_frames}."
+            )
+        if camera_history_frames and lidar_sources is not None:
+            raise ValueError(
+                "A single lidar source serves no image, so it carries no camera history."
+            )
         served_cameras = camera_names if camera_sources is None else camera_sources
         if served_cameras is not None:
             if len(served_cameras) == 0 or len(set(served_cameras)) != len(served_cameras):
@@ -152,6 +166,7 @@ class T4Dataset(BaseDataset):
         self.camera_names = None if camera_names is None else tuple(camera_names)
         self.camera_sources = None if camera_sources is None else tuple(camera_sources)
         self.served_cameras = None if served_cameras is None else tuple(served_cameras)
+        self._camera_history_frames = camera_history_frames
         if dataset_records_dataframe is not None:
             self._serve_records(dataset_records_dataframe)
         logger.info(
@@ -165,12 +180,16 @@ class T4Dataset(BaseDataset):
         Keep the records to serve and build the task datasets reading them.
 
         Args:
-          dataset_records_dataframe: Records of the corpus. Records missing a served camera
-            are left out.
+          dataset_records_dataframe: Records of the corpus. Records missing a served camera,
+            or with fewer earlier frames of one than ``camera_history_frames``, are left out.
         """
         if self.served_cameras is not None:
             dataset_records_dataframe = select_records_with_cameras(
                 dataset_records_dataframe, self.served_cameras
+            )
+        if self._camera_history_frames:
+            dataset_records_dataframe = select_records_with_camera_history(
+                dataset_records_dataframe, self.served_cameras, self._camera_history_frames
             )
         self.dataset_records_dataframe = dataset_records_dataframe
         self.dataset_tasks = MappingProxyType(
@@ -189,8 +208,17 @@ class T4Dataset(BaseDataset):
 
     @property
     def serves_cameras(self) -> bool:
-        """Whether the samples carry the images of named cameras or the transforms load images."""
-        return self.served_cameras is not None or super().serves_cameras
+        """Whether the samples carry named cameras, earlier camera frames or loaded images."""
+        return (
+            self.served_cameras is not None
+            or self._camera_history_frames > 0
+            or super().serves_cameras
+        )
+
+    @property
+    def camera_history_frames(self) -> int:
+        """Number of earlier frames of every served camera each sample carries."""
+        return self._camera_history_frames
 
     @property
     def samples_per_record(self) -> int:
@@ -264,13 +292,19 @@ class T4Dataset(BaseDataset):
             )
         # The camera calibrations refer to the merged cloud, so a single lidar source serves
         # no image
+        image_samples = (
+            self.get_image_data_samples(record_index, source_index) if source_view is None else None
+        )
+        image_history_samples = (
+            self.get_image_history_samples(
+                record_index, [image_sample.camera_name for image_sample in image_samples]
+            )
+            if self._camera_history_frames and image_samples is not None
+            else None
+        )
         return ModelGTSample(
             lidar_point_cloud_samples=lidar_pointcloud_samples,
-            image_samples=(
-                self.get_image_data_samples(record_index, source_index)
-                if source_view is None
-                else None
-            ),
+            image_samples=image_samples,
             point_cloud_data=None,  # point cloud data will be populated in the transform pipeline
             camera_image_data=None,
             detection3d_gt_bboxes_3d=detection3d_gt_bboxes_3d,
@@ -279,6 +313,7 @@ class T4Dataset(BaseDataset):
             detection3d_traffic_cone_barrier_bbox_status=(
                 detection3d_traffic_cone_barrier_bbox_status
             ),
+            image_history_samples=image_history_samples,
         )
 
     def get_lidar_source_view(self, idx: int, channel_name: str) -> LidarSourceView:
@@ -466,29 +501,78 @@ class T4Dataset(BaseDataset):
         if len(camera_names) == 0:
             return None
 
-        image_samples = []
-        for camera_name in camera_names:
-            image_frame = ImageFrameDataModel.load_from_dictionary(frames_by_camera[camera_name])
-            if image_frame.lidar2cam_fp32 is None or image_frame.lidar2img_fp32 is None:
-                raise ValueError(
-                    f"The image frame {image_frame.image_frame_id} of record {idx} carries no "
-                    "lidar to camera calibration, so it cannot be projected."
+        return [
+            self._image_sample(frames_by_camera[camera_name], idx) for camera_name in camera_names
+        ]
+
+    def get_image_history_samples(
+        self, idx: int, camera_names: Sequence[str]
+    ) -> Mapping[str, Sequence[ImageSample]]:
+        """
+        Retrieve the earlier frames of the given cameras, stored after the frames at the sample
+        time when the records are built with ``camera_history_frames``.
+
+        Args:
+          idx: Index of the specific record to be processed.
+          camera_names: Channel names of the cameras, those of the served image samples.
+
+        Returns:
+          Mapping[str, Sequence[ImageSample]]: The ``camera_history_frames`` earlier frames of
+            every camera, nearest first, by camera name.
+        """
+        image_frames = self.dataset_records_dataframe.item(
+            idx, DatasetTableSchema.IMAGE_FRAMES.name
+        )
+        history_frames_by_camera = [
+            {
+                frame[ImageFrameDatasetSchema.image_sensor_channel_name.name]: frame
+                for frame in step_frames
+            }
+            for step_frames in image_frames[1 : self._camera_history_frames + 1]
+        ]
+        # The records short of history were left out when the records were served
+        return MappingProxyType(
+            {
+                camera_name: tuple(
+                    self._image_sample(frames_by_camera[camera_name], idx)
+                    for frames_by_camera in history_frames_by_camera
                 )
-            image_samples.append(
-                ImageSample(
-                    image_path=self._update_frame_path(image_frame.image_relative_path),
-                    camera_name=image_frame.image_sensor_channel_name,
-                    timestamp=image_frame.image_timestamp_seconds,
-                    camera_intrinsic=torch.tensor(image_frame.cam2img_fp32, dtype=torch.float32),
-                    lidar2cam=torch.tensor(image_frame.lidar2cam_fp32, dtype=torch.float32),
-                    lidar2image=torch.tensor(image_frame.lidar2img_fp32, dtype=torch.float32),
-                    distortion_model=image_frame.image_distortion_model,
-                    distortion_coefficients=torch.tensor(
-                        image_frame.image_distortion_coefficients, dtype=torch.float32
-                    ),
-                )
+                for camera_name in camera_names
+            }
+        )
+
+    def _image_sample(self, image_frame_dictionary: Mapping[str, object], idx: int) -> ImageSample:
+        """
+        Build the image sample of one stored camera frame.
+
+        Args:
+          image_frame_dictionary: Stored camera frame, as the record table holds it.
+          idx: Index of the record, for the error message.
+
+        Returns:
+          ImageSample: The image path, timestamp and calibration of the frame.
+
+        Raises:
+          ValueError: If the frame carries no lidar to camera calibration.
+        """
+        image_frame = ImageFrameDataModel.load_from_dictionary(image_frame_dictionary)
+        if image_frame.lidar2cam_fp32 is None or image_frame.lidar2img_fp32 is None:
+            raise ValueError(
+                f"The image frame {image_frame.image_frame_id} of record {idx} carries no "
+                "lidar to camera calibration, so it cannot be projected."
             )
-        return image_samples
+        return ImageSample(
+            image_path=self._update_frame_path(image_frame.image_relative_path),
+            camera_name=image_frame.image_sensor_channel_name,
+            timestamp=image_frame.image_timestamp_seconds,
+            camera_intrinsic=torch.tensor(image_frame.cam2img_fp32, dtype=torch.float32),
+            lidar2cam=torch.tensor(image_frame.lidar2cam_fp32, dtype=torch.float32),
+            lidar2image=torch.tensor(image_frame.lidar2img_fp32, dtype=torch.float32),
+            distortion_model=image_frame.image_distortion_model,
+            distortion_coefficients=torch.tensor(
+                image_frame.image_distortion_coefficients, dtype=torch.float32
+            ),
+        )
 
     def _update_frame_path(self, frame_path: str) -> str:
         """
@@ -591,6 +675,25 @@ class T4Dataset(BaseDataset):
         return lidar_pointcloud_samples
 
 
+def _step_camera_names(step: int) -> pl.Expr:
+    """
+    Channel names of the camera frames one step of the image frames holds.
+
+    Args:
+      step: Index of the list in ``image_frames``, 0 for the frames at the sample time.
+
+    Returns:
+      pl.Expr: The channel names, null for a record without that many lists.
+    """
+    return (
+        pl.col(DatasetTableSchema.IMAGE_FRAMES.name)
+        .list.get(step, null_on_oob=True)
+        .list.eval(
+            pl.element().struct.field(ImageFrameDatasetSchema.image_sensor_channel_name.name)
+        )
+    )
+
+
 def select_records_with_cameras(
     dataset_records_dataframe: pl.DataFrame, camera_names: Sequence[str]
 ) -> pl.DataFrame:
@@ -604,15 +707,8 @@ def select_records_with_cameras(
     Returns:
       pl.DataFrame: The records holding every camera.
     """
-    sample_camera_names = (
-        pl.col(DatasetTableSchema.IMAGE_FRAMES.name)
-        .list.first()
-        .list.eval(
-            pl.element().struct.field(ImageFrameDatasetSchema.image_sensor_channel_name.name)
-        )
-    )
     selected_records = dataset_records_dataframe.filter(
-        sample_camera_names.list.set_intersection(list(camera_names)).list.len()
+        _step_camera_names(0).list.set_intersection(list(camera_names)).list.len()
         == len(camera_names)
     )
     if selected_records.height == 0:
@@ -620,5 +716,48 @@ def select_records_with_cameras(
     logger.info(
         f"Kept {selected_records.height} of {dataset_records_dataframe.height} records holding "
         f"every camera of {list(camera_names)}."
+    )
+    return selected_records
+
+
+def select_records_with_camera_history(
+    dataset_records_dataframe: pl.DataFrame,
+    camera_names: Sequence[str] | None,
+    num_frames: int,
+) -> pl.DataFrame:
+    """
+    Keep the records that hold ``num_frames`` earlier frames of every given camera.
+
+    A record near the start of a scene holds fewer, since a camera has no frame before the
+    scene starts.
+
+    Args:
+      dataset_records_dataframe: Records of a corpus built with ``camera_history_frames``.
+      camera_names: Channel names of the cameras that must have the earlier frames. None
+        asks it of every camera of a record at the sample time.
+      num_frames: Number of earlier frames every camera must have.
+
+    Returns:
+      pl.DataFrame: The records holding the earlier frames.
+
+    Raises:
+      ValueError: If no record holds them.
+    """
+    required_names = _step_camera_names(0) if camera_names is None else pl.lit(list(camera_names))
+    holds_every_camera = [
+        # A step past the end of a record's lists gives null, which keeps no record
+        _step_camera_names(step)
+        .list.set_intersection(required_names)
+        .list.len()
+        .eq(required_names.list.unique().list.len())
+        .fill_null(False)
+        for step in range(1, num_frames + 1)
+    ]
+    selected_records = dataset_records_dataframe.filter(pl.all_horizontal(holds_every_camera))
+    if selected_records.height == 0:
+        raise ValueError(f"No record holds {num_frames} earlier frames of every camera.")
+    logger.info(
+        f"Kept {selected_records.height} of {dataset_records_dataframe.height} records holding "
+        f"{num_frames} earlier frames of every camera."
     )
     return selected_records
