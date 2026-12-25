@@ -28,7 +28,7 @@ from torch import nn
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.deployment.quantization.config import QuantizationConfig
-from autoware_ml.deployment.quantization.mse_calibrator import MseCalibrator
+from autoware_ml.deployment.quantization.histogram_mse_calibrator import HistogramMseCalibrator
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.types.dataset import SplitType
 
@@ -56,7 +56,7 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
         # Compiled on first use. Without them the export would end in a segmentation fault.
         get_cuda_ext(raise_if_failed=True)
     layers = select_convolutions(model, cfg.modules)
-    activation = {"num_bits": 8, "calibrator": (MseCalibrator, (8, None, False), {})}
+    activation = {"num_bits": 8, "calibrator": HistogramMseCalibrator}
     quantizers = [{"quantizer_name": "*", "enable": False}]
     for name, layer in layers.items():
         # One range per output channel, the second weight axis of a transposed convolution.

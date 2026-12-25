@@ -34,7 +34,7 @@ from autoware_ml.datamodule.data_module import DataLoaderConfig
 from autoware_ml.deployment.backends.tensorrt_engine_runner import TensorRTEngineRunner
 from autoware_ml.deployment.quantization import quantize_model as quantize_script
 from autoware_ml.deployment.quantization.config import QuantizationConfig
-from autoware_ml.deployment.quantization.mse_calibrator import MseCalibrator
+from autoware_ml.deployment.quantization.histogram_mse_calibrator import HistogramMseCalibrator
 from autoware_ml.deployment.quantization.quantize_model import quantize_model
 from autoware_ml.deployment.tests.tensorrt_fixtures import build_engine
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
@@ -409,23 +409,34 @@ class TestQuantizationConfig(unittest.TestCase):
         self.assertEqual(QuantizationConfig.from_deploy_cfg(listed).modules, ("backbone",))
 
 
-class TestMseCalibrator(unittest.TestCase):
+class TestHistogramMseCalibrator(unittest.TestCase):
     """The range that is chosen for an activation."""
 
-    def test_the_range_has_the_lowest_squared_error(self) -> None:
-        """Test that no other range rounds activations with a rare outlier much better.
+    def _range(self, samples: Sequence[Float32[torch.Tensor, " values"]]) -> float:
+        """Collect samples and compute their range.
 
-        Input: 200000 normal values and one of -20, then 200000 normal values.
-        Expected: a range below half of the outlier, and whose error on the values themselves no
-            other range undercuts by more than 1 %.
-        Check: the range, and its error against 200 ranges from 1 to 20.
+        Args:
+            samples: The activations, one per sample.
+
+        Returns:
+            The range.
+        """
+        calibrator = HistogramMseCalibrator()
+        for sample in samples:
+            calibrator.collect(sample)
+        return calibrator.compute_amax().item()
+
+    def test_the_range_has_the_lowest_squared_error(self) -> None:
+        """Test that no other range rounds the activations better, wherever an outlier comes.
+
+        Input: 200000 normal values and as many with an outlier of -100, in both orders.
+        Expected: a range whose error on the values themselves no other range undercuts by more
+            than 1 %.
+        Check: the error against those of 400 ranges up to 100.
         """
         torch.manual_seed(0)
-        parts = [torch.cat([torch.randn(200000), torch.tensor([-20.0])]), torch.randn(200000)]
-        calibrator = MseCalibrator(8, None, False)
-        for part in parts:
-            calibrator.collect(part)
-        values = torch.cat(parts)
+        samples = [torch.randn(200000), torch.cat([torch.randn(200000), torch.tensor([-100.0])])]
+        values = torch.cat(samples)
 
         def error(amax: float) -> float:
             """Round the values themselves with a range.
@@ -436,14 +447,13 @@ class TestMseCalibrator(unittest.TestCase):
             Returns:
                 The mean squared error.
             """
-            rounded = torch.fake_quantize_per_tensor_affine(values, amax / 127, 0, -128, 127)
+            rounded = torch.fake_quantize_per_tensor_affine(values, amax / 127, 0, -127, 127)
             return (rounded - values).square().mean().item()
 
-        amax = calibrator.compute_amax().item()
-
-        self.assertLess(amax, 10)
-        lowest = min(error(other) for other in torch.linspace(1, 20, 200).tolist())
-        self.assertLess(error(amax), 1.01 * lowest)
+        lowest = min(error(amax) for amax in torch.linspace(0.25, 100, 400).tolist())
+        for order in (samples, samples[::-1]):
+            with self.subTest(first_sample_reaches=order[0].abs().max().item()):
+                self.assertLess(error(self._range(order)), 1.01 * lowest)
 
     def test_samples_of_zeros_do_not_count(self) -> None:
         """Test that a layer may read only zeros in some samples, the first one included.
@@ -453,41 +463,24 @@ class TestMseCalibrator(unittest.TestCase):
         Check: both ranges.
         """
         values = torch.randn(1000)
-        ranges = []
-        for samples in ([values], [torch.zeros(1000), values, torch.zeros(1000)]):
-            calibrator = MseCalibrator(8, None, False)
-            for sample in samples:
-                calibrator.collect(sample)
-            ranges.append(calibrator.compute_amax())
-        self.assertEqual(ranges[0], ranges[1])
+        zeros = torch.zeros(1000)
+        self.assertEqual(self._range([values]), self._range([zeros, values, zeros]))
 
     def test_a_sample_that_is_not_finite_is_refused(self) -> None:
-        """Test that a NaN stops the calibration.
+        """Test that a NaN or an infinite value stops the calibration.
 
-        Input: 1000 normal values, then the same with one NaN, with which ModelOpt would go on and
-            leave out every negative value.
+        Input: 1000 normal values, one of them replaced.
         Expected: ValueError.
         Check: the message.
         """
-        values = torch.randn(1000)
-        calibrator = MseCalibrator(8, None, False)
-        calibrator.collect(values)
-        values[0] = torch.nan
-        with self.assertRaisesRegex(ValueError, "input that is not finite"):
-            calibrator.collect(values)
-
-    def test_a_histogram_with_a_spare_edge_gives_a_range(self) -> None:
-        """Test that the search does not rely on the bin edges of a histogram that has grown.
-
-        Input: two values for which ModelOpt rounds to 2584 bins and to 2586 edges, one more than
-            the bins have.
-        Expected: a range that represents the larger value.
-        Check: the range.
-        """
-        calibrator = MseCalibrator(8, None, False)
-        calibrator.collect(torch.tensor([1.0526368618011475]))
-        calibrator.collect(torch.tensor([1.3281316757202148]))
-        self.assertAlmostEqual(calibrator.compute_amax().item(), 1.33, delta=0.01)
+        for value in (torch.nan, -torch.inf):
+            values = torch.randn(1000)
+            values[0] = value
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "input that is not finite"),
+            ):
+                self._range([values])
 
 
 if __name__ == "__main__":
