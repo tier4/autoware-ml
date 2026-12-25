@@ -17,6 +17,9 @@
 import os
 import subprocess
 import sys
+import tempfile
+import unittest
+from collections.abc import Sequence
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -26,8 +29,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 import typer.main
 from click.shell_completion import get_completion_class
+from click.testing import Result
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
+from hydra.utils import instantiate
 from omegaconf import DictConfig, OmegaConf
 from typer.testing import CliRunner
 
@@ -35,6 +40,7 @@ import __main__
 import autoware_ml.cli.cli as cli
 import autoware_ml.cli.runtime as cli_runtime
 import autoware_ml.utils.cli.helpers as helpers
+from autoware_ml.callbacks.deployed_inference import DeployedInference
 from autoware_ml.cli.cli import app
 from autoware_ml.loggers.experiment_logger import ExperimentLogger
 from autoware_ml.utils.config.settings import CONFIGS_ROOT, Settings
@@ -48,6 +54,7 @@ from autoware_ml.utils.cli.helpers import (
     parse_extra_args,
     resolve_config_reference,
 )
+from autoware_ml.utils.deploy import engine_path
 from autoware_ml.utils.session import SessionCommandError
 
 SAMPLE_CONFIG_NAME = "detection3d/centerpoint/nuscenes/voxel020_second_secfpn_b16_30e_nuscenes_51m"
@@ -75,9 +82,13 @@ def _write_external_root(tmp_path: Path, monkeypatch, config_name: str, content:
     return root
 
 
-def _compose_task_config(config_value: str) -> DictConfig:
-    """Compose the task config a CLI config reference points at."""
-    config_path, config_name, overrides = resolve_config_reference(config_value, "tasks")
+def _compose_task_config(
+    config_value: str, extra_args: Sequence[str] = (), hydra_overrides: Sequence[str] = ()
+) -> DictConfig:
+    """Compose the task config a CLI config reference points at, as an entrypoint does."""
+    _, config_name, _, config_path, *overrides = cli_runtime.resolve_hydra_argv(
+        config_value, "tasks", extra_args, hydra_overrides
+    )
     GlobalHydra.instance().clear()
     with initialize_config_dir(version_base=None, config_dir=config_path):
         return compose(config_name=config_name, overrides=overrides)
@@ -766,6 +777,90 @@ class TestCliCommands:
 
         assert exit_info.value.code == 1
         assert "A command is required" in capsys.readouterr().err
+
+
+class TestDeployedOptions(unittest.TestCase):
+    """The options of ``autoware-ml test`` that evaluate the deployed function of the model."""
+
+    def setUp(self) -> None:
+        """Create the artifacts of a deploy run, with an engine in its exports."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.artifacts = directory.name
+        self.engines = f"{self.artifacts}/exports"
+        Path(self.engines).mkdir()
+        engine_path(self.engines, "graph").touch()
+
+    def _invoke(self, *options: str) -> tuple[Result, MagicMock]:
+        """Run the test command up to its entrypoint.
+
+        Args:
+            *options: The options after the config name and the weights.
+
+        Returns:
+            The result of the command, and the mock that stands in for the entrypoint.
+        """
+        command = ["test", "--config-name", SAMPLE_CONFIG_NAME, "--weights", "det3d.ckpt"]
+        with patch("autoware_ml.cli.cli.run_lazy_script") as run_lazy_script_mock:
+            return CliRunner().invoke(app, [*command, *options]), run_lazy_script_mock
+
+    def test_the_run_gets_the_callback_and_the_settings_of_the_deployment(self) -> None:
+        """Test that the options win over a configuration for the checkpoint.
+
+        Input: each backend, the engines by a relative path, and overrides of the user for a
+            plugin library, four samples per batch and mixed precision.
+        Expected: the callback with the backend, for ``tensorrt`` also with the absolute path of
+            the engines and the library, one sample per batch and full precision.
+        Check: the section of the callback, that it builds a ``DeployedInference``, the batch size
+            and the precision.
+        """
+        extra_args = [
+            "deploy.tensorrt.plugin_libraries=[plugins.so]",
+            "datamodule.test_dataloader.batch_size=4",
+            "trainer.precision=bf16-mixed",
+        ]
+        for options, section in (
+            (
+                ["--deployed", "tensorrt", "--artifacts-dir", os.path.relpath(self.engines)],
+                {
+                    "backend": "tensorrt",
+                    "artifacts_dir": self.engines,
+                    "plugin_libraries": ["plugins.so"],
+                },
+            ),
+            (["--deployed", "torch"], {"backend": "torch"}),
+        ):
+            with self.subTest(options=options):
+                result, entrypoint = self._invoke(*options)
+                self.assertEqual(result.exit_code, 0, result.output)
+                overrides = entrypoint.call_args.kwargs["hydra_overrides"]
+                cfg = _compose_task_config(SAMPLE_CONFIG_NAME, extra_args, overrides)
+                callback = OmegaConf.to_container(cfg.callbacks.deployed_inference, resolve=True)
+                self.assertIsInstance(instantiate(callback), DeployedInference)
+                self.assertEqual(callback, {"_target_": cli.DEPLOYED_INFERENCE_CALLBACK, **section})
+                self.assertEqual(cfg.datamodule.test_dataloader.batch_size, 1)
+                self.assertEqual(cfg.trainer.precision, "32-true")
+
+    def test_wrong_options_start_no_run(self) -> None:
+        """Test that the command refuses wrong options before a run is created.
+
+        Input: an unknown backend; ``tensorrt`` without a directory, with one that does not
+            exist and with the one above the engines; and engines without ``tensorrt``.
+        Expected: a usage error, and the entrypoint is not started.
+        Check: the exit code and the calls of the entrypoint.
+        """
+        for options in (
+            ["--deployed", "onnx"],
+            ["--deployed", "tensorrt"],
+            ["--deployed", "tensorrt", "--artifacts-dir", "missing"],
+            ["--deployed", "tensorrt", "--artifacts-dir", self.artifacts],
+            ["--deployed", "torch", "--artifacts-dir", self.engines],
+            ["--artifacts-dir", self.engines],
+        ):
+            with self.subTest(options=options):
+                result, entrypoint = self._invoke(*options)
+                self.assertEqual(result.exit_code, 2, result.output)
+                entrypoint.assert_not_called()
 
 
 class TestCliRuntime:

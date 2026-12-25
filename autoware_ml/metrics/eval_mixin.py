@@ -16,10 +16,10 @@
 
 ``MetricEvalMixin`` is mixed into ``BaseModel`` and drives the validation and
 test metric lifecycle for a list of :class:`~autoware_ml.metrics.base.MetricSuite`
-objects. The mixin decodes the raw outputs of a batch with the model's ``decode_outputs`` and
-pairs the predictions with the ground truth in ``build_eval_output``, which gives the typed
-:class:`~autoware_ml.metrics.eval_output.EvalOutput`. It checks every
-suite's requirements against the first batch, resets each suite at epoch start,
+objects. The mixin decodes the raw outputs of a batch with the model's ``decode_outputs``, unless
+the test step has decoded them itself, and pairs the predictions with the ground truth in
+``build_eval_output``, which gives the typed :class:`~autoware_ml.metrics.eval_output.EvalOutput`.
+It checks every suite's requirements against the first batch, resets each suite at epoch start,
 calls ``update`` per batch, and ``result`` at epoch end, logging under
 ``{split}/{prefix}/{key}``.
 
@@ -31,7 +31,7 @@ inside ``result`` at epoch end.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 import torch.nn as nn
@@ -172,7 +172,7 @@ class MetricEvalMixin:
 
         Args:
             batch: Model inputs as fed to the model.
-            predictions: Predictions :meth:`decode_outputs` gave for the batch.
+            predictions: Decoded predictions of the batch.
 
         Returns:
             The eval output the attached metric suites read.
@@ -209,7 +209,7 @@ class MetricEvalMixin:
         """Accumulate one validation batch into every suite.
 
         Args:
-            outputs: Raw forward outputs of the batch.
+            outputs: What the step returned, with the raw forward outputs under ``"model_outputs"``.
             batch: Collated batch as fed to the model.
             batch_idx: Batch index within the epoch.
             dataloader_idx: Dataloader index, part of the Lightning signature.
@@ -222,7 +222,8 @@ class MetricEvalMixin:
         """Accumulate one test batch into every suite.
 
         Args:
-            outputs: Raw forward outputs of the batch.
+            outputs: What the step returned, with the raw forward outputs under ``"model_outputs"``
+                or, when it decoded them itself, the predictions under ``"predictions"``.
             batch: Collated batch as fed to the model.
             batch_idx: Batch index within the epoch.
             dataloader_idx: Dataloader index, part of the Lightning signature.
@@ -241,12 +242,11 @@ class MetricEvalMixin:
         suites = self._stage_suites(stage)
         if not len(suites):
             return
-        raw_outputs = (
-            outputs["model_outputs"]
-            if isinstance(outputs, Mapping) and "model_outputs" in outputs
-            else outputs
-        )
-        eval_output = self.build_eval_output(batch, self.decode_outputs(batch, raw_outputs))
+        if "predictions" in outputs:
+            predictions = outputs["predictions"]
+        else:
+            predictions = self.decode_outputs(batch, outputs["model_outputs"])
+        eval_output = self.build_eval_output(batch, predictions)
         if batch_idx == 0:
             self._check_requirements(list(suites), eval_output)
         for suite in suites:
