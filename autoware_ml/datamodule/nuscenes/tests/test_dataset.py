@@ -38,6 +38,15 @@ _SAMPLE_LIDAR = (
     "samples/LIDAR_TOP/n008-2018-08-01-15-16-36-0400__LIDAR_TOP__1533151603547590.pcd.bin"
 )
 _SWEEP_LIDAR = "sweeps/LIDAR_TOP/n008-2018-08-01-15-16-36-0400__LIDAR_TOP__1533151603597909.pcd.bin"
+# Way from the frame of the parquet, x forward, back to the sensor frame of the point files, y
+# forward: a point (x, y, z) becomes (-y, x, z)
+_BOX3D_COORDINATE_TO_LIDAR_SENSOR = np.array(
+    [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+)
+# The point file of the sweep was taken 2 m behind along y, the forward axis of the files
+_LIDAR_SENSOR_TO_LIDAR_SWEEP = np.array(
+    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 2.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+)
 _SAMPLE_IMAGE = "samples/CAM_FRONT/n008-2018-08-01-15-16-36-0400__CAM_FRONT__1533151603512404.jpg"
 
 
@@ -62,9 +71,10 @@ def lidar_frame(frame_id: str, relative_path: str, keyframe: bool) -> dict:
         lidar_pointcloud_relative_path=relative_path,
         lidar_pointcloud_source_relative_path=None,
         lidar_pointcloud_num_features=5,
-        lidar_sensor_to_ego_pose_matrix=np.eye(4),
+        box3d_coordinate_to_ego_pose_matrix=np.eye(4),
         lidar_frame_ego_pose_to_global_matrix=np.eye(4),
-        lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
+        lidar_sensor_to_lidar_sweep_matrix=np.eye(4) if keyframe else _LIDAR_SENSOR_TO_LIDAR_SWEEP,
+        box3d_coordinate_to_lidar_sensor_matrix=_BOX3D_COORDINATE_TO_LIDAR_SENSOR,
         lidar_pointcloud_semantic_mask_relative_path=None,
     ).to_dictionary()
 
@@ -192,3 +202,27 @@ def test_the_frame_meta_composes_the_lidar_mounting_into_the_map_transform() -> 
     assert frame_meta.scene_token == _SCENE_NAME
     assert frame_meta.timestamp == 1533151603.5
     assert np.allclose(frame_meta.ego2global.numpy(), np.eye(4))
+
+
+def test_the_lidar_frames_carry_the_way_to_their_point_files() -> None:
+    """
+    Input: a nuScenes record whose lidar frames store the quarter turn from the frame of the
+        parquet back to their point files, and whose sweep stores a transform from the point
+        file of the sample 2 m along y.
+    Expected: each lidar frame of the sample carries both matrices as its row stores them, so
+        the point loader can move the points of the files into the frame of the parquet.
+    Check: both matrices of the sample frame and of the sweep.
+    """
+    sample = build_dataset("/data/nuscenes").get_data_sample(0)
+
+    assert sample.lidar_point_cloud_samples is not None
+    current, sweep = sample.lidar_point_cloud_samples
+    assert np.array_equal(current.lidar_sensor_to_lidar_sweep_matrix.numpy(), np.eye(4))
+    assert np.array_equal(
+        sweep.lidar_sensor_to_lidar_sweep_matrix.numpy(), _LIDAR_SENSOR_TO_LIDAR_SWEEP
+    )
+    for frame in (current, sweep):
+        assert np.array_equal(
+            frame.box3d_coordinate_to_lidar_sensor_matrix.numpy(),
+            _BOX3D_COORDINATE_TO_LIDAR_SENSOR,
+        )

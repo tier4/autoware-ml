@@ -52,9 +52,10 @@ def build_lidar_frame(
         lidar_pointcloud_relative_path=pointcloud_path,
         lidar_pointcloud_source_relative_path=source_path,
         lidar_pointcloud_num_features=5,
-        lidar_sensor_to_ego_pose_matrix=np.eye(4),
+        box3d_coordinate_to_ego_pose_matrix=np.eye(4),
         lidar_frame_ego_pose_to_global_matrix=np.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
+        box3d_coordinate_to_lidar_sensor_matrix=np.eye(4),
         lidar_pointcloud_semantic_mask_relative_path=semantic_mask_path,
     )
 
@@ -71,6 +72,35 @@ def test_relative_paths_round_trip_through_the_record_table() -> None:
     assert restored.lidar_pointcloud_relative_path == f"{_SCENE}/{_POINTCLOUD_TAIL}"
     assert restored.lidar_pointcloud_source_relative_path == f"{_SCENE}/{_POINTCLOUD_TAIL}"
     assert restored.lidar_pointcloud_semantic_mask_relative_path == f"{_SCENE}/{_MASK_TAIL}"
+
+
+def test_every_matrix_round_trips_through_the_record_table_under_its_own_name() -> None:
+    """
+    Input: a lidar frame whose four matrices all differ, read back from the entry the record
+        table stores for it.
+    Expected: every matrix is read back under the name it was stored under, so the way from
+        the frame of the parquet to the point file is never taken for the sweep transform.
+    """
+    matrices = {}
+    for shift, name in enumerate(
+        (
+            "box3d_coordinate_to_ego_pose_matrix",
+            "lidar_frame_ego_pose_to_global_matrix",
+            "lidar_sensor_to_lidar_sweep_matrix",
+            "box3d_coordinate_to_lidar_sensor_matrix",
+        ),
+        start=1,
+    ):
+        matrices[name] = np.eye(4)
+        matrices[name][0, 3] = float(shift)
+    frame = build_lidar_frame(pointcloud_path=f"{_SCENE}/{_POINTCLOUD_TAIL}").model_copy(
+        update=matrices
+    )
+
+    restored = LidarFrameDataModel.load_from_dictionary(frame.to_dictionary())
+
+    for name, matrix in matrices.items():
+        np.testing.assert_array_equal(getattr(restored, name), matrix, err_msg=name)
 
 
 def test_optional_paths_stay_absent() -> None:
