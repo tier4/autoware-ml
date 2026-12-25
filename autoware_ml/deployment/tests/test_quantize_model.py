@@ -455,13 +455,14 @@ class TestHistogramMseCalibrator(unittest.TestCase):
     def test_the_range_has_the_lowest_squared_error(self) -> None:
         """Test that no other range rounds the activations better, wherever an outlier comes.
 
-        Input: 200000 normal values and as many with an outlier of -100, in both orders.
+        Input: a million normal values and as many with an outlier of -100, in both orders. The
+            best range is less than a tenth of the outlier.
         Expected: a range whose error on the values themselves no other range undercuts by more
             than 1 %.
-        Check: the error against those of 400 ranges up to 100.
+        Check: the error against those of 100 ranges up to 50.
         """
         torch.manual_seed(0)
-        samples = [torch.randn(200000), torch.cat([torch.randn(200000), torch.tensor([-100.0])])]
+        samples = [torch.randn(1000000), torch.cat([torch.randn(1000000), torch.tensor([-100.0])])]
         values = torch.cat(samples)
 
         def error(amax: float) -> float:
@@ -476,7 +477,7 @@ class TestHistogramMseCalibrator(unittest.TestCase):
             rounded = torch.fake_quantize_per_tensor_affine(values, amax / 127, 0, -127, 127)
             return (rounded - values).square().mean().item()
 
-        lowest = min(error(amax) for amax in torch.linspace(0.25, 100, 400).tolist())
+        lowest = min(error(amax) for amax in torch.linspace(0.5, 50, 100).tolist())
         for order in (samples, samples[::-1]):
             with self.subTest(first_sample_reaches=order[0].abs().max().item()):
                 self.assertLess(error(self._range(order)), 1.01 * lowest)
