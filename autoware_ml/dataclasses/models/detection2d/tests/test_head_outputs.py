@@ -21,7 +21,11 @@ import unittest
 from pydantic import ValidationError
 import torch
 
-from autoware_ml.dataclasses.models.detection2d.head_outputs import FocalHead2DOutputs
+from autoware_ml.dataclasses.models.detection2d.head_outputs import (
+    FocalHead2DOutputs,
+    RTDETRv2DenoisingOutputs,
+    RTDETRv2HeadOutputs,
+)
 
 
 class TestFocalHead2DOutputs(unittest.TestCase):
@@ -83,3 +87,100 @@ class TestFocalHead2DOutputs(unittest.TestCase):
         """
         with self.assertRaises(ValidationError):
             self.build(num_tokens_of_boxes=5)
+
+
+class TestRTDETRv2HeadOutputs(unittest.TestCase):
+    """Unit tests for the outputs of the RT-DETRv2 head."""
+
+    def build(
+        self,
+        box_shape: tuple[int, ...] = (2, 4, 5, 4),
+        encoder_cls_shape: tuple[int, ...] | None = (4, 5, 3),
+        encoder_bbox_shape: tuple[int, ...] = (4, 5, 4),
+        denoising_cls_shape: tuple[int, ...] = (2, 4, 6, 3),
+        denoising_bbox_shape: tuple[int, ...] = (2, 4, 6, 4),
+        num_positive_images: int = 4,
+    ) -> RTDETRv2HeadOutputs:
+        """Build the outputs of 2 layers, 4 images, 5 queries, 3 classes and 6 denoising queries.
+
+        The logits of every layer are ``(2, 4, 5, 3)``; the other tensors take the given shapes.
+
+        Args:
+            box_shape: Shape of the boxes of every layer.
+            encoder_cls_shape: Shape of the query selection logits, None to leave them out.
+            encoder_bbox_shape: Shape of the query selection boxes.
+            denoising_cls_shape: Shape of the denoising logits.
+            denoising_bbox_shape: Shape of the denoising boxes.
+            num_positive_images: Image count of the denoising positive indices.
+
+        Returns:
+            The outputs; the defaults give valid ones.
+        """
+        denoising = RTDETRv2DenoisingOutputs(
+            cls_scores=torch.zeros(denoising_cls_shape),
+            bbox_preds=torch.zeros(denoising_bbox_shape),
+            positive_indices=tuple(torch.tensor([0, 3]) for _ in range(num_positive_images)),
+            num_groups=1,
+        )
+        return RTDETRv2HeadOutputs(
+            all_cls_scores=torch.zeros(2, 4, 5, 3),
+            all_bbox_preds=torch.zeros(box_shape),
+            encoder_cls_scores=(
+                torch.zeros(encoder_cls_shape) if encoder_cls_shape is not None else None
+            ),
+            encoder_bbox_preds=torch.zeros(encoder_bbox_shape),
+            denoising=denoising,
+        )
+
+    def test_valid_outputs_are_accepted(self) -> None:
+        """Test that consistent RT-DETRv2 outputs are accepted.
+
+        Input: outputs whose predictions describe the same layers, images, queries and
+        classes.
+        Expected: built without error.
+        Check: the stored denoising group count.
+        """
+        self.assertEqual(self.build().denoising.num_groups, 1)
+
+    def test_inconsistent_predictions_are_refused(self) -> None:
+        """Test that inconsistent RT-DETRv2 predictions are refused.
+
+        Input: outputs of 2 layers, 4 images, 5 queries and 3 classes, each with one field
+            that does not fit, as the case names say: of the matching predictions, the query
+            selection and the denoising predictions.
+        Expected: the predictions of a query are read at the same index of every tensor, so
+            each is rejected when the outputs are built.
+        Check: a ValidationError is raised for each.
+        """
+        cases = (
+            ("boxes of 4 queries", lambda: self.build(box_shape=(2, 4, 4, 4))),
+            ("query selection boxes without logits", lambda: self.build(encoder_cls_shape=None)),
+            (
+                "query selection logits of 2 classes",
+                lambda: self.build(encoder_cls_shape=(4, 5, 2)),
+            ),
+            (
+                "query selection boxes of 4 queries",
+                lambda: self.build(encoder_bbox_shape=(4, 4, 4)),
+            ),
+            ("denoising boxes of 7 queries", lambda: self.build(denoising_bbox_shape=(2, 4, 7, 4))),
+            (
+                "denoising of 1 layer",
+                lambda: self.build(
+                    denoising_cls_shape=(1, 4, 6, 3), denoising_bbox_shape=(1, 4, 6, 4)
+                ),
+            ),
+            (
+                "denoising of 3 images",
+                lambda: self.build(
+                    denoising_cls_shape=(2, 3, 6, 3),
+                    denoising_bbox_shape=(2, 3, 6, 4),
+                    num_positive_images=3,
+                ),
+            ),
+            ("denoising logits of 2 classes", lambda: self.build(denoising_cls_shape=(2, 4, 6, 2))),
+            ("positives of 3 images", lambda: self.build(num_positive_images=3)),
+        )
+        for name, build in cases:
+            with self.subTest(case=name), self.assertRaises(ValidationError):
+                build()
