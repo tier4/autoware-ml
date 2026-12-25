@@ -27,6 +27,7 @@ from modelopt.torch.quantization.nn import TensorQuantizer
 from omegaconf import OmegaConf
 import onnx
 import onnxruntime
+from pydantic import ValidationError
 import torch
 from torch import nn
 
@@ -262,12 +263,12 @@ class TestQuantizeModel(unittest.TestCase):
         self.assertIs(split, SplitType.VAL)
         self.assertEqual((config.batch_size, config.shuffle), (1, False))
 
-    def test_the_range_of_an_input_leaves_out_an_outlier(self) -> None:
+    def test_the_range_of_an_input_is_not_its_largest_value(self) -> None:
         """Test that an activation range is the one with the lowest squared error.
 
         Input: an image of values up to 1 with a single value of 40, which the preprocessing
             doubles.
-        Expected: a range below 80. The largest value would give 80 itself.
+        Expected: a range below 80, the largest value.
         Check: the range.
         """
         image = torch.rand(1, 2, 64, 64) * 2 - 1
@@ -344,7 +345,7 @@ class TestQuantizeModel(unittest.TestCase):
         self.assertIs(type(self.model.backbone[0]), nn.Conv2d)
 
     def _export(self) -> Path:
-        """Export the model as the deploy does, at the first opset with fp16 scales.
+        """Export the model at the first opset with fp16 scales.
 
         Returns:
             The path of the ONNX file.
@@ -385,14 +386,15 @@ class TestQuantizeModel(unittest.TestCase):
         """Test that TensorRT computes the INT8 layers, the transposed convolution included.
 
         Input: a model on the GPU with three quantized convolutions, whose graph is converted to
-            fp16. The calibration image is 32 times the tested one, which makes the steps coarse.
+            fp16. The calibration image is 32 times the tested one, which makes the steps coarse,
+            and comes from the CPU, as from a dataloader.
         Expected: an engine that gives the outputs of the quantized model. In floating point they
             are 0.010 away on average.
         Check: the mean difference of the outputs.
         """
         self.model.cuda()
         self.image = self.image.cuda()
-        self.datamodule = _DataModule([32 * self.image])
+        self.datamodule = _DataModule([32 * self.image.cpu()])
         self._quantize(("backbone", "neck"), calibration_samples=1)
         path = convert_onnx_precision(self._export(), OnnxPrecision.FP16)
 
@@ -419,6 +421,18 @@ class TestQuantizationConfig(unittest.TestCase):
 
         self.assertEqual(without.modules, ())
         self.assertEqual(QuantizationConfig.from_deploy_cfg(listed).modules, ("backbone",))
+
+    def test_a_key_or_a_value_that_has_no_meaning_is_refused(self) -> None:
+        """Test that a mistake in the section stops the deploy.
+
+        Input: a misspelt key, then a calibration on no sample.
+        Expected: a validation error that names the key.
+        Check: the message.
+        """
+        for section in ({"module": ["backbone"]}, {"calibration_samples": 0}):
+            [key] = section
+            with self.subTest(key=key), self.assertRaisesRegex(ValidationError, key):
+                QuantizationConfig.from_deploy_cfg(OmegaConf.create({"quantization": section}))
 
 
 class TestHistogramMseCalibrator(unittest.TestCase):
