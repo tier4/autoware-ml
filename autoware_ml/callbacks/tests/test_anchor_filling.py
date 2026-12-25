@@ -258,7 +258,7 @@ class TestAnchorFilling(_TempDirTestCase):
 
 
 class TestAnchorFillingLogs(_TempDirTestCase):
-    """The first rank logs where the anchors of a run come from."""
+    """Every rank logs where the anchors of a run come from."""
 
     logger_name = "autoware_ml.callbacks.anchor_filling"
 
@@ -282,20 +282,20 @@ class TestAnchorFillingLogs(_TempDirTestCase):
             [
                 f"Building the counting anchors into {cache_file}",
                 f"Saved anchors (2, 3) to {cache_file}",
-                f"Loading the counting anchors from {cache_file}",
+                f"Loading the head.anchor anchors from {cache_file}",
             ],
         )
         self.assertEqual(
             [record.getMessage() for record in second.records],
             [
                 f"Anchors {cache_file} already exist, skip building them",
-                f"Loading the counting anchors from {cache_file}",
+                f"Loading the head.anchor anchors from {cache_file}",
             ],
         )
 
-    def test_anchors_filled_by_weights_log_the_skip(self) -> None:
+    def test_filled_anchors_log_the_skip(self) -> None:
         """
-        Input: a model whose anchors the weights filled.
+        Input: a model whose anchors are filled before the setup.
         Expected: one message naming the module path of the skipped anchors.
         """
         model = _model()
@@ -306,7 +306,7 @@ class TestAnchorFillingLogs(_TempDirTestCase):
 
         self.assertEqual(
             [record.getMessage() for record in logs.records],
-            ["The head.anchor anchors are already filled by weights, skip building them"],
+            ["The head.anchor anchors are already filled, skip building them"],
         )
 
     def test_a_resumed_run_logs_the_skip(self) -> None:
@@ -327,25 +327,61 @@ class TestAnchorFillingLogs(_TempDirTestCase):
             ],
         )
 
-    def test_other_ranks_log_nothing(self) -> None:
+    def test_a_filled_and_an_empty_anchor_log_in_the_order_of_the_builders(self) -> None:
         """
-        Input: a rank other than the first of its node, loading built anchors, finding anchors
-        filled by weights, and resuming.
-        Expected: no message, the first rank reports for the node.
+        Input: a model with two anchor modules, the first filled and the second empty, each with
+        its builder.
+        Expected: the skip of the first, then the build, the saved anchors and the load of the
+        second, each naming its module path or the cache file.
+        """
+        model = _model()
+        model.head.anchor.fill(np.full((2, 3), 7.0, dtype=np.float32))
+        model.neck = torch.nn.Module()
+        model.neck.anchor = Anchors((2, 3), trainable=True)
+        builders = {"head.anchor": _CountingBuilder(), "neck.anchor": _CountingBuilder(seed=1)}
+        callback = AnchorFilling(str(self.tmp_path), builders)
+
+        with self.assertLogs(self.logger_name, level="INFO") as logs:
+            callback.setup(_trainer(_detection("db-a")), model, "fit")
+
+        (cache_file,) = self.tmp_path.iterdir()
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "The head.anchor anchors are already filled, skip building them",
+                f"Building the counting anchors into {cache_file}",
+                f"Saved anchors (2, 3) to {cache_file}",
+                f"Loading the neck.anchor anchors from {cache_file}",
+            ],
+        )
+
+    def test_a_rank_that_does_not_build_logs_the_load(self) -> None:
+        """
+        Input: a rank other than the first of its node, after the first built the anchors.
+        Expected: the load alone, so the log file of the rank says where its anchors come from.
         """
         builder = _CountingBuilder()
         datamodule = _detection("db-a")
         self.callback(builder).setup(_trainer(datamodule), _model(), "fit")
-        filled = _model()
-        filled.head.anchor.fill(np.full((2, 3), 7.0, dtype=np.float32))
-        cases = {
-            "cache": (self.callback(builder), _model()),
-            "weights": (self.callback(builder), filled),
-            "resume": (self.callback(builder, resume_checkpoint="last.ckpt"), _model()),
-        }
-        for name, (callback, model) in cases.items():
-            with self.subTest(case=name), self.assertNoLogs(self.logger_name, level="INFO"):
-                callback.setup(_trainer(datamodule, local_rank=1), model, "fit")
+        (cache_file,) = self.tmp_path.iterdir()
+
+        with self.assertLogs(self.logger_name, level="INFO") as logs:
+            self.callback(builder).setup(_trainer(datamodule, local_rank=1), _model(), "fit")
+
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [f"Loading the head.anchor anchors from {cache_file}"],
+        )
+
+    def test_a_resumed_run_without_builders_logs_nothing(self) -> None:
+        """
+        Input: a callback without builders in a run resumed from a checkpoint.
+        Expected: no message, there are no anchors to report.
+        """
+        callback = AnchorFilling(str(self.tmp_path), {}, resume_checkpoint="last.ckpt")
+
+        with self.assertNoLogs(self.logger_name, level="INFO"):
+            callback.setup(_trainer(None), _model(), "fit")
 
 
 class TestAnchorCacheKey(_TempDirTestCase):
