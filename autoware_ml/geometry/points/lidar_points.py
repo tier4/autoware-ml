@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from jaxtyping import Float32
+from jaxtyping import Float32, Int64
 from torch import Tensor
 
 from autoware_ml.geometry.points.base_points import BasePoints
@@ -43,6 +43,8 @@ class LiDARPoints(BasePoints):
         point_feature_names: Sequence[PointFeatureName],
         timestamp: float,
         timestamp_difference_dim: int = -1,
+        source_indices: Int64[Tensor, " num_points"] | None = None,
+        source_names: Sequence[str] = (),
     ) -> None:
         """
         Initialize the LiDARPoints instance.
@@ -53,12 +55,17 @@ class LiDARPoints(BasePoints):
             timestamp: A float representing the timestamp of the point cloud data in seconds.
             timestamp_difference_dim: Dimension index of the timestamp difference feature, ``-1``
                 when the points carry none.
+            source_indices: Index into ``source_names`` of the lidar of each point, None when
+                the points carry no source, see ``BasePoints``.
+            source_names: Channel names of the lidar sources the indices refer to.
         """
         super().__init__(
             points=points,
             point_feature_names=point_feature_names,
             timestamp=timestamp,
             timestamp_difference_dim=timestamp_difference_dim,
+            source_indices=source_indices,
+            source_names=source_names,
         )
 
     def flip_bev(self, bev_direction: BEVDirection) -> None:

@@ -262,7 +262,7 @@ class TestLiDARPointCloudSample(LiDARPointCloudSampleTestCase):
     def test_field_order(self) -> None:
         """
         Input: the class itself.
-        Expected: the tuple exposes its nine fields in the documented order, matching the
+        Expected: the tuple exposes its eleven fields in the documented order, matching the
         dataset record layout.
         Check: compare ``_fields`` against the expected names.
         """
@@ -278,6 +278,8 @@ class TestLiDARPointCloudSample(LiDARPointCloudSampleTestCase):
                 "lidar_sensor_to_lidar_sweep_matrix",
                 "t4pack_frame",
                 "source_view",
+                "channel_name",
+                "source_index",
             ),
         )
 

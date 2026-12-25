@@ -21,13 +21,14 @@ The code is modified from mmdetection3d.
 from __future__ import annotations
 
 from enum import StrEnum
+import json
 from collections.abc import Sequence
 from typing import Annotated
 
 from jaxtyping import Bool
 import numpy as np
 import torch
-from jaxtyping import Float32
+from jaxtyping import Float32, Int64
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from torch import Tensor
 
@@ -112,6 +113,7 @@ class LoadPointsFromFile(BaseTransform):
         bev_remove_radius: float = 0.0,
         pcd_file_format: PCDFileFormat = PCDFileFormat.AUTO,
         scale_intensity: bool = True,
+        load_lidar_sources: bool = False,
     ) -> None:
         """Initialize the point-cloud loader.
 
@@ -126,6 +128,9 @@ class LoadPointsFromFile(BaseTransform):
             scale_intensity: Whether to divide the intensity feature by the full scale value the
                 database declares, so the model reads it in [0, 1]. Set to False to keep the raw
                 stored intensity.
+            load_lidar_sources: Whether to record the lidar that measured each point, so a
+                later transform can select the points of one lidar. A merged cloud reads the
+                index file of its frame, a single lidar gives every point its channel name.
 
         Raises:
             TypeError: Raised when ``pcd_file_format`` is not a ``PCDFileFormat``.
@@ -139,6 +144,7 @@ class LoadPointsFromFile(BaseTransform):
         self.bev_remove_radius = bev_remove_radius
         self.pcd_file_format = pcd_file_format
         self.scale_intensity = scale_intensity
+        self.load_lidar_sources = load_lidar_sources
 
     def far_from_origin(self, points_data: BasePoints) -> Bool[Tensor, " num_points"]:
         """Mask of the points outside the removal radius around the origin.
@@ -282,11 +288,75 @@ class LoadPointsFromFile(BaseTransform):
                 lidar_point_cloud_sample.intensity_scale
             )
         point_feature_names = [PointFeatureName(PointFieldIndex(i).name.lower()) for i in use_dims]
-        return LiDARPoints.from_numpy(
+        points = LiDARPoints.from_numpy(
             points_np=points_np,
             point_feature_names=point_feature_names,
             timestamp=lidar_point_cloud_sample.timestamp,
         )
+        if self.load_lidar_sources:
+            points.set_sources(*self.read_lidar_sources(lidar_point_cloud_sample, len(points)))
+        return points
+
+    @staticmethod
+    def read_lidar_sources(
+        lidar_point_cloud_sample: LiDARPointCloudSample, num_points: int
+    ) -> tuple[Int64[Tensor, " num_points"], tuple[str, ...]]:
+        """Read the lidar that measured each point of one loaded point cloud.
+
+        Args:
+            lidar_point_cloud_sample: Metadata of the point cloud.
+            num_points: Number of points loaded from it, before any of them is removed.
+
+        Returns:
+            The index into the source names of every point, and the channel names of the
+            sources in the order of the index file.
+
+        Raises:
+            ValueError: If the record names no channel for a single lidar, the index file names
+                a sensor the record does not list, or its ranges do not cover every point once.
+        """
+        source_index = lidar_point_cloud_sample.source_index
+        if source_index is None:
+            if lidar_point_cloud_sample.channel_name is None:
+                raise ValueError(
+                    f"The record of {lidar_point_cloud_sample.point_cloud_path} names no lidar "
+                    "channel, so its points cannot be given a lidar source."
+                )
+            return (
+                torch.zeros(num_points, dtype=torch.int64),
+                (lidar_point_cloud_sample.channel_name,),
+            )
+        with open(source_index.index_path) as index_file:
+            entries = json.load(index_file)["sources"]
+        source_indices = torch.full((num_points,), -1, dtype=torch.int64)
+        source_names = []
+        for entry in entries:
+            sensor_token = entry["sensor_token"]
+            if sensor_token not in source_index.channel_names:
+                raise ValueError(
+                    f"The index file {source_index.index_path} names the sensor {sensor_token}, "
+                    "which the record lists among no lidar source."
+                )
+            begin, length = int(entry["idx_begin"]), int(entry["length"])
+            if (
+                begin < 0
+                or begin + length > num_points
+                or bool((source_indices[begin : begin + length] != -1).any())
+            ):
+                raise ValueError(
+                    f"The index file {source_index.index_path} gives the points [{begin}, "
+                    f"{begin + length}) to {source_index.channel_names[sensor_token]}, which "
+                    f"overlap another source or exceed the {num_points} points of the cloud."
+                )
+            source_indices[begin : begin + length] = len(source_names)
+            source_names.append(source_index.channel_names[sensor_token])
+        unassigned = int((source_indices == -1).sum())
+        if unassigned:
+            raise ValueError(
+                f"The index file {source_index.index_path} gives {unassigned} of the "
+                f"{num_points} points to no lidar source."
+            )
+        return source_indices, tuple(source_names)
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Load point data from the current sample at the current sweep.
@@ -331,6 +401,7 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
         bev_remove_radius: float = 1.0,
         pcd_file_format: PCDFileFormat = PCDFileFormat.AUTO,
         scale_intensity: bool = True,
+        load_lidar_sources: bool = False,
     ) -> None:
         """Initialize the multi-sweep point-cloud loader.
 
@@ -348,12 +419,16 @@ class LoadMultiSweepPointsFromFile(LoadPointsFromFile):
                 ``LoadPointsFromFile``.
             scale_intensity: Whether to scale the intensity of the sweep points to [0, 1], see
                 ``LoadPointsFromFile``. Set it the same as for the current frame.
+            load_lidar_sources: Whether to record the lidar that measured each sweep point, see
+                ``LoadPointsFromFile``. Set it the same as for the current frame, since points
+                with and without sources cannot be concatenated.
         """
         super().__init__(
             use_dim=use_dim,
             bev_remove_radius=bev_remove_radius,
             pcd_file_format=pcd_file_format,
             scale_intensity=scale_intensity,
+            load_lidar_sources=load_lidar_sources,
         )
         self._check_window("past", past)
         self._check_window("future", future)

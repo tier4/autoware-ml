@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from typing import NamedTuple
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from jaxtyping import Float32, Int32, Int64
 import torch
@@ -147,6 +147,21 @@ class LidarSourceView(NamedTuple):
     sensor_to_frame_matrix: Float32[Tensor, "4 4"]
 
 
+class LidarSourceIndex(NamedTuple):
+    """
+    Where the points of each lidar source sit in a point cloud that merges several lidars.
+
+    Attributes:
+      index_path: Path of the index file naming the consecutive points each source contributes
+        to the merged cloud.
+      channel_names: Channel name of each lidar source, by the sensor token the index file
+        names it with.
+    """
+
+    index_path: str
+    channel_names: Mapping[str, str]
+
+
 class LiDARPointCloudSample(NamedTuple):
     """
     Named tuple to represent a single row of LiDAR point cloud data,
@@ -169,3 +184,8 @@ class LiDARPointCloudSample(NamedTuple):
     t4pack_frame: T4PackFrame | None = None
     # Lidar source to serve from a merged cloud, None to serve the whole file
     source_view: LidarSourceView | None = None
+    # Channel name of the lidar, of the merged cloud (e.g. LIDAR_CONCAT) or of the served
+    # source, None when the record names none
+    channel_name: str | None = None
+    # Points of each lidar source in the merged cloud, None for a single lidar or a served source
+    source_index: LidarSourceIndex | None = None

@@ -23,6 +23,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import polars as pl
+import torch
 
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
@@ -360,6 +361,80 @@ def test_frame_meta_carries_the_map_resolved_against_the_datasets_own_root(tmp_p
         _dataset_over(other_root, records, None).get_frame_meta_sample(0, None).lanelet_map_path
         is None
     )
+
+
+def test_lidar_frames_carry_their_channel_and_the_index_of_their_sources(tmp_path: Path) -> None:
+    """
+    Test that every lidar frame names its channel and, for a merged cloud, its source index.
+
+    Input: a record whose LIDAR_CONCAT frame has an index file and whose record lists the
+    sources LIDAR_LEFT and LIDAR_RIGHT; the same record without its source list; and the
+    record serving LIDAR_LEFT alone.
+    Expected: the merged frame names LIDAR_CONCAT and points at its index file under the
+    dataset root, with the channel of each source by its sensor token; without the source
+    list it has no source index; served alone it names LIDAR_LEFT and has no source index.
+    Check: the channel name and the source index of the frame in each case.
+    """
+    frame = {
+        **_lidar_frame(_SCENE),
+        "lidar_sensor_channel_name": "LIDAR_CONCAT",
+        "lidar_pointcloud_relative_path": f"{_SCENE}/data/LIDAR_CONCAT/0.pcd.bin",
+        "lidar_pointcloud_source_relative_path": f"{_SCENE}/data/LIDAR_CONCAT/0.json",
+    }
+    sources = [
+        {
+            "channel_name": name,
+            "sensor_token": f"token-{name}",
+            "translation": [0.0, 0.0, 0.0],
+            "rotation": np.eye(3).tolist(),
+        }
+        for name in ("LIDAR_LEFT", "LIDAR_RIGHT")
+    ]
+    schema = {
+        DatasetTableSchema.LIDAR_FRAMES.name: DatasetTableSchema.LIDAR_FRAMES.dtype,
+        DatasetTableSchema.LIDAR_SOURCES.name: DatasetTableSchema.LIDAR_SOURCES.dtype,
+    }
+    with_sources = _dataset_over(
+        tmp_path,
+        pl.DataFrame(
+            {
+                DatasetTableSchema.LIDAR_FRAMES.name: [[frame]],
+                DatasetTableSchema.LIDAR_SOURCES.name: [sources],
+            },
+            schema=schema,
+        ),
+        None,
+    )
+    without_sources = _dataset_over(
+        tmp_path,
+        pl.DataFrame(
+            {
+                DatasetTableSchema.LIDAR_FRAMES.name: [[frame]],
+                DatasetTableSchema.LIDAR_SOURCES.name: [None],
+            },
+            schema=schema,
+        ),
+        None,
+    )
+
+    (merged,) = with_sources.get_lidar_pointcloud_data_samples(0, None)
+    (unlisted,) = without_sources.get_lidar_pointcloud_data_samples(0, None)
+    view = dataset_module.LidarSourceView(
+        point_index_begin=0, num_points=1, sensor_to_frame_matrix=torch.eye(4)
+    )
+    (served,) = with_sources.get_lidar_pointcloud_data_samples(0, view, "LIDAR_LEFT")
+
+    assert merged.channel_name == "LIDAR_CONCAT"
+    assert merged.source_index is not None
+    assert merged.source_index.index_path == str(tmp_path / f"{_SCENE}/data/LIDAR_CONCAT/0.json")
+    assert dict(merged.source_index.channel_names) == {
+        "token-LIDAR_LEFT": "LIDAR_LEFT",
+        "token-LIDAR_RIGHT": "LIDAR_RIGHT",
+    }
+    assert unlisted.channel_name == "LIDAR_CONCAT"
+    assert unlisted.source_index is None
+    assert served.channel_name == "LIDAR_LEFT"
+    assert served.source_index is None
 
 
 class _LoggingTask(BaseDatasetTask):
