@@ -39,7 +39,8 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
     """Quantize the input and the weight of the configured convolutions to INT8, in place.
 
     The model then computes with rounded values, and its ONNX export carries each scale in a
-    ``QuantizeLinear`` / ``DequantizeLinear`` pair.
+    ``QuantizeLinear`` / ``DequantizeLinear`` pair. The export works with ``dynamo: false`` only,
+    and scales in fp16 need opset 19.
 
     Args:
         model: The model with its trained weights, in eval mode.
@@ -52,18 +53,23 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
         ValueError: When a configured submodule holds no convolution, the validation split has
             too few samples, or they give a convolution only zeros or a value that is not finite.
     """
-    if model.device.type == "cuda":
-        # Compiled on first use. Without them the export would end in a segmentation fault.
-        get_cuda_ext(raise_if_failed=True)
+    if not cfg.modules:
+        return
     layers = select_convolutions(model, cfg.modules)
+    batches = calibration_batches(model, cfg.calibration_samples, datamodule)
+    if model.device.type == "cuda":
+        # Compiled on first use, which takes minutes. Without them the export would end in a
+        # segmentation fault.
+        get_cuda_ext(raise_if_failed=True)
+
     activation = {"num_bits": 8, "calibrator": HistogramMseCalibrator}
     quantizers = [{"quantizer_name": "*", "enable": False}]
     for name, layer in layers.items():
         # One range per output channel, the second weight axis of a transposed convolution.
         weight = {"num_bits": 8, "axis": 1 if isinstance(layer, nn.ConvTranspose2d) else 0}
         quantizers += [
-            {"quantizer_name": f"{name}.input_quantizer", "cfg": activation, "enable": True},
-            {"quantizer_name": f"{name}.weight_quantizer", "cfg": weight, "enable": True},
+            {"quantizer_name": f"{name}.input_quantizer", "cfg": activation},
+            {"quantizer_name": f"{name}.weight_quantizer", "cfg": weight},
         ]
 
     def run_calibration(model: ModuleBaseModel) -> None:
@@ -72,7 +78,7 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
         Args:
             model: The model with its quantizers, which collect the activations.
         """
-        for batch in calibration_batches(model, cfg.calibration_samples, datamodule):
+        for batch in batches:
             model(batch)
 
     # "max" runs the samples once and asks the calibrator of each quantizer for its range.
@@ -119,15 +125,15 @@ def select_convolutions(
 def calibration_batches(
     model: ModuleBaseModel, num_samples: int, datamodule: DataModule
 ) -> Iterator[ModelBatchInputs]:
-    """Load the first samples of the validation split, one per batch.
+    """Give the first samples of the validation split, one per batch.
 
     Args:
         model: The model, which preprocesses the batches on its device.
         num_samples: How many samples to load.
         datamodule: Data module of the split.
 
-    Yields:
-        The preprocessed batches.
+    Returns:
+        The preprocessed batches, each loaded when it is taken.
 
     Raises:
         ValueError: When the split has fewer samples.
@@ -143,5 +149,7 @@ def calibration_batches(
             f"deploy.quantization.calibration_samples is {num_samples}, but the validation split "
             f"has {len(dataloader)} samples."
         )
-    for batch in islice(dataloader, num_samples):
-        yield model.on_after_batch_transfer(batch.to_device(model.device), dataloader_idx=0)
+    return (
+        model.on_after_batch_transfer(batch.to_device(model.device), dataloader_idx=0)
+        for batch in islice(dataloader, num_samples)
+    )

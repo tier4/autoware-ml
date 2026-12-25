@@ -277,15 +277,28 @@ class TestQuantizeModel(unittest.TestCase):
 
         self.assertLess(self.model.backbone[0].input_quantizer.amax.item(), 78)
 
+    def test_a_config_without_modules_leaves_the_model_as_it_is(self) -> None:
+        """Test that a deploy without INT8 pays nothing for it.
+
+        Input: no module.
+        Expected: no layer replaced, and no calibration sample asked for.
+        Check: the type of a convolution, and the calls that set up the data module.
+        """
+        self._quantize(())
+
+        self.assertIs(type(self.model.backbone[0]), nn.Conv2d)
+        self.assertEqual(self.datamodule.setup_calls, [])
+
     def test_too_few_validation_samples_are_refused(self) -> None:
         """Test that a calibration does not run on fewer samples than configured.
 
         Input: a split of four images and five calibration samples.
-        Expected: ValueError with both numbers.
-        Check: the message.
+        Expected: ValueError with both numbers, before a layer is replaced.
+        Check: the message, and the type of a convolution.
         """
         with self.assertRaisesRegex(ValueError, "is 5, but the validation split has 4 samples"):
             self._quantize(("backbone",), calibration_samples=5)
+        self.assertIs(type(self.model.backbone[0]), nn.Conv2d)
 
     def test_a_submodule_without_a_convolution_is_refused(self) -> None:
         """Test that a name that would quantize nothing is an error.
@@ -313,23 +326,22 @@ class TestQuantizeModel(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "'backbone.0' no input other than zero"):
             self._quantize(("backbone.0",), calibration_samples=1)
 
-    @unittest.skipUnless(torch.cuda.is_available(), "The kernels are for CUDA")
     def test_a_failed_build_of_the_cuda_kernels_stops_before_the_calibration(self) -> None:
         """Test that a model on the GPU is not quantized without ModelOpt's CUDA kernels.
 
-        Input: a model on the GPU, and kernels that do not compile.
-        Expected: the error of the build, and no calibration sample loaded.
-        Check: the error, and the calls that set up the data module.
+        Input: a model that says it is on the GPU, and kernels that do not compile.
+        Expected: the error of the build, before a layer is replaced.
+        Check: the error, and the type of a convolution.
         """
-        self.model.cuda()
         error = RuntimeError("nvcc not found")
         with (
+            patch.object(_Model, "device", torch.device("cuda")),
             patch.object(quantize_script, "get_cuda_ext", side_effect=error) as build_mock,
             self.assertRaisesRegex(RuntimeError, "nvcc not found"),
         ):
             self._quantize(("backbone",))
         build_mock.assert_called_once_with(raise_if_failed=True)
-        self.assertEqual(self.datamodule.setup_calls, [])
+        self.assertIs(type(self.model.backbone[0]), nn.Conv2d)
 
     def _export(self) -> Path:
         """Export the model as the deploy does, at the first opset with fp16 scales.
