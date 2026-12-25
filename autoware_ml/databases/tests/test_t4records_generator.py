@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from pyquaternion import Quaternion
-from t4_devkit.schema import SchemaName
+from t4_devkit.schema.v1 import SchemaName
 
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
@@ -43,16 +43,16 @@ class _SampleData:
     token: str
     prev: str
     next: str
-    calibrated_sensor_token: str = "sensor"
+    sensor_token: str = "sensor"
     ego_pose_token: str = "pose"
     is_key_frame: bool = True
     timestamp: int = 0
-    info_filename: str | None = None
+    frame_index: int | None = None
 
 
 @dataclass(frozen=True)
 class _Pose:
-    """Calibrated sensor or ego pose record at the origin."""
+    """Sensor or ego pose record at the origin."""
 
     token: str
     rotation: Quaternion = Quaternion()
@@ -76,7 +76,7 @@ class _ChainDevkit:
         self.lidarseg = []
         self._tables = {
             SchemaName.SAMPLE_DATA: sample_data,
-            SchemaName.CALIBRATED_SENSOR: {"sensor": _Pose(token="sensor")},
+            SchemaName.SENSOR: {"sensor": _Pose(token="sensor")},
             SchemaName.EGO_POSE: {"pose": _Pose(token="pose")},
         }
 
@@ -90,10 +90,15 @@ class _ChainDevkit:
 
 @pytest.fixture
 def generator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> T4RecordsGenerator:
-    (tmp_path / _DATASET_NAME / _SCENARIO_ID / _SCENARIO_VERSION / "annotation").mkdir(parents=True)
+    annotation_dir = tmp_path / _DATASET_NAME / _SCENARIO_ID / _SCENARIO_VERSION / "annotation"
+    annotation_dir.mkdir(parents=True)
+    # The stubs hand out 1.0 records, so the scene is a 1.0 scene: it has a manifest
+    (annotation_dir.parent / "manifest.json").write_text("{}")
+    # The generator reads the box category tables of the scene at construction
+    for table in ("category.json", "instance.json"):
+        (annotation_dir / table).write_text("[]")
     devkit = _ChainDevkit(tmp_path, num_frames=4)
     monkeypatch.setattr(t4records_generator, "T4Devkit", lambda data_root, verbose: devkit)
-    monkeypatch.setattr(t4records_generator, "load_table", lambda path, schema: [])
     dataset_params = DatasetParams(dataset_name=_DATASET_NAME, sample_steps=1)
     return T4RecordsGenerator(
         database_root_path=str(tmp_path),

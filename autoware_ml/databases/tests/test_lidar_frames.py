@@ -16,10 +16,16 @@
 
 from __future__ import annotations
 
+import unittest
+
 import numpy as np
+import polars as pl
 import pytest
 
-from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
+from autoware_ml.databases.schemas.lidar_frames import (
+    LidarFrameDataModel,
+    LidarFrameDatasetSchema,
+)
 from autoware_ml.databases.schemas.utils import relative_to_database_root
 
 _SCENE = "db_default/0a1b2c3d-0000-4000-8000-000000000001/0"
@@ -72,6 +78,33 @@ def test_relative_paths_round_trip_through_the_record_table() -> None:
     assert restored.lidar_pointcloud_relative_path == f"{_SCENE}/{_POINTCLOUD_TAIL}"
     assert restored.lidar_pointcloud_source_relative_path == f"{_SCENE}/{_POINTCLOUD_TAIL}"
     assert restored.lidar_pointcloud_semantic_mask_relative_path == f"{_SCENE}/{_MASK_TAIL}"
+
+
+class TestLidarFrameIndex(unittest.TestCase):
+    def test_the_frame_index_round_trips_through_the_record_table(self) -> None:
+        """
+        Input: a lidar frame of a channel file with no frame index, with the index 0 and with
+          the index 270, whose frame index is stored in a table column of the schema dtype.
+        Expected: the frame restored from the stored row carries the frame index it was built
+          with.
+        """
+        column = LidarFrameDatasetSchema.lidar_pointcloud_frame_index
+        for frame_index in (None, 0, 270):
+            with self.subTest(frame_index=frame_index):
+                frame = build_lidar_frame(
+                    f"{_SCENE}/data/LIDAR_CONCAT/LIDAR_CONCAT.parquet"
+                ).model_copy(update={column.name: frame_index})
+
+                table = pl.DataFrame(
+                    {column.name: [frame.to_dictionary()[column.name]]},
+                    schema={column.name: column.dtype},
+                )
+                stored = {**frame.to_dictionary(), **table.to_dicts()[0]}
+
+                self.assertEqual(
+                    LidarFrameDataModel.load_from_dictionary(stored).lidar_pointcloud_frame_index,
+                    frame_index,
+                )
 
 
 def test_every_matrix_round_trips_through_the_record_table_under_its_own_name() -> None:

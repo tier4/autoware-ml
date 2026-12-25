@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import unittest
+
 import numpy as np
 import pytest
 
@@ -69,6 +71,40 @@ def test_image_frame_round_trips_distortion_through_dictionary() -> None:
 
     assert list(restored.image_distortion_coefficients) == [0.1, -0.2, 0.001, 0.002, 0.05]
     assert restored.image_distortion_model == "plumb_bob"
+
+
+class TestImageFrameIndex(unittest.TestCase):
+    def test_image_frame_round_trips_the_frame_index(self) -> None:
+        """
+        Input: an image frame of a camera channel video with no frame index, with the index 0
+          and with the index 270.
+        Expected: the frame restored from its dictionary carries the frame index it was built
+          with.
+        """
+        for frame_index in (None, 0, 270):
+            with self.subTest(frame_index=frame_index):
+                frame = ImageFrameDataModel(
+                    image_frame_id="frame",
+                    image_keyframe=True,
+                    image_sensor_id="sensor",
+                    image_sensor_channel_name="CAM_FRONT",
+                    image_timestamp_seconds=1.0,
+                    image_relative_path="db/scene/1/data/CAM_FRONT/CAM_FRONT.mp4",
+                    image_height=10,
+                    image_width=20,
+                    cam2img=np.eye(3, dtype=np.float64),
+                    image_distortion_coefficients=[],
+                    image_distortion_model="",
+                    image_sensor_to_ego_pose_matrix=np.eye(4, dtype=np.float64),
+                    image_frame_ego_pose_to_global_matrix=np.eye(4, dtype=np.float64),
+                    lidar2cam=None,
+                    lidar2img=None,
+                    image_frame_index=frame_index,
+                )
+
+                restored = ImageFrameDataModel.load_from_dictionary(frame.to_dictionary())
+
+                self.assertEqual(restored.image_frame_index, frame_index)
 
 
 def test_image_frame_rejects_an_absolute_path() -> None:

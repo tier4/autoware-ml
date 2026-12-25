@@ -38,7 +38,7 @@ dependencies = [
     "rich==14.3.3",
     "scipy==1.17.1",
     "spconv-cu120==2.3.6",
-    "t4-devkit @ git+https://github.com/tier4/t4-devkit.git@v0.8.0",
+    "t4-devkit @ git+https://github.com/tier4/t4-devkit.git@9335f39e9f13f5c9c0853fb0db0a140f96caa41d",
     "tensorrt-cu13==10.16.0.72",
     "torch==2.14.1+cu130",
     "torchvision==0.29.1+cu130",

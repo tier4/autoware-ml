@@ -86,11 +86,15 @@ class PCDFileFormat(StrEnum):
     File format the point clouds of a dataset are read from.
 
     Attributes:
-      AUTO: The t4pack file when the record has a pack location, else the ``.pcd.bin`` file.
+      AUTO: The Parquet file of the channel when the record has a frame index, else the t4pack
+        file when the record has a pack location, else the ``.pcd.bin`` file.
       BIN: The ``.pcd.bin`` file of every frame.
       T4PACK: The ``data/<channel>.pack`` file of the channel; every record needs a pack location.
+      PARQUET: The Parquet file of the channel of a T4dataset 1.0 scene; every record needs a
+        frame index.
     """
 
     AUTO = auto()
     BIN = auto()
     T4PACK = auto()
+    PARQUET = auto()

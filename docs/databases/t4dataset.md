@@ -124,6 +124,7 @@ Each row corresponds to one `DatasetRecord` (a frozen Pydantic model). The Parqu
 | -------------------------------------------------------- | -----------------------------------------------------------------|
 | `autoware_ml/databases/t4dataset/t4scenarios.py`         | T4 scenario YAML parsing and split construction                  |
 | `autoware_ml/databases/t4dataset/t4records_generator.py` | T4 annotation reading and per-sample extraction                  |
+| `autoware_ml/databases/t4channel/channel_files.py`       | Lidar and camera frame readers on the t4-devkit readers          |
 | `autoware_ml/databases/t4dataset/t4sample_records.py`    | Intermediate `T4SampleRecord` to unified dataset row conversion  |
 | `autoware_ml/databases/t4dataset/t4dataset.py`           | T4 database orchestration with parallel processing               |
 

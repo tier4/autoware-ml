@@ -221,13 +221,14 @@ path of the loose file, so the pack is found next to it. `LoadPointsFromFile` an
 `LoadMultiSweepPointsFromFile` choose the file format with `pcd_file_format`, a
 `PCDFileFormat` from `autoware_ml.types.dataset`:
 
-| `pcd_file_format` | Reads                                                                         |
-| ----------------- | ----------------------------------------------------------------------------- |
-| `auto` (default)  | the pack when the record has a pack location, else the `.pcd.bin` file        |
-| `bin`             | the `.pcd.bin` file of every frame                                            |
-| `t4pack`          | the pack of every frame; fails on a record without a pack location            |
+| `pcd_file_format` | Reads                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `auto` (default)  | the Parquet file when the record has a frame index, else the pack when it has a pack location, else the `.pcd.bin` file   |
+| `bin`             | the `.pcd.bin` file of every frame                                                                                        |
+| `t4pack`          | the pack of every frame; fails on a record without a pack location                                                        |
+| `parquet`         | the Parquet file of the channel of a [T4dataset 1.0 scene](#t4dataset-10-scenes); fails on a record without a frame index |
 
-Both formats return the same points. A pack is read one byte range per frame. In a Hydra config:
+Every format returns the same points. A pack is read one byte range per frame. In a Hydra config:
 
 ```yaml
 - _target_: autoware_ml.transforms.multi_task.point_cloud.loading.LoadPointsFromFile
@@ -237,6 +238,38 @@ Both formats return the same points. A pack is read one byte range per frame. In
 ```
 
 See `autoware_ml/databases/t4pack/t4pack.py`.
+
+### T4dataset 1.0 scenes
+
+T4dataset 1.0 keeps every frame of a sensor channel in one file (a Parquet file per LiDAR
+channel, one for its point labels, a video per camera) and addresses a frame by its index. The
+format is specified in the [t4-devkit documentation](https://tier4.github.io/t4-devkit/), and
+t4-devkit reads the files. It also loads a 0.x scene as 1.0 records, so one records generator
+serves both formats.
+
+What the database adds:
+
+- The records carry the index in `lidar_pointcloud_frame_index` and `image_frame_index`, and
+  the path columns name the file of the channel. The same transforms then load the frames.
+- The loaders rebuild the float32 point matrix of the 0.x layout from the named columns. A
+  ring column the migration dropped, because it held `-1` on every point, is filled back.
+- The annotated samples are the ones whose LiDAR frame is a key frame: the sample table lists
+  a sample for every frame of the recording.
+- The key frame flag of a 0.x frame is read from the 0.x table. t4-devkit also marks a 0.x
+  frame that only has point labels as a key frame, which would turn a labelled sweep into a
+  sample without boxes. A scene migrated to 1.0 has only the flag the migration wrote.
+- A box whose LiDAR point count is null (not counted) gets its points counted from the frame.
+  The number of boxes counted is logged per scenario.
+- The lidar source of a 0.x scene keeps its 0.x sensor token, which the per-point source
+  index files are keyed by. A 1.0 frame names no such file, so a dataset that serves single
+  lidar sources (`lidar_sources`) rejects a 1.0 scene.
+- The distortion model is derived from the number of coefficients, so an `equidistant`
+  (fisheye) camera is not supported yet.
+
+The database hash includes the installed t4-devkit, since another devkit can load the same
+scene as other records.
+
+See `autoware_ml/databases/t4channel/channel_files.py`.
 
 ### Record Generation
 

@@ -315,8 +315,15 @@ class StubDevkit:
             for index in range(num_samples)
         ]
         self.lidarseg = [
-            SimpleNamespace(sample_data_token=f"frame{index}") for index in labelled_samples
+            SimpleNamespace(
+                sample_data_token=f"frame{index}", filename=f"lidarseg/frame{index}.bin"
+            )
+            for index in labelled_samples
         ]
+
+    def get(self, schema: str, token: str) -> SimpleNamespace:
+        """Every lidar frame of the scene is a key frame."""
+        return SimpleNamespace(is_key_frame=True)
 
 
 class TestRequireSemanticMask(unittest.TestCase):
@@ -326,7 +333,10 @@ class TestRequireSemanticMask(unittest.TestCase):
         """Create a scene directory for the generator under a temporary database root."""
         self._root = tempfile.TemporaryDirectory()
         self.addCleanup(self._root.cleanup)
-        (Path(self._root.name) / "db" / "scene" / "0" / "annotation").mkdir(parents=True)
+        scene_dir = Path(self._root.name) / "db" / "scene" / "0"
+        (scene_dir / "annotation").mkdir(parents=True)
+        # The stubs hand out 1.0 records, so the scene is a 1.0 scene: it has a manifest
+        (scene_dir / "manifest.json").write_text("{}")
 
     def _generator(
         self, devkit: StubDevkit, sample_steps: int, require_semantic_mask: bool
@@ -349,7 +359,7 @@ class TestRequireSemanticMask(unittest.TestCase):
         )
         with (
             mock.patch.object(t4records_generator, "T4Devkit", return_value=devkit),
-            mock.patch.object(t4records_generator, "load_table", return_value=[]),
+            mock.patch.object(T4RecordsGenerator, "_load_box_table", return_value=[]),
         ):
             generator = T4RecordsGenerator(
                 database_root_path=self._root.name,
@@ -429,21 +439,22 @@ class TestRequireSemanticMask(unittest.TestCase):
         ):
             generator.generate_dataset_records()
 
-    def test_sample_without_lidar_frame_is_an_error(self) -> None:
+    def test_a_sample_without_a_lidar_frame_is_no_record(self) -> None:
         """
-        Test that the option does not drop a sample that lacks the lidar frame.
-
-        Input: a scene whose second sample has no frame of the lidar channel, option on.
-        Expected: the malformed sample raises like it does without the option, instead of
-            being dropped as unlabelled.
-        Check: a ValueError naming the lidar channel.
+        Input: a scene of three labelled samples whose second sample has no frame of the lidar
+          channel, read with and without require_semantic_mask. The sample table lists a
+          sample for every frame of the recording, so such a sample is a frame of another
+          sensor.
+        Expected: the first and the third sample are the records, with their position among
+          the samples that have a lidar frame.
         """
-        devkit = StubDevkit(3, [0, 1, 2])
-        devkit.sample[1].data = {}
-        generator = self._generator(devkit, 1, True)
+        for require_semantic_mask in (False, True):
+            with self.subTest(require_semantic_mask=require_semantic_mask):
+                devkit = StubDevkit(3, [0, 1, 2])
+                devkit.sample[1].data = {}
+                generator = self._generator(devkit, 1, require_semantic_mask)
 
-        with self.assertRaisesRegex(ValueError, "without a LIDAR_TOP frame"):
-            generator.generate_dataset_records()
+                self.assertEqual(generator.generate_dataset_records(), [0, 1])
 
 
 class TestCategoryAliasCheck(unittest.TestCase):

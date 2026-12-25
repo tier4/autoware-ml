@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import tempfile
+import unittest
 from pathlib import Path
 from types import MappingProxyType
 from unittest.mock import patch
@@ -312,6 +314,43 @@ def _dataset_over(root: Path, records: pl.DataFrame, map_provider: object | None
         seg3d_supervised=True,
         map_provider=map_provider,
     )
+
+
+class TestChannelFileFrameIndex(unittest.TestCase):
+    def test_the_frame_index_of_a_channel_file_reaches_the_samples(self) -> None:
+        """
+        Input: a record table of one lidar frame and one camera frame, both without a frame
+          index and both with the frame index 3.
+        Expected: the lidar sample and the image sample the dataset builds of the record carry
+          the frame index of their frame.
+        """
+        # A T4dataset 1.0 record names the file of the channel and the index of the frame in
+        # it; the loading transforms read the frame the sample carries.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        scene = "db_test_v1/scene-0/1"
+        for frame_index in (None, 3):
+            with self.subTest(frame_index=frame_index):
+                image_frame = {**camera_frame("CAM_FRONT"), "image_frame_index": frame_index}
+                records = pl.DataFrame(
+                    {
+                        DatasetTableSchema.LIDAR_FRAMES.name: [
+                            [{**_lidar_frame(scene), "lidar_pointcloud_frame_index": frame_index}]
+                        ],
+                        DatasetTableSchema.IMAGE_FRAMES.name: [[[image_frame]]],
+                    },
+                    schema={
+                        DatasetTableSchema.LIDAR_FRAMES.name: DatasetTableSchema.LIDAR_FRAMES.dtype,
+                        DatasetTableSchema.IMAGE_FRAMES.name: DatasetTableSchema.IMAGE_FRAMES.dtype,
+                    },
+                )
+                dataset = _dataset_over(Path(tmp.name), records, map_provider=None)
+
+                (lidar_sample,) = dataset.get_lidar_pointcloud_data_samples(0, None)
+                (image_sample,) = dataset.get_image_data_samples(0, 0)
+
+                self.assertEqual(lidar_sample.frame_index, frame_index)
+                self.assertEqual(image_sample.frame_index, frame_index)
 
 
 def test_frame_meta_carries_the_map_resolved_against_the_datasets_own_root(tmp_path: Path) -> None:

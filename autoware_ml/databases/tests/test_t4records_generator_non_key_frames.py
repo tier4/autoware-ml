@@ -26,7 +26,7 @@ from unittest import mock
 import numpy as np
 import polars as pl
 from pyquaternion import Quaternion
-from t4_devkit.schema import SchemaName
+from t4_devkit.schema.v1 import SchemaName
 
 from autoware_ml.databases.scenarios import DatasetParams, ScenarioData
 from autoware_ml.databases.schemas.category_mapping import CategoryMappingDataModel
@@ -54,9 +54,9 @@ class _SampleData:
     timestamp: int
     is_key_frame: bool
     sample_token: str = ""
-    calibrated_sensor_token: str = "sensor"
+    sensor_token: str = "sensor"
     ego_pose_token: str = "pose"
-    info_filename: str | None = None
+    frame_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ class _Scene:
 
 @dataclass(frozen=True)
 class _Pose:
-    """Calibrated sensor or ego pose record at the origin."""
+    """Sensor or ego pose record at the origin."""
 
     token: str
     rotation: Quaternion = Quaternion()
@@ -119,7 +119,7 @@ class _Devkit:
             SchemaName.SAMPLE_DATA: _chain("lidar", _LIDAR_TIMES, _KEY_FRAMES),
             SchemaName.SAMPLE: {sample.token: sample for sample in self.sample},
             SchemaName.SCENE: {"scene": _Scene(token="scene", name="scene_name")},
-            SchemaName.CALIBRATED_SENSOR: {"sensor": _Pose(token="sensor")},
+            SchemaName.SENSOR: {"sensor": _Pose(token="sensor")},
             SchemaName.EGO_POSE: {"pose": _Pose(token="pose")},
         }
 
@@ -141,13 +141,13 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         tmp_path = Path(tmp.name)
         (tmp_path / _SCENE_DIR / "annotation").mkdir(parents=True)
+        # The stubs hand out 1.0 records, so the scene is a 1.0 scene: it has a manifest
+        (tmp_path / _SCENE_DIR / "manifest.json").write_text("{}")
         devkit = _Devkit(tmp_path)
         self.enterContext(
             mock.patch.object(t4records_generator, "T4Devkit", lambda data_root, verbose: devkit)
         )
-        self.enterContext(
-            mock.patch.object(t4records_generator, "load_table", lambda path, schema: [])
-        )
+        self.enterContext(mock.patch.object(T4RecordsGenerator, "_load_box_table", return_value=[]))
         self.generator = T4RecordsGenerator(
             database_root_path=str(tmp_path),
             scenario_data=ScenarioData(
