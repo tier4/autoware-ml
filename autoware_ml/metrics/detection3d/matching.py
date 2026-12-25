@@ -140,10 +140,11 @@ def gt_keep_mask(
     gt_num_points: Int[torch.Tensor, " num_gt_boxes"] | None,
     max_distances: Float64[torch.Tensor, " num_classes"] | None,
     min_num_points: int,
+    max_num_points: int | None = None,
 ) -> Bool[torch.Tensor, " num_gt_boxes"]:
     """Build the per-frame GT keep mask applied at accumulation time.
 
-    Combines per-class distance caps and the minimum LiDAR point count into one
+    Combines per-class distance caps and the LiDAR point count band into one
     boolean mask, so the suite stores only kept GT.
 
     Args:
@@ -153,6 +154,8 @@ def gt_keep_mask(
         max_distances: Maximum evaluation distance of every class in meters, by label, or
             ``None`` to skip the distance filter.
         min_num_points: Minimum lidar points for a box to count.
+        max_num_points: Maximum lidar points for a box to count, or ``None`` for no upper
+            bound.
 
     Returns:
         Boolean keep mask ``(G,)``.
@@ -179,6 +182,8 @@ def gt_keep_mask(
 
     if min_num_points > 0 and gt_num_points is not None:
         keep &= gt_num_points >= min_num_points
+    if max_num_points is not None and gt_num_points is not None:
+        keep &= gt_num_points <= max_num_points
 
     return keep
 

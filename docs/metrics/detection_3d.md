@@ -54,7 +54,7 @@ flowchart TD
   score, so they match the predictions from that score on.
 - **Ignored boxes** - In every path a prediction left without a counted box claims an ignored
   box the same way and leaves the evaluation, see
-  [Boxes below the point filter](#boxes-below-the-point-filter).
+  [Boxes outside the point filter](#boxes-outside-the-point-filter).
 
 ### Two predictions on one ground truth box
 
@@ -199,9 +199,9 @@ per range window. The segmentation suites ship the same component under
 base class: one whole-scene counter, and the coverage counter for each filter slice.
 
 `BoxCounts` reports how many ground-truth and predicted boxes the other metrics scored, in total
-and per class. The ground truth is already filtered by the minimum point count and the class range
-of the suite, and both sides are clipped to the evaluated range, so a change of the eval filters
-shows up in the counts next to the scores.
+and per class. The ground truth is already filtered by the point count bounds, the observation
+filter (`min_observed_points`) and the class range of the suite, and both sides are clipped to the
+evaluated range, so a change of the eval filters shows up in the counts next to the scores.
 
 ## Occlusion-aware recall split
 
@@ -211,10 +211,29 @@ and one keeping everything, differ exactly by the occlusion effect on recall.
 
 ![Bird's-eye scene: a ground-truth box behind an occluder receives no sensor returns and is occluded, a box outside the shadow collects hits and is visible.](figures/detection_3d/occlusion-aware-recall-split.svg)
 
-## Boxes below the point filter
+## Boxes outside the point filter
 
-A suite with `min_num_points` ignores the ground truth boxes in range with fewer lidar points. An ignored box counts neither as a true positive nor as a missed box, and a prediction that claims it counts neither as a true nor as a false positive, so a temporal model that keeps an occluded object it saw before is not penalised. Every matching runs in score order at its own threshold and in the match cost of the suite: a prediction first claims its nearest unclaimed counted box of its class, or of its group in a grouped suite. Only a prediction left without one claims its nearest unclaimed ignored box within the same threshold, one prediction per box, so a duplicate on an occluded box stays a false positive and a prediction a counted box can match is never left out. `num_preds` counts every prediction, the ignored ones included. A suite without `min_num_points` ignores no box.
+A suite with `min_num_points` ignores the ground truth boxes in range with fewer lidar points. An ignored box counts neither as a true positive nor as a missed box, and a prediction that claims it counts neither as a true nor as a false positive, so a temporal model that keeps an occluded object it saw before is not penalised. Every matching runs in score order at its own threshold and in the match cost of the suite: a prediction first claims its nearest unclaimed counted box of its class, or of its group in a grouped suite. Only a prediction left without one claims its nearest unclaimed ignored box within the same threshold, one prediction per box, so a duplicate on an occluded box stays a false positive and a prediction a counted box can match is never left out. `num_preds` counts every prediction, the ignored ones included. A suite without `min_num_points`, `max_num_points` and `min_observed_points` ignores no box.
+
+A suite with `max_num_points` also ignores the boxes in range with more lidar points than that, the same way. With both bounds a suite scores one band of point counts, which shows how a model does on sparse objects, where a camera branch or a temporal memory should help most. Both bounds are inclusive, so adjacent bands split every box between them.
+
+A counted box is claimed before a nearer ignored one, so where objects stand close together, the prediction on a box outside the band can be credited to a box inside it that the model missed. A band can therefore overstate the recall and the translation error, least at the small match thresholds.
+
+The bands 0 to 1, 2 to 9 and 10 or more points in a T4 config, whose metric parameters define these components:
+
+```yaml
+- _target_: autoware_ml.metrics.detection3d.suite.Detection3DMetricSuite
+  prefix: det3d_points_0_1
+  components: ${metric_params.detection3d.components.occlusion_split_components}
+  class_names: ${taxonomy.detection3d.class_names}
+  min_num_points: 0
+  max_num_points: 1
+  class_table: ${metric_params.detection3d.class_table}
+  ranges: ${metric_ranges}
+# det3d_points_2_9 with min_num_points 2 and max_num_points 9,
+# det3d_points_10_plus with min_num_points 10 and no max_num_points.
+```
 
 ## Boxes a stream has not observed
 
-A temporal model only knows the objects it has seen in its stream, so a detection suite with `min_observed_points` and the [tracking metrics](tracking_3d.md) count an object only from the first frame of its stream in which its box holds that many lidar points, and ignore it before, the same way as the boxes below the point filter. A batch position of the streaming datamodule serves the frames of one scene after the other in time order, and the sampler can split a scene between two positions, where the model starts a new stream with a fresh memory. A stream is therefore the run of frames one position serves of one scene: the suite follows every batch position and starts over when its scene changes. It reads the instance id and the point count of every ground truth box and the scene of every frame. The setting matches the `min_observed_points` of a Sparse4D head, which supervises its queries from the same frame on.
+A temporal model only knows the objects it has seen in its stream, so a detection suite with `min_observed_points` and the [tracking metrics](tracking_3d.md) count an object only from the first frame of its stream in which its box holds that many lidar points, and ignore it before, the same way as the boxes outside the point filter. A batch position of the streaming datamodule serves the frames of one scene after the other in time order, and the sampler can split a scene between two positions, where the model starts a new stream with a fresh memory. A stream is therefore the run of frames one position serves of one scene: the suite follows every batch position and starts over when its scene changes. It reads the instance id and the point count of every ground truth box and the scene of every frame. The setting matches the `min_observed_points` of a Sparse4D head, which supervises its queries from the same frame on.

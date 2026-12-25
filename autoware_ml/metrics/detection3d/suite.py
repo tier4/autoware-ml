@@ -92,6 +92,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         ),
         class_table: Detection3DClassTable | None = None,
         min_num_points: int = 0,
+        max_num_points: int | None = None,
         min_observed_points: int | None = None,
         match_cost: MatchCost | str = MatchCost.CENTER,
         grouped: bool = False,
@@ -110,6 +111,9 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             min_num_points: Minimum LiDAR points a GT box needs to count, 0 disables the
                 filter. The boxes below it are ignored: a prediction that claims one counts
                 neither as a true nor as a false positive.
+            max_num_points: Maximum LiDAR points a GT box may hold to count, ``None`` for no
+                upper bound. The boxes above it are ignored the same way, so a suite with both
+                bounds scores one band of point counts, e.g. the sparse boxes of 2 to 9 points.
             min_observed_points: Count a box only from the first frame of its stream in which it
                 holds that many lidar points, see :class:`StreamObserver`, and ignore it before.
                 None counts every box, a suite of a temporal model sets it.
@@ -131,6 +135,12 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             raise ValueError("grouped needs a class_table, it carries the behaviour groups.")
         self.class_table = class_table
         self.min_num_points = int(min_num_points)
+        self.max_num_points = None if max_num_points is None else int(max_num_points)
+        if self.max_num_points is not None and self.max_num_points < self.min_num_points:
+            raise ValueError(
+                f"max_num_points ({self.max_num_points}) must not be smaller than "
+                f"min_num_points ({self.min_num_points})."
+            )
         self.observer = (
             StreamObserver(min_observed_points) if min_observed_points is not None else None
         )
@@ -246,6 +256,11 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
         if self.observer is not None:
             self.observer.reset()
 
+    @property
+    def _filters_by_points(self) -> bool:
+        """Whether the suite drops ground truth boxes by their lidar point count."""
+        return self.min_num_points > 0 or self.max_num_points is not None
+
     def requirements(self) -> MetricRequirements:
         """The detection frames, plus the frame metadata and point counts the config reads.
 
@@ -264,7 +279,7 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
                 or self.observer is not None
                 or self._filters_need_frame_meta()
             ),
-            gt_num_points=self.min_num_points > 0 or self.observer is not None,
+            gt_num_points=self._filters_by_points or self.observer is not None,
             gt_instance_ids=self.observer is not None,
         )
 
@@ -279,10 +294,11 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             raise ValueError(
                 "The detection suite needs the detection3d frames, the eval output carries none."
             )
-        if self.min_num_points > 0 and not output.check_all_gt_num_points:
+        if self._filters_by_points and not output.check_all_gt_num_points:
             raise ValueError(
-                f"min_num_points={self.min_num_points} is configured but the eval output "
-                "carries no gt_num_points, the GT filter cannot be applied."
+                f"The point filter (min_num_points={self.min_num_points}, max_num_points="
+                f"{self.max_num_points}) cannot be applied, the eval output carries no "
+                "gt_num_points."
             )
 
         for i, frame in enumerate(output.frames):
@@ -305,7 +321,12 @@ class Detection3DMetricSuite(MetricSuite[Detection3DState]):
             )
             max_distances = None if self.class_table is None else self.class_table.max_distances
             keep = gt_keep_mask(
-                frame_boxes, frame_labels, num_points, max_distances, self.min_num_points
+                frame_boxes,
+                frame_labels,
+                num_points,
+                max_distances,
+                self.min_num_points,
+                self.max_num_points,
             )
             if self.observer is not None:
                 keep &= self.observer.observe(i, frame).to(keep.device)
