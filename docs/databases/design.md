@@ -255,6 +255,9 @@ What the database adds:
   ring column the migration dropped, because it held `-1` on every point, is filled back.
 - The annotated samples are the ones whose LiDAR frame is a key frame: the sample table lists
   a sample for every frame of the recording.
+- The key frame flag of a 0.x frame is read from the 0.x table. t4-devkit also marks a 0.x
+  frame that only has point labels as a key frame, which would turn a labelled sweep into a
+  sample without boxes. A scene migrated to 1.0 has only the flag the migration wrote.
 - A box whose LiDAR point count is null (not counted) gets its points counted from the frame.
   The number of boxes counted is logged per scenario.
 - The lidar source of a 0.x scene keeps its 0.x sensor token, which the per-point source

@@ -81,6 +81,10 @@ logger = logging.getLogger(__name__)
 # 80,000 records peaks near 36 GB and ran out of memory on a 24 GB machine.
 MAX_SWEEPS = 9
 
+# Why a scene has no sample a record is built from, worded to follow "contributes no records: "
+_NO_SAMPLES_CAUSE = "its scene has no samples"
+_NO_KEY_FRAME_CAUSE = "none of the {lidar_channel} frames of its scene is a key frame"
+
 
 class T4RecordsGenerator:
     """RecordsGenerator for T4Dataset."""
@@ -183,8 +187,7 @@ class T4RecordsGenerator:
             and category name of every category token.
 
         Raises:
-          ValueError: If the scene has no such directory, or a record of a table lacks its
-            token, its category token or its name.
+          ValueError: If the scene has no such directory.
         """
 
         tables_dir = self.scene_root_path / self.box_annotation_dir
@@ -196,35 +199,9 @@ class T4RecordsGenerator:
         categories = self._load_box_table(tables_dir / "category.json")
         instances = self._load_box_table(tables_dir / "instance.json")
         return (
-            self._index_box_table(tables_dir / "instance.json", instances, "category_token"),
-            self._index_box_table(tables_dir / "category.json", categories, "name"),
+            {instance["token"]: instance["category_token"] for instance in instances},
+            {category["token"]: category["name"] for category in categories},
         )
-
-    def _index_box_table(
-        self, table_path: Path, records: Sequence[Mapping[str, Any]], value_key: str
-    ) -> Mapping[str, str]:
-        """
-        Index one of the tables the box names come from by the token of its records.
-
-        Args:
-          table_path: Path of the table, for the error message.
-          records: Records of the table.
-          value_key: Key of the value every record is indexed to.
-
-        Returns:
-          Mapping[str, str]: Value of every record by its token.
-
-        Raises:
-          ValueError: If a record lacks its token or the value.
-        """
-
-        try:
-            return {record["token"]: record[value_key] for record in records}
-        except KeyError as error:
-            raise ValueError(
-                f"A record of {table_path} in scenario {self.scenario_data.scenario_id} has no "
-                f"{error.args[0]!r}."
-            ) from error
 
     def _load_box_table(self, table_path: Path) -> Sequence[Mapping[str, Any]]:
         """
@@ -311,7 +288,7 @@ class T4RecordsGenerator:
             key_frames = [
                 token
                 for token in tokens
-                if self.t4_devkit_dataset.get(SchemaName.SAMPLE_DATA, token).is_key_frame
+                if self._is_key_frame(self.t4_devkit_dataset.get(SchemaName.SAMPLE_DATA, token))
             ]
             # Every sample_steps-th key frame in time order keeps its annotations
             scored = set(key_frames[:: self.sample_steps])
@@ -322,7 +299,7 @@ class T4RecordsGenerator:
                 for frame_index, token in enumerate(tokens)
             ]
 
-        samples = self._annotated_samples()
+        samples = self.annotated_samples
         for sample_index in self._sample_indices():
             sample = samples[sample_index]
             t4_sample_record = self.extract_t4_sample_record(sample, sample_index)
@@ -348,9 +325,13 @@ class T4RecordsGenerator:
         scenario = (
             f"Scenario {self.scenario_data.scenario_id} of dataset {dataset_params.dataset_name}"
         )
-        samples = self._annotated_samples()
+        samples = self.annotated_samples
         if not samples:
-            cause = self._no_samples_cause()
+            cause = (
+                _NO_KEY_FRAME_CAUSE.format(lidar_channel=self.lidar_channel.value)
+                if self.t4_devkit_dataset.sample
+                else _NO_SAMPLES_CAUSE
+            )
         else:
             cause = (
                 f"none of its {len(samples)} samples has a semantic mask "
@@ -360,18 +341,6 @@ class T4RecordsGenerator:
             f"{scenario} contributes no records: {cause}. A scenario listed in a split must "
             "contribute to it; remove it from the scenario list."
         )
-
-    def _no_samples_cause(self) -> str:
-        """
-        Why the scene has no sample a record is built from.
-
-        Returns:
-          str: The cause, worded to follow "contributes no records: ".
-        """
-
-        if not self.t4_devkit_dataset.sample:
-            return "its scene has no samples"
-        return f"none of the {self.lidar_channel.value} frames of its scene is a key frame"
 
     def _sample_indices(self) -> Sequence[int]:
         """
@@ -390,24 +359,28 @@ class T4RecordsGenerator:
             lidar channel of the database.
         """
 
-        samples = self._annotated_samples()
+        samples = self.annotated_samples
         sample_indices = range(len(samples))
         if self.scenario_data.dataset_params.require_semantic_mask:
             sample_indices = [
                 sample_index
-                for sample_index in sample_indices
+                for sample_index in range(len(samples))
                 if self._has_semantic_mask(samples[sample_index])
             ]
         return sample_indices[:: self.sample_steps]
 
     @cached_property
-    def _annotated(self) -> Sequence[Sample]:
+    def annotated_samples(self) -> Sequence[Sample]:
         """
-        Samples whose lidar frame is a key frame, in the order of the sample table.
+        Samples the dataset annotates, in the order of the sample table: the ones whose lidar
+        frame is a key frame. The sample table lists a sample for every frame of the recording.
 
         A sample without a frame of the lidar channel is no lidar frame of the recording and
         is skipped. A scene where no sample has one does not record the channel, which is a
         wrong lidar channel of the database and fails.
+
+        Raises:
+          ValueError: If the scene has samples and none has a frame of the lidar channel.
         """
         samples = self.t4_devkit_dataset.sample
         annotated = []
@@ -417,7 +390,9 @@ class T4RecordsGenerator:
             if sample_data_token is None:
                 continue
             has_lidar_frame = True
-            if self.t4_devkit_dataset.get(SchemaName.SAMPLE_DATA, sample_data_token).is_key_frame:
+            if self._is_key_frame(
+                self.t4_devkit_dataset.get(SchemaName.SAMPLE_DATA, sample_data_token)
+            ):
                 annotated.append(sample)
         if samples and not has_lidar_frame:
             raise ValueError(
@@ -427,23 +402,9 @@ class T4RecordsGenerator:
         return annotated
 
     @cached_property
-    def _annotated_index(self) -> Mapping[str, int]:
+    def _annotated_sample_index(self) -> Mapping[str, int]:
         """Position of every annotated sample among the annotated samples, by its token."""
-        return {sample.token: index for index, sample in enumerate(self._annotated)}
-
-    def _annotated_samples(self) -> Sequence[Sample]:
-        """
-        Samples the dataset annotates, in the order of the sample table.
-
-        Returns:
-          Sequence[Sample]: The samples whose lidar frame is a key frame. The sample table
-            lists a sample for every frame of the recording.
-
-        Raises:
-          ValueError: If the scene has samples and none has a frame of the lidar channel.
-        """
-
-        return self._annotated
+        return {sample.token: index for index, sample in enumerate(self.annotated_samples)}
 
     def _previous_annotated_sample(self, sample: Sample) -> Sample | None:
         """
@@ -457,8 +418,8 @@ class T4RecordsGenerator:
             previous sample of the table is the previous frame, annotated or not.
         """
 
-        index = self._annotated_index[sample.token]
-        return self._annotated[index - 1] if index > 0 else None
+        index = self._annotated_sample_index[sample.token]
+        return self.annotated_samples[index - 1] if index > 0 else None
 
     def _index_lidarseg(self) -> Mapping[str, str]:
         """
@@ -491,37 +452,36 @@ class T4RecordsGenerator:
 
         return self.t4_devkit_dataset.get(SchemaName.SENSOR, sample_data_record.sensor_token)
 
-    def _load_v0_table(self, name: str) -> Sequence[Mapping[str, Any]]:
-        """
-        Read a table of a 0.x scene as plain JSON, for what its 1.0 records do not carry.
-
-        Args:
-          name: Name of the table.
-
-        Returns:
-          Sequence[Mapping[str, Any]]: Records of the table, none for a 1.0 scene.
-        """
-
-        table_path = self.scene_root_path / "annotation" / f"{name}.json"
-        if self.is_v1_scene or not table_path.is_file():
-            return []
-        return json.loads(table_path.read_text())
-
     @cached_property
-    def _info_filenames(self) -> Mapping[str, str | None]:
-        """Info file of every 0.x frame, which the 1.0 sample data record does not carry."""
-        return {
-            record["token"]: record.get("info_filename") or None
-            for record in self._load_v0_table("sample_data")
-        }
+    def _v0_sample_data(self) -> Mapping[str, Mapping[str, Any]]:
+        """0.x sample data record of every frame of a 0.x scene, by its token."""
+        table_path = self.scene_root_path / "annotation" / "sample_data.json"
+        return {record["token"]: record for record in json.loads(table_path.read_text())}
 
     @cached_property
     def _v0_sensor_tokens(self) -> Mapping[str, str]:
-        """0.x sensor token of every 0.x calibrated sensor token, empty for a 1.0 scene."""
+        """0.x sensor token of every 0.x calibrated sensor token of a 0.x scene."""
+        table_path = self.scene_root_path / "annotation" / "calibrated_sensor.json"
         return {
-            record["token"]: record["sensor_token"]
-            for record in self._load_v0_table("calibrated_sensor")
+            record["token"]: record["sensor_token"] for record in json.loads(table_path.read_text())
         }
+
+    def _is_key_frame(self, sample_data_record: SampleData) -> bool:
+        """
+        Whether the dataset annotates a frame with a sample.
+
+        Args:
+          sample_data_record: Sample data record of a sensor frame.
+
+        Returns:
+          bool: The key frame flag of the frame. For a 0.x scene it is read from the 0.x
+            table: t4-devkit also marks a 0.x frame that only has point labels as a key
+            frame, which would turn a labelled sweep into a sample without boxes.
+        """
+
+        if self.is_v1_scene:
+            return sample_data_record.is_key_frame
+        return self._v0_sample_data[sample_data_record.token]["is_key_frame"]
 
     def _has_semantic_mask(self, sample: Sample) -> bool:
         """
@@ -817,8 +777,13 @@ class T4RecordsGenerator:
 
         # The metainfo path is relative to the scene as well, so it gets the scene directory.
         # A 1.0 channel file stores the source of every point in its own columns, which
-        # nothing reads yet, so only a 0.x frame names a source index file.
-        lidar_source_filename = self._info_filenames.get(sd_record.token)
+        # nothing reads yet, so only a 0.x frame names a source index file. The 1.0 records
+        # a 0.x scene is loaded as do not carry it.
+        lidar_source_filename = (
+            None
+            if self.is_v1_scene
+            else self._v0_sample_data[sd_record.token].get("info_filename") or None
+        )
         lidar_pointcloud_source_relative_path = (
             None
             if lidar_source_filename is None
@@ -827,7 +792,7 @@ class T4RecordsGenerator:
 
         lidar_frame_data_model = LidarFrameDataModel(
             lidar_frame_id=calibrated_lidar_sample_data_token,
-            lidar_keyframe=sd_record.is_key_frame,
+            lidar_keyframe=self._is_key_frame(sd_record),
             lidar_sensor_id=cs_record.token,
             lidar_sensor_channel_name=self.lidar_channel.value,
             lidar_timestamp_seconds=microseconds2seconds(sd_record.timestamp),
@@ -963,7 +928,7 @@ class T4RecordsGenerator:
             lidar_frame_data_models.append(
                 LidarFrameDataModel(
                     lidar_frame_id=current_sample_data_record.token,
-                    lidar_keyframe=current_sample_data_record.is_key_frame,
+                    lidar_keyframe=self._is_key_frame(current_sample_data_record),
                     lidar_sensor_id=current_cs_record.token,
                     lidar_sensor_channel_name=lidar_frame_data_model.lidar_sensor_channel_name,
                     lidar_timestamp_seconds=microseconds2seconds(
@@ -1050,9 +1015,9 @@ class T4RecordsGenerator:
                 lidar_source_data_models.append(
                     LidarSourceDataModel(
                         channel_name=sensor_record.channel,
-                        sensor_token=self._v0_sensor_tokens.get(
-                            sensor_record.token, sensor_record.token
-                        ),
+                        sensor_token=sensor_record.token
+                        if self.is_v1_scene
+                        else self._v0_sensor_tokens[sensor_record.token],
                         translation=sensor_record.translation,
                         rotation=sensor_record.rotation.rotation_matrix,
                     )
@@ -1149,7 +1114,7 @@ class T4RecordsGenerator:
 
         return ImageFrameDataModel(
             image_frame_id=calibrated_camera_sample_data_token,
-            image_keyframe=sd_record.is_key_frame,
+            image_keyframe=self._is_key_frame(sd_record),
             image_sensor_id=cs_record.token,
             image_sensor_channel_name=camera_channel_name,
             image_timestamp_seconds=microseconds2seconds(sd_record.timestamp),
@@ -1405,7 +1370,7 @@ class T4RecordsGenerator:
           Sequence[str]: Lidar frame tokens, none for a scene without samples.
         """
 
-        samples = self._annotated_samples()
+        samples = self.annotated_samples
         if not samples:
             return []
         first_sample = samples[0]
@@ -1436,7 +1401,7 @@ class T4RecordsGenerator:
         sd_record: SampleData = self.t4_devkit_dataset.get(
             SchemaName.SAMPLE_DATA, lidar_frame_token
         )
-        if not (sd_record.is_key_frame and scored):
+        if not (self._is_key_frame(sd_record) and scored):
             return self.extract_t4_non_key_frame_record(sd_record, frame_index)
         sample: Sample = self.t4_devkit_dataset.get(SchemaName.SAMPLE, sd_record.sample_token)
         record = self.extract_t4_sample_record(sample, frame_index)

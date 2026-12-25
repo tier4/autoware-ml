@@ -316,6 +316,32 @@ class TestT4RecordsGeneration(unittest.TestCase):
         self.assertFalse((root / _V1 / _SCENE / "annotation" / "instance.json").exists())
         self.assertEqual([len(row["boxes_3d"]) for row in rows], [0, 0, 0])
 
+    def test_a_labelled_sweep_of_a_0_x_scene_is_no_sample(self) -> None:
+        """
+        Input: a 0.x scene whose point labels are on frame 1, a sweep between the key frames 0
+          and 2. t4-devkit loads a 0.x frame with point labels as a key frame.
+        Expected: the records are the three key frames of the 0.x scene, the sweep is none of
+          them, and with non_key_frames it is a record that is not a key frame.
+        Check: the sample ids, and the key frame flag of every record with non_key_frames.
+        """
+        copy = tempfile.TemporaryDirectory()
+        self.addCleanup(copy.cleanup)
+        scene_root = Path(copy.name) / _V0 / _SCENE
+        write_v0_scene(scene_root)
+        table_path = scene_root / "annotation" / "lidarseg.json"
+        lidarseg = json.loads(table_path.read_text())
+        lidarseg[0]["sample_data_token"] = "lidar1"
+        table_path.write_text(json.dumps(lidarseg))
+
+        rows = self._rows(self._generator(_V0, root=Path(copy.name)))
+        frame_rows = self._rows(self._generator(_V0, non_key_frames=True, root=Path(copy.name)))
+
+        self.assertEqual([row["sample_id"] for row in rows], ["sample0", "sample2", "sample4"])
+        self.assertEqual(
+            [row["lidar_frames"][0]["lidar_keyframe"] for row in frame_rows],
+            [True, False, True, False, True],
+        )
+
     def test_a_lidar_channel_the_scene_does_not_record_is_rejected(self) -> None:
         """
         Input: the 0.x scene, which records LIDAR_TOP, read as a database of LIDAR_CONCAT.

@@ -14,6 +14,7 @@
 
 """Dataset task reading the semantic labels of the T4 lidar frames."""
 
+from jaxtyping import Int64
 import numpy as np
 import logging
 
@@ -133,7 +134,7 @@ class T4Segmentation3DTask(BaseDatasetTask):
             ),
         )
 
-    def read_raw_labels(self, lidar_frame: LidarFrameDataModel) -> np.ndarray:
+    def read_raw_labels(self, lidar_frame: LidarFrameDataModel) -> Int64[np.ndarray, " num_points"]:
         """
         Read the raw category index of every point of a lidar frame.
 
@@ -145,7 +146,7 @@ class T4Segmentation3DTask(BaseDatasetTask):
           lidar_frame: Lidar frame carrying a semantic mask.
 
         Returns:
-          np.ndarray: Raw category index per point, int64.
+          Int64[np.ndarray, " num_points"]: Raw category index per point.
 
         Raises:
           ValueError: If the record names the label file of a channel as the mask without a

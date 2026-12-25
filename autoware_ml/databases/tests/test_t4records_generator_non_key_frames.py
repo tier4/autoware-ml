@@ -141,6 +141,8 @@ class TestNonKeyFrameRecords(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         tmp_path = Path(tmp.name)
         (tmp_path / _SCENE_DIR / "annotation").mkdir(parents=True)
+        # The stubs hand out 1.0 records, so the scene is a 1.0 scene: it has a manifest
+        (tmp_path / _SCENE_DIR / "manifest.json").write_text("{}")
         devkit = _Devkit(tmp_path)
         self.enterContext(
             mock.patch.object(t4records_generator, "T4Devkit", lambda data_root, verbose: devkit)

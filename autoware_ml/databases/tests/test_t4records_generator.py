@@ -92,6 +92,8 @@ class _ChainDevkit:
 def generator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> T4RecordsGenerator:
     annotation_dir = tmp_path / _DATASET_NAME / _SCENARIO_ID / _SCENARIO_VERSION / "annotation"
     annotation_dir.mkdir(parents=True)
+    # The stubs hand out 1.0 records, so the scene is a 1.0 scene: it has a manifest
+    (annotation_dir.parent / "manifest.json").write_text("{}")
     # The generator reads the box category tables of the scene at construction
     for table in ("category.json", "instance.json"):
         (annotation_dir / table).write_text("[]")

@@ -333,7 +333,10 @@ class TestRequireSemanticMask(unittest.TestCase):
         """Create a scene directory for the generator under a temporary database root."""
         self._root = tempfile.TemporaryDirectory()
         self.addCleanup(self._root.cleanup)
-        (Path(self._root.name) / "db" / "scene" / "0" / "annotation").mkdir(parents=True)
+        scene_dir = Path(self._root.name) / "db" / "scene" / "0"
+        (scene_dir / "annotation").mkdir(parents=True)
+        # The stubs hand out 1.0 records, so the scene is a 1.0 scene: it has a manifest
+        (scene_dir / "manifest.json").write_text("{}")
 
     def _generator(
         self, devkit: StubDevkit, sample_steps: int, require_semantic_mask: bool
