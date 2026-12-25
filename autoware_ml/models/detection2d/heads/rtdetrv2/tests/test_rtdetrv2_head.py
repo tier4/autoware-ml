@@ -75,6 +75,23 @@ class TestRTDETRv2Head(unittest.TestCase):
         )
 
     @staticmethod
+    def _perturbed_head() -> RTDETRv2Head:
+        """Build the test head with every parameter shifted by seeded noise.
+
+        The noise keeps the box heads away from their zero initialization, so the outputs and
+        losses do not reduce to the anchors.
+
+        Returns:
+            The head, with the noise of a generator seeded with 4.
+        """
+        head = TestRTDETRv2Head._head()
+        generator = torch.Generator().manual_seed(4)
+        with torch.no_grad():
+            for _, parameter in sorted(head.named_parameters()):
+                parameter.add_(0.1 * torch.randn(parameter.shape, generator=generator))
+        return head
+
+    @staticmethod
     def _feats(
         height: int = HEIGHT, width: int = WIDTH, batch_size: int = 2
     ) -> list[Float[Tensor, "batch_size channels level_height level_width"]]:
@@ -251,11 +268,7 @@ class TestRTDETRv2Head(unittest.TestCase):
             1 box for image 1.
         Check: the values against the official ones, to 1e-6, and the positive indices.
         """
-        head = self._head()
-        generator = torch.Generator().manual_seed(4)
-        with torch.no_grad():
-            for _, parameter in sorted(head.named_parameters()):
-                parameter.add_(0.1 * torch.randn(parameter.shape, generator=generator))
+        head = self._perturbed_head()
         feats = self._feats()
         with torch.no_grad():
             torch.manual_seed(3)
