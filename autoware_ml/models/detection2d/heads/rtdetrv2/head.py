@@ -19,8 +19,9 @@ rtdetrv2_pytorch/src/zoo/rtdetr/rtdetrv2_decoder.py.
 The head projects the encoder outputs into the memory of the decoder, selects the top tokens as
 the initial queries and their boxes (:class:`RTDETRv2QuerySelector`), and refines the boxes
 through deformable-attention decoder layers (:class:`RTDETRv2RefinementDecoder`). In training,
-contrastive denoising queries run next to them (:class:`RTDETRv2DenoisingQueryGenerator`). Only
-the configuration every official RT-DETRv2 config uses is kept: class-aware query selection, no
+contrastive denoising queries run next to them (:class:`RTDETRv2DenoisingQueryGenerator`), and
+:meth:`RTDETRv2Head.loss` scores every output with :class:`RTDETRv2Criterion`. Only the
+configuration every official RT-DETRv2 config uses is kept: class-aware query selection, no
 learned query content, and one decoder level per encoder output. The attention samples with
 ``grid_sample``; the "discrete" sampling of the ``*_dsp`` configs is not ported.
 
@@ -37,13 +38,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from jaxtyping import Float, Int
+from jaxtyping import Float, Float32, Int
 import torch
 import torch.nn as nn
 from torch import Tensor
 
 from autoware_ml.dataclasses.models.detection2d.head_outputs import RTDETRv2HeadOutputs
 from autoware_ml.models.common.layers.conv import build_conv_norm
+from autoware_ml.models.detection2d.heads.rtdetrv2.criterion import RTDETRv2Criterion
 from autoware_ml.models.detection2d.heads.rtdetrv2.decoder import RTDETRv2RefinementDecoder
 from autoware_ml.models.detection2d.heads.rtdetrv2.denoising import (
     RTDETRv2DenoisingQueryGenerator,
@@ -51,7 +53,10 @@ from autoware_ml.models.detection2d.heads.rtdetrv2.denoising import (
     split_denoising_outputs,
 )
 from autoware_ml.models.detection2d.heads.rtdetrv2.query_selector import RTDETRv2QuerySelector
+from autoware_ml.models.detection2d.task_modules.assigners import HungarianAssigner2D
 from autoware_ml.models.detection2d.task_modules.denoising import ContrastiveDenoisingQueries
+from autoware_ml.models.detection2d.task_modules.match_costs import BBoxL1Cost2D, IoUCost2D
+from autoware_ml.models.detection3d.task_modules.match_costs import ClassificationCost
 
 
 class RTDETRv2Head(nn.Module):
@@ -75,6 +80,17 @@ class RTDETRv2Head(nn.Module):
         eval_spatial_size: Sequence[int] | None = None,
         eval_idx: int = -1,
         anchor_border_margin: float = 1e-2,
+        assigner: HungarianAssigner2D = HungarianAssigner2D(
+            cls_cost=ClassificationCost(weight=2.0),
+            reg_cost=BBoxL1Cost2D(weight=5.0),
+            iou_cost=IoUCost2D(weight=2.0),
+            centers2d_cost=None,
+        ),
+        loss_vfl_weight: float = 1.0,
+        loss_bbox_weight: float = 5.0,
+        loss_giou_weight: float = 2.0,
+        vfl_alpha: float = 0.75,
+        vfl_gamma: float = 2.0,
     ) -> None:
         """Initialize the head.
 
@@ -108,6 +124,15 @@ class RTDETRv2Head(nn.Module):
                 in normalized coordinates, are masked out (``eps`` in the official code). Their
                 width and height are checked against the same bounds, which every anchor
                 passes while the margin is below ``BASE_ANCHOR_SIZE``.
+            assigner: Hungarian assigner of the queries to the ground truth in :meth:`loss`;
+                the default matches as the ``HungarianMatcher`` of RT-DETR, with the class, L1
+                and GIoU costs weighted 2, 5 and 2.
+            loss_vfl_weight: Weight of the varifocal classification loss.
+            loss_bbox_weight: Weight of the box L1 loss.
+            loss_giou_weight: Weight of the GIoU loss.
+            vfl_alpha: Weight of the background terms of the varifocal loss.
+            vfl_gamma: Exponent of the predicted score in the background weight of the
+                varifocal loss.
 
         Raises:
             ValueError: If ``feat_channels`` and ``feat_strides`` differ in length,
@@ -157,6 +182,10 @@ class RTDETRv2Head(nn.Module):
             feat_strides,
             eval_spatial_size,
             anchor_border_margin,
+        )
+
+        self.criterion = RTDETRv2Criterion(
+            assigner, loss_vfl_weight, loss_bbox_weight, loss_giou_weight, vfl_alpha, vfl_gamma
         )
 
         self._reset_parameters()
@@ -316,3 +345,29 @@ class RTDETRv2Head(nn.Module):
             selection.content, selection.boxes_unact, memory, spatial_shapes
         )
         return RTDETRv2HeadOutputs(all_cls_scores=out_logits, all_bbox_preds=out_bboxes)
+
+    def loss(
+        self,
+        outputs: RTDETRv2HeadOutputs,
+        gt_labels: Int[Tensor, "batch_size max_num_boxes"],
+        gt_boxes: Float[Tensor, "batch_size max_num_boxes 4"],
+        num_valid_boxes: Int[Tensor, " batch_size"],
+    ) -> dict[str, Float32[Tensor, ""]]:
+        """Compute the losses of the outputs with :class:`RTDETRv2Criterion`.
+
+        Args:
+            outputs: Outputs of :meth:`forward` for the same ground truth.
+            gt_labels: Class index of every box of every image, padded past the valid count.
+            gt_boxes: ``(cx, cy, w, h)`` of every box of every image, normalized by the image
+                size, padded past the valid count; the padded values are ignored.
+            num_valid_boxes: Number of valid boxes of every image, the counts given to
+                :meth:`forward`.
+
+        Returns:
+            The weighted losses by name.
+
+        Raises:
+            ValueError: If a count exceeds the padded width of the ground truth, or differs
+                from the box count the denoising queries of ``outputs`` were built from.
+        """
+        return self.criterion(outputs, gt_labels, gt_boxes, num_valid_boxes)
