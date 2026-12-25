@@ -24,6 +24,8 @@ class CoordinateSystem(str, Enum):
     Attributes:
         LIDAR_COMMON: Coordinate system in a multi-LiDARs setup, for example, concatenated pointclouds.
         LIDAR_LOCAL: Coordinate system in a single LiDAR sensor.
+        LIDAR_FORWARD: Coordinate system of a LiDAR sensor turned about its vertical axis so
+            that x points forward and y to the left, with the origin left at the sensor.
         CAMERA_CAMERA: Coordinate system in a multi-Cameras setup.
         CAMERA_LOCAL: Coordinate system in a single Camera sensor.
         EGO: Ego coordinate system, for example, the vehicle's coordinate system.
@@ -33,6 +35,7 @@ class CoordinateSystem(str, Enum):
 
     LIDAR_COMMON = "lidar_common"
     LIDAR_LOCAL = "lidar_local"
+    LIDAR_FORWARD = "lidar_forward"
     CAMERA_CAMERA = "camera_common"
     CAMERA_LOCAL = "camera_local"
     EGO = "ego"
