@@ -258,7 +258,7 @@ class PTv3Det3DSeg3DModel(PTv3BaseModel):
 
         Args:
             batch: Model inputs of the evaluation step.
-            predictions: Predictions :meth:`decode_outputs` gave for the batch.
+            predictions: Decoded predictions of the batch.
 
         Returns:
             The detection frames and the segmentation frames of the batch.

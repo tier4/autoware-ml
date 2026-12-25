@@ -65,7 +65,9 @@ autoware-ml test --config-name <task>/<model>/<config> \
     --weights mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/checkpoints/best.ckpt
 ```
 
-The test command creates a dedicated MLflow run linked to the source training run.
+The test command creates a dedicated MLflow run linked to the source training run. With
+`--deployed tensorrt --artifacts-dir <directory>` it scores exported engines instead, see
+[Scoring an Export](deployment.md#scoring-an-export).
 
 ## Common Overrides
 

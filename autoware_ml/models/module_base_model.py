@@ -40,6 +40,7 @@ from autoware_ml.datamodule.streaming_data_module import StreamingDataModule
 from autoware_ml.deployment.graphs import (
     DeploymentDeclaration,
     DeploymentGraph,
+    DeploymentRun,
     GraphExecutor,
     build_export_specs_from_deployment,
 )
@@ -132,6 +133,7 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
         )
         self.scheduler_config = dict(scheduler_config) if scheduler_config else {}
         self.log_dict_configs = log_dict_configs
+        self.run_deployed: DeploymentRun | None = None  # set by the DeployedInference callback
 
     def setup(self, stage: str) -> None:
         """Check the datamodule against the needs of the model.
@@ -416,6 +418,9 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
     ) -> dict[str, Any]:
         """Test step.
 
+        While ``run_deployed`` is set, the step runs the deployed function in place of
+        :meth:`forward`. It then logs no loss: the losses need the outputs of :meth:`forward`.
+
         Args:
             multi_task_batch_inputs: Inputs/features from multiple samples in the current batch
                 required for the model.
@@ -423,8 +428,12 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
 
         Returns:
             Dictionary with at least a ``"loss"`` key and a ``"model_outputs"``
-            key containing the raw forward outputs.
+            key containing the raw forward outputs, or with only a ``"predictions"`` key
+            containing the decoded outputs of the deployed function.
         """
+        if self.run_deployed is not None:
+            outputs = self.run_deployed(multi_task_batch_inputs)
+            return {"predictions": self.decode_deployed_outputs(multi_task_batch_inputs, outputs)}
         metrics, outputs = self._core_step(
             multi_task_batch_inputs,
             step_prefix=SplitType.TEST.value,
@@ -499,8 +508,8 @@ class ModuleBaseModel(MetricEvalMixin, L.LightningModule, ABC):
 
         * Every ``DeploymentGraph.module`` is export-ready when returned: the live submodule
           where tracing it is fine, otherwise the copy its ``prepare_for_export()`` makes.
-          The framework switches the module to eval mode for the export, runs and traces it,
-          and changes nothing else.
+          The framework switches the module to eval mode, runs and traces it, and changes
+          nothing else.
         * The method is pure and cheap enough to call again: callers declare the graphs again
           after replacing modules (e.g. with quantized ones) instead of reusing earlier ones,
           so a copy made here never goes stale.

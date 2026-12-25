@@ -31,6 +31,7 @@ from click.shell_completion import CompletionItem
 from typer.core import TyperCommand, TyperGroup
 from typing import Annotated
 
+from autoware_ml.types.deployment import DeploymentBackend
 from autoware_ml.utils.cli.helpers import (
     complete_config_value,
     complete_path_value,
@@ -93,6 +94,7 @@ DEPLOY_ENTRYPOINT_MODULE = "autoware_ml.scripts.cli.deploy"
 TEST_ENTRYPOINT_MODULE = "autoware_ml.scripts.cli.test"
 VISUALIZE_ENTRYPOINT_MODULE = "autoware_ml.scripts.cli.visualize"
 CLI_RUNTIME_MODULE = "autoware_ml.cli.runtime"
+DEPLOYED_INFERENCE_CALLBACK = "autoware_ml.callbacks.deployed_inference.DeployedInference"
 
 
 class OptionFirstTyperCommand(TyperCommand):
@@ -500,6 +502,23 @@ def test(
             "single device for deterministic evaluation that avoids distributed-sampler padding.",
         ),
     ] = False,
+    deployed: Annotated[
+        DeploymentBackend | None,
+        typer.Option(
+            "--deployed",
+            help="Evaluate the deployed function of the model instead of its forward pass, with "
+            "its graphs on: tensorrt (the engines in --artifacts-dir) or torch (PyTorch)",
+        ),
+    ] = None,
+    artifacts_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--artifacts-dir",
+            help="Directory of the TensorRT engines for --deployed tensorrt",
+            resolve_path=True,
+            autocompletion=complete_directory_path,
+        ),
+    ] = None,
 ) -> None:
     """Run model evaluation through the Hydra-backed test entrypoint.
 
@@ -512,20 +531,43 @@ def test(
     the distributed-sampler padding that slightly skews multi-GPU metrics. Pass
     ``--use-config-devices`` to honor ``trainer.devices`` from the config instead.
 
+    Pass ``--deployed`` to evaluate the deployed function of the model, on engines a deploy built
+    or in PyTorch, with the same data and metrics.
+
     Args:
         ctx: Typer context containing additional Hydra overrides.
         config_name: Config name or config file path to evaluate.
         weights: One or more checkpoint paths to load into the model for evaluation.
         use_config_devices: Keep the config's ``trainer.devices`` instead of forcing one device.
+        deployed: What runs the graphs of the deployed function, ``None`` to evaluate the
+            model's forward pass.
+        artifacts_dir: Directory of the engines, for the ``tensorrt`` backend only.
     """
     if not weights:
         raise typer.BadParameter("--weights <path> (repeatable) must be specified.")
+    if (deployed is DeploymentBackend.TENSORRT) != (artifacts_dir is not None):
+        raise typer.BadParameter("--deployed tensorrt and --artifacts-dir require each other.")
+    if artifacts_dir is not None and not any(artifacts_dir.glob("*.engine")):
+        raise typer.BadParameter(f"--artifacts-dir '{artifacts_dir}' holds no .engine file.")
 
     weights_list = "[" + ",".join(weights) + "]"
     hydra_overrides = [f"+weights={weights_list}"]
     if not use_config_devices:
         # Applied after the user's extra args, so it wins: test defaults to one device.
         hydra_overrides.append("++trainer.devices=1")
+    if deployed is not None:
+        hydra_overrides += [
+            f"+callbacks.deployed_inference._target_={DEPLOYED_INFERENCE_CALLBACK}",
+            f"+callbacks.deployed_inference.backend={deployed}",
+            # As the Autoware nodes run: one sample at a time, without autocast.
+            "++datamodule.test_dataloader.batch_size=1",
+            "++trainer.precision=32-true",
+        ]
+    if artifacts_dir is not None:
+        hydra_overrides += [
+            f"+callbacks.deployed_inference.artifacts_dir={artifacts_dir}",
+            "+callbacks.deployed_inference.plugin_libraries=${deploy.tensorrt.plugin_libraries}",
+        ]
     primary_checkpoint = weights[-1]
 
     run_lazy_script(
