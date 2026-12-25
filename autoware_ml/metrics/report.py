@@ -26,6 +26,9 @@ overwrite each other.
 
 from __future__ import annotations
 
+import csv
+from pathlib import Path
+
 from pydantic import BaseModel, ConfigDict
 
 
@@ -61,6 +64,11 @@ class MetricKey(BaseModel):
         return "/".join(
             level for level in (self.prefix, self.view, self.filter_name, base) if level
         )
+
+    @property
+    def is_headline(self) -> bool:
+        """Whether the value covers the whole scene at every range: no filter slice, no window."""
+        return not self.filter_name and not self.range_suffix
 
     def update_keys(
         self,
@@ -192,6 +200,19 @@ class MetricReport:
             )
         return self._metrics[key]
 
+    def headline(self) -> MetricReport:
+        """
+        The part of the report that covers the whole scene at every range.
+
+        Returns:
+          MetricReport: The values whose key :attr:`MetricKey.is_headline`, in record order.
+        """
+        report = MetricReport()
+        for key, value in self._metrics.items():
+            if key.is_headline:
+                report.add(key, value)
+        return report
+
     def to_log_dict(self, split: str) -> dict[str, float]:
         """
         The payload Lightning's ``log_dict`` takes, every rendered name under the split.
@@ -216,6 +237,27 @@ class MetricReport:
                 )
             payload[name] = value
         return payload
+
+    def write_csv(self, path: Path, split: str) -> None:
+        """
+        Write every value to a CSV file, one row per value in record order.
+
+        A row holds the rendered log name, each level of the key in a column of its own, so a
+        slice or a range window is selected without parsing names, and the value in full
+        precision, ``nan`` for a value that is not defined.
+
+        Args:
+          path: File to write. Its directory is created when missing.
+          split: The split the values were computed on, for example ``test``.
+        """
+        payload = self.to_log_dict(split)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        levels = tuple(MetricKey.model_fields)
+        with path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(("log_name", *levels, "value"))
+            for key, (log_name, value) in zip(self._metrics, payload.items(), strict=True):
+                writer.writerow((log_name, *(getattr(key, level) for level in levels), value))
 
     def __len__(self) -> int:
         """The number of reported values."""

@@ -14,7 +14,11 @@
 
 """Unit tests for the typed metric keys and the report that collects them."""
 
+import csv
+import math
+import tempfile
 import unittest
+from pathlib import Path
 
 from autoware_ml.metrics.report import MetricKey, MetricReport
 
@@ -140,6 +144,75 @@ class TestMetricReport(unittest.TestCase):
         suite.merge(first)
         with self.assertRaisesRegex(ValueError, "same key 'num_frames'"):
             suite.merge(second)
+
+    def test_headline_keeps_the_whole_scene_over_every_range(self) -> None:
+        """
+        Input: mAP for the whole scene, in a range window, in a filter slice and in both, and
+        mIoU in the grouped view.
+        Expected: the headline holds the values without a filter slice and a range window, the
+        grouped view included, in record order, and the report itself is left unchanged.
+        Check: the headline keys and a value, the length of the report.
+        """
+        whole = MetricKey(name="mAP", prefix="det3d")
+        grouped = MetricKey(name="mIoU", view="grouped", prefix="seg3d_pt")
+        report = MetricReport()
+        report.add(whole, 0.5)
+        report.add(MetricKey(name="mAP", range_suffix="0m_50m", prefix="det3d"), 0.6)
+        report.add(MetricKey(name="mAP", filter_name="corridor", prefix="det3d"), 0.7)
+        report.add(
+            MetricKey(name="mAP", range_suffix="0m_50m", filter_name="corridor", prefix="det3d"),
+            0.8,
+        )
+        report.add(grouped, 0.9)
+
+        headline = report.headline()
+
+        self.assertEqual(headline.metric_names(), (whole, grouped))
+        self.assertEqual(headline.metric_value(whole), 0.5)
+        self.assertEqual(len(report), 5)
+
+    def test_write_csv_holds_every_value_in_full_precision(self) -> None:
+        """
+        Input: a value with every key level set and one that is not a number, written to a
+        directory that does not exist yet.
+        Expected: one row per value in record order, with the log name, each level in its own
+        column, and a value that reads back as the same float.
+        Check: the rows read back from the file.
+        """
+        report = MetricReport()
+        report.add(
+            MetricKey(
+                name="mAP",
+                range_suffix="0m_50m",
+                filter_name="region_road",
+                view="grouped",
+                prefix="det3d",
+            ),
+            1.0 / 3.0,
+        )
+        report.add(MetricKey(name="mAP_car", prefix="det3d"), float("nan"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run" / "test_metrics.csv"
+            report.write_csv(path, "test")
+            with path.open(encoding="utf-8", newline="") as file:
+                full, undefined = csv.DictReader(file)
+
+        self.assertEqual(float(full.pop("value")), 1.0 / 3.0)
+        self.assertEqual(
+            full,
+            {
+                "log_name": "test/det3d/grouped/region_road/mAP_0m_50m",
+                "name": "mAP",
+                "range_suffix": "0m_50m",
+                "filter_name": "region_road",
+                "view": "grouped",
+                "prefix": "det3d",
+            },
+        )
+        self.assertEqual(undefined["log_name"], "test/det3d/mAP_car")
+        self.assertEqual(undefined["range_suffix"], "")
+        self.assertTrue(math.isnan(float(undefined["value"])))
 
 
 if __name__ == "__main__":
