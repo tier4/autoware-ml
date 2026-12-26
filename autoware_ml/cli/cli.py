@@ -564,8 +564,10 @@ def test(
             "++trainer.precision=32-true",
         ]
     if artifacts_dir is not None:
+        # Quoted, as a path may hold characters of Hydra's override grammar.
+        quoted_dir = str(artifacts_dir).replace("'", "\\'")
         hydra_overrides += [
-            f"+callbacks.deployed_inference.artifacts_dir={artifacts_dir}",
+            f"+callbacks.deployed_inference.artifacts_dir='{quoted_dir}'",
             "+callbacks.deployed_inference.plugin_libraries=${deploy.tensorrt.plugin_libraries}",
         ]
     primary_checkpoint = weights[-1]

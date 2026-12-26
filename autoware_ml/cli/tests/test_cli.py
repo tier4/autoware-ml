@@ -783,13 +783,18 @@ class TestDeployedOptions(unittest.TestCase):
     """The options of ``autoware-ml test`` that evaluate the deployed function of the model."""
 
     def setUp(self) -> None:
-        """Create the artifacts of a deploy run, with an engine in its exports."""
+        """Create the artifacts of a deploy run, with an engine in its exports and a plugin library.
+
+        The path of the exports holds characters of Hydra's override grammar.
+        """
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.artifacts = directory.name
-        self.engines = f"{self.artifacts}/exports"
-        Path(self.engines).mkdir()
+        self.engines = f"{self.artifacts}/lr=0.1, it's (1)/exports"
+        Path(self.engines).mkdir(parents=True)
         engine_path(self.engines, "graph").touch()
+        self.library = f"{self.artifacts}/plugins.so"
+        Path(self.library).touch()
 
     def _invoke(self, *options: str) -> tuple[Result, MagicMock]:
         """Run the test command up to its entrypoint.
@@ -815,7 +820,7 @@ class TestDeployedOptions(unittest.TestCase):
             and the precision.
         """
         extra_args = [
-            "deploy.tensorrt.plugin_libraries=[plugins.so]",
+            f"deploy.tensorrt.plugin_libraries=[{self.library}]",
             "datamodule.test_dataloader.batch_size=4",
             "trainer.precision=bf16-mixed",
         ]
@@ -825,7 +830,7 @@ class TestDeployedOptions(unittest.TestCase):
                 {
                     "backend": "tensorrt",
                     "artifacts_dir": self.engines,
-                    "plugin_libraries": ["plugins.so"],
+                    "plugin_libraries": [self.library],
                 },
             ),
             (["--deployed", "torch"], {"backend": "torch"}),

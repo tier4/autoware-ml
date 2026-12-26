@@ -168,10 +168,12 @@ class TestDeployedInference(unittest.TestCase):
         Input: the ``tensorrt`` backend with a directory, and a plugin library or a null, which
             the deploy config accepts too.
         Expected: the runner gets the directory, the device of the model and the library or
-            none, and the test step runs it.
-        Check: the arguments of the runner and ``run_deployed``.
+            none, the test step runs it, and the sum the model still held is reset.
+        Check: the arguments of the runner, ``run_deployed`` and the sum.
         """
-        for configured, loaded in ((["plugins.so"], ["plugins.so"]), (None, ())):
+        library = tempfile.NamedTemporaryFile(suffix=".so")
+        self.addCleanup(library.close)
+        for configured, loaded in (([library.name], (library.name,)), (None, ())):
             with (
                 self.subTest(configured=configured),
                 patch.object(deployed_inference, "TensorRTDeploymentRunner") as runner_type,
@@ -181,18 +183,68 @@ class TestDeployedInference(unittest.TestCase):
                 callback.on_test_start(MagicMock(), model)
                 runner_type.assert_called_once_with(ANY, "exports", torch.device("cpu"), loaded)
                 self.assertIs(model.run_deployed, runner_type.return_value.run)
+                self.assertEqual(model._sum, 0.0)
 
-    def test_a_model_without_graphs_is_refused(self) -> None:
-        """Test that a model with nothing to deploy is named.
+    def test_wrong_settings_are_refused_when_the_callback_is_built(self) -> None:
+        """Test that settings no engine can run with fail before the test starts.
 
-        Input: a model that declares no graphs.
+        Input: ``tensorrt`` without a directory, with a bare path in place of the list of plugin
+            libraries, and with a library that does not exist.
+        Expected: an error that names the setting or the library.
+        Check: the error messages.
+        """
+        for settings, error, message in (
+            ({}, ValueError, "needs artifacts_dir"),
+            (
+                {"artifacts_dir": "exports", "plugin_libraries": "/x/plugins.so"},
+                ValueError,
+                "plugin_libraries must be a list",
+            ),
+            (
+                {"artifacts_dir": "exports", "plugin_libraries": ["/x/plugins.so"]},
+                FileNotFoundError,
+                "/x/plugins.so",
+            ),
+        ):
+            with self.subTest(settings=settings), self.assertRaisesRegex(error, message):
+                DeployedInference("tensorrt", **settings)
+
+    def test_a_model_that_cannot_be_scored_is_refused(self) -> None:
+        """Test that a model without a deployed function to score is named.
+
+        Input: a model that declares no graphs, and one that does not decode their outputs.
         Expected: a ValueError before the first batch.
-        Check: the error message.
+        Check: the error messages.
+        """
+        for method, replacement, message in (
+            ("deployment_graphs", lambda model: None, "declares no deployment graphs"),
+            (
+                "decode_deployed_outputs",
+                ModuleBaseModel.decode_deployed_outputs,
+                r"does not implement decode_deployed_outputs\(\)",
+            ),
+        ):
+            with (
+                self.subTest(method=method),
+                patch.object(_RunningSumModel, method, replacement),
+                self.assertRaisesRegex(ValueError, f"_RunningSumModel {message}"),
+            ):
+                _run_test(_RunningSumModel(), DeployedInference("torch"))
+
+    def test_a_failed_test_leaves_no_deployed_run_behind(self) -> None:
+        """Test that the next test of the model runs ``forward()`` again.
+
+        Input: a model whose decoding raises in the first batch.
+        Expected: the error, and no deployed run on the model.
+        Check: ``run_deployed``.
         """
         model = _RunningSumModel()
-        model.deployment_graphs = lambda: None
-        with self.assertRaisesRegex(ValueError, "_RunningSumModel declares no deployment graphs"):
+        failure = patch.object(
+            _RunningSumModel, "decode_deployed_outputs", side_effect=RuntimeError("no box")
+        )
+        with failure, self.assertRaisesRegex(RuntimeError, "no box"):
             _run_test(model, DeployedInference("torch"))
+        self.assertIsNone(model.run_deployed)
 
     @REQUIRES_CUDA
     def test_each_backend_runs_its_own_graphs(self) -> None:

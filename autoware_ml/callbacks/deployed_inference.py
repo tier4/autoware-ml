@@ -28,6 +28,7 @@ from autoware_ml.deployment.backends.tensorrt_deployment_runner import (
 from autoware_ml.deployment.graphs import run_deployment_in_torch
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.types.deployment import DeploymentBackend
+from autoware_ml.utils.tensorrt_plugins import resolve_tensorrt_plugin_libraries
 
 logger = logging.getLogger(__name__)
 
@@ -52,11 +53,18 @@ class DeployedInference(L.Callback):
             backend: The backend, a ``DeploymentBackend`` or its string value.
             artifacts_dir: Directory of the ``<graph name>.engine`` files, for ``tensorrt`` only.
             plugin_libraries: The TensorRT plugin libraries the engines were built with, if any.
+
+        Raises:
+            ValueError: When ``tensorrt`` comes without a directory, or ``plugin_libraries`` is not
+                a list of paths.
+            FileNotFoundError: When a plugin library does not exist.
         """
         super().__init__()
         self._backend = DeploymentBackend(backend)
         self._artifacts_dir = artifacts_dir
-        self._plugin_libraries = plugin_libraries or ()
+        self._plugin_libraries = resolve_tensorrt_plugin_libraries(plugin_libraries)
+        if self._backend is DeploymentBackend.TENSORRT and artifacts_dir is None:
+            raise ValueError("The 'tensorrt' backend needs artifacts_dir, where the engines are.")
 
     def on_test_start(self, trainer: L.Trainer, pl_module: ModuleBaseModel) -> None:
         """Give the model its deployed function and reset the state it keeps between frames.
@@ -66,8 +74,9 @@ class DeployedInference(L.Callback):
             pl_module: The model, which the trainer has moved to its device.
 
         Raises:
-            ValueError: When the model declares no deployment graphs.
-            FileNotFoundError: When an engine or a plugin library does not exist.
+            ValueError: When the model declares no deployment graphs or cannot decode their
+                outputs.
+            FileNotFoundError: When an engine does not exist.
         """
         # Declared here and not earlier: a graph may hold copies made on the model's device.
         deployment = pl_module.deployment_declaration()
@@ -75,6 +84,11 @@ class DeployedInference(L.Callback):
             raise ValueError(
                 f"{type(pl_module).__name__} declares no deployment graphs, so there is no "
                 "deployed function to test."
+            )
+        if type(pl_module).decode_deployed_outputs is ModuleBaseModel.decode_deployed_outputs:
+            raise ValueError(
+                f"{type(pl_module).__name__} does not implement decode_deployed_outputs(), so the "
+                "outputs of its deployed function cannot be scored."
             )
         if self._backend is DeploymentBackend.TENSORRT:
             pl_module.run_deployed = TensorRTDeploymentRunner(
@@ -95,5 +109,17 @@ class DeployedInference(L.Callback):
         Args:
             trainer: The trainer, unused.
             pl_module: The model.
+        """
+        pl_module.run_deployed = None
+
+    def on_exception(
+        self, trainer: L.Trainer, pl_module: ModuleBaseModel, exception: BaseException
+    ) -> None:
+        """Let the test step run ``forward()`` again after a test that failed.
+
+        Args:
+            trainer: The trainer, unused.
+            pl_module: The model.
+            exception: What ended the test, unused.
         """
         pl_module.run_deployed = None
