@@ -36,6 +36,13 @@ filter_attributes:
   - [motorcycle, cycle_state.without_rider]
   - [motorcycle, motorcycle_state.without_rider]
 
+# One pinhole geometry every camera is served in: 3x3 intrinsics in pixels of the stored images.
+# The stored intrinsics are the projection matrix of the calibration file of each vehicle, and the
+# vehicles of a platform do not have to agree on it; a camera that differs is resampled when it is
+# loaded. null, the default, serves every camera with its stored intrinsics. With it set, the ego
+# vehicle polygons below are those of the target geometry.
+camera_target_intrinsics: null
+
 # Regions of the raw images where the ego vehicle occludes a camera, for every database and
 # camera: [[x0, y0], [x1, y1], ...] polygons in normalized raw-image coordinates. A database is
 # named without its version (db_j6gen2) or with it (db_j6gen2_v11), which replaces the unversioned
@@ -80,16 +87,22 @@ datasets:
 
           filter_attributes: ${filter_attributes}
 
+        # Downscaled at decode time: the steps below would otherwise allocate every camera at its
+        # stored resolution as float32.
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
+
+          cover_size: ${image_size}
+          target_intrinsics: ${camera_target_intrinsics}
 
         # The reference T4 recipe shuffles the camera order of every training frame.
         - _target_: autoware_ml.transforms.camera.permutation.ShuffleCameraOrder
           _convert_: all
 
-        # The polygons are drawn on the raw images, so both run before the image augmentation;
-        # they match the cameras by name, so the shuffle above does not matter. The boxes are
-        # dropped before the 2D projection, so the 2D head does not learn them either.
+        # The polygons are normalized to the whole image, so both run before the crop, flip and
+        # rotation of the image augmentation; the downscale of the loader keeps them on the same
+        # part of the image. They match the cameras by name, so the shuffle above does not matter.
+        # The boxes are dropped before the 2D projection, so the 2D head does not learn them either.
         - _target_: autoware_ml.transforms.camera.masking.MaskEgoVehicle
           _convert_: all
 
@@ -100,7 +113,8 @@ datasets:
 
           polygons: ${ego_vehicle_polygons}
 
-        # +-0.02 around the scale at which a camera covers 480x640, whatever its resolution.
+        # +-0.02 around the scale at which a camera covers 480x640, whatever its resolution;
+        # the loader already covers it, so the factor is drawn around one.
         - _target_: autoware_ml.transforms.camera.resize.ResizeCropFlipRotImage
           _convert_: all
 
@@ -152,8 +166,12 @@ datasets:
 
           max_absolute_speed: 150.0 # m/s, 540 km/h
 
+        # Downscaled as in training, so the model is evaluated with the filter it was trained with.
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
+
+          cover_size: ${image_size}
+          target_intrinsics: ${camera_target_intrinsics}
 
         # The deployed node paints the same regions black, so the model is evaluated on the
         # images it is given in the car. The boxes stay: the metrics score every box.
