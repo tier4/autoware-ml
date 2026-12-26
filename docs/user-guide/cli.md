@@ -45,6 +45,17 @@ autoware-ml train --config-name <config_path> [--weights <path> ...] [--skip-mis
 
 All remaining arguments are passed to Hydra as overrides. See [Configuration](configuration.md) for details.
 
+**Several trainings in one command** (Hydra multirun): with `-m`, a comma-separated override trains one job per value, one after the other in the same process, each in its own MLflow run and Hydra directory (see [test](#test) for where those directories are). Every job runs on one device, so a multirun needs `trainer.devices=1`:
+
+```bash
+autoware-ml train -m \
+    --config-name <task>/<model>/<config> \
+    trainer.devices=1 \
+    seed=0,1,2
+```
+
+With `--resume-checkpoint` a multirun also needs `--new-run`: every job then starts from that same checkpoint in a fresh run, since several jobs cannot continue one source run.
+
 Resuming with a modified configuration is supported: the current config is authoritative for training, callback settings such as early-stopping patience take their configured values, and MLflow keeps the originally logged params (they are immutable) - every changed key is reported in a startup warning and in the run's `param_drift` tag, and the config artifact records the exact resumed configuration.
 
 **Examples:**
@@ -145,6 +156,17 @@ autoware-ml test \
     --weights mlruns/ptv3_seg3d/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_50e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt \
     --weights mlruns/ptv3/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_30e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt
 ```
+
+**Several cases in one command** (Hydra multirun): with `-m`, a comma-separated override runs one job per value, one after the other in the same process. Every job gets its own MLflow run and its own Hydra directory, `<working_dir>/tasks/<experiment_group_name>/<experiment_name>/_hydra/multirun/<date>/<time>/<job number>`, which is outside `mlruns/`, so a copy of `mlruns/` does not hold the job logs and Hydra config dumps:
+
+```bash
+autoware-ml test -m \
+    --config-name <task>/<model>/<config> \
+    --weights <path> \
+    seed=0,1,2
+```
+
+`--multirun` and a `hydra.mode=MULTIRUN` override do the same; a `hydra.mode` set in a config file does not start a multirun through the CLI. Every job runs on one device: Lightning starts the processes of further devices with the command line of the whole sweep, so a job whose trainer uses more than one device stops with an error. `test` runs on one device unless `--use-config-devices` is given.
 
 ## visualize
 

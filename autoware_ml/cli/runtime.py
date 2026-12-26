@@ -31,6 +31,7 @@ from pathlib import Path
 
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
+from hydra.core.override_parser.overrides_parser import OverridesParser
 
 from autoware_ml.builders.experiment_logger_builder import build_experiment_logger
 from autoware_ml.loggers.experiment_logger import ExperimentLogger
@@ -53,7 +54,34 @@ from autoware_ml.utils.cli.helpers import adjust_argv, resolve_config_reference,
 HYDRA_CONFIG_NAME_OPTION = "--config-name"
 HYDRA_CONFIG_PATH_OPTION = "--config-path"
 HYDRA_SEARCHPATH_PREFIX = "hydra.searchpath="
+HYDRA_MULTIRUN_FLAGS = frozenset({"-m", "--multirun"})
+HYDRA_MODE_KEY = "hydra.mode"
+# The two spellings of the multirun mode that Hydra's RunMode field accepts.
+HYDRA_MULTIRUN_MODE_VALUES = frozenset({"MULTIRUN", "RunMode.MULTIRUN"})
 TASK_CONFIG_PREFIX = "tasks"
+
+
+def is_multirun(hydra_args: Sequence[str]) -> bool:
+    """Tell whether Hydra arguments start a multirun.
+
+    Args:
+        hydra_args: Hydra arguments of the command, flags and overrides.
+
+    Returns:
+        Whether they hold ``-m``, ``--multirun``, or a ``hydra.mode`` override whose last value is
+        ``MULTIRUN`` with any override prefix or quoting, or ``RunMode.MULTIRUN``. A
+        ``hydra.mode`` set in a config file is not read.
+    """
+    if any(arg in HYDRA_MULTIRUN_FLAGS for arg in hydra_args):
+        return True
+    mode_overrides = [
+        arg for arg in hydra_args if not arg.startswith("-") and HYDRA_MODE_KEY in arg
+    ]
+    mode = None
+    for override in OverridesParser.create().parse_overrides(mode_overrides):
+        if override.key_or_group == HYDRA_MODE_KEY:
+            mode = None if override.is_delete() else override.value()
+    return mode in HYDRA_MULTIRUN_MODE_VALUES
 
 
 def resolve_module_spec(module_name: str) -> ModuleSpec:
@@ -70,17 +98,23 @@ def resolve_hydra_argv(
     extra_args: Sequence[str] = (),
     hydra_overrides: Sequence[str] = (),
 ) -> list[str]:
-    """Rewrite CLI arguments into the Hydra invocation expected by scripts."""
+    """Rewrite CLI arguments into the Hydra invocation expected by scripts.
+
+    The multirun flags go before every override: Hydra's argument parser takes the overrides as
+    one positional list, which a flag between them would split.
+    """
     resolved_config_path, resolved_config_name, extra_config_overrides = resolve_config_reference(
         config_value, config_prefix
     )
     adjusted_args = adjust_argv(extra_args)
+    multirun_flags = [arg for arg in adjusted_args if arg in HYDRA_MULTIRUN_FLAGS]
     hydra_argv = [
         HYDRA_CONFIG_NAME_OPTION,
         resolved_config_name,
         HYDRA_CONFIG_PATH_OPTION,
         resolved_config_path,
-        *adjusted_args,
+        *multirun_flags,
+        *(arg for arg in adjusted_args if arg not in HYDRA_MULTIRUN_FLAGS),
     ]
     if not any(arg.startswith(HYDRA_SEARCHPATH_PREFIX) for arg in adjusted_args):
         hydra_argv.extend(extra_config_overrides)
@@ -204,13 +238,33 @@ def runtime_environment(
     The run is held while the command runs, so a command that raises closes it as failed, also
     when the stage fails before it starts recording the run.
 
+    A multirun gets no run here: its sweep composes to one config per job, and each job creates
+    its own run in its own Hydra sweep directory, as a run started from the entrypoint does.
+
     Yields:
         The environment variables binding the entrypoint to its run and Hydra directory.
+
+    Raises:
+        ValueError: If both checkpoint and checkpoints are given, a multirun would reopen the
+            source run of the resume checkpoint, or checkpoints are given outside deploy.
     """
     if checkpoint is not None and checkpoints:
         raise ValueError("Use either checkpoint or checkpoints, not both.")
 
     adjusted_args = adjust_argv(extra_args)
+    if is_multirun([*adjusted_args, *hydra_overrides]):
+        if resume_checkpoint is not None and not new_run:
+            raise ValueError(
+                "A multirun cannot continue the source run of the resume checkpoint in every "
+                "job. Pass --new-run to start every job from that checkpoint in a fresh run."
+            )
+        yield {
+            AUTOWARE_ML_RUN_ID_ENV: None,
+            AUTOWARE_ML_RUN_REOPENED_ENV: None,
+            AUTOWARE_ML_HYDRA_RUN_DIR_ENV: None,
+        }
+        return
+
     resolved_config_path, resolved_config_name, extra_config_overrides = resolve_config_reference(
         config_value, config_prefix
     )
