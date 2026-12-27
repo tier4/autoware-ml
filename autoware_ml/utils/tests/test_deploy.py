@@ -35,6 +35,7 @@ from autoware_ml.utils.deploy import (
     dynamic_shapes_from_spec,
     export_to_onnx,
     merge_module_onnx_cfg,
+    modify_onnx_graph,
     normalize_dynamic_shapes_for_model,
     resolve_export_specs,
     should_modify_graph,
@@ -189,6 +190,23 @@ def test_normalize_dynamic_shapes_wraps_varargs_forward() -> None:
 def test_should_modify_graph_handles_none_and_config() -> None:
     assert should_modify_graph(None) is False
     assert should_modify_graph(OmegaConf.create({"_target_": "pkg.Modifier"})) is True
+
+
+def _append_to_stem(onnx_path: Path, text: str) -> Path:
+    return onnx_path.with_stem(onnx_path.stem + text)
+
+
+def test_modify_onnx_graph_applies_one_modifier_or_named_ones_in_config_order() -> None:
+    """Each named modifier gets the path the one before it returned."""
+    first, second = (
+        {"_target_": f"{__name__}._append_to_stem", "_partial_": True, "text": text}
+        for text in ("_first", "_second")
+    )
+    onnx_path = Path("head.onnx")
+
+    assert modify_onnx_graph(onnx_path, OmegaConf.create(first)) == Path("head_first.onnx")
+    named = OmegaConf.create({"first": first, "second": second})
+    assert modify_onnx_graph(onnx_path, named) == Path("head_first_second.onnx")
 
 
 def test_merge_module_onnx_cfg_overlays_shared_and_module_settings() -> None:

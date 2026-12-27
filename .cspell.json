@@ -265,6 +265,7 @@
     "objs",
     "occl",
     "onnxconverter",
+    "onnxkata",
     "onnxruntime",
     "onnxscript",
     "onnxsim",
