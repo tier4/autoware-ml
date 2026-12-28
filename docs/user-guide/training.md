@@ -65,7 +65,9 @@ autoware-ml test --config-name <task>/<model>/<config> \
     --weights mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/checkpoints/best.ckpt
 ```
 
-The test command creates a dedicated MLflow run linked to the source training run.
+The test command creates a dedicated MLflow run linked to the source training run. The run logs the
+headline metrics and keeps every value in `test_metrics.csv`, see
+[Test Results](mlflow.md#test-results).
 
 ## Common Overrides
 

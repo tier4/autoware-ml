@@ -42,9 +42,32 @@ Training runs automatically log:
 - **Artifacts**: Resolved config snapshots, run metadata, saved checkpoints, and deploy exports
 - **System metrics**: CPU, memory and GPU usage while the stage runs
 
-Testing and deployment create separate runs in the same experiment and keep lineage to the source training run. Testing runs also log system metrics. Deployment runs also log exported ONNX and TensorRT artifacts.
+Testing and deployment create separate runs in the same experiment and keep lineage to the source training run. Testing runs also log system metrics and their full results as `test_metrics.csv`, see [Test Results](#test-results). Deployment runs also log exported ONNX and TensorRT artifacts.
 
 A run ends `FINISHED` when its stage returns and `FAILED` when anything after its creation raises, for training, testing and deployment alike.
+
+### Test Results
+
+A test run computes tens of thousands of metric values: every metric of every suite, repeated for each filter slice and each range window. MLflow gets the headline values only, the ones that cover the whole scene at every range, such as `test/det3d/mAP` and `test/det3d/mAP_car`. All of them, the headline values included, are in `test_metrics.csv` in the artifacts of the run, one row per value:
+
+| Column         | Content                                                                             |
+| -------------- | ----------------------------------------------------------------------------------- |
+| `log_name`     | full name, for example `test/det3d/region_road/mAP_0m_50m`                          |
+| `name`         | name of the metric, for example `mAP`                                               |
+| `range_suffix` | range window, for example `0m_50m`, empty for every range                           |
+| `filter_name`  | filter slice, for example `region_road`, empty for the whole scene                  |
+| `view`         | class view inside the suite, for example `grouped`, empty for the trained classes   |
+| `prefix`       | prefix of the suite, for example `det3d`                                            |
+| `value`        | the value in full precision, `nan` when it is not defined, such as an absent class  |
+
+```python
+import polars as pl
+
+results = pl.read_csv("<artifact_dir>/test_metrics.csv", schema_overrides={"value": pl.Float64})
+road = results.filter(pl.col("filter_name") == "region_road", pl.col("name") == "mAP")
+```
+
+A test without an experiment logger writes the file to its `experiment_run_dir`. Validation logs every value to MLflow and writes no file.
 
 ## Using the UI
 
@@ -127,5 +150,6 @@ under the same `mlruns/` root:
 - `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/hydra/`: Hydra scratch directory and local command outputs
 - `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/`: Run-owned MLflow artifacts
 - `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/run_metadata.json`: Run metadata used to preserve lineage across train, test, and deploy
+- `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/test_metrics.csv`: Every metric value of a test run
 
 To back up experiments completely, copy `mlruns/`.

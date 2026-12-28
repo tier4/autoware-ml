@@ -88,6 +88,11 @@ sequenceDiagram
     M->>L: log under val/prefix/key
 ```
 
+A validation epoch logs every value of the report. A test epoch writes the whole report to
+`test_metrics.csv` and logs only its headline: the values without a filter slice and a range window.
+The cost of the experiment logger grows with the number of keys, and the slices and windows make up
+most of them. See [Test Results](../user-guide/mlflow.md#test-results) for the file.
+
 ## Built-in suites
 
 Each piece of state is registered with `add_state(name, default, dist_reduce_fx)`, the reduce
@@ -157,7 +162,7 @@ value travels with a typed `MetricKey` that names the suite `prefix`, the taxono
 `filter_name`, the metric `name` and the `range_suffix`, and renders them as
 `{prefix}/{view}/{filter_name}/{name}_{range_suffix}` with the empty levels left out. The suite
 places each metric's keys in the filter slice and range window it evaluated, the model places each
-suite's keys under its prefix, and the key is logged as `{split}/{rendered key}`, for example
+suite's keys under its prefix, and the key is reported as `{split}/{rendered key}`, for example
 `test/det3d/region_road/mAP_0m_50m`. A report rejects a duplicate key at every level and the log
 payload rejects two keys that render to one name, so two metrics, two filters or two suites can
 never silently overwrite each other. A value is read back by its key, `report.metric_value(MetricKey(...))`,
@@ -476,7 +481,8 @@ new metric family that needs new state is a new suite, which implements `update`
 
 Losses are means, so a mean across GPUs is correct. Metrics are not always linear, so each state
 declares how it combines and torchmetrics applies it before computing. After sync the state is
-identical on every rank, so the result is logged without `sync_dist`.
+identical on every rank, so the result is logged without `sync_dist` and rank zero alone writes the
+results file of a test.
 
 !!! note "Distributed eval padding"
     `autoware-ml test` runs on a single device by default, so there is no padding and the metrics

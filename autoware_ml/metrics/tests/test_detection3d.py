@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import unittest
+from types import SimpleNamespace
 
 from jaxtyping import Shaped
 import numpy as np
@@ -142,6 +143,8 @@ class _DummyDetection3DModel(MetricEvalMixin):
     def __init__(self, metric_suites: list[Detection3DMetricSuite]) -> None:
         super().__init__(metric_suites=metric_suites)
         self.logged_metrics: list[dict[str, float]] = []
+        # Any rank but zero, which writes no results file.
+        self.trainer = SimpleNamespace(is_global_zero=False)
 
     @property
     def device(self) -> torch.device:
