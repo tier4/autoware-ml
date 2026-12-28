@@ -80,10 +80,15 @@ class ImageGTBatch(NamedTuple):
           ImageGTBatch: Collated images GT batch, or None if the sequence is empty.
 
         Raises:
-          ValueError: If only some of the samples carry depth images or calibration statuses.
+          ValueError: If the images of a sample are not float32, or only some of the samples carry
+            depth images or calibration statuses.
         """
         if len(images_gt_samples) == 0:
             return None
+
+        for sample in images_gt_samples:
+            if sample.images.dtype != torch.float32:
+                raise ValueError(f"The models read float32 images, got {sample.images.dtype}.")
 
         # Stack the per-camera tensors of every sample along a new leading batch dimension,
         # so every field is laid out as (batch_size, num_cameras, ...).

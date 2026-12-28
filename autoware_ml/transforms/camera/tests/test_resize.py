@@ -370,6 +370,32 @@ class TestPadMultiViewImage(CameraImageDataTestCase):
         self.assert_augmentation_matrices_match_intrinsics(camera_image_data)
         self.assert_projection_is_consistent(camera_image_data)
 
+    def test_pads_uint8_images_with_whole_values_only(self) -> None:
+        """Test that uint8 images are padded exactly or not at all.
+
+        Input: uint8 images of value 100, padded with 255, with 0.5 and with 256.
+        Expected: 255 fills the padding and the images stay uint8. The others raise, as casting
+        them would pad with another value.
+        """
+        sample = self.build_multi_task_gt_sample()
+        assert sample.camera_image_data is not None
+        uint8_images = torch.full_like(sample.camera_image_data.images, 100, dtype=torch.uint8)
+        sample = sample._replace(
+            camera_image_data=sample.camera_image_data.model_copy(update={"images": uint8_images})
+        )
+
+        output = PadMultiViewImage(size=[64, 48], pad_value=255.0)(sample)
+
+        assert output.camera_image_data is not None
+        images = output.camera_image_data.images
+        self.assertEqual(images.dtype, torch.uint8)
+        self.assertTrue(torch.all(images[:, :, : self.image_height] == 100))
+        self.assertTrue(torch.all(images[:, :, self.image_height :] == 255))
+        for pad_value in (0.5, 256.0):
+            with self.subTest(pad_value=pad_value):
+                with self.assertRaisesRegex(ValueError, "whole number in .0, 255."):
+                    PadMultiViewImage(size=[64, 48], pad_value=pad_value)(sample)
+
     def test_smaller_target_size_raises(self) -> None:
         """Test that padding to a smaller size than the images raises ValueError."""
         sample = self.build_multi_task_gt_sample()

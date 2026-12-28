@@ -356,7 +356,8 @@ class MaskEgoVehicle(BaseTransform):
                 camera to mask, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized
                 raw-image coordinates, see :class:`EgoVehicleRegions`.
             fill_value: Value of the masked pixels, one for every channel or one per channel,
-                in the range the images are loaded in. Zero, the default, paints them black.
+                in the range of the images: whole numbers in [0, 255] before
+                ``ConvertImagesToFloat``. Zero, the default, paints them black.
 
         Raises:
             ValueError: If a polygon is malformed, see :func:`normalize_polygon`, or
@@ -384,7 +385,8 @@ class MaskEgoVehicle(BaseTransform):
 
         Raises:
             ValueError: If a camera to mask already carries an image augmentation, or
-                ``fill_value`` has neither one value nor one per channel of the images.
+                ``fill_value`` has neither one value nor one per channel of the images, or does
+                not fit uint8 images.
         """
         found = self.regions.masked_cameras(model_gt_sample, type(self).__name__)
         if found is None:
@@ -402,6 +404,7 @@ class MaskEgoVehicle(BaseTransform):
                 f"fill_value has {self.fill_value.numel()} values, but the images have "
                 f"{num_channels} channels: give one value, or one per channel."
             )
+        self._validate_fill_values(self.fill_value, images.dtype)
         height, width = images.shape[-2:]
         fill_value = self.fill_value.to(images.dtype).reshape(-1, 1)
         for index, name in cameras:

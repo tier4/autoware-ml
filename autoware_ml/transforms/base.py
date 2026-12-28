@@ -21,7 +21,9 @@ pipelines and provides sequential composition helpers.
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
+from jaxtyping import Float32
 import numpy as np
+import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 
@@ -55,12 +57,15 @@ class BaseTransform(ABC):
 
     Class Attributes (override in subclasses):
         _required_keys: Fields of the sample that must be set before the transform runs.
+        _required_image_dtype: Type the camera images must have before the transform runs, None
+            to take every type. A transform that sets it requires ``camera_image_data`` too.
         stream_consistent: Whether the transform augments every frame of a stream alike, see
             :meth:`transform_in_stream`. A transform without it draws for every frame alone,
             also inside a stream.
     """
 
     _required_keys: Sequence[str] = ()
+    _required_image_dtype: torch.dtype | None = None
     stream_consistent: bool = False
 
     def __init__(self, probability: float | None = None) -> None:
@@ -75,10 +80,11 @@ class BaseTransform(ABC):
     def __call__(
         self, model_gt_sample: ModelGTSample, random_state: np.random.RandomState | None = None
     ) -> ModelGTSample:
-        """Execute transform with probability and key validation.
+        """Execute transform with probability and input validation.
 
         Order of operations:
-            1. Validate required keys (raises KeyError if any missing)
+            1. Validate required keys (raises KeyError if any missing) and the type of the
+               images (raises ValueError if it is not the required one)
             2. Check probability (skip if not triggered)
             3. Execute the actual transform
 
@@ -91,8 +97,9 @@ class BaseTransform(ABC):
         Returns:
             Updated ModelGTSample.
         """
-        # 1. Validate required keys (raises error if any missing)
+        # 1. Validate the inputs, also of a sample the transform skips
         self._validate_required_keys(model_gt_sample)
+        self._validate_required_image_dtype(model_gt_sample)
 
         # 2. Check probability (skip if not triggered), drawn from the stream when there is one
         if not self._should_apply(random_state):
@@ -135,6 +142,58 @@ class BaseTransform(ABC):
         for key in self._required_keys:
             if getattr(model_gt_sample, key) is None:
                 raise KeyError(f"{self.__class__.__name__}: Missing required key '{key}'")
+
+    def _validate_required_image_dtype(self, model_gt_sample: ModelGTSample) -> None:
+        """Raise ``ValueError`` when the images do not have the type the transform requires.
+
+        Args:
+            model_gt_sample: ModelGTSample instance validated before transform execution.
+
+        Raises:
+            ValueError: If the transform requires a type and the images have another one.
+        """
+        if self._required_image_dtype is None:
+            return
+        # This is checked in the _validate_required_keys()
+        image_dtype = (
+            model_gt_sample.camera_image_data.images.dtype  # type: ignore[reportOptionalMemberAccess]
+        )
+        if image_dtype != self._required_image_dtype:
+            raise ValueError(
+                f"{self.__class__.__name__}: the images must be {self._required_image_dtype}, got "
+                f"{image_dtype}. ConvertImagesToFloat converts them from uint8 to float32, once "
+                "per pipeline."
+            )
+
+    def _validate_fill_values(
+        self, fill_values: float | Float32[torch.Tensor, "..."], image_dtype: torch.dtype
+    ) -> None:
+        """Raise when fill values do not fit the images they are written to.
+
+        Images are float32, which takes every value, or uint8, where a value in unit range would
+        silently become 0.
+
+        Args:
+            fill_values: One value, or one value per channel.
+            image_dtype: Type of the images, float32 or uint8.
+
+        Raises:
+            ValueError: If the images are neither float32 nor uint8, or they are uint8 and a value
+                is not a whole number in [0, 255].
+        """
+        if image_dtype == torch.float32:
+            return
+        if image_dtype != torch.uint8:
+            raise ValueError(
+                f"{self.__class__.__name__}: the images are float32 or uint8, got {image_dtype}."
+            )
+        values = torch.as_tensor(fill_values, dtype=torch.float32)
+        if torch.any((values != values.round()) | (values < 0) | (values > 255)):
+            raise ValueError(
+                f"{self.__class__.__name__}: the images are uint8, so a fill value is a whole "
+                f"number in [0, 255], got {values.tolist()}. Scale it, or run the transform "
+                "after ConvertImagesToFloat."
+            )
 
     def _should_apply(self, random_state: np.random.RandomState | None = None) -> bool:
         """Determine if transform should be applied based on probability.

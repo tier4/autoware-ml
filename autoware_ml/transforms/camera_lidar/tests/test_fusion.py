@@ -43,7 +43,7 @@ from autoware_ml.utils.calibration import CalibrationStatus
 
 HEIGHT, WIDTH = 8, 12
 FOCAL, CENTER_X, CENTER_Y = 10.0, 6.0, 4.0
-RGB_VALUE = 100.0 / 255.0  # Images arrive in unit range from the loader
+RGB_VALUE = 100.0 / 255.0  # ConvertImagesToFloat serves unit range
 
 
 def _intrinsics(num_cameras: int) -> torch.Tensor:
@@ -609,6 +609,22 @@ class TestSaveFusionPreview(unittest.TestCase):
         self.assertTrue(np.all(rgb == 100))
         self.assertAlmostEqual(float(depth[int(CENTER_Y), int(CENTER_X)]), 5.0, places=4)
         self.assertAlmostEqual(float(intensity[int(CENTER_Y), int(CENTER_X)]), 0.2, places=4)
+
+    def test_uint8_images_raise(self) -> None:
+        """Test that images in [0, 255] are not previewed as if they were in unit range.
+
+        Input: a fused sample whose images are still uint8.
+        Expected: ValueError, and no preview is written.
+        """
+        camera_image_data = self.fused_sample.camera_image_data
+        uint8_images = torch.full_like(camera_image_data.images, 100, dtype=torch.uint8)
+        sample = self.fused_sample._replace(
+            camera_image_data=camera_image_data.model_copy(update={"images": uint8_images})
+        )
+
+        with self.assertRaisesRegex(ValueError, "must be torch.float32, got torch.uint8"):
+            SaveFusionPreview(probability=None, out_dir=self.out_dir)(sample)
+        self.assertFalse(self.out_dir.exists())
 
     def test_overlay_only_touches_pixels_with_points(self) -> None:
         transform = SaveFusionPreview(probability=1.0, out_dir=self.out_dir, alpha=1.0)

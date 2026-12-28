@@ -220,6 +220,33 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
                 with self.assertRaisesRegex(ValueError, f"{len(fill_value)} values.*3 channels"):
                     transform(self.build_frame("db_largebus_v1/uuid/0"))
 
+    def test_paints_uint8_images_with_whole_values_only(self) -> None:
+        """Test that uint8 images are painted exactly or not at all.
+
+        Input: uint8 images of value 100, a bottom-row polygon for CAM_0, and per-channel fill
+        values in [0, 255], in unit range and out of range.
+        Expected: the values in [0, 255] are painted and the images stay uint8. The others raise,
+        as casting them would paint another color.
+        """
+        sample = self.build_frame("db_largebus_v1/uuid/0")
+        uint8_images = torch.full_like(sample.camera_image_data.images, 100, dtype=torch.uint8)
+        sample = sample._replace(
+            camera_image_data=sample.camera_image_data.model_copy(update={"images": uint8_images})
+        )
+        polygons = {"db_largebus": {"CAM_0": BOTTOM_ROW}}
+
+        images = MaskEgoVehicle(polygons, [124, 116, 255])(sample).camera_image_data.images
+
+        expected = uint8_images.clone()
+        for channel, value in enumerate([124, 116, 255]):
+            expected[0, channel, -1] = value
+        self.assertEqual(images.dtype, torch.uint8)
+        self.assertTrue(torch.equal(images, expected))
+        for fill_value in ([0.485, 0.456, 0.406], [0, 0, 256], [-1, 0, 0], float("nan")):
+            with self.subTest(fill_value=fill_value):
+                with self.assertRaisesRegex(ValueError, "whole number in .0, 255."):
+                    MaskEgoVehicle(polygons, fill_value)(sample)
+
     def test_picks_the_polygons_of_the_group_of_the_frame(self) -> None:
         """Test that a frame is painted with the polygons of its own database group.
 

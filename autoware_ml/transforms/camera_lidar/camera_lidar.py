@@ -924,6 +924,7 @@ class SaveFusionPreview(BaseTransform):
     """
 
     _required_keys = ["camera_image_data"]
+    _required_image_dtype = torch.float32
 
     def __init__(
         self,

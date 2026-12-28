@@ -60,7 +60,12 @@ from torchvision.transforms import v2
 from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.bbox_2d.base_bbox2d import clip_bboxes_2d_to_image
-from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
+from autoware_ml.geometry.cameras.base_images import (
+    BaseImages,
+    CameraImagesTensor,
+    SingleCameraImageTensor,
+    compose_lidar2images,
+)
 from autoware_ml.transforms.base import BaseTransform, random_source
 from autoware_ml.types.geometry import Box2DFieldIndex
 
@@ -79,7 +84,7 @@ class ImageSpaceTransform(BaseTransform):
     @staticmethod
     def _apply_image_transform_to_camera_data(
         camera_image_data: BaseImages,
-        images: Float32[Tensor, "num_cameras num_channels height width"],
+        images: CameraImagesTensor,
         image_transforms: Float32[Tensor, "num_cameras 3 3"],
     ) -> BaseImages:
         """Rebuild camera image data whose pixels were remapped by a 2D affine.
@@ -141,7 +146,7 @@ class ImageSpaceTransform(BaseTransform):
     def apply_image_transform_to_sample(
         model_gt_sample: ModelGTSample,
         camera_image_data: BaseImages,
-        images: Float32[Tensor, "num_cameras num_channels height width"],
+        images: CameraImagesTensor,
         image_transforms: Float32[Tensor, "num_cameras 3 3"],
     ) -> ModelGTSample:
         """Rebuild a sample whose camera pixels were remapped by a 2D affine.
@@ -489,7 +494,8 @@ class PadMultiViewImage(ImageSpaceTransform):
             size: Fixed output size ``[height, width]``, exclusive with `size_divisor`.
             size_divisor: Divisor the image dimensions are rounded upward to, exclusive
                 with `size`.
-            pad_value: Constant value filling the padded pixels.
+            pad_value: Constant value filling the padded pixels, in the range of the images: a
+                whole number in [0, 255] before ``ConvertImagesToFloat``.
 
         Raises:
             ValueError: If none or both of `size` and `size_divisor` are given.
@@ -516,7 +522,8 @@ class PadMultiViewImage(ImageSpaceTransform):
             when it has some, moved along.
 
         Raises:
-            ValueError: If the images are larger than the size they are padded to.
+            ValueError: If the images are larger than the size they are padded to, or
+                ``pad_value`` does not fit uint8 images.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -524,6 +531,7 @@ class PadMultiViewImage(ImageSpaceTransform):
         )
 
         images = camera_image_data.images
+        self._validate_fill_values(self.pad_value, images.dtype)
         height, width = images.shape[-2:]
         target_height, target_width = self.resolve_padded_size(height, width)
         if target_height < height or target_width < width:
@@ -766,9 +774,7 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
 
     def _augment_images(
         self, camera_image_data: BaseImages, parameters: Sequence[ImageAugmentationParameters]
-    ) -> tuple[
-        Float32[Tensor, "num_cameras num_channels height width"], Float32[Tensor, "num_cameras 3 3"]
-    ]:
+    ) -> tuple[CameraImagesTensor, Float32[Tensor, "num_cameras 3 3"]]:
         """Augment every camera image by its given augmentation.
 
         Args:
@@ -855,9 +861,9 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
 
     def apply_augmentation(
         self,
-        image: Float32[Tensor, "num_channels height width"],
+        image: SingleCameraImageTensor,
         parameters: ImageAugmentationParameters,
-    ) -> tuple[Float32[Tensor, "num_channels height width"], Float32[Tensor, "3 3"]]:
+    ) -> tuple[SingleCameraImageTensor, Float32[Tensor, "3 3"]]:
         """Apply the sampled augmentation to a single camera image.
 
         Args:

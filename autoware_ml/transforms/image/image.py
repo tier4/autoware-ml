@@ -33,8 +33,8 @@ CONTRAST_PIVOT = 0.5
 class PhotometricDistortion(BaseTransform):
     """Apply random brightness, contrast, saturation and hue to every image.
 
-    Operates on the camera images (num_cameras, 3, H, W) in unit range, as served by the
-    loading transform. Every camera of the sample draws its own distortion.
+    Operates on the camera images (num_cameras, 3, H, W) in unit range, as served by
+    ``ConvertImagesToFloat``. Every camera of the sample draws its own distortion.
 
     Required keys:
         - camera_image_data: (num_cameras, 3, H, W) float32 RGB images in [0, 1].
@@ -44,6 +44,7 @@ class PhotometricDistortion(BaseTransform):
     """
 
     _required_keys = ["camera_image_data"]
+    _required_image_dtype = torch.float32
 
     def __init__(
         self,
