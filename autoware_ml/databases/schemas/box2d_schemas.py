@@ -32,10 +32,6 @@ from autoware_ml.databases.schemas.base_schemas import (
 )
 from autoware_ml.types.geometry import Box2DFieldIndex
 
-# A box of the records has its extent only, the leading fields of Box2DFieldIndex: the stored
-# boxes have no object center.
-NUM_BOX2D_EXTENT_FIELDS = Box2DFieldIndex.Y_MAX + 1
-
 
 @dataclass(frozen=True)
 class Box2DDatasetSchema(BaseFieldSchema):
@@ -43,9 +39,7 @@ class Box2DDatasetSchema(BaseFieldSchema):
     Dataclass to define polars schema for columns related to 2D bounding boxes.
     """
 
-    BOX2D_PARAMS = DatasetTableColumn(
-        "box2d_params", pl.Array(pl.Float32, shape=(NUM_BOX2D_EXTENT_FIELDS,))
-    )
+    BOX2D_PARAMS = DatasetTableColumn("box2d_params", pl.Array(pl.Float32, shape=(4,)))
     BOX2D_IMAGE_FRAME_ID = DatasetTableColumn("box2d_image_frame_id", pl.String)
     BOX2D_ANNOTATION_ID = DatasetTableColumn("box2d_annotation_id", pl.String)
     BOX2D_INSTANCE_ID = DatasetTableColumn("box2d_instance_id", pl.String)
@@ -75,7 +69,7 @@ class Box2DDataModel(BaseModel, DataModelInterface):
 
     model_config = ConfigDict(frozen=True, strict=True, arbitrary_types_allowed=True)
 
-    box2d_params: Float64[np.ndarray, " num_box2d_extent_fields"]
+    box2d_params: Float64[np.ndarray, "4"]
     box2d_image_frame_id: str
     box2d_annotation_id: str
     box2d_instance_id: str
@@ -84,30 +78,32 @@ class Box2DDataModel(BaseModel, DataModelInterface):
     box2d_attributes: set[str]
 
     @model_validator(mode="after")
-    def _check_extent(self) -> Box2DDataModel:
+    def _check_finite_in_float32(self) -> Box2DDataModel:
         """
-        Refuse an extent that is not four values, is not finite, also once stored in float32,
-        or is inverted.
-
-        A box of zero width or height is kept as given: whether to train or evaluate on
-        it is the decision of the task. The image bounds are the generator's to check, as it
-        knows the size of the image.
+        Refuse an extent that is not finite, also once stored in float32.
 
         Returns:
           Box2DDataModel: The validated data model.
         """
         params = self.box2d_params
-        if params.shape != (NUM_BOX2D_EXTENT_FIELDS,):
-            raise ValueError(
-                f"Box {self.box2d_annotation_id} needs (x_min, y_min, x_max, y_max), got shape "
-                f"{params.shape}."
-            )
         # The records store float32, which holds no value past its range
         if not np.isfinite(params).all() or np.abs(params).max() > np.finfo(np.float32).max:
             raise ValueError(
                 f"Box {self.box2d_annotation_id} has an extent that is not finite in float32, "
                 f"{params.tolist()}."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_corner_order(self) -> Box2DDataModel:
+        """
+        Refuse an inverted extent. A box of zero width or height is kept as given: whether to
+        train or evaluate on it is the decision of the task.
+
+        Returns:
+          Box2DDataModel: The validated data model.
+        """
+        params = self.box2d_params
         if (
             params[Box2DFieldIndex.X_MIN] > params[Box2DFieldIndex.X_MAX]
             or params[Box2DFieldIndex.Y_MIN] > params[Box2DFieldIndex.Y_MAX]
@@ -136,12 +132,12 @@ class Box2DDataModel(BaseModel, DataModelInterface):
         }
 
     @property
-    def box2d_params_fp32(self) -> Float32[np.ndarray, " num_box2d_extent_fields"]:
+    def box2d_params_fp32(self) -> Float32[np.ndarray, "4"]:
         """
         Convert the box2d_params to float32, the type the records store.
 
         Returns:
-          Float32[np.ndarray, " num_box2d_extent_fields"]: Box extent in float32.
+          Float32[np.ndarray, "4"]: Box extent in float32.
         """
         return self.box2d_params.astype(np.float32)
 

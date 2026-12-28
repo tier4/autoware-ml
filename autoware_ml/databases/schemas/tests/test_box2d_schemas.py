@@ -227,10 +227,10 @@ class TestBox2DSchema(unittest.TestCase):
                 self._record("bad_sample", boxes_2d, image_frames)
 
     def test_refuses_an_extent_it_cannot_hold(self) -> None:
-        """Test that a non-finite, inverted or misshaped extent is refused, naming the box.
+        """Test that a non-finite or inverted extent is refused, naming the box.
 
         Input: extents with a NaN, an infinity, a value past float32 either way that the
-        records would store as inf, x_min above x_max, y_min above y_max, and five values.
+        records would store as inf, x_min above x_max, and y_min above y_max.
         Expected: each refused with the annotation id in the message, instead of a box the
         tasks would read wrong.
         Check: the ValidationError and its message.
@@ -242,11 +242,24 @@ class TestBox2DSchema(unittest.TestCase):
             ("past float32, negative", [-1e39, 20.0, 10.0, 30.0]),
             ("x_min above x_max", [20.0, 20.0, 10.0, 30.0]),
             ("y_min above y_max", [10.0, 30.0, 20.0, 20.0]),
-            ("five values", [10.0, 20.0, 30.0, 40.0, 50.0]),
         )
         for name, params in cases:
             with self.subTest(case=name), self.assertRaisesRegex(ValidationError, "bad_box"):
                 self._box(params, annotation_id="bad_box")
+
+    def test_refuses_an_extent_that_is_not_four_values(self) -> None:
+        """Test that an extent of another shape than four values is refused.
+
+        Input: extents of three and of five values, and a 1 x 4 array.
+        Expected: each refused by the type of the field, naming the field.
+        Check: the ValidationError and its message.
+        """
+        for params in ([10.0, 20.0, 30.0], [10.0, 20.0, 30.0, 40.0, 50.0], [[1.0, 2.0, 3.0, 4.0]]):
+            with (
+                self.subTest(params=params),
+                self.assertRaisesRegex(ValidationError, "box2d_params"),
+            ):
+                self._box(params)
 
 
 if __name__ == "__main__":
