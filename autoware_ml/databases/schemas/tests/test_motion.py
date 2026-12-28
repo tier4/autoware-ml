@@ -82,6 +82,7 @@ def _record(motion: MotionDataModel | None) -> DatasetRecord:
         image_frames=None,
         category_mapping=None,
         boxes_3d=None,
+        boxes_2d=None,
         motion=motion,
     )
 
@@ -182,6 +183,7 @@ class TestMotionRecordTable(unittest.TestCase):
             image_frames=None,
             category_mapping=None,
             boxes_3d=None,
+            boxes_2d=None,
         )
 
         self.assertIsNone(record.motion)
