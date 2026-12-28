@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import hashlib
-import itertools
 import logging
 import os
 import uuid
@@ -30,6 +29,7 @@ from lightning.pytorch.callbacks import Callback, WeightAveraging
 from lightning.pytorch.trainer.states import TrainerFn
 
 from autoware_ml.anchors.anchor_builder import AnchorBuilder
+from autoware_ml.callbacks.utils import callbacks_before
 from autoware_ml.databases.base_database import BaseDatabase
 from autoware_ml.datamodule.base_dataset import BaseDataset
 from autoware_ml.datamodule.data_module import DataModule
@@ -87,9 +87,10 @@ class AnchorFilling(Callback):
         """
         if stage != TrainerFn.FITTING:
             return
-        earlier = itertools.takewhile(lambda callback: callback is not self, trainer.callbacks)
         averaging = [
-            type(callback).__name__ for callback in earlier if isinstance(callback, WeightAveraging)
+            type(callback).__name__
+            for callback in callbacks_before(trainer, self)
+            if isinstance(callback, WeightAveraging)
         ]
         if averaging:
             raise ValueError(

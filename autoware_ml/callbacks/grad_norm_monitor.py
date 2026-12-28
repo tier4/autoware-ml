@@ -20,10 +20,11 @@ from enum import StrEnum, auto
 
 from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.callbacks import Callback
-from lightning.pytorch.strategies import DeepSpeedStrategy, FSDPStrategy, ModelParallelStrategy
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from torch.nn.utils import get_total_norm
 from torch.optim import Optimizer
+
+from autoware_ml.callbacks.utils import SHARDED_STRATEGIES
 
 
 class GradNormType(StrEnum):
@@ -56,9 +57,6 @@ class GradNormType(StrEnum):
             str: Logged key.
         """
         return f"train/grad_norm_{self.value}"
-
-
-_SHARDED_STRATEGIES = (DeepSpeedStrategy, FSDPStrategy, ModelParallelStrategy)
 
 
 class GradNormMonitor(Callback):
@@ -99,7 +97,7 @@ class GradNormMonitor(Callback):
             MisconfigurationException: When the trainer runs FSDP, DeepSpeed or the
                 model-parallel strategy.
         """
-        if isinstance(trainer.strategy, _SHARDED_STRATEGIES):
+        if isinstance(trainer.strategy, SHARDED_STRATEGIES):
             raise MisconfigurationException(
                 f"{GradNormMonitor.__name__} takes the norm of the gradients held by each rank, "
                 f"which is only a shard of them under {trainer.strategy.__class__.__name__}. Use a "
