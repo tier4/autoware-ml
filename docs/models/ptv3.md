@@ -81,12 +81,10 @@ autoware-ml train \
 The PTv3 and LitePT configs train and test under `trainer.precision=bf16-mixed`.
 Override it with `trainer.precision=32-true` for an fp32 run.
 
-`spconv` has no autocast support, so under autocast its convolutions run in
-fp32. If `t4sparse` is installed (see
-[Installation](../getting-started/installation.md)), sparse convolutions run
-16-bit t4sparse kernels under autocast instead. Checkpoints are interchangeable.
-The two libraries' `indice_key` caches are incompatible, so disable autocast
-around whole stages only.
+The sparse convolutions run on [t4sparse](https://github.com/tier4/t4sparse), in 16 bit
+under autocast. t4sparse has no fp32 kernels, so without autocast (`32-true`) and on the CPU
+they run on `spconv`. Checkpoints are interchangeable. The two libraries' `indice_key` caches
+are not, so disable autocast around whole stages only.
 
 ### Activation checkpointing
 

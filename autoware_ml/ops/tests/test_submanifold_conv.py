@@ -20,6 +20,7 @@ import unittest
 import warnings
 
 import spconv.pytorch as spconv
+import t4sparse.torch
 import torch
 from spconv.pytorch.core import SparseConvTensor
 
@@ -28,16 +29,11 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     is_sparse_conv_module,
     replace_submconv3d_for_export,
 )
-from autoware_ml.ops import submanifold_conv
 from autoware_ml.ops.spconv.sparse_conv import ExportableSubMConv3d
-from autoware_ml.ops.submanifold_conv import SpconvSubMConv3d, SubMConv3d
+from autoware_ml.ops.submanifold_conv import SpconvSubMConv3d, SubMConv3d, T4SparseSubMConv3d
 from autoware_ml.utils.point_cloud.structures import Point
 
-if submanifold_conv.IS_T4SPARSE_AVAILABLE:
-    import t4sparse.torch
-
 CUDA = torch.cuda.is_available()
-T4SPARSE_ON_CUDA = CUDA and submanifold_conv.IS_T4SPARSE_AVAILABLE
 
 
 def make_sparse_tensor(
@@ -53,7 +49,7 @@ def make_sparse_tensor(
 
 
 def make_point(num_points: int, channels: int, device: torch.device, seed: int = 0) -> Point:
-    """Return a two-sample point container, sparsified, on a 64^3 grid."""
+    """Return a two-sample point container, made sparse, on a 64^3 grid."""
     generator = torch.Generator().manual_seed(seed)
     grid_coord = torch.unique(torch.randint(0, 64, (num_points, 3), generator=generator), dim=0)
     count = grid_coord.shape[0]
@@ -139,7 +135,7 @@ class TestSpconvLayer(unittest.TestCase):
         torch.testing.assert_close(self.layer(self.x).features, plain(self.x).features)
 
 
-@unittest.skipUnless(T4SPARSE_ON_CUDA, "needs t4sparse.torch and a CUDA device")
+@unittest.skipUnless(CUDA, "t4sparse's kernels need a CUDA device")
 class TestT4SparseLayer(unittest.TestCase):
     """The t4sparse flavour dispatches per call and keeps one library per indice_key."""
 
@@ -152,11 +148,11 @@ class TestT4SparseLayer(unittest.TestCase):
 
     def test_is_the_t4sparse_flavour(self) -> None:
         """
-        Input: the module with t4sparse installed.
+        Input: the layer PTv3 and LitePT build their convolutions from.
         Expected: the dispatcher binds SubMConv3d to the t4sparse subclass.
         Check: SubMConv3d is T4SparseSubMConv3d and the built layer is a t4sparse layer.
         """
-        self.assertIs(SubMConv3d, submanifold_conv.T4SparseSubMConv3d)
+        self.assertIs(SubMConv3d, T4SparseSubMConv3d)
         self.assertIsInstance(self.layer, t4sparse.torch.SubMConv3d)
 
     def test_autocast_runs_on_t4sparse_with_fp32_gradients(self) -> None:
@@ -308,7 +304,7 @@ class TestModelIntegration(unittest.TestCase):
         self.assertTrue(torch.equal(cpe_conv(block).weight.detach(), weight))
         self.assertFalse(any(isinstance(module, SubMConv3d) for module in block.modules()))
 
-    @unittest.skipUnless(T4SPARSE_ON_CUDA, "needs t4sparse.torch and a CUDA device")
+    @unittest.skipUnless(CUDA, "t4sparse's kernels need a CUDA device")
     def test_t4sparse_block_matches_the_spconv_flavour_under_autocast(self) -> None:
         """
         Input: two blocks with equal state, one on t4sparse and one with its convolution swapped for the spconv flavour, run under fp16 autocast on equal point containers, then backward.

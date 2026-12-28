@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Submanifold sparse convolution: t4sparse when installed, spconv otherwise.
+"""Submanifold sparse convolution: t4sparse, with spconv where t4sparse has no kernel.
 
 Both layers share the constructor, the KRSC weight layout and the parameter
 names, so checkpoints are interchangeable. t4sparse runs under autocast and for
@@ -21,20 +21,9 @@ names, so checkpoints are interchangeable. t4sparse runs under autocast and for
 
 from __future__ import annotations
 
-from importlib.util import find_spec
-
 from autoware_ml.ops.submanifold_conv_spconv import SpconvSubMConv3d
+from autoware_ml.ops.submanifold_conv_t4sparse import T4SparseSubMConv3d
 
-__all__ = ["IS_T4SPARSE_AVAILABLE", "SpconvSubMConv3d", "SubMConv3d"]
+__all__ = ["SpconvSubMConv3d", "SubMConv3d", "T4SparseSubMConv3d"]
 
-# find_spec on a dotted name imports the parent package, which raises when it is absent.
-IS_T4SPARSE_AVAILABLE = (
-    find_spec("t4sparse") is not None and find_spec("t4sparse.torch") is not None
-)
-
-if IS_T4SPARSE_AVAILABLE:
-    from autoware_ml.ops.submanifold_conv_t4sparse import T4SparseSubMConv3d
-
-    SubMConv3d = T4SparseSubMConv3d
-else:
-    SubMConv3d = SpconvSubMConv3d
+SubMConv3d = T4SparseSubMConv3d
