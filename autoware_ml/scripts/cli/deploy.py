@@ -49,6 +49,7 @@ from autoware_ml.utils.deploy import (
     resolve_export_specs,
     should_export_stage,
     validate_cuda_available,
+    validate_int8_export_settings,
     validate_onnx_modules_exported,
     validate_onnx_names_not_configured,
 )
@@ -142,6 +143,8 @@ def run_deploy(cfg: DictConfig) -> None:
         # Checked now, loaded by the build.
         resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt.get("plugin_libraries"))
     quantization_cfg = QuantizationConfig.from_deploy_cfg(cfg.deploy)
+    if quantization_cfg.modules:
+        validate_int8_export_settings(cfg.deploy.onnx)
     if release is None:
         logger.warning(
             "Deploying without --release — artifacts will be stamped 'unversioned' "

@@ -310,7 +310,7 @@ supported: the linked library's `getCreators` is read as its own.
 
 Engines are always built strongly typed: the builder uses exactly the precisions
 the ONNX carries and never picks its own. Choose the engine's numerics with
-`deploy.onnx.precision`.
+`deploy.onnx.precision` and [`deploy.quantization`](#int8-quantization).
 
 ## Model-Owned Export Wrappers
 

@@ -388,6 +388,8 @@ class TestDeployQuantizesTheModel(unittest.TestCase):
         """Create the config of a deploy without a logger."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        seed_hydra_runtime(Path(directory.name))
+        self.addCleanup(clear_hydra_runtime)
         self.cfg = _deploy_cfg(Path(directory.name), logger_enabled=False)
 
     def test_the_default_deploy_config_lists_every_key_and_no_module(self) -> None:
@@ -403,22 +405,47 @@ class TestDeployQuantizesTheModel(unittest.TestCase):
         self.assertEqual(section, QuantizationConfig().model_dump(mode="json"))
         self.assertEqual(section["modules"], [])
 
-    def test_an_unknown_key_is_refused_before_anything_is_built(self) -> None:
-        """Test that the section is checked with the rest of the config.
+    def test_a_wrong_config_is_refused_before_anything_is_built(self) -> None:
+        """Test that the section and the export settings it needs are checked first.
 
-        Input: a section that spells ``modules`` as ``module``.
-        Expected: a validation error naming the key, before the checkpoints are resolved.
+        Input: a section that spells ``modules`` as ``module``; a correct one with the default
+            exporter, which does not know the quantizers.
+        Expected: an error naming the key, before the checkpoints are resolved.
         Check: the error, and that the checkpoint lookup did not run.
         """
-        self.cfg.deploy.quantization = {"module": ["head"]}
+        for section, message in (
+            ({"module": ["head"]}, "module\n.*Extra inputs are not permitted"),
+            ({"modules": ["head"]}, "deploy.onnx.dynamo=false"),
+        ):
+            self.cfg.deploy.quantization = section
+            with (
+                self.subTest(section),
+                patch.object(deploy_script, "build_weight_checkpoint_paths") as paths_mock,
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                deploy_script.run_deploy(self.cfg)
+            paths_mock.assert_not_called()
+
+    def test_the_section_of_the_config_reaches_the_build(self) -> None:
+        """Test that the deploy builds with the configured section, not with the default one.
+
+        Input: a config that quantizes the ``head``.
+        Expected: the build gets this section.
+        Check: the arguments of the build.
+        """
+        self.cfg.deploy.onnx.dynamo = False
+        self.cfg.deploy.quantization = {"modules": ["head"]}
 
         with (
-            patch.object(deploy_script, "build_weight_checkpoint_paths") as checkpoint_paths_mock,
-            self.assertRaisesRegex(ValueError, "module\n.*Extra inputs are not permitted"),
+            patch.object(
+                deploy_script, "build_weight_checkpoint_paths", return_value=([], Path("best.ckpt"))
+            ),
+            patch.object(deploy_script, "_build", return_value=_built()) as build_mock,
+            patch.object(deploy_script, "_export"),
         ):
             deploy_script.run_deploy(self.cfg)
 
-        checkpoint_paths_mock.assert_not_called()
+        build_mock.assert_called_once_with(self.cfg, QuantizationConfig(modules=("head",)), [])
 
     def test_the_model_is_quantized_between_its_weights_and_its_export_specs(self) -> None:
         """Test that the deploy quantizes the built model, and only on request.

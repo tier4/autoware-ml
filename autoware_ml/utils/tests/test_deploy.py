@@ -39,6 +39,7 @@ from autoware_ml.utils.deploy import (
     resolve_export_specs,
     should_modify_graph,
     validate_onnx_modules_exported,
+    validate_int8_export_settings,
     validate_onnx_names_not_configured,
 )
 
@@ -81,6 +82,22 @@ def test_configured_names_are_refused_when_the_config_is_read() -> None:
     ):
         with pytest.raises(ValueError, match=re.escape(entry)):
             validate_onnx_names_not_configured(OmegaConf.create(cfg))
+
+
+def test_settings_that_cannot_export_int8_layers_are_refused() -> None:
+    """INT8 layers need the TorchScript exporter in every graph, and opset 19 where it is fp16."""
+    fp16 = {"dynamo": False, "opset_version": 19, "precision": "fp16"}
+    for accepted in (fp16, {"dynamo": False, "opset_version": 17}):
+        validate_int8_export_settings(OmegaConf.create({**accepted, "modules": {"head": {}}}))
+    for override, setting in (
+        ({"dynamo": True}, "deploy.onnx.dynamo=false for 'head'"),
+        ({"opset_version": 18}, "deploy.onnx.opset_version 19 or later for 'head', got 18"),
+    ):
+        modules = {"backbone": {}, "head": override}
+        with pytest.raises(ValueError, match=re.escape(setting)):
+            validate_int8_export_settings(OmegaConf.create({**fp16, "modules": modules}))
+    with pytest.raises(ValueError, match="dynamo"):  # its default is true
+        validate_int8_export_settings(OmegaConf.create({"modules": {"head": {}}}))
 
 
 def _identity_spec(dynamic_axes: dict[str, dict[int, str]] | None = None) -> ExportSpec:
