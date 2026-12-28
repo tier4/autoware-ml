@@ -23,7 +23,9 @@ import numpy as np
 import onnx
 from omegaconf import OmegaConf
 from onnx import TensorProto, helper
+import torch
 
+from autoware_ml.deployment.graphs import DeploymentGraph
 from autoware_ml.utils.deploy import build_tensorrt_engine, engine_path
 
 #: One dynamic input's profile, ``{"min_shape": ..., "opt_shape": ..., "max_shape": ...}``.
@@ -136,3 +138,25 @@ def build_engine(onnx_path: Path, input_shapes: Mapping[str, Profile]) -> Path:
     )
     build_tensorrt_engine(onnx_path, deploy_cfg, path, onnx_path.stem)
     return path
+
+
+def export_and_build_engine(graph: DeploymentGraph, artifacts_dir: Path) -> None:
+    """Export a toy graph and build its engine, for input vectors of 1 to 8 elements.
+
+    Args:
+        graph: The graph, whose module is on the CPU and takes one vector.
+        artifacts_dir: Where ``<graph name>.onnx`` and ``<graph name>.engine`` go.
+    """
+    onnx_path = artifacts_dir / f"{graph.name}.onnx"
+    torch.onnx.export(
+        graph.module,
+        (torch.ones(3),),
+        str(onnx_path),
+        input_names=list(graph.input_names),
+        output_names=list(graph.output_names),
+        dynamic_axes={name: {0: "n"} for name in (*graph.input_names, *graph.output_names)},
+        opset_version=17,
+        dynamo=False,
+    )
+    axis = {"min_shape": [1], "opt_shape": [3], "max_shape": [8]}
+    build_engine(onnx_path, {name: axis for name in graph.input_names})

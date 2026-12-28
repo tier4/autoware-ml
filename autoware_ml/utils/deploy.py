@@ -401,7 +401,8 @@ def create_tensorrt_builder_config(
         FileNotFoundError: If a plugin library is not a file.
         OSError: If a plugin library cannot be loaded.
     """
-    trt_logger = register_tensorrt_plugins(resolve_tensorrt_plugin_libraries(tensorrt_cfg))
+    libraries = resolve_tensorrt_plugin_libraries(tensorrt_cfg.get("plugin_libraries"))
+    trt_logger = register_tensorrt_plugins(libraries)
     builder = trt.Builder(trt_logger)
     # Always strongly typed: deploy.onnx.precision decides which dtypes the ONNX carries, and the
     # engine has to use them as exported rather than let the builder reassign precisions.

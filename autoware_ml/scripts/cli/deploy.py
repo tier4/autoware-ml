@@ -138,7 +138,8 @@ def run_deploy(cfg: DictConfig) -> None:
     release_to_model_version(release)  # a malformed release must fail before exporting
     validate_onnx_names_not_configured(cfg.deploy.onnx)  # before the run and the model exist
     if should_export_stage(cfg.deploy.get("tensorrt")):
-        resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt)  # checked now, loaded by the build
+        # Checked now, loaded by the build.
+        resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt.get("plugin_libraries"))
     if release is None:
         logger.warning(
             "Deploying without --release — artifacts will be stamped 'unversioned' "

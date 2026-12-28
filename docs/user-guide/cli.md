@@ -120,7 +120,7 @@ autoware-ml deploy \
 Evaluate a trained model from one or more checkpoints.
 
 ```bash
-autoware-ml test --config-name <config_path> --weights <path> [--weights <path> ...] [--use-config-devices] [hydra_overrides...]
+autoware-ml test --config-name <config_path> --weights <path> [--weights <path> ...] [--use-config-devices] [--deployed <backend>] [--artifacts-dir <path>] [hydra_overrides...]
 ```
 
 **Arguments:**
@@ -128,6 +128,8 @@ autoware-ml test --config-name <config_path> --weights <path> [--weights <path> 
 - `--config-name`: Path to config (same as used for training)
 - `--weights`: One or more `.ckpt` paths whose parameters are merged into the model for evaluation (repeatable; later checkpoints overwrite earlier ones). Every parameter must be covered by at least one checkpoint.
 - `--use-config-devices`: Evaluate on `trainer.devices` from the config. Without it, test runs on a single device for deterministic evaluation without distributed-sampler padding, and a `trainer.devices` override is ignored.
+- `--deployed`: Evaluate the deployed function of the model instead of its `forward()`, with its graphs on the engines in `--artifacts-dir` (`tensorrt`) or in PyTorch (`torch`). It runs one sample per batch without mixed precision, whatever the config says. See [Scoring an Export](deployment.md#scoring-an-export).
+- `--artifacts-dir`: Directory of the TensorRT engines, for `--deployed tensorrt` only.
 
 **Single-task example:**
 
@@ -144,6 +146,16 @@ autoware-ml test \
     --config-name detection3d/ptv3/nuscenes/voxel005_b16_30e_nuscenes_51m \
     --weights mlruns/ptv3_seg3d/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_50e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt \
     --weights mlruns/ptv3/NuScenesDataset-base-v1.0.0/nuscenes/voxel005_b16_30e_nuscenes_51m/<run_id>/artifacts/checkpoints/best.ckpt
+```
+
+**Engine example** (the engines a deploy run built from the checkpoint):
+
+```bash
+autoware-ml test \
+    --config-name <task>/<model>/<config> \
+    --weights mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/checkpoints/best.ckpt \
+    --deployed tensorrt \
+    --artifacts-dir mlruns/<experiment_group_name>/<experiment_name>/<deploy_run_id>/artifacts/exports
 ```
 
 ## visualize

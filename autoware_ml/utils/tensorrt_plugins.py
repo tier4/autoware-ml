@@ -24,7 +24,6 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 
-from omegaconf import DictConfig
 from pydantic import TypeAdapter, ValidationError
 import tensorrt as trt
 
@@ -47,20 +46,19 @@ _LOADED_PLUGIN_LIBRARIES: set[Path] = set()
 _REFUSED_PLUGIN_LIBRARIES: dict[Path, str] = {}
 
 
-def resolve_tensorrt_plugin_libraries(tensorrt_cfg: DictConfig) -> tuple[str, ...]:
-    """Return the plugin libraries a ``deploy.tensorrt`` section lists, each checked to be a file.
+def resolve_tensorrt_plugin_libraries(value: object) -> tuple[str, ...]:
+    """Return the plugin libraries a config lists, each checked to be a file.
 
     Args:
-        tensorrt_cfg: The ``deploy.tensorrt`` section.
+        value: The value of ``deploy.tensorrt.plugin_libraries``, ``None`` when it is missing.
 
     Returns:
-        The paths as listed, in order; empty when ``plugin_libraries`` is missing, null or empty.
+        The paths as listed, in order; empty when the value is null or empty.
 
     Raises:
-        ValueError: If ``plugin_libraries`` is not a list of strings.
+        ValueError: If the value is not a list of strings.
         FileNotFoundError: If a listed path is not a file.
     """
-    value = tensorrt_cfg.get("plugin_libraries")
     try:
         libraries = _PLUGIN_LIBRARIES_ADAPTER.validate_python(value) or ()
     except ValidationError as error:
