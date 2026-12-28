@@ -210,7 +210,8 @@ same `--weights`.
 The layers that stay in floating point follow `deploy.onnx.precision`. Combine INT8 with
 `fp16`: with `fp32` they take back what the INT8 layers save. fp16 scales need `opset_version`
 19 or later. The export needs the TorchScript exporter (`dynamo: false`), because the other one
-does not know the quantizers.
+does not know the quantizers. Every entry of `deploy.onnx.modules` has to meet both, whether its
+graph holds INT8 layers or not; the deploy checks this before the calibration.
 
 Which submodules keep their accuracy in INT8, and how much time they save, depends on the model.
 Score the engines with and without a submodule in the list with the

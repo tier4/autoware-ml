@@ -309,12 +309,15 @@ def validate_int8_export_settings(onnx_cfg: DictConfig) -> None:
     for module_name in onnx_cfg.get("modules") or {}:
         module_cfg = merge_module_onnx_cfg(onnx_cfg, module_name)
         if module_cfg.get("dynamo", True):
-            raise ValueError(f"INT8 layers need deploy.onnx.dynamo=false for '{module_name}'.")
+            raise ValueError(
+                "INT8 layers need 'dynamo: false', but the deploy.onnx settings of "
+                f"'{module_name}' give true."
+            )
         fp16 = resolve_onnx_precision(module_cfg) is OnnxPrecision.FP16
         if fp16 and module_cfg.opset_version < 19:
             raise ValueError(
-                "INT8 layers with precision fp16 need deploy.onnx.opset_version 19 or later for "
-                f"'{module_name}', got {module_cfg.opset_version}."
+                "INT8 layers need opset_version 19 or later with fp16, but the deploy.onnx "
+                f"settings of '{module_name}' give {module_cfg.opset_version}."
             )
 
 
