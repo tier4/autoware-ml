@@ -239,7 +239,8 @@ class BaseImages(BaseModel):
         Returns:
             Per camera, whether its image augmentation matrix differs from the identity of an
             image served as stored, see :meth:`identity_image_augmentation_matrices`. A camera
-            the loader downscaled is reported too.
+            the loader downscaled is reported too. One the loader only resampled into its
+            target geometry is not: that image is the raw image of the pipeline.
         """
         identity = torch.eye(
             4,
