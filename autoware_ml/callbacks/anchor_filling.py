@@ -96,8 +96,14 @@ class AnchorFilling(Callback):
                 f"{averaging} copy the model before {type(self).__name__} fills its anchors, list "
                 "them after it."
             )
+        if not self.builders:
+            return
         # A resumed run restores the anchors from its checkpoint after this hook
         if self.resume_checkpoint is not None:
+            logger.info(
+                f"The anchors of {list(self.builders)} come from the resumed checkpoint "
+                f"{self.resume_checkpoint}, skip building them"
+            )
             return
         pending = []
         for path, builder in self.builders.items():
@@ -105,7 +111,9 @@ class AnchorFilling(Callback):
             if not isinstance(anchors, Anchors):
                 raise TypeError(f"{path} is a {type(anchors).__name__}, not an Anchors module.")
             if not bool(anchors.ready):
-                pending.append((anchors, builder))
+                pending.append((path, anchors, builder))
+            else:
+                logger.info(f"The {path} anchors are already filled, skip building them")
         if not pending:
             return
         datamodule = trainer.datamodule
@@ -114,12 +122,13 @@ class AnchorFilling(Callback):
                 "The anchors are derived from the data, so the trainer needs a DataModule, got "
                 f"{type(datamodule).__name__}."
             )
-        for anchors, builder in pending:
+        for path, anchors, builder in pending:
             sources = self.sources(datamodule, builder)
             cache_file = self.cache_file(datamodule, builder, sources)
             if trainer.local_rank == 0:
                 self.prepare(cache_file, builder, [dataset for _, dataset in sources])
             trainer.strategy.barrier()
+            logger.info(f"Loading the {path} anchors from {cache_file}")
             anchors.fill(np.load(cache_file))
 
     def sources(
@@ -192,6 +201,7 @@ class AnchorFilling(Callback):
         if cache_file.exists():
             logger.info(f"Anchors {cache_file} already exist, skip building them")
             return
+        logger.info(f"Building the {builder.name} anchors into {cache_file}")
         anchors = np.asarray(builder.build(datasets), dtype=np.float32)
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         # Renamed into place, so a concurrent reader never sees a partial file. A plain exclusive

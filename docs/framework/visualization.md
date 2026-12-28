@@ -349,8 +349,8 @@ samples are read from the first one:
    steps, so with 1 Hz samples at 10 Hz sample `i` is logged at step `10 * i`
    and its nine stored frames at the steps after it.
 2. The kept frame becomes the current frame of a new sample. Every stored
-   frame's `lidar_sensor_to_lidar_sweep_matrix` maps the record's own frame to
-   that stored frame, so each one is re-expressed from the new current frame as
+   frame's `lidar_sensor_to_lidar_sweep_matrix` maps the point file of the
+   record's own frame to that stored frame, so each one is re-expressed from the new current frame as
    `M_X @ inv(M_F)`. The sweep loader then picks past and future sweeps around
    the new current frame exactly as it does for an annotated sample.
 3. The annotations belong to the record's frame, so the new sample has empty

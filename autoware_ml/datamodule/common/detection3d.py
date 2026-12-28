@@ -261,20 +261,24 @@ class Detection3DTask(BaseDatasetTask):
             ),
         )
 
-    def _get_traffic_cone_barrier_bbox_status(self, idx: int) -> bool | None:
+    def _get_traffic_cone_barrier_bbox_status(self, idx: int) -> bool:
         """
         Read whether traffic cones and barriers are annotated in the given record.
+
+        A record whose scenario has no status counts as annotated, so every sample carries a
+        flag: a batch collates whatever sources it mixes, and a model with partial annotations
+        supervises every class of such a sample.
 
         Args:
           idx: Index of the record.
 
         Returns:
-          bool | None: The flag, or None when the scenario of the record has no status.
+          bool: The flag, True when the scenario of the record has no status.
         """
         status = self.dataset_records_dataframe.item(
             idx, DatasetTableSchema.TRAFFIC_CONE_BARRIER_BBOX_STATUS.name
         )
-        return None if status is None else bool(status)
+        return True if status is None else bool(status)
 
     def log_dataset_info(self) -> None:
         """

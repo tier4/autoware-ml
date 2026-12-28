@@ -46,6 +46,7 @@ def _record(path: Path, i: int, t4pack_frame: T4PackFrame | None) -> LiDARPointC
         sensor_to_ego_pose_matrix=torch.eye(4),
         lidar_to_ego_pose_to_global_matrix=torch.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=torch.eye(4),
+        box3d_coordinate_to_lidar_sensor_matrix=torch.eye(4),
         t4pack_frame=t4pack_frame,
     )
 

@@ -109,6 +109,11 @@ def _boxes(num_boxes: int) -> LidarBBoxes3D:
     )
 
 
+# A half turn about z, so a frame that loses its way to its point file shows: the identity
+# would pass for it
+_PARQUET_FRAME_TO_POINT_FILE = torch.diag(torch.tensor([-1.0, -1.0, 1.0, 1.0]))
+
+
 def _lidar_frame(
     path: str, timestamp: float, to_frame: torch.Tensor | None = None
 ) -> LiDARPointCloudSample:
@@ -121,6 +126,7 @@ def _lidar_frame(
         sensor_to_ego_pose_matrix=torch.eye(4),
         lidar_to_ego_pose_to_global_matrix=torch.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=to_frame if to_frame is not None else torch.eye(4),
+        box3d_coordinate_to_lidar_sensor_matrix=_PARQUET_FRAME_TO_POINT_FILE,
     )
 
 
@@ -727,6 +733,10 @@ class TestIntermediateFrames(_PreviewTestCase):
         )
         shifts = [float(frame.lidar_sensor_to_lidar_sweep_matrix[0, 3]) for frame in frames]
         np.testing.assert_allclose(shifts, [0.0, -1.0, -2.0, 1.0, 1.4, 10.0], rtol=1e-6, atol=1e-6)
+        # The new current frame keeps its way from the frame of the parquet to its point file.
+        torch.testing.assert_close(
+            frames[0].box3d_coordinate_to_lidar_sensor_matrix, _PARQUET_FRAME_TO_POINT_FILE
+        )
         self.assertIsNone(intermediate.segmentation3d_gt_sample)
         self.assertIsNone(intermediate.image_samples)
         self.assertEqual(intermediate.frame_meta.scene_token, "scene-a")
