@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Submanifold sparse convolution on t4sparse. Importable only with ``t4sparse`` installed."""
+"""Submanifold sparse convolution on t4sparse."""
 
 from __future__ import annotations
 

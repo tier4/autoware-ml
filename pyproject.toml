@@ -39,6 +39,7 @@ dependencies = [
     "scipy==1.17.1",
     "spconv-cu120==2.3.6",
     "t4-devkit @ git+https://github.com/tier4/t4-devkit.git@v0.8.0",
+    "t4sparse[onnx,torch] @ https://github.com/tier4/t4sparse/releases/download/v0.3.0/t4sparse-0.3.0-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
     "tensorrt-cu13==10.16.0.72",
     "torch==2.14.1+cu130",
     "torchvision==0.29.1+cu130",
@@ -142,24 +143,11 @@ zensical = "*"
 [tool.pixi.feature.docs.tasks]
 docs = "zensical build --clean"
 
-# t4sparse adds support for mixed-precision convolutions. Currently available to TIER IV members only.
-[tool.pixi.feature.t4sparse.pypi-dependencies]
-t4sparse = { git = "ssh://git@github.com/tier4/t4sparse.git", tag = "v0.2.0", extras = ["torch"] }
-
-# t4sparse builds from source and links the shared CUDA runtime, so it needs the CUDA
-# compiler of the torch CUDA version (libcudart.so.13).
-[tool.pixi.feature.t4sparse.dependencies]
-cuda-nvcc = "*"
-cuda-cudart-dev = "*"
-cuda-version = "13.0.*"
-
 [tool.pixi.environments]
 # Default env is the non-dev "use" environment.
 default = { solve-group = "default" }
 # Dev env extends the default stack with contributor and docs tooling.
 dev = { features = ["dev"], solve-group = "default" }
-# Dev env plus the t4sparse sparse convolution library. Currently available to TIER IV members only.
-t4sparse = { features = ["dev", "t4sparse"], solve-group = "default" }
 # Docs env is intentionally isolated from the default CUDA/ML stack.
 docs = { features = ["docs"], solve-group = "docs", no-default-feature = true }
 
