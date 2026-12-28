@@ -52,9 +52,9 @@ class Detection3DSample(BaseModel):
       pred_labels: Class index of every predicted box.
       gt_boxes: Ground truth boxes kept by the ground truth filters, laid out as the predictions.
       gt_labels: Class index of every ground truth box.
-      ignored_gt_boxes: Ground truth boxes the evaluation leaves out, the boxes below the
-        point filter of the suite. A prediction that claims one counts neither as a true nor
-        as a false positive.
+      ignored_gt_boxes: Ground truth boxes the evaluation leaves out, the boxes in range that
+        the point filter or the observation filter of the suite drops. A prediction that claims
+        one counts neither as a true nor as a false positive.
       ignored_gt_labels: Class index of every ignored ground truth box.
       gt_ttc: Reachability time-to-collision to ego of every ground truth box in seconds,
         ``inf`` when unreachable. Present only when the suite is built with a collision
