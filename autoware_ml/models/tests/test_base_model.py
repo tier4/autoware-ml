@@ -140,6 +140,22 @@ def test_model_without_an_export_fails_loudly() -> None:
         _PointSumModel().build_export_specs(_batch_inputs())
 
 
+class TestDecodeDeployedOutputs(unittest.TestCase):
+    """Unit tests for the default of ``decode_deployed_outputs()``."""
+
+    def test_a_model_that_does_not_decode_its_deployed_outputs_says_so(self) -> None:
+        """Test that the predictions of a deployed run need the model's own decoding.
+
+        Input: a model that does not override ``decode_deployed_outputs()``.
+        Expected: NotImplementedError that names the model class and the method.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(
+            NotImplementedError, "_PointSumModel does not implement decode_deployed_outputs"
+        ):
+            _PointSumModel().decode_deployed_outputs(_batch_inputs(), {})
+
+
 def test_setup_accepts_a_streaming_datamodule_for_a_streaming_model() -> None:
     """
     Input: a streaming model set up with a StreamingDataModule.

@@ -519,6 +519,41 @@ class TestDataModuleSources(MultiSourceTestCase):
 
         self.assertEqual(len(data_module.datasets[SplitType.VAL]), 1)
 
+    def test_split_datasets_pair_every_database_with_its_bound_dataset(self) -> None:
+        """
+        Input: two sources, asked for the datasets of the training split before any setup.
+        Expected: the split is built on demand, each database next to the dataset bound to its
+            records.
+        Check: the databases in declaration order, each beside its bound dataset.
+        """
+        data_module = self.build_data_module(
+            {
+                "main": build_source(self.main_database),
+                "seg3d_gt": build_source(self.seg3d_gt_database),
+            }
+        )
+
+        pairs = data_module.split_datasets(SplitType.TRAIN)
+
+        self.assertEqual(
+            [database for database, _ in pairs], [self.main_database, self.seg3d_gt_database]
+        )
+        self.assertEqual(
+            [dataset.database_root_path for _, dataset in pairs],
+            [self.main_root, self.seg3d_gt_root],
+        )
+        self.assertTrue(all(dataset.is_bound for _, dataset in pairs))
+
+    def test_split_datasets_of_a_split_without_sources_are_empty(self) -> None:
+        """
+        Input: a datamodule whose sources declare no test dataset.
+        Expected: no pair, the anchors reading that split report the missing data.
+        Check: an empty list.
+        """
+        data_module = self.build_data_module({"main": build_source(self.main_database)})
+
+        self.assertEqual(data_module.split_datasets(SplitType.TEST), [])
+
     def test_a_split_without_sources_has_no_dataloader(self) -> None:
         """
         Input: a datamodule whose sources declare no test dataset.

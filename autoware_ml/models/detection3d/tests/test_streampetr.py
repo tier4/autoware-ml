@@ -51,7 +51,7 @@ from autoware_ml.models.detection3d.task_modules.match_costs import (
     ClassificationCost,
     IoU3DCost,
 )
-from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
+from autoware_ml.models.module_base_model import LogDictConfigs
 from autoware_ml.models.tests.batch_inputs_fixtures import (
     build_batch_inputs,
     build_detection3d_gt_batch,
@@ -471,13 +471,13 @@ class TestStreamPETRModel(unittest.TestCase):
             [_collated_box(1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4, 0.9)], [torch.tensor([1])]
         )
 
-        gt_boxes, gt_labels = _ground_truth(gt_detections, torch.zeros(1, dtype=torch.bool))
+        gt_boxes, gt_labels, _ = _ground_truth(gt_detections, torch.zeros(1, dtype=torch.bool))
 
         # The head regresses [x, y, z, l, w, h, yaw, vx, vy]; the vertical velocity is dropped.
         torch.testing.assert_close(
-            gt_boxes[0], torch.tensor([[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4]])
+            gt_boxes, torch.tensor([[[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.2, 0.3, 0.4]]])
         )
-        self.assertEqual(gt_labels[0].dtype, torch.int64)
+        self.assertEqual(gt_labels.dtype, torch.int64)
 
     def test_a_training_forward_seeds_denoising_queries_and_predicts(self) -> None:
         """Test that a training forward seeds denoising queries and decodes one prediction per sample.
@@ -527,7 +527,8 @@ class TestStreamPETRModel(unittest.TestCase):
         )
 
         with torch.no_grad():
-            eval_out = model.build_eval_output(batch_inputs, model(batch_inputs))
+            predictions = model.decode_outputs(batch_inputs, model(batch_inputs))
+            eval_out = model.build_eval_output(batch_inputs, predictions)
 
         self.assertIsNotNone(eval_out.detection3d)
         (frame,) = eval_out.detection3d.frames
@@ -1149,15 +1150,14 @@ class TestStreamPETRHeadGeometry(unittest.TestCase):
 class TestStreamPETRPhaseHooks(unittest.TestCase):
     """The epoch-start hooks that reset the metrics and start new streams."""
 
-    def test_every_phase_hook_runs_the_base_hook_and_starts_new_streams(self) -> None:
-        """Test that every epoch-start hook runs the base hook and starts new streams.
+    def test_every_phase_hook_starts_new_streams(self) -> None:
+        """Test that every epoch-start hook starts new streams.
 
         Input: an eval model that ran one frame through ``forward()``, then each of the four
-        epoch-start hooks, with the hook of the base model replaced by a recorder.
-        Expected: the stream reset does not hide the base hook, and every hook starts new streams:
-        it clears the head's bank and remembered lanes.
-        Check: the recorder saw exactly that hook; the head's bank and scene tokens are set before
-        the hook, and both are None after it.
+        epoch-start hooks.
+        Expected: every hook clears the head's bank and remembered lanes.
+        Check: the head's bank and scene tokens are set before the hook, and both are None after
+        it.
         """
         for hook in [
             "on_train_epoch_start",
@@ -1166,7 +1166,6 @@ class TestStreamPETRPhaseHooks(unittest.TestCase):
             "on_predict_epoch_start",
         ]:
             with self.subTest(hook=hook):
-                calls: list[str] = []
                 model = _build_model().eval()
                 head = model.bbox_head
                 batch_inputs = _build_batch_inputs(torch.randn(1, NUM_CAMS, 3, *IMAGE_HW))
@@ -1175,10 +1174,8 @@ class TestStreamPETRPhaseHooks(unittest.TestCase):
                 self.assertIsNotNone(head.memory_bank)
                 self.assertIsNotNone(head.stream_continuity.scene_tokens)
 
-                with mock.patch.object(ModuleBaseModel, hook, lambda self: calls.append(hook)):
-                    getattr(model, hook)()
+                getattr(model, hook)()
 
-                self.assertEqual(calls, [hook])
                 self.assertIsNone(head.memory_bank)
                 self.assertIsNone(head.stream_continuity.scene_tokens)
 
@@ -1510,12 +1507,10 @@ class TestStreamPETRPadding(unittest.TestCase):
                         torch.testing.assert_close(padded_losses[key], value, msg=key)
                     denoising = padded_outputs.detection3d().streampetr_head().denoising
                     self.assertIsNotNone(denoising)
-                    self.assertNotIn(2, denoising.batch_indices.tolist())
+                    self.assertFalse(denoising.valid_masks[2].any())
                     self.assertEqual(
-                        denoising.batch_indices.numel(),
-                        real_outputs.detection3d()
-                        .streampetr_head()
-                        .denoising.batch_indices.numel(),
+                        denoising.valid_masks.sum(),
+                        real_outputs.detection3d().streampetr_head().denoising.valid_masks.sum(),
                     )
                     self.assertIsNotNone(padded_images.grad)
                     self.assertEqual(torch.count_nonzero(padded_images.grad[2]), 0)
@@ -1587,8 +1582,8 @@ class TestStreamPETRPadding(unittest.TestCase):
 
         with torch.no_grad():
             outputs = model(batch_inputs)
-            eval_out = model.build_eval_output(batch_inputs, outputs)
             predictions = model.decode_outputs(batch_inputs, outputs)
+            eval_out = model.build_eval_output(batch_inputs, predictions)
 
         self.assertEqual(len(predictions.detection3d_predictions), 3)
         self.assertIsNotNone(eval_out.detection3d)

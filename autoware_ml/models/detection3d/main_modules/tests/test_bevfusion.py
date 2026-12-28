@@ -38,6 +38,7 @@ from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
 from autoware_ml.deployment.graphs import GraphTensor
 from autoware_ml.deployment.tests.deployment_assertions import (
     assert_deployment_reproduces_forward,
+    assert_same_detection3d_predictions,
     assert_specs_export_onnx_with_the_declared_io,
 )
 from autoware_ml.models.detection3d.encoders.bev_middle_encoder import BEVMiddleEncoder
@@ -521,7 +522,9 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
         """Test that the eval output carries the valid ground-truth boxes of every sample."""
         multi_task_outputs = self.model(self.batch_inputs)
 
-        eval_output = self.model.build_eval_output(self.batch_inputs, multi_task_outputs)
+        eval_output = self.model.build_eval_output(
+            self.batch_inputs, self.model.decode_outputs(self.batch_inputs, multi_task_outputs)
+        )
 
         self.assertIsNotNone(eval_output.detection3d)
         frames = eval_output.detection3d.frames
@@ -538,16 +541,19 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
         with self.assertRaises(ValueError):
             self.model(self._build_batch_inputs(voxels_data=None))
 
-    def test_metrics_decoding_and_eval_require_head_outputs(self) -> None:
-        """Test that every consumer of the head outputs rejects outputs without a detection head."""
+    def test_metrics_and_decoding_require_head_outputs(self) -> None:
+        """Test that the losses and the decoding reject outputs without a detection head.
+
+        Input: model outputs whose detection head outputs are unset.
+        Expected: ValueError from ``compute_metrics()`` and from ``decode_outputs()``.
+        Check: both calls raise.
+        """
         empty_outputs = ModelOutputs(detection3d_head_outputs=None)
 
         with self.assertRaises(ValueError):
             self.model.compute_metrics(self.batch_inputs, empty_outputs)
         with self.assertRaises(ValueError):
             self.model.decode_outputs(self.batch_inputs, empty_outputs)
-        with self.assertRaises(ValueError):
-            self.model.build_eval_output(self.batch_inputs, empty_outputs)
 
     def test_build_export_specs_keeps_first_sample_voxels_in_runtime_dtypes(self) -> None:
         """Test that the one-sample batch's voxels are exported as ``float32`` and ``int32``.
@@ -701,6 +707,28 @@ class TestBEVFusionDetection3DModelLidarOnly(_BEVFusionDetection3DModelTestCase)
             atol=1e-4,
         )
         self.assertEqual(list(check.deployment_outputs), ["bbox_pred", "score", "label_pred"])
+
+    def test_deployed_predictions_equal_the_predictions_of_forward(self) -> None:
+        """Test that the packed runtime tensors are decoded as forward()'s head outputs are.
+
+        Input: forward()'s head outputs of a single-sample batch, packed by
+            ``export_detection3d_outputs``, so the two decodings start from the same proposals.
+        Expected: ``decode_deployed_outputs()`` gives the predictions ``decode_outputs()``
+            gives: the same boxes, scores and labels.
+        Check: the number of samples, that the sample holds boxes, and every tensor of the
+            sample, exactly.
+        """
+        self.model.eval()
+        batch_inputs = self._build_single_sample_batch_inputs()
+        with torch.no_grad():
+            forward_outputs = self.model(batch_inputs)
+            reference = self.model.decode_outputs(batch_inputs, forward_outputs)
+            deployed = self.model.decode_deployed_outputs(
+                batch_inputs, self._runtime_tensors(forward_outputs)
+            )
+        (sample,) = deployed.detection3d_predictions
+        (expected,) = reference.detection3d_predictions
+        assert_same_detection3d_predictions(sample, expected)
 
     def test_specs_export_onnx_with_the_declared_io(self) -> None:
         """Test that the lidar graph's spec exports an ONNX with the declared inputs and outputs.

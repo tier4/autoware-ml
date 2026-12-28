@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
-from typing import Any
+from typing import Any, ClassVar
 
 import torch
 import torch.nn as nn
@@ -40,6 +40,7 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     SerializedPooling,
     SerializedPoolingMeta,
     _pooling_depth,
+    bound_rope_to_grid,
     build_patch_order,
     build_serialized_pooling_meta,
     collect_encoder_stage_points,
@@ -135,6 +136,8 @@ class PTv3BaseModel(ModuleBaseModel):
     """
 
     EXPORT_ORDER = ("z", "z-trans")
+    # Name of the encoder graph, a model with its own graph names overrides it
+    encoder_graph: ClassVar[str] = ENCODER_GRAPH
 
     def __init__(
         self,
@@ -342,7 +345,7 @@ class PTv3BaseModel(ModuleBaseModel):
         executors: Mapping[str, GraphExecutor],
         device: torch.device,
     ) -> Mapping[str, GraphTensor]:
-        """Serialize the points, run ``ptv3_encoder``, then every head graph the model declares.
+        """Serialize the points, run the encoder graph, then every head graph the model declares.
 
         Args:
             multi_task_batch_inputs: The preprocessed single-sample batch, holding the voxels.
@@ -352,14 +355,27 @@ class PTv3BaseModel(ModuleBaseModel):
         Returns:
             Every head's outputs by name, in the order the heads are declared.
         """
-        tensors = self.serialize_points(multi_task_batch_inputs)
-        encoder = executors[ENCODER_GRAPH]
+        tensors = self.deployment_inputs(multi_task_batch_inputs)
+        encoder = executors[self.encoder_graph]
         tensors.update(encoder.run(**{name: tensors[name] for name in encoder.input_names}))
         outputs: dict[str, GraphTensor] = {}
         for name, head in executors.items():
-            if name != ENCODER_GRAPH:
+            if name != self.encoder_graph:
                 outputs.update(head.run(**{key: tensors[key] for key in head.input_names}))
         return outputs
+
+    def deployment_inputs(
+        self, multi_task_batch_inputs: ModelBatchInputs
+    ) -> dict[str, GraphTensor]:
+        """Inputs of every graph by name, the serialized points and what a head graph adds.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed single-sample batch, holding the voxels.
+
+        Returns:
+            The inputs of every graph by name.
+        """
+        return self.serialize_points(multi_task_batch_inputs)
 
     def serialize_points(self, multi_task_batch_inputs: ModelBatchInputs) -> dict[str, GraphTensor]:
         """Serialize the voxels of a single-sample batch and precompute every pooling tensor.
@@ -414,11 +430,13 @@ class PTv3BaseModel(ModuleBaseModel):
                 produced[f"serialized_pooling_{stage_index}_{field}"] = getattr(meta, field)
             # The heads read the cluster under the name of their input.
             produced[f"pooling_cluster_{stage_index}"] = meta.cluster
-        # The detection head reads the skip stage's grid coordinates.
-        skip_stage = len(metadata) - 1
-        produced[f"point_grid_coord_{skip_stage}"] = (
-            encoder_inputs["grid_coord"] if skip_stage == 0 else metadata[skip_stage - 1].grid_coord
+        # The detection heads read the grid coordinates of the stages they rebuild.
+        stage_grid_coords = (
+            encoder_inputs["grid_coord"],
+            *(meta.grid_coord for meta in metadata[:-1]),
         )
+        for stage_index, grid_coord in enumerate(stage_grid_coords):
+            produced[f"point_grid_coord_{stage_index}"] = grid_coord
         return produced
 
 
@@ -643,6 +661,7 @@ class PTv3EncoderExportModule(ExportModule):
         """
         super().__init__()
         self.encoder = encoder.prepare_for_export(serialization_orders)
+        self.encoder.bound_rope_to_sparse_shape(sparse_shape)
         self.voxel_encoder = voxel_encoder
         self.register_buffer("_sparse_shape", sparse_shape.to(dtype=torch.long), persistent=False)
         self.register_buffer("_serialized_depth", serialized_depth, persistent=False)
@@ -824,10 +843,10 @@ class PTv3Seg3DHeadExportModule(ExportModule):
             cumulative_depth += _pooling_depth(int(stride))
             stage_depths.append(cumulative_depth)
         for stage in _block_stage_indices(self.dec_depths):
-            self.register_buffer(
-                f"_sparse_shape_{stage}",
-                pooled_sparse_shape(sparse_shape, stage_depths[stage]),
-                persistent=False,
+            stage_sparse_shape = pooled_sparse_shape(sparse_shape, stage_depths[stage])
+            self.register_buffer(f"_sparse_shape_{stage}", stage_sparse_shape, persistent=False)
+            bound_rope_to_grid(
+                getattr(self.seg3d_head.dec, f"dec{stage}"), int(stage_sparse_shape.max())
             )
 
     def forward(self, *tensors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

@@ -17,13 +17,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+import unittest
 
 import pytest
 import torch
 
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
+from autoware_ml.models.detection3d.ptv3 import (
+    det3d_head_export_dynamic_axes,
+    det3d_head_export_input_names,
+    rebuild_point_chain,
+)
 from autoware_ml.models.detection3d.tests.ptv3_detection3d_fixtures import (
     build_inputs,
+    build_point_chain,
     build_seg3d_model,
     build_trans_model,
 )
@@ -95,3 +102,85 @@ def test_ptv3_detection3d_loads_encoder_from_seg3d_checkpoint_via_matching_weigh
     assert torch.allclose(loaded_state[first_key], reference_state[first_key])
     assert not any(parameter.requires_grad for parameter in model.encoder.parameters())
     assert model.encoder.training is False
+
+
+class TestPointChain(unittest.TestCase):
+    """The pooling chain rebuilt from the split detection head inputs."""
+
+    def test_rebuilt_chain_links_every_stage_to_the_next_coarser_one(self) -> None:
+        """
+        Input: three stages of 12, 6 and 3 voxels, with the clusters and voxel coordinates of
+            the first two stages.
+        Expected: the deepest point pools the middle stage through the second cluster, the
+            middle one pools the finest stage through the first; every point keeps its own
+            features, voxel coordinates and batch offset.
+        Check: the parent links, the pooling inverses, the features, the voxel coordinates and
+            the offsets of every point.
+        """
+        feats, clusters, grid_coords = build_point_chain()
+
+        deepest = rebuild_point_chain(feats, clusters, grid_coords)
+
+        middle = deepest.pooling_parent
+        finest = middle.pooling_parent
+        self.assertNotIn("pooling_parent", finest)
+        torch.testing.assert_close(deepest.feat, feats[2])
+        torch.testing.assert_close(deepest.pooling_inverse, clusters[1])
+        torch.testing.assert_close(middle.feat, feats[1])
+        torch.testing.assert_close(middle.grid_coord, grid_coords[1])
+        torch.testing.assert_close(middle.pooling_inverse, clusters[0])
+        torch.testing.assert_close(middle.offset, torch.tensor([len(feats[1])]))
+        torch.testing.assert_close(finest.feat, feats[0])
+        torch.testing.assert_close(finest.grid_coord, grid_coords[0])
+        torch.testing.assert_close(finest.offset, torch.tensor([len(feats[0])]))
+
+    def test_rebuilding_rejects_voxel_coordinates_of_another_stage_count(self) -> None:
+        """
+        Input: a three stage chain given the voxel coordinates of one stage only.
+        Expected: the clusters and coordinates cover every stage but the deepest, nothing else.
+        Check: a ValueError naming the expected count is raised.
+        """
+        feats, clusters, grid_coords = build_point_chain()
+
+        with self.assertRaisesRegex(ValueError, "of 2 stages"):
+            rebuild_point_chain(feats, clusters, grid_coords[:1])
+
+    def test_rebuilding_rejects_a_single_stage(self) -> None:
+        """
+        Input: the features of one stage, with no clusters and no voxel coordinates.
+        Expected: a chain needs at least the finest and the deepest stage.
+        Check: a ValueError is raised, not an IndexError.
+        """
+        feats, _, _ = build_point_chain()
+
+        with self.assertRaises(ValueError):
+            rebuild_point_chain(feats[:1], [], [])
+
+    def test_export_inputs_start_at_the_finest_stage_read(self) -> None:
+        """
+        Input: four encoder stages read from stage 1 on, and the two coarsest stages the
+            detection head reads, from stage 0 on.
+        Expected: the features of every read stage, the clusters and voxel coordinates of
+            every read stage but the deepest; the two coarsest stages keep the names the
+            detection head graph exports.
+        Check: the input names of both cases, and the dynamic axes that cover the same names.
+        """
+        self.assertEqual(
+            det3d_head_export_input_names(4, 1),
+            [
+                "point_feat_1",
+                "point_feat_2",
+                "point_feat_3",
+                "pooling_cluster_1",
+                "pooling_cluster_2",
+                "point_grid_coord_1",
+                "point_grid_coord_2",
+            ],
+        )
+        self.assertEqual(
+            det3d_head_export_input_names(2, 0),
+            ["point_feat_0", "point_feat_1", "pooling_cluster_0", "point_grid_coord_0"],
+        )
+        self.assertEqual(
+            set(det3d_head_export_dynamic_axes(4, 1)), set(det3d_head_export_input_names(4, 1))
+        )

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 240" width="660" height="240" role="img" aria-labelledby="fig-scm-title">
+  <title id="fig-scm-title">Walkway points predicted as road vote into the off-diagonal walkway-as-road cell of the point confusion matrix.</title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="8" y="8" width="644" height="224" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="330" y="32" class="svg-label strong" text-anchor="middle">Every point votes a confusion cell</text>
+  <rect x="30" y="90" width="330" height="76" rx="8" fill="var(--chip-bg)" stroke="var(--line)"/>
+  <text x="90" y="82" class="svg-label small" text-anchor="middle">road</text>
+  <rect x="150" y="90" width="90" height="76" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="195" y="82" class="svg-label small" text-anchor="middle">walkway</text>
+  <circle cx="60" cy="112" r="3" fill="var(--accent)"/>
+  <circle cx="86" cy="142" r="3" fill="var(--accent)"/>
+  <circle cx="112" cy="120" r="3" fill="var(--accent)"/>
+  <circle cx="130" cy="150" r="3" fill="var(--accent)"/>
+  <circle cx="264" cy="112" r="3" fill="var(--accent)"/>
+  <circle cx="292" cy="146" r="3" fill="var(--accent)"/>
+  <circle cx="322" cy="118" r="3" fill="var(--accent)"/>
+  <circle cx="168" cy="114" r="3" fill="var(--obj)"/>
+  <circle cx="192" cy="140" r="3" fill="var(--obj)"/>
+  <circle cx="214" cy="112" r="3" fill="var(--obj)"/>
+  <circle cx="180" cy="154" r="3" fill="var(--obj)"/>
+  <circle cx="222" cy="146" r="3" fill="var(--obj)"/>
+  <text x="195" y="186" class="svg-label small" fill="var(--obj)" text-anchor="middle">walkway points predicted as road</text>
+  <line x1="368" y1="128" x2="392" y2="140" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <polygon points="391,134 404,142 393,148" fill="var(--muted)"/>
+  <text x="512" y="52" class="svg-label small" text-anchor="middle">predicted class</text>
+  <text x="464" y="70" class="svg-label small" text-anchor="middle">road</text>
+  <text x="512" y="70" class="svg-label small" text-anchor="middle">walkway</text>
+  <text x="560" y="70" class="svg-label small" text-anchor="middle">terrain</text>
+  <rect x="440" y="76" width="48" height="48" fill="var(--accent)" opacity="0.12" stroke="var(--line)"/>
+  <rect x="488" y="76" width="48" height="48" fill="none" stroke="var(--line)"/>
+  <rect x="536" y="76" width="48" height="48" fill="none" stroke="var(--line)"/>
+  <rect x="440" y="124" width="48" height="48" fill="var(--danger)" opacity="0.22" stroke="var(--danger)"/>
+  <rect x="488" y="124" width="48" height="48" fill="var(--accent)" opacity="0.12" stroke="var(--line)"/>
+  <rect x="536" y="124" width="48" height="48" fill="none" stroke="var(--line)"/>
+  <rect x="440" y="172" width="48" height="48" fill="none" stroke="var(--line)"/>
+  <rect x="488" y="172" width="48" height="48" fill="none" stroke="var(--line)"/>
+  <rect x="536" y="172" width="48" height="48" fill="var(--accent)" opacity="0.12" stroke="var(--line)"/>
+  <text x="464" y="153" class="svg-label strong" text-anchor="middle">+5</text>
+  <text x="432" y="104" class="svg-label small" text-anchor="end">road</text>
+  <text x="432" y="152" class="svg-label small" text-anchor="end">walkway</text>
+  <text x="432" y="200" class="svg-label small" text-anchor="end">terrain</text>
+  <text x="195" y="214" class="svg-label small" text-anchor="middle">grouped suites fold both axes onto behaviour groups</text>
+</svg>

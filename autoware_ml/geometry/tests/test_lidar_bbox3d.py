@@ -182,5 +182,82 @@ class TestBoxIdentity(unittest.TestCase):
             )
 
 
+class TestValidPhysicalMasks(unittest.TestCase):
+    """The physical shape rule of the lidar boxes."""
+
+    # Center (1, 2, 3), size (4, 1.5, 1.7) and yaw 0.1.
+    SANE_BOX = [1.0, 2.0, 3.0, 4.0, 1.5, 1.7, 0.1]
+
+    def test_empty_boxes_give_an_empty_mask(self) -> None:
+        """
+        Input: no boxes.
+        Expected: an empty boolean mask.
+        """
+        mask = boxes([]).valid_physical_masks
+
+        self.assertEqual(mask.dtype, torch.bool)
+        self.assertEqual(mask.shape, (0,))
+
+    def test_keeps_a_box_with_a_finite_center_and_yaw_and_positive_sizes(self) -> None:
+        """
+        Input: one box with finite center and yaw and positive sizes.
+        Expected: the box is physical.
+        """
+        self.assertEqual(boxes([self.SANE_BOX]).valid_physical_masks.tolist(), [True])
+
+    def test_drops_a_box_with_a_non_finite_center_size_or_yaw(self) -> None:
+        """
+        Input: one box per field of the center, the size and the yaw, each holding a NaN or an
+        infinite value.
+        Expected: every such box is not physical.
+        """
+        for field in range(Box3DFieldIndex.YAW + 1):
+            for value in (float("nan"), float("inf")):
+                with self.subTest(field=field, value=value):
+                    row = list(self.SANE_BOX)
+                    row[field] = value
+
+                    self.assertEqual(boxes([row]).valid_physical_masks.tolist(), [False])
+
+    def test_drops_a_box_with_a_zero_or_negative_size(self) -> None:
+        """
+        Input: one box per size field, each holding a zero or a negative value.
+        Expected: every such box is not physical.
+        """
+        for field in range(Box3DFieldIndex.LENGTH, Box3DFieldIndex.HEIGHT + 1):
+            for value in (0.0, -1.0):
+                with self.subTest(field=field, value=value):
+                    row = list(self.SANE_BOX)
+                    row[field] = value
+
+                    self.assertEqual(boxes([row]).valid_physical_masks.tolist(), [False])
+
+    def test_ignores_the_velocity(self) -> None:
+        """
+        Input: one box with a NaN velocity along x and an infinite velocity along z.
+        Expected: the box is physical, the velocity is judged by the speed bound of the filter.
+        """
+        box = boxes([self.SANE_BOX])
+        box.bbox_params[0, Box3DFieldIndex.VELOCITY_X] = float("nan")
+        box.bbox_params[0, Box3DFieldIndex.VELOCITY_Z] = float("inf")
+
+        self.assertEqual(box.valid_physical_masks.tolist(), [True])
+
+    def test_marks_every_box_in_its_own_row(self) -> None:
+        """
+        Input: four boxes, a physical one, one with a zero length, a physical one and one with a
+        NaN yaw in the last row.
+        Expected: the mask is [True, False, True, False].
+        """
+        zero_length = list(self.SANE_BOX)
+        zero_length[Box3DFieldIndex.LENGTH] = 0.0
+        nan_yaw = list(self.SANE_BOX)
+        nan_yaw[Box3DFieldIndex.YAW] = float("nan")
+
+        mask = boxes([self.SANE_BOX, zero_length, self.SANE_BOX, nan_yaw]).valid_physical_masks
+
+        self.assertEqual(mask.tolist(), [True, False, True, False])
+
+
 if __name__ == "__main__":
     unittest.main()

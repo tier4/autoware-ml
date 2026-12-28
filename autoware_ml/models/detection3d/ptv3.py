@@ -24,21 +24,22 @@ segmentation head and is not part of the detection path.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
 import torch
 import torch.nn as nn
+from jaxtyping import Float, Integer
 from torch.onnx.operators import shape_as_tensor
 
-from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
+from autoware_ml.dataclasses.models.detection3d.head_outputs import (
+    Detection3DHeadOutputs,
+)
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
-from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
-from autoware_ml.metrics.eval_output import EvalOutput
+from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule, GraphTensor
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
@@ -312,28 +313,73 @@ class PTv3Det3DBEVNeck(nn.Module):
         return self.bev_encoder(bev)
 
 
-def det3d_head_export_input_names(stage_count: int) -> list[str]:
-    """Return the split det-head export input names for a given stage count."""
-    skip_stage = stage_count - 2
-    deep_stage = stage_count - 1
-    return [
-        f"point_feat_{skip_stage}",
-        f"point_feat_{deep_stage}",
-        f"pooling_cluster_{skip_stage}",
-        f"point_grid_coord_{skip_stage}",
-    ]
+def det3d_head_export_input_names(stage_count: int, finest_stage: int) -> list[str]:
+    """Return the split det-head export input names of the stages from ``finest_stage`` on."""
+    stages = range(finest_stage, stage_count)
+    feat_names = [f"point_feat_{stage}" for stage in stages]
+    cluster_names = [f"pooling_cluster_{stage}" for stage in stages[:-1]]
+    grid_coord_names = [f"point_grid_coord_{stage}" for stage in stages[:-1]]
+    return feat_names + cluster_names + grid_coord_names
 
 
-def det3d_head_export_dynamic_axes(stage_count: int) -> dict[str, dict[int, str]]:
-    """Build dynamic axes for the split det-head export graph inputs."""
-    skip_stage = stage_count - 2
-    deep_stage = stage_count - 1
-    return {
-        f"point_feat_{skip_stage}": {0: stage_voxel_axis_name(skip_stage)},
-        f"point_feat_{deep_stage}": {0: stage_voxel_axis_name(deep_stage)},
-        f"pooling_cluster_{skip_stage}": {0: f"serialized_pooling_{skip_stage}_in_voxels"},
-        f"point_grid_coord_{skip_stage}": {0: stage_voxel_axis_name(skip_stage)},
+def det3d_head_export_dynamic_axes(
+    stage_count: int, finest_stage: int
+) -> dict[str, dict[int, str]]:
+    """Build the dynamic axes of the split det-head export inputs from ``finest_stage`` on."""
+    stages = range(finest_stage, stage_count)
+    feat_axes = {f"point_feat_{stage}": {0: stage_voxel_axis_name(stage)} for stage in stages}
+    cluster_axes = {
+        f"pooling_cluster_{stage}": {0: f"serialized_pooling_{stage}_in_voxels"}
+        for stage in stages[:-1]
     }
+    grid_coord_axes = {
+        f"point_grid_coord_{stage}": {0: stage_voxel_axis_name(stage)} for stage in stages[:-1]
+    }
+    return feat_axes | cluster_axes | grid_coord_axes
+
+
+def rebuild_point_chain(
+    feats: Sequence[Float[torch.Tensor, "stage_voxels channels"]],
+    clusters: Sequence[Integer[torch.Tensor, " stage_voxels"]],
+    grid_coords: Sequence[Integer[torch.Tensor, "stage_voxels 3"]],
+) -> Point:
+    """Rebuild the deepest point and its pooling chain from the split det-head export inputs.
+
+    Every stage has its own voxel count and width, the cluster of a stage maps its voxels to the
+    voxels of the next coarser stage.
+
+    Args:
+        feats: Features of the stages from the finest to the deepest one.
+        clusters: Pooling clusters of every stage but the deepest.
+        grid_coords: Voxel coordinates of every stage but the deepest.
+
+    Returns:
+        Deepest point with the rebuilt pooling chain.
+
+    Raises:
+        ValueError: If fewer than two stages are given, or the clusters or the voxel coordinates
+            do not cover every stage but the deepest.
+    """
+    if len(feats) < 2 or not len(clusters) == len(grid_coords) == len(feats) - 1:
+        raise ValueError(
+            f"Expected the clusters and voxel coordinates of {len(feats) - 1} stages, got "
+            f"{len(clusters)} and {len(grid_coords)}."
+        )
+    # The offsets of the single sample are its voxel count, read from the shape so it stays dynamic
+    parent = Point(
+        feat=feats[0],
+        grid_coord=grid_coords[0],
+        offset=shape_as_tensor(feats[0])[:1].to(feats[0].device),
+    )
+    for feat, grid_coord, cluster in zip(feats[1:-1], grid_coords[1:], clusters[:-1], strict=True):
+        parent = Point(
+            feat=feat,
+            grid_coord=grid_coord,
+            offset=shape_as_tensor(feat)[:1].to(feat.device),
+            pooling_parent=parent,
+            pooling_inverse=cluster,
+        )
+    return Point(feat=feats[-1], pooling_parent=parent, pooling_inverse=clusters[-1])
 
 
 class PTv3Det3DHeadExportModule(ExportModule):
@@ -367,9 +413,7 @@ class PTv3Det3DHeadExportModule(ExportModule):
         skip_grid_coord: torch.Tensor,
     ) -> tuple[torch.Tensor, ...]:
         """Rebuild the coarse pooling link, project to BEV, and run the head."""
-        offset = shape_as_tensor(skip_feat)[:1].to(skip_feat.device)
-        parent = Point(feat=skip_feat, grid_coord=skip_grid_coord, offset=offset)
-        point = Point(feat=deepest_feat, pooling_parent=parent, pooling_inverse=cluster)
+        point = rebuild_point_chain([skip_feat, deepest_feat], [cluster], [skip_grid_coord])
         bev = self.bev_neck(point)
         outputs = self.bbox_head(bev)
         return outputs.export_tensors(self.output_names)
@@ -383,9 +427,13 @@ class PTv3Det3DHeadExportModule(ExportModule):
         return DeploymentGraph(
             DET3D_HEAD_GRAPH,
             module=self,
-            input_names=tuple(det3d_head_export_input_names(self.stage_count)),
+            input_names=tuple(
+                det3d_head_export_input_names(self.stage_count, self.stage_count - 2)
+            ),
             output_names=tuple(self.output_names),
-            onnx_dynamic_axes=det3d_head_export_dynamic_axes(self.stage_count),
+            onnx_dynamic_axes=det3d_head_export_dynamic_axes(
+                self.stage_count, self.stage_count - 2
+            ),
         )
 
 
@@ -433,20 +481,6 @@ class PTv3Detection3DModel(PTv3BaseModel):
         self.bev_neck = bev_neck
         self.bbox_head = bbox_head
         self.partial_annotations = partial_annotations
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode detections and pair them with ground truth for metrics.
-
-        Args:
-            batch: Model inputs of the evaluation step.
-            outputs: Raw head outputs returned by :meth:`forward`.
-
-        Returns:
-            The eval output consumed by the detection metric.
-        """
-        return EvalOutput(
-            detection3d=detection3d_eval_output(self.decode_outputs(batch, outputs), batch)
-        )
 
     def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
         """Run PTv3 feature extraction followed by the configured detection head.
@@ -533,3 +567,21 @@ class PTv3Detection3DModel(PTv3BaseModel):
                 self.bev_neck, self.bbox_head, len(self.encoder.stride) + 1
             ).build_deployment_graph(),
         )
+
+    def decode_deployed_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> ModelPredictions:
+        """Decode the deployed head outputs as :meth:`decode_outputs` decodes ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from, unused.
+            outputs: The detection head outputs :meth:`deployment_forward` returned, by name.
+
+        Returns:
+            Decoded detector predictions for the current batch.
+
+        Raises:
+            KeyError: If ``outputs`` misses one of the head's exported outputs.
+        """
+        del multi_task_batch_inputs
+        return self.bbox_head.decode_export_tensors(outputs)

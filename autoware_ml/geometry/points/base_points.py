@@ -274,6 +274,19 @@ class BasePoints(ABC):
         """
         self.points[:, [PointFieldIndex.X, PointFieldIndex.Y, PointFieldIndex.Z]] += trans_vector
 
+    def apply_inverse_rigid_transform(
+        self, source_to_points_matrix: Float32[Tensor, "4 4"]
+    ) -> None:
+        """Move the points, in place, to the frame a rigid transformation starts from.
+
+        Args:
+            source_to_points_matrix (Float32[Tensor, "4 4"]): Rigid transformation from the
+                frame to move the points into to the frame they are in.
+        """
+        # Invert p = R @ p_source + t: subtract t first, then P @ R applies R^T to each row
+        self.translate(-source_to_points_matrix[:3, 3])
+        self.rotate(source_to_points_matrix[:3, :3])
+
     def in_range_3d(self, point_range: Float32[Tensor, "6"]) -> Bool[Tensor, " num_points"]:
         """Check whether the points are in the given range.
 

@@ -16,6 +16,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import tempfile
+import unittest
+
 from omegaconf import OmegaConf
 import onnx
 import pytest
@@ -26,6 +30,11 @@ from autoware_ml.models.segmentation3d.encoders.ptv3 import (
     LitePTEncoder,
     Point3DRoPE,
     rope_span,
+)
+from autoware_ml.models.segmentation3d.heads.ptv3 import PTv3Seg3DDecoderHead
+from autoware_ml.models.segmentation3d.ptv3_base import (
+    PTv3EncoderExportModule,
+    PTv3Seg3DHeadExportModule,
 )
 from autoware_ml.ops.spconv.availability import IS_SPCONV_AVAILABLE
 from autoware_ml.utils.deploy import export_to_onnx
@@ -124,6 +133,161 @@ def test_point3d_rope_dot_product_depends_only_on_relative_position() -> None:
 
     assert torch.allclose(score([7, 3, 5], [2, 1, 4]), score([12, 5, 6], [7, 3, 5]), atol=1e-4)
     assert not torch.allclose(score([7, 3, 5], [2, 1, 4]), score([7, 3, 5], [4, 1, 4]), atol=1e-4)
+
+
+def _build_rope_seg3d_head() -> PTv3Seg3DDecoderHead:
+    """Return a decoder head for the LitePT fixture encoder with a RoPE block per stage."""
+    return PTv3Seg3DDecoderHead(
+        num_classes=3,
+        ignore_index=-1,
+        order=("z",),
+        enc_channels=(12, 24, 24),
+        dec_depths=(1, 1),
+        dec_channels=(12, 24),
+        dec_num_head=(1, 2),
+        dec_patch_size=(2, 2),
+        mlp_ratio=2.0,
+        qkv_bias=True,
+        qk_scale=None,
+        attn_drop=0.0,
+        proj_drop=0.0,
+        drop_path=0.0,
+        pre_norm=True,
+        enable_rpe=False,
+        enable_flash=False,
+        upcast_attention=False,
+        upcast_softmax=False,
+        mixed_voxel_weight=0.0,
+        dec_conv=False,
+        dec_rope_base=100.0,
+    )
+
+
+class TestRoPELookup(unittest.TestCase):
+    """RoPE bound to a grid: cosines and sines come from tables in the exported graphs."""
+
+    # Strides (2, 4) pool this shape to [3, 11, 5] and [1, 3, 2]. The largest axes, 11 and 3,
+    # differ from floor pooling (10, 2), from axis 0 (3, 1) and from each other stage's value.
+    SPARSE_SHAPE = (5, 21, 9)
+    STRIDE = (2, 4)
+
+    def test_lookup_equals_the_computed_tables(self) -> None:
+        """
+        Input: RoPE with head dims 12, 16, 18 and 32, bound to a grid of 50, and coordinates
+        that hit 0 and 49 on every axis.
+        Expected: the tables have one row per coordinate, and the looked-up cosines and sines
+        are bitwise the computed ones.
+        """
+        grid_coord = torch.tensor([[0, 49, 7], [49, 0, 23], [13, 31, 49], [31, 13, 0]])
+        for head_dim in (12, 16, 18, 32):
+            with self.subTest(head_dim=head_dim):
+                rope = Point3DRoPE(head_dim=head_dim, base=100.0)
+                expected_cos, expected_sin = rope.tables(grid_coord)
+
+                rope.bound_to_grid(50)
+                cos, sin = rope.tables(grid_coord)
+
+                self.assertEqual(rope.cos_table.shape, (50 * (rope.chunk // 2 + 1),))
+                self.assertTrue(torch.equal(cos, expected_cos))
+                self.assertTrue(torch.equal(sin, expected_sin))
+
+    def test_tables_stay_float32_on_a_half_precision_module(self) -> None:
+        """
+        Input: RoPE cast to float16 and to bfloat16 before it is bound to a grid of 4096.
+        Expected: the tables are bitwise those of a float32 module.
+        """
+        reference = Point3DRoPE(head_dim=32, base=100.0)
+        reference.bound_to_grid(4096)
+        for dtype in (torch.float16, torch.bfloat16):
+            with self.subTest(dtype=dtype):
+                rope = Point3DRoPE(head_dim=32, base=100.0).to(dtype)
+                rope.bound_to_grid(4096)
+
+                self.assertTrue(torch.equal(rope.cos_table, reference.cos_table))
+                self.assertTrue(torch.equal(rope.sin_table, reference.sin_table))
+
+    def test_encoder_bounds_each_stage_to_its_pooled_grid(self) -> None:
+        """
+        Input: an encoder with RoPE in stages 1 and 2, bound to ``SPARSE_SHAPE``.
+        Expected: each stage's table has one row per cell of the largest axis of that stage's
+        pooled grid, 11 and 3.
+        """
+        encoder = LitePTEncoder(
+            in_channels=4,
+            order=("z",),
+            stride=self.STRIDE,
+            enc_depths=(1, 1, 1),
+            enc_channels=(12, 24, 24),
+            enc_num_head=(1, 2, 2),
+            enc_patch_size=(2, 2, 2),
+            enable_flash=False,
+            enc_conv=(True, False, False),
+            enc_attn=(False, True, True),
+        )
+
+        encoder.bound_rope_to_sparse_shape(torch.tensor(self.SPARSE_SHAPE))
+
+        for stage, extent in (("enc1", 11), ("enc2", 3)):
+            rope = encoder.enc._modules[stage]._modules["block0"].attn.rope
+            self.assertEqual(rope.cos_table.shape[0], extent * (rope.chunk // 2 + 1))
+
+    def test_encoder_export_module_bounds_its_copy_only(self) -> None:
+        """
+        Input: the encoder export module of a LitePT model on an [8, 8, 4] grid.
+        Expected: the export copy's stage 2 RoPE has a table for its pooled grid of 2, and the
+        live encoder still has none.
+        """
+        model = build_litept_seg3d_model()
+
+        export_module = PTv3EncoderExportModule(
+            model.encoder, model.voxel_encoder, ("z",), torch.tensor([8, 8, 4]), torch.tensor(3)
+        )
+
+        export_rope = export_module.encoder.enc._modules["enc2"]._modules["block0"].attn.rope
+        live_rope = model.encoder.enc._modules["enc2"]._modules["block0"].attn.rope
+        self.assertEqual(export_rope.cos_table.shape[0], 2 * (export_rope.chunk // 2 + 1))
+        self.assertIsNone(live_rope.cos_table)
+
+    def test_seg3d_head_export_module_bounds_each_stage_of_its_copy(self) -> None:
+        """
+        Input: the export module of a seg head with a RoPE block in ``dec0`` and ``dec1``, on
+        ``SPARSE_SHAPE``.
+        Expected: each stage of the export copy has a table for the largest axis of its own
+        grid, 21 at the input level and 11 pooled once, and the live head still has none.
+        """
+        seg3d_head = _build_rope_seg3d_head()
+
+        export_module = PTv3Seg3DHeadExportModule(
+            seg3d_head, ("z",), torch.tensor(self.SPARSE_SHAPE), self.STRIDE
+        )
+
+        for stage, extent in (("dec0", 21), ("dec1", 11)):
+            export_rope = export_module.seg3d_head.dec._modules[stage]._modules["block0"].attn.rope
+            live_rope = seg3d_head.dec._modules[stage]._modules["block0"].attn.rope
+            self.assertEqual(export_rope.cos_table.shape[0], extent * (export_rope.chunk // 2 + 1))
+            self.assertIsNone(live_rope.cos_table)
+
+    @REQUIRES_SPARSE_CUDA
+    def test_exported_graphs_have_no_sin_or_cos(self) -> None:
+        """
+        Input: a LitePT model with RoPE in the encoder and in the seg head, exported to ONNX
+        without constant folding.
+        Expected: neither the encoder graph nor the seg head graph has a Sin or Cos node.
+        """
+        onnx_cfg = OmegaConf.create(
+            {"opset_version": 17, "dynamo": False, "do_constant_folding": False}
+        )
+        model = build_litept_seg3d_model()
+        model.seg3d_head = _build_rope_seg3d_head()
+        specs = model.cuda().eval().build_export_specs(build_inputs(device=torch.device("cuda")))
+
+        for name in ("ptv3_encoder", "ptv3_seg3d_head"):
+            with self.subTest(graph=name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / f"{name}.onnx"
+                export_to_onnx(specs[name], onnx_cfg, path)
+
+                op_types = {node.op_type for node in onnx.load(str(path)).graph.node}
+                self.assertFalse(op_types & {"Sin", "Cos"})
 
 
 def test_block_rejects_a_configuration_with_no_operation() -> None:

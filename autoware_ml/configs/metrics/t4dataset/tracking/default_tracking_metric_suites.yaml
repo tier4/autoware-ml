@@ -1,0 +1,13 @@
+# Tracking metric suite of a temporal model, scoring the tracks of the boxes its stream observed.
+- _target_: autoware_ml.metrics.tracking3d.suite.TrackingMetricSuite
+  components:
+    - _target_: autoware_ml.metrics.tracking3d.mota.Mota
+      stages: [test]
+  class_names: ${taxonomy.detection3d.class_names}
+  # A track counts from the score that starts it at inference
+  score_threshold: ${track_birth_score}
+  min_observed_points: ${min_observed_points}
+  # Stricter thresholds above track_birth_score, searched with it for the best MOTA, which does
+  # not depend on the score calibration
+  sweep_score_thresholds: [0.3, 0.4, 0.5, 0.6]
+  class_table: ${metric_params.detection3d.class_table}

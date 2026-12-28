@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import math
 import unittest
-from typing import Any
 
+from jaxtyping import Shaped
 import numpy as np
 import pytest
 import torch
@@ -36,12 +36,14 @@ from autoware_ml.metrics.detection3d.tp_errors import TpErrors
 from autoware_ml.metrics.eval_mixin import MetricEvalMixin
 from autoware_ml.metrics.report import MetricKey
 from autoware_ml.dataclasses.models.detection3d.predictions import Detection3DSamplePredictions
+from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.metrics.tests.eval_output_fixtures import (
     detection_eval_output,
     detection_frame,
     prediction,
 )
+from autoware_ml.models.tests.batch_inputs_fixtures import build_batch_inputs
 
 
 def _suite(recall_targets=None, thresholds=(0.5, 1.0, 2.0, 4.0), **kwargs):
@@ -130,6 +132,10 @@ def _update(
     metric.update(_eval_output(predictions, gt_boxes, gt_labels, gt_num_points))
 
 
+#: The ground truth boxes and labels of every frame, by name.
+_Batch = dict[str, list[Shaped[torch.Tensor, "*shape"]]]
+
+
 class _DummyDetection3DModel(MetricEvalMixin):
     """Minimal model exercising the metric lifecycle through the mixin."""
 
@@ -141,8 +147,21 @@ class _DummyDetection3DModel(MetricEvalMixin):
     def device(self) -> torch.device:
         return torch.device("cpu")
 
-    def build_eval_output(self, batch: dict[str, Any], outputs: Any) -> EvalOutput:
-        return _eval_output(outputs, batch["gt_boxes"], batch["gt_labels"])
+    def decode_outputs(
+        self,
+        batch: _Batch,
+        outputs: list[Detection3DSamplePredictions],
+    ) -> list[Detection3DSamplePredictions]:
+        """Give the outputs back: this model's outputs are its decoded predictions."""
+        del batch
+        return outputs
+
+    def build_eval_output(
+        self,
+        batch: _Batch,
+        predictions: list[Detection3DSamplePredictions],
+    ) -> EvalOutput:
+        return _eval_output(predictions, batch["gt_boxes"], batch["gt_labels"])
 
     def log_dict(self, values: dict[str, float], **kwargs: object) -> None:
         del kwargs
@@ -375,14 +394,89 @@ def test_metric_eval_mixin_logs_val_map() -> None:
     assert model.logged_metrics[-1]["val/det3d/mAP"] == pytest.approx(1.0)
 
 
+class _DecodingDetection3DModel(_DummyDetection3DModel):
+    """A model whose raw outputs are the box centers of every frame, decoded into predictions."""
+
+    num_decoded_batches = 0
+
+    def decode_outputs(
+        self,
+        batch: _Batch,
+        outputs: list[list[tuple[float, float]]],
+    ) -> list[Detection3DSamplePredictions]:
+        """Turn the centers of every frame into one confident box of class 0 each.
+
+        Args:
+            batch: The ground truth of the batch, unused.
+            outputs: The box centers of every frame.
+
+        Returns:
+            The predictions of every frame.
+        """
+        del batch
+        self.num_decoded_batches += 1
+        return [
+            _prediction(centers, [0.9] * len(centers), [0] * len(centers)) for centers in outputs
+        ]
+
+
+class TestEvalStepDecodesTheOutputs(unittest.TestCase):
+    """The evaluation step scores what ``decode_outputs`` makes of the raw outputs."""
+
+    def test_the_eval_output_is_built_from_the_decoded_predictions(self) -> None:
+        """Test that the raw outputs of a batch are decoded before they are paired and scored.
+
+        Input: a test batch whose raw outputs are the center of one box, which is the ground
+            truth box, on a model that decodes centers into predictions.
+        Expected: the batch is decoded once and the box is scored as a prediction, a perfect mAP.
+        Check: the number of decoded batches and the logged test mAP.
+        """
+        model = _DecodingDetection3DModel(metric_suites=[_suite(thresholds=(0.5,))])
+        model.on_test_epoch_start()
+        model.on_test_batch_end(
+            {"model_outputs": [[(0.0, 0.0)]]},
+            {
+                "gt_boxes": [_boxes([(0.0, 0.0)])],
+                "gt_labels": [torch.tensor([0], dtype=torch.long)],
+            },
+            batch_idx=0,
+        )
+        model.on_test_epoch_end()
+
+        self.assertEqual(model.num_decoded_batches, 1)
+        self.assertAlmostEqual(model.logged_metrics[-1]["test/det3d/mAP"], 1.0)
+
+
+class TestDecodeOutputsIsRequired(unittest.TestCase):
+    """The mixin scores the predictions of a model, so the model has to decode its outputs."""
+
+    def test_a_class_without_a_decoding_is_refused_by_name(self) -> None:
+        """Test that the mixin alone does not decode, and says which class has to.
+
+        Input: the bare mixin, which no model class completes.
+        Expected: NotImplementedError naming the class and ``decode_outputs()``.
+        Check: the error message.
+        """
+        with self.assertRaisesRegex(
+            NotImplementedError, r"MetricEvalMixin must implement decode_outputs\(\)"
+        ):
+            MetricEvalMixin().decode_outputs(build_batch_inputs(), ModelOutputs())
+
+
 def test_metric_eval_mixin_rejects_a_missing_eval_output_part() -> None:
     class _BadModel(_DummyDetection3DModel):
-        def build_eval_output(self, batch: dict[str, Any], outputs: Any) -> EvalOutput:
+        def build_eval_output(
+            self,
+            batch: _Batch,
+            predictions: list[Detection3DSamplePredictions],
+        ) -> EvalOutput:
             return EvalOutput()  # no detection3d frames for a detection suite
 
     model = _BadModel(metric_suites=[_suite(thresholds=(0.5,))])
     model.on_validation_epoch_start()
-    with pytest.raises(ValueError, match="detection3d frames"):
+    with pytest.raises(
+        ValueError, match="detection3d frames.*in the predictions of _BadModel nor in the batch"
+    ):
         model.on_validation_batch_end(
             {"model_outputs": [_prediction([(0.0, 0.0)], [0.9], [0])]},
             {"gt_boxes": [_boxes([(0.0, 0.0)])], "gt_labels": [torch.tensor([0])]},

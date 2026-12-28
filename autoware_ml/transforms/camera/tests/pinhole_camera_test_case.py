@@ -31,15 +31,30 @@ from autoware_ml.types.geometry import Box3DCenterCoordinateType, Box3DFieldInde
 class PinholeCameraTestCase(unittest.TestCase):
     """Builders of camera-only samples seen by plain pinhole cameras.
 
-    The 2D annotation, camera order and camera-only augmentation tests inherit them: a camera
-    looking along the lidar x axis with a known focal length, gravity-center boxes in front of
-    it and a sample that carries the images but nothing else.
+    The 2D annotation, camera order, camera visibility and camera-only augmentation tests
+    inherit them: cameras looking along the lidar x axis, forward and backward, with a known
+    focal length, gravity-center boxes around them and a sample that carries the images but
+    nothing else.
     """
 
     # A camera looking along the lidar x axis: image right is lidar -y, image down is lidar -z.
     LIDAR2CAM_FORWARD = torch.tensor(
         [[0.0, -1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
     )
+    # A camera looking along the lidar -x axis: image right is lidar y, image down is lidar -z.
+    LIDAR2CAM_BACKWARD = torch.tensor(
+        [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    )
+
+    # Box rows [x, y, z, l, w, h, yaw] around a camera at the lidar origin
+    AHEAD = [10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+    BEHIND = [-10.0, 0.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+    ASIDE = [10.0, 20.0, 0.0, 4.0, 2.0, 1.5, 0.0]
+    # A 30 m long, 3 m tall wall crossing 5 m ahead: it fills a 50 x 100 image of the front
+    # camera, every corner is outside
+    CROSSING = [5.0, 0.0, 0.0, 2.5, 30.0, 3.0, 0.0]
+    # The same wall parked along the vehicle, from 15 m behind the camera to 15 m ahead of it
+    ALONGSIDE = [0.0, 2.0, 0.0, 30.0, 2.5, 3.0, 0.0]
 
     def build_sample(self, camera_image_data: BaseImages | None) -> ModelGTSample:
         """Build a sample holding only the images."""

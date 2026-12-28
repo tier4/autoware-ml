@@ -21,11 +21,14 @@ detection heads and deployment paths.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import IntEnum
 from collections.abc import Sequence
 from typing import NamedTuple
 
 from jaxtyping import Bool, Float32, Int64
 import torch
+
+from autoware_ml.types.geometry import Box3DFieldIndex
 
 
 class ScoreThresholdConfig(NamedTuple):
@@ -41,6 +44,39 @@ class ScoreThresholdConfig(NamedTuple):
     score_threshold: float
 
 
+class NormalizedBox3DChannel(IntEnum):
+    """
+    Channel of a 3D box encoded by ``normalize_boxes3d``.
+
+    Attributes:
+      X: Center x.
+      Y: Center y.
+      Z: Center z.
+      LOG_LENGTH: Logarithm of the length.
+      LOG_WIDTH: Logarithm of the width.
+      LOG_HEIGHT: Logarithm of the height.
+      SIN_YAW: Sine of the heading.
+      COS_YAW: Cosine of the heading.
+      VELOCITY_X: Velocity along x in m/s.
+      VELOCITY_Y: Velocity along y in m/s.
+    """
+
+    X = 0
+    Y = 1
+    Z = 2
+    LOG_LENGTH = 3
+    LOG_WIDTH = 4
+    LOG_HEIGHT = 5
+    SIN_YAW = 6
+    COS_YAW = 7
+    VELOCITY_X = 8
+    VELOCITY_Y = 9
+
+
+# Channels of an encoded 3D box: center, log size, sine and cosine of the heading, velocity
+NORMALIZED_BOX3D_DIM = len(NormalizedBox3DChannel)
+
+
 def normalize_boxes3d(boxes: Float32[torch.Tensor, " 9"]) -> torch.Tensor:
     """Encode metric 3D boxes into the query-regression space.
 
@@ -50,13 +86,14 @@ def normalize_boxes3d(boxes: Float32[torch.Tensor, " 9"]) -> torch.Tensor:
     Returns:
         Encoded boxes ``[cx, cy, cz, log dx, log dy, log dz, sin, cos, vx, vy]``.
     """
+    yaw = boxes[..., Box3DFieldIndex.YAW : Box3DFieldIndex.YAW + 1]
     return torch.cat(
         [
-            boxes[..., :3],
-            boxes[..., 3:6].log(),
-            torch.sin(boxes[..., 6:7]),
-            torch.cos(boxes[..., 6:7]),
-            boxes[..., 7:9],
+            boxes[..., Box3DFieldIndex.X : Box3DFieldIndex.Z + 1],
+            boxes[..., Box3DFieldIndex.LENGTH : Box3DFieldIndex.HEIGHT + 1].log(),
+            torch.sin(yaw),
+            torch.cos(yaw),
+            boxes[..., Box3DFieldIndex.VELOCITY_X : Box3DFieldIndex.VELOCITY_Y + 1],
         ],
         dim=-1,
     )
@@ -71,12 +108,16 @@ def denormalize_boxes3d(boxes: Float32[torch.Tensor, " 10"]) -> torch.Tensor:
     Returns:
         Metric boxes ``[cx, cy, cz, dx, dy, dz, yaw, vx, vy]``.
     """
+    channel = NormalizedBox3DChannel
     return torch.cat(
         [
-            boxes[..., :3],
-            boxes[..., 3:6].exp(),
-            torch.atan2(boxes[..., 6:7], boxes[..., 7:8]),
-            boxes[..., 8:10],
+            boxes[..., channel.X : channel.Z + 1],
+            boxes[..., channel.LOG_LENGTH : channel.LOG_HEIGHT + 1].exp(),
+            torch.atan2(
+                boxes[..., channel.SIN_YAW : channel.SIN_YAW + 1],
+                boxes[..., channel.COS_YAW : channel.COS_YAW + 1],
+            ),
+            boxes[..., channel.VELOCITY_X : channel.VELOCITY_Y + 1],
         ],
         dim=-1,
     )

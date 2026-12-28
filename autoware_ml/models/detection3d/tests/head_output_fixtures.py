@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from jaxtyping import Float32, Shaped
 import torch
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
@@ -26,7 +27,25 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
 )
 
 
-def build_transfusion_outputs(tensors: Mapping[str, torch.Tensor]) -> TransFusionHeadOutputs:
+def random_transfusion_branches(
+    num_classes: int, num_proposals: int
+) -> dict[str, Float32[torch.Tensor, "1 channels num_proposals"]]:
+    """Draw the per-proposal branches of one sample of a TransFusion head with velocity.
+
+    Args:
+        num_classes: Number of classes of the proposal heatmap.
+        num_proposals: Number of proposals.
+
+    Returns:
+        Uniform random ``heatmap``, ``center``, ``height``, ``dim``, ``rot`` and ``vel``.
+    """
+    channels = {"heatmap": num_classes, "center": 2, "height": 1, "dim": 3, "rot": 2, "vel": 2}
+    return {name: torch.rand((1, count, num_proposals)) for name, count in channels.items()}
+
+
+def build_transfusion_outputs(
+    tensors: Mapping[str, Shaped[torch.Tensor, "*shape"]],
+) -> TransFusionHeadOutputs:
     """Build TransFusion head outputs from named tensors.
 
     The per proposal branches are required. The dense heatmap, the query scores and the query

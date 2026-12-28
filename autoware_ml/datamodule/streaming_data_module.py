@@ -36,7 +36,8 @@ class StreamingDataLoaderConfig(DataLoaderConfig):
         stream_consistent_augmentation: Whether every frame of a stream is augmented alike, with
             one draw per stream and epoch, instead of every frame on its own. It only shares the
             draws between frames: whether the cameras of a frame share one is an option of the
-            image transform, see ``per_camera_augmentation`` of ``ResizeCropFlipRotImage``.
+            image transform, see ``per_camera_augmentation`` of ``ResizeCropFlipRotImage`` and
+            ``CoverResizeCropFlipRotImage``.
         scene_split_num: Number of consecutive streams, their lengths differing by at most one,
             every scene is split into, 1 streams whole scenes.
     """

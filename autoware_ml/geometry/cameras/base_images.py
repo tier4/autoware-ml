@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from jaxtyping import Float32, Float64, Int64
+from jaxtyping import Bool, Float32, Float64, Int64
 from pydantic import BaseModel, ConfigDict, model_validator
 import torch
 
@@ -227,6 +227,27 @@ class BaseImages(BaseModel):
         homogeneous[:, :2, :2] = pixel_affines[:, :2, :2]
         homogeneous[:, :2, 3] = pixel_affines[:, :2, 2]
         return homogeneous
+
+    def is_camera_augmented(self) -> Bool[torch.Tensor, " num_cameras"]:
+        """
+        Tell which cameras already carry an image augmentation.
+
+        A padding leaves ``image_augmentation_matrices`` as it is, so a padded camera is not
+        reported.
+
+        Returns:
+            Per camera, whether its image augmentation matrix differs from the identity the
+            loading starts from, see :meth:`identity_image_augmentation_matrices`.
+        """
+        identity = torch.eye(
+            4,
+            dtype=self.image_augmentation_matrices.dtype,
+            device=self.image_augmentation_matrices.device,
+        )
+        return torch.tensor(
+            [not torch.allclose(matrix, identity) for matrix in self.image_augmentation_matrices],
+            dtype=torch.bool,
+        )
 
     def image_augmentation_pixel_affines(self) -> Float32[torch.Tensor, "num_cameras 3 3"]:
         """

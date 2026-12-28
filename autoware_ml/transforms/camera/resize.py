@@ -28,11 +28,26 @@ remapping the augmentation applied stays available to the models that have to un
 The transforms leave `depth_maps` alone, so they have to run before the points are projected
 onto the images: a depth map projected onto the input image would not follow the pixels of
 the transformed one. They reject camera image data that already carries depth maps.
+
+The 2D boxes a sample already carries in `detection2d_gt_sample`, such as boxes annotated in
+2D and loaded before the augmentation, follow the affine of their camera by the rule
+`LoadAnnotations2DFromBoxes3D` projects with. For the axis-aligned transforms (resize, crop,
+padding, flip) and boxes inside the image, a moved box is the box a projection after the
+transform gives; a rotation or a shear makes it the box enclosing the moved corners, larger
+than that projection, and a box clipped before the transform stays clipped.
+
+The flip and the rotation take a pixel at its index: the flip maps ``x`` to ``W - 1 - x``
+and the rotation turns about ``(W - 1) / 2``. The scaling maps ``x`` to ``x * s``, which keeps
+a pixel edge on a pixel edge but moves a pixel center by ``(s - 1) / 2``. Boxes measured on
+pixel edges, as COCO and torchvision measure them, therefore land one pixel left after a
+flip and up to a pixel off after a rotation, as the projected boxes do, and stay exact under
+the scaling.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from enum import StrEnum
 from functools import partial
 from typing import NamedTuple
 
@@ -42,26 +57,35 @@ import torch
 from torch import Tensor
 from torchvision.transforms import v2
 
+from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
+from autoware_ml.geometry.bbox_2d.base_bbox2d import clip_bboxes_2d_to_image
 from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
 from autoware_ml.transforms.base import BaseTransform, random_source
+from autoware_ml.types.geometry import Box2DFieldIndex
 
 
 class ImageSpaceTransform(BaseTransform):
     """Base class of the transforms that only remap the pixels of the camera images.
 
-    It holds the image-space affine builders and the composition of an image-space
-    affine into the camera image data, so every subclass only has to build the affine
-    matching the pixel remapping it applies.
+    It holds the image-space affine builders and the composition of an image-space affine into
+    the camera image data and the 2D boxes of the sample, so every subclass only has to build
+    the affine matching the pixel remapping it applies and pass it, with the remapped images,
+    to :meth:`apply_image_transform_to_sample`, which moves both. A subclass that zero-fills
+    pixels in one step and moves pixels into the image in a later one, as
+    :class:`ResizeCropFlipRotImage` crops then rotates, clips the boxes after each step itself.
     """
 
     @staticmethod
-    def apply_image_space_transform(
+    def _apply_image_transform_to_camera_data(
         camera_image_data: BaseImages,
         images: Float32[Tensor, "num_cameras num_channels height width"],
         image_transforms: Float32[Tensor, "num_cameras 3 3"],
     ) -> BaseImages:
         """Rebuild camera image data whose pixels were remapped by a 2D affine.
+
+        Transforms call :meth:`apply_image_transform_to_sample`, which also moves the 2D boxes
+        of the sample; this method alone leaves them behind.
 
         Args:
             camera_image_data: Camera image data holding the images before the transform.
@@ -112,6 +136,106 @@ class ImageSpaceTransform(BaseTransform):
                 }
             )
         )
+
+    @staticmethod
+    def apply_image_transform_to_sample(
+        model_gt_sample: ModelGTSample,
+        camera_image_data: BaseImages,
+        images: Float32[Tensor, "num_cameras num_channels height width"],
+        image_transforms: Float32[Tensor, "num_cameras 3 3"],
+    ) -> ModelGTSample:
+        """Rebuild a sample whose camera pixels were remapped by a 2D affine.
+
+        The camera image data is rebuilt by :meth:`_apply_image_transform_to_camera_data`, and
+        the 2D boxes of the sample, when it has some, follow the same affine.
+
+        Args:
+            model_gt_sample: Sample holding the camera image data before the transform.
+            camera_image_data: The camera image data of `model_gt_sample`, which the caller
+                has already checked is set.
+            images: Transformed images replacing the ones of the sample.
+            image_transforms: Per-camera 3x3 affine mapping a pixel of the input image onto
+                its location in `images`.
+
+        Returns:
+            The sample with the transformed camera image data and 2D boxes.
+        """
+        camera_image_data = ImageSpaceTransform._apply_image_transform_to_camera_data(
+            camera_image_data, images, image_transforms
+        )
+        detection2d_gt_sample = model_gt_sample.detection2d_gt_sample
+        if detection2d_gt_sample is not None:
+            height, width = images.shape[-2:]
+            detection2d_gt_sample = ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
+                detection2d_gt_sample, image_transforms, height, width
+            )
+        return model_gt_sample._replace(
+            camera_image_data=camera_image_data, detection2d_gt_sample=detection2d_gt_sample
+        )
+
+    @staticmethod
+    def apply_image_transform_to_bboxes_2d(
+        detection2d_gt_sample: Detection2DGTSample,
+        image_transforms: Float32[Tensor, "num_cameras 3 3"],
+        height: int,
+        width: int,
+    ) -> Detection2DGTSample:
+        """Move the 2D boxes of every camera by the affine of its pixels.
+
+        The four corners of a box are mapped and their extent is clipped to the transformed
+        image, so a rotated box becomes the box enclosing its corners. A box is kept when its
+        clipped extent has a non-zero area, and its center is mapped and clamped into the
+        image, as ``LoadAnnotations2DFromBoxes3D`` projects them.
+
+        Args:
+            detection2d_gt_sample: Boxes and labels of every camera, laid out by
+                Box2DFieldIndex, in pixels of the input images.
+            image_transforms: Per-camera 3x3 affine mapping a pixel of the input image onto
+                the transformed image.
+            height: Height of the transformed images.
+            width: Width of the transformed images.
+
+        Returns:
+            The kept boxes of every camera in pixels of the transformed images, and their
+            labels.
+
+        Raises:
+            ValueError: If the boxes describe another number of cameras than the affines.
+        """
+        if len(detection2d_gt_sample.gt_bboxes_2d) != len(image_transforms):
+            raise ValueError(
+                f"The 2D boxes describe {len(detection2d_gt_sample.gt_bboxes_2d)} cameras but "
+                f"the image-space transform has {len(image_transforms)} affines."
+            )
+        size = torch.tensor([width, height], dtype=torch.float32)
+        all_bboxes, all_labels = [], []
+        for bboxes, labels, image_transform in zip(
+            detection2d_gt_sample.gt_bboxes_2d,
+            detection2d_gt_sample.gt_labels_2d,
+            image_transforms,
+            strict=True,
+        ):
+            affine = image_transform.to(bboxes)
+            x_min, y_min = bboxes[:, Box2DFieldIndex.X_MIN], bboxes[:, Box2DFieldIndex.Y_MIN]
+            x_max, y_max = bboxes[:, Box2DFieldIndex.X_MAX], bboxes[:, Box2DFieldIndex.Y_MAX]
+            corners = torch.stack(
+                [
+                    torch.stack([x_min, y_min], dim=-1),
+                    torch.stack([x_max, y_min], dim=-1),
+                    torch.stack([x_min, y_max], dim=-1),
+                    torch.stack([x_max, y_max], dim=-1),
+                ],
+                dim=1,
+            )
+            centers = bboxes[:, [Box2DFieldIndex.CENTER_X, Box2DFieldIndex.CENTER_Y]]
+            mapped_corners = corners @ affine[:2, :2].T + affine[:2, 2]
+            mapped_centers = centers @ affine[:2, :2].T + affine[:2, 2]
+            mapped, keep = clip_bboxes_2d_to_image(
+                mapped_corners.amin(dim=1), mapped_corners.amax(dim=1), mapped_centers, size
+            )
+            all_bboxes.append(mapped[keep])
+            all_labels.append(labels[keep])
+        return Detection2DGTSample(gt_bboxes_2d=all_bboxes, gt_labels_2d=all_labels)
 
     @staticmethod
     def image_scale_and_translation_matrix(
@@ -220,7 +344,8 @@ class CropAndScale(ImageSpaceTransform):
             model_gt_sample: ModelGTSample instance containing `camera_image_data`.
 
         Returns:
-            Updated ModelGTSample instance with a cropped and scaled `camera_image_data`.
+            Updated ModelGTSample instance with a cropped and scaled `camera_image_data` and its
+            2D boxes, when it has some, moved along.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -247,12 +372,12 @@ class CropAndScale(ImageSpaceTransform):
                 )
             )
 
-        cropped_camera_image_data = self.apply_image_space_transform(
-            camera_image_data=camera_image_data,
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
+            camera_image_data,
             images=torch.stack(cropped_images, dim=0),
             image_transforms=torch.stack(image_transforms, dim=0),
         )
-        return model_gt_sample._replace(camera_image_data=cropped_camera_image_data)
 
     def sample_crop_box(self, height: int, width: int) -> tuple[int, int, int, int]:
         """Sample a crop box keeping at least `crop_ratio` of the image.
@@ -316,7 +441,8 @@ class ResizeMultiviewImages(ImageSpaceTransform):
             model_gt_sample: ModelGTSample instance containing `camera_image_data`.
 
         Returns:
-            Updated ModelGTSample instance with a resized `camera_image_data`.
+            Updated ModelGTSample instance with a resized `camera_image_data` and its 2D boxes,
+            when it has some, moved along.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -334,12 +460,12 @@ class ResizeMultiviewImages(ImageSpaceTransform):
             scale_x=target_width / source_width, scale_y=target_height / source_height
         )
 
-        resized_camera_image_data = self.apply_image_space_transform(
-            camera_image_data=camera_image_data,
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
+            camera_image_data,
             images=resized_images,
             image_transforms=image_transform.repeat(images.shape[0], 1, 1),
         )
-        return model_gt_sample._replace(camera_image_data=resized_camera_image_data)
 
 
 class PadMultiViewImage(ImageSpaceTransform):
@@ -386,7 +512,8 @@ class PadMultiViewImage(ImageSpaceTransform):
             model_gt_sample: ModelGTSample instance containing `camera_image_data`.
 
         Returns:
-            Updated ModelGTSample instance with a padded `camera_image_data`.
+            Updated ModelGTSample instance with a padded `camera_image_data` and its 2D boxes,
+            when it has some, moved along.
 
         Raises:
             ValueError: If the images are larger than the size they are padded to.
@@ -413,12 +540,12 @@ class PadMultiViewImage(ImageSpaceTransform):
 
         # Padding the bottom and the right edges keeps every pixel where it was, hence the
         # intrinsics stay valid as they are.
-        padded_camera_image_data = self.apply_image_space_transform(
-            camera_image_data=camera_image_data,
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
+            camera_image_data,
             images=padded_images,
             image_transforms=torch.eye(3, dtype=torch.float32).repeat(images.shape[0], 1, 1),
         )
-        return model_gt_sample._replace(camera_image_data=padded_camera_image_data)
 
     def resolve_padded_size(self, height: int, width: int) -> tuple[int, int]:
         """Resolve the size the images are padded to.
@@ -467,6 +594,10 @@ class PadMultiViewImage(ImageSpaceTransform):
         )
 
 
+# TODO(KSeangTan): Replace the ``training`` flag with a deterministic class and a ``Random...``
+# subclass that only overrides ``sample_augmentation``, as torchvision pairs ``CenterCrop`` with
+# ``RandomCrop``, so the pipeline of every split names its class instead of passing a mode.
+# CoverResizeCropFlipRotImage has a TODO of its own.
 class ResizeCropFlipRotImage(ImageSpaceTransform):
     """Resize, crop, flip, and rotate every camera image to the target size.
 
@@ -535,7 +666,8 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             model_gt_sample: ModelGTSample instance containing `camera_image_data`.
 
         Returns:
-            Updated ModelGTSample instance with an augmented `camera_image_data`.
+            Updated ModelGTSample instance with an augmented `camera_image_data` and its 2D
+            boxes, when it has some, moved along.
         """
         return self._draw_and_augment(model_gt_sample, None)
 
@@ -552,7 +684,8 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             random_state: Random state seeded by the stream, the same for every frame of it.
 
         Returns:
-            Updated ModelGTSample instance with an augmented `camera_image_data`.
+            Updated ModelGTSample instance with an augmented `camera_image_data` and its 2D
+            boxes, when it has some, moved along.
         """
         return self._draw_and_augment(model_gt_sample, random_state)
 
@@ -567,15 +700,45 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
                 global one of NumPy.
 
         Returns:
-            Updated ModelGTSample instance with an augmented `camera_image_data`.
+            Updated ModelGTSample instance with an augmented `camera_image_data` and its 2D
+            boxes, when it has some, moved along.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
         parameters = self.sample_camera_parameters(camera_image_data, random_state)
+        images, image_transforms = self._augment_images(camera_image_data, parameters)
+        # TODO: with a rotation, the 3D boxes and points projected after this transform still
+        # land in the zero-filled corners, since only the composed affine is kept. Keep a mask
+        # of the valid pixels in the camera image data and filter the projections with it.
+        detection2d_gt_sample = model_gt_sample.detection2d_gt_sample
+        if detection2d_gt_sample is not None:
+            # The crop zero-fills what it drops before the rotation turns it back into the
+            # image, so the boxes are clipped after the crop and flip, then again after the
+            # rotation, while the camera keeps the single composed affine.
+            source_height, source_width = camera_image_data.images.shape[-2:]
+            target_height, target_width = self.target_size
+            crop_and_flip_transforms = torch.stack(
+                [
+                    self._crop_and_flip_transform(source_height, source_width, camera_parameters)
+                    for camera_parameters in parameters
+                ]
+            )
+            rotation_transforms = torch.stack(
+                [self._rotation_transform(camera_parameters) for camera_parameters in parameters]
+            )
+            detection2d_gt_sample = self.apply_image_transform_to_bboxes_2d(
+                detection2d_gt_sample, crop_and_flip_transforms, target_height, target_width
+            )
+            detection2d_gt_sample = self.apply_image_transform_to_bboxes_2d(
+                detection2d_gt_sample, rotation_transforms, target_height, target_width
+            )
+        camera_image_data = self._apply_image_transform_to_camera_data(
+            camera_image_data, images, image_transforms
+        )
         return model_gt_sample._replace(
-            camera_image_data=self.augment_cameras(camera_image_data, parameters)
+            camera_image_data=camera_image_data, detection2d_gt_sample=detection2d_gt_sample
         )
 
     def sample_camera_parameters(
@@ -601,17 +764,19 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
         shared_parameters = self.sample_augmentation(source_height, source_width, random_state)
         return [shared_parameters for _ in images]
 
-    def augment_cameras(
+    def _augment_images(
         self, camera_image_data: BaseImages, parameters: Sequence[ImageAugmentationParameters]
-    ) -> BaseImages:
-        """Augment every camera image by its given augmentation and update the intrinsics.
+    ) -> tuple[
+        Float32[Tensor, "num_cameras num_channels height width"], Float32[Tensor, "num_cameras 3 3"]
+    ]:
+        """Augment every camera image by its given augmentation.
 
         Args:
             camera_image_data: Camera image data holding the images before the augmentation.
             parameters: Augmentation of every camera image, in camera order.
 
         Returns:
-            Camera image data holding the augmented images and the matching intrinsics.
+            The augmented images and the affine of every camera.
         """
         augmented_images = []
         image_transforms = []
@@ -619,12 +784,7 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             augmented_image, image_transform = self.apply_augmentation(image, camera_parameters)
             augmented_images.append(augmented_image)
             image_transforms.append(image_transform)
-
-        return self.apply_image_space_transform(
-            camera_image_data=camera_image_data,
-            images=torch.stack(augmented_images, dim=0),
-            image_transforms=torch.stack(image_transforms, dim=0),
-        )
+        return torch.stack(augmented_images, dim=0), torch.stack(image_transforms, dim=0)
 
     def sample_augmentation(
         self,
@@ -719,7 +879,31 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
         augmented = v2.functional.crop(
             resized, parameters.crop_top, parameters.crop_left, target_height, target_width
         )
+        if parameters.horizontal_flip:
+            augmented = v2.functional.horizontal_flip(augmented)
+        if abs(parameters.rotation) > 1e-6:
+            augmented = v2.functional.rotate(
+                augmented, parameters.rotation, interpolation=v2.InterpolationMode.BILINEAR
+            )
 
+        image_transform = self._rotation_transform(parameters) @ self._crop_and_flip_transform(
+            source_height, source_width, parameters
+        )
+        return augmented.to(image.dtype), image_transform
+
+    def _crop_and_flip_transform(
+        self, source_height: int, source_width: int, parameters: ImageAugmentationParameters
+    ) -> Float32[Tensor, "3 3"]:
+        """Build the affine of the resize, the crop and the flip of a camera image.
+
+        Args:
+            source_height: Height of the image before the augmentation.
+            source_width: Width of the image before the augmentation.
+            parameters: Augmentation sampled for this image.
+
+        Returns:
+            3x3 affine mapping a pixel of the input image onto the cropped and flipped image.
+        """
         # Scale the source image onto the resized one, then shift the crop box onto the
         # image origin. The scale is the one of the whole-pixel resized size.
         image_transform = self.image_scale_and_translation_matrix(
@@ -728,18 +912,198 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
             translation_x=-parameters.crop_left,
             translation_y=-parameters.crop_top,
         )
-
         if parameters.horizontal_flip:
-            augmented = v2.functional.horizontal_flip(augmented)
-            image_transform = self.image_horizontal_flip_matrix(target_width) @ image_transform
-
-        if abs(parameters.rotation) > 1e-6:
-            augmented = v2.functional.rotate(
-                augmented, parameters.rotation, interpolation=v2.InterpolationMode.BILINEAR
-            )
             image_transform = (
-                self.image_rotation_matrix(parameters.rotation, target_height, target_width)
-                @ image_transform
+                self.image_horizontal_flip_matrix(self.target_size[1]) @ image_transform
             )
+        return image_transform
 
-        return augmented.to(image.dtype), image_transform
+    def _rotation_transform(
+        self, parameters: ImageAugmentationParameters
+    ) -> Float32[Tensor, "3 3"]:
+        """Build the affine of the rotation of a cropped and flipped camera image.
+
+        Args:
+            parameters: Augmentation sampled for this image.
+
+        Returns:
+            3x3 affine of the rotation about the center of the target image, the identity
+            when the image is not rotated.
+        """
+        if abs(parameters.rotation) <= 1e-6:
+            return torch.eye(3, dtype=torch.float32)
+        target_height, target_width = self.target_size
+        return self.image_rotation_matrix(parameters.rotation, target_height, target_width)
+
+
+class ValidationVerticalCropPosition(StrEnum):
+    """Part of the resized image the crop keeps along the height in validation.
+
+    Attributes:
+        CENTER: The middle of the resized image, as many rows dropped above as below.
+        TOP: The top of the resized image, every dropped row at its bottom.
+        BOTTOM: The bottom of the resized image, every dropped row at its top.
+    """
+
+    CENTER = "center"
+    TOP = "top"
+    BOTTOM = "bottom"
+
+
+class ValidationHorizontalCropPosition(StrEnum):
+    """Part of the resized image the crop keeps along the width in validation.
+
+    Attributes:
+        CENTER: The middle of the resized image, as many columns dropped left as right.
+        LEFT: The left of the resized image, every dropped column at its right.
+        RIGHT: The right of the resized image, every dropped column at its left.
+    """
+
+    CENTER = "center"
+    LEFT = "left"
+    RIGHT = "right"
+
+
+# TODO(KSeangTan): Split this class into pipeline steps instead of subclassing
+# ResizeCropFlipRotImage, since the cover resize draws nothing:
+#
+# - ``CoverResize(target_size)`` in the pipeline of every split.
+# - ``RandomCrop(target_size)`` in training and ``Crop(target_size, vertical_position,
+#   horizontal_position)`` in validation and test.
+# - ``RandomHorizontalFlipImage(probability)`` then ``RandomRotateImage(rotation_range)`` after
+#   the crop, in training only. Validation and test list neither.
+class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
+    """Resize every camera image to just cover the target size, then crop, flip, and rotate.
+
+    The resize is not drawn: it is the smallest one, keeping the aspect ratio, whose image
+    spans the target size, so one side of the resized image is as long as the target and the
+    other is at least as long. The crop box sized as the target therefore always lies inside
+    the resized image and no border is zero-filled by the crop. It is placed at random in
+    training. In validation, where neither flip nor rotation is applied, it keeps the center,
+    the top or the bottom of the resized image along the height and the center, the left or
+    the right along the width, as `validation_vertical_crop_position` and
+    `validation_horizontal_crop_position` ask.
+
+    The cameras and the frames sharing a draw are decided as in
+    :class:`ResizeCropFlipRotImage`.
+    """
+
+    def __init__(
+        self,
+        target_size: Sequence[int],
+        training: bool,
+        validation_vertical_crop_position: ValidationVerticalCropPosition,
+        validation_horizontal_crop_position: ValidationHorizontalCropPosition,
+        random_horizontal_flip: bool = False,
+        rotation_range: Sequence[float] | None = None,
+        per_camera_augmentation: bool = True,
+    ) -> None:
+        """Initialize the CoverResizeCropFlipRotImage transform.
+
+        Args:
+            target_size: Output image size ``[height, width]``.
+            training: Whether to sample stochastic augmentation parameters.
+            validation_vertical_crop_position: Part of the resized image the crop keeps
+                along the height in validation. Training ignores it.
+            validation_horizontal_crop_position: Part of the resized image the crop keeps
+                along the width in validation. Training ignores it.
+            random_horizontal_flip: Whether the images can be flipped along their width.
+            rotation_range: Minimum and maximum in-plane rotation in degrees, None to
+                never rotate.
+            per_camera_augmentation: Whether every camera of a frame draws its own
+                augmentation, False to apply one draw to all the cameras of a frame. It holds
+                inside a stream and outside of one.
+
+        Raises:
+            TypeError: If a crop position is not a member of its enum. A plain string is
+                rejected too, so a config has to build the member.
+        """
+        if not isinstance(validation_vertical_crop_position, ValidationVerticalCropPosition):
+            raise TypeError(
+                "validation_vertical_crop_position must be a ValidationVerticalCropPosition, "
+                f"got {validation_vertical_crop_position!r}."
+            )
+        if not isinstance(validation_horizontal_crop_position, ValidationHorizontalCropPosition):
+            raise TypeError(
+                "validation_horizontal_crop_position must be a "
+                f"ValidationHorizontalCropPosition, got {validation_horizontal_crop_position!r}."
+            )
+        # `resize_range` and `bottom_crop_ratio_range` are not read by this class, which
+        # overrides `sample_augmentation` in full. The TODO above the class removes them.
+        super().__init__(
+            target_size=target_size,
+            resize_range=0.0,
+            bottom_crop_ratio_range=(0.0, 0.0),
+            training=training,
+            random_horizontal_flip=random_horizontal_flip,
+            rotation_range=rotation_range,
+            per_camera_augmentation=per_camera_augmentation,
+        )
+        self.validation_vertical_crop_position = validation_vertical_crop_position
+        self.validation_horizontal_crop_position = validation_horizontal_crop_position
+
+    def sample_augmentation(
+        self,
+        source_height: int,
+        source_width: int,
+        random_state: np.random.RandomState | None = None,
+    ) -> ImageAugmentationParameters:
+        """Sample the augmentation applied to a single camera image.
+
+        The flip, the rotation and the crop position along the height then the width are
+        drawn in this order. Validation draws nothing: it places the crop along the height
+        and the width as `validation_vertical_crop_position` and
+        `validation_horizontal_crop_position` ask.
+
+        Args:
+            source_height: Height of the image before the augmentation.
+            source_width: Width of the image before the augmentation.
+            random_state: Random state to draw from, the one of a stream or None for the
+                global one of NumPy.
+
+        Returns:
+            Resized size, crop box, flip, and rotation applied to the image.
+        """
+        random = random_source(random_state)
+        target_height, target_width = self.target_size
+
+        # The side asking for the larger resize is set to the target and the other one is
+        # rounded upward, in whole numbers so no float error adds or drops a pixel.
+        if target_width * source_height >= target_height * source_width:
+            resized_width = target_width
+            resized_height = -(-source_height * target_width // source_width)
+        else:
+            resized_height = target_height
+            resized_width = -(-source_width * target_height // source_height)
+
+        max_crop_top = resized_height - target_height
+        max_crop_left = resized_width - target_width
+        if self.training:
+            horizontal_flip = self.random_horizontal_flip and bool(random.randint(2))
+            rotation = float(random.uniform(self.rotation_range[0], self.rotation_range[1]))
+            crop_top = int(random.randint(0, max_crop_top + 1))
+            crop_left = int(random.randint(0, max_crop_left + 1))
+        else:
+            horizontal_flip = False
+            rotation = 0.0
+            if self.validation_vertical_crop_position is ValidationVerticalCropPosition.TOP:
+                crop_top = 0
+            elif self.validation_vertical_crop_position is ValidationVerticalCropPosition.BOTTOM:
+                crop_top = max_crop_top
+            else:
+                crop_top = max_crop_top // 2
+            if self.validation_horizontal_crop_position is ValidationHorizontalCropPosition.LEFT:
+                crop_left = 0
+            elif self.validation_horizontal_crop_position is ValidationHorizontalCropPosition.RIGHT:
+                crop_left = max_crop_left
+            else:
+                crop_left = max_crop_left // 2
+
+        return ImageAugmentationParameters(
+            resized_height=resized_height,
+            resized_width=resized_width,
+            crop_top=crop_top,
+            crop_left=crop_left,
+            horizontal_flip=horizontal_flip,
+            rotation=rotation,
+        )

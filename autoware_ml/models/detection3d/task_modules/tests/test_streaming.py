@@ -169,9 +169,9 @@ class TestStreamContinuity(unittest.TestCase):
         second = continuity(["a", "d", "c"], torch.tensor([0.5, 0.5, 1.0], dtype=torch.float64))
         third = continuity(["a"], torch.tensor([1.0], dtype=torch.float64))
 
-        self.assertEqual(first.tolist(), [0.0, 0.0, 0.0])
-        self.assertEqual(second.tolist(), [1.0, 0.0, 0.0])
-        self.assertEqual(third.tolist(), [0.0])
+        self.assertEqual(first.prev_exists.tolist(), [0.0, 0.0, 0.0])
+        self.assertEqual(second.prev_exists.tolist(), [1.0, 0.0, 0.0])
+        self.assertEqual(third.prev_exists.tolist(), [0.0])
 
     def test_a_repeated_frame_starts_a_new_stream(self) -> None:
         """Test that a frame at the same time as the lane's previous one starts a new stream.
@@ -185,7 +185,7 @@ class TestStreamContinuity(unittest.TestCase):
         timestamp = torch.tensor([4.0], dtype=torch.float64)
         continuity(["a"], timestamp)
 
-        self.assertEqual(continuity(["a"], timestamp).tolist(), [0.0])
+        self.assertEqual(continuity(["a"], timestamp).prev_exists.tolist(), [0.0])
 
     def test_breaks_over_a_long_gap(self) -> None:
         """Test that a lane whose gap exceeds ``max_stream_gap`` starts a new stream.
@@ -199,9 +199,83 @@ class TestStreamContinuity(unittest.TestCase):
         continuity = StreamContinuity(max_stream_gap=1.0)
         continuity(["a", "b"], torch.tensor([0.0, 0.0], dtype=torch.float64))
 
-        prev_exists = continuity(["a", "b"], torch.tensor([0.5, 1.5], dtype=torch.float64))
+        prev_exists = continuity(
+            ["a", "b"], torch.tensor([0.5, 1.5], dtype=torch.float64)
+        ).prev_exists
 
         self.assertEqual(prev_exists.tolist(), [1.0, 0.0])
+
+    def test_keeps_a_gap_at_the_longest_bound_within_the_tolerance(self) -> None:
+        """Test that the longest stream gap has a slack of ``STREAM_GAP_TOLERANCE``.
+
+        Input: two lanes with a longest stream gap of 1 s whose next frames come 0.0005 s and
+        0.002 s after the bound.
+        Expected: the lane within the slack keeps its stream, the other starts a new one.
+        Check: the ``prev_exists`` flags of the second call.
+        """
+        continuity = StreamContinuity(max_stream_gap=1.0)
+        continuity(["a", "b"], torch.zeros(2, dtype=torch.float64))
+
+        prev_exists = continuity(
+            ["a", "b"], torch.tensor([1.0005, 1.002], dtype=torch.float64)
+        ).prev_exists
+
+        self.assertEqual(prev_exists.tolist(), [1.0, 0.0])
+
+    def test_keeps_the_shortest_gap_and_every_gap(self) -> None:
+        """Test that ``min_stream_gap`` bounds a stream from below and every gap is reported.
+
+        Input: three lanes whose next frames come 0.05 s, 0.01 s and 2 s after their previous
+        ones, with a shortest stream gap of 0.05 s and a longest of 2 s.
+        Expected: the gaps on both bounds continue, the shorter one starts a new stream, the gaps
+        of the lanes are kept, and a shortest gap not below the longest is rejected.
+        Check: the ``prev_exists`` flags and the gaps of both calls.
+        """
+        continuity = StreamContinuity(max_stream_gap=2.0, min_stream_gap=0.05)
+        start = torch.zeros(3, dtype=torch.float64)
+        self.assertEqual(continuity(["a", "b", "c"], start).gap.tolist(), [0.0, 0.0, 0.0])
+
+        gap = torch.tensor([0.05, 0.01, 2.0], dtype=torch.float64)
+        step = continuity(["a", "b", "c"], start + gap)
+
+        self.assertEqual(step.prev_exists.tolist(), [1.0, 0.0, 1.0])
+        torch.testing.assert_close(step.gap, gap)
+        with self.assertRaisesRegex(ValueError, "below max_stream_gap"):
+            StreamContinuity(max_stream_gap=1.0, min_stream_gap=1.0)
+
+    def test_keeps_a_20_hz_stream_of_epoch_timestamps(self) -> None:
+        """Test that float64 epoch timestamps on the gap bounds keep a stream.
+
+        Input: one lane of 20 frames at epoch timestamps ``1700000000 + 0.05 i`` in float64,
+        whose differences land just below and above 0.05 s, with a shortest stream gap of 0.05 s
+        and a longest of 2 s, then a frame 0.04 s later.
+        Expected: every frame after the first continues the stream, the 0.04 s gap starts a new
+        one.
+        Check: the ``prev_exists`` flags of every call.
+        """
+        continuity = StreamContinuity(max_stream_gap=2.0, min_stream_gap=0.05)
+        timestamps = 1700000000.0 + 0.05 * torch.arange(20, dtype=torch.float64)
+        flags = [continuity(["a"], timestamp[None]).prev_exists.item() for timestamp in timestamps]
+
+        self.assertEqual(flags, [0.0] + [1.0] * 19)
+        self.assertEqual(continuity(["a"], timestamps[-1:] + 0.04).prev_exists.tolist(), [0.0])
+
+    def test_a_tiny_shortest_gap_still_rejects_repeated_and_earlier_frames(self) -> None:
+        """Test that a frame not later than the previous one starts a new stream.
+
+        Input: two lanes with a shortest stream gap of 1e-4 s, below ``STREAM_GAP_TOLERANCE``,
+        whose next frames repeat their previous timestamp and then come 2e-4 s before it.
+        Expected: both lanes start a new stream on both calls.
+        Check: the ``prev_exists`` flags of both calls.
+        """
+        continuity = StreamContinuity(max_stream_gap=2.0, min_stream_gap=1e-4)
+        continuity(["a", "b"], torch.tensor([1.0, 1.0], dtype=torch.float64))
+
+        repeated = continuity(["a", "b"], torch.tensor([1.0, 1.0], dtype=torch.float64))
+        earlier = continuity(["a", "b"], torch.tensor([0.9998, 0.9998], dtype=torch.float64))
+
+        self.assertEqual(repeated.prev_exists.tolist(), [0.0, 0.0])
+        self.assertEqual(earlier.prev_exists.tolist(), [0.0, 0.0])
 
 
 class TestStreamContinuityCompare(unittest.TestCase):
@@ -225,7 +299,7 @@ class TestStreamContinuityCompare(unittest.TestCase):
             torch.tensor([20.0, 20.0], dtype=torch.float64),
             ["a", "c"],
             torch.tensor([20.5, 20.5], dtype=torch.float64),
-        )
+        ).prev_exists
 
         torch.testing.assert_close(prev_exists, torch.tensor([1.0, 0.0]))
         self.assertEqual(self.continuity.scene_tokens, ["a", "b"])
@@ -248,7 +322,7 @@ class TestStreamContinuityCompare(unittest.TestCase):
             with self.subTest(previous_tokens=previous_tokens):
                 prev_exists = self.continuity.compare(
                     previous_tokens, previous_timestamp, ["a", "b"], timestamp
-                )
+                ).prev_exists
                 torch.testing.assert_close(prev_exists, torch.zeros(2))
 
 

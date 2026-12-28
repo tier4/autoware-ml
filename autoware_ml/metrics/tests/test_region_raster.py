@@ -17,14 +17,17 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 import warnings
 
 import numpy as np
 import shapely
+import torch
 from shapely.geometry import Polygon
 
 from autoware_ml.metrics.geometry.lanelet import LaneletMap
-from autoware_ml.metrics.geometry.region_raster import RegionRaster
+from autoware_ml.metrics.geometry import region_raster
+from autoware_ml.metrics.geometry.region_raster import RegionRaster, _device_tables
 
 
 def _star(center: tuple[float, float], radius: float, spikes: int, rotation: float) -> Polygon:
@@ -76,10 +79,31 @@ def _cell_corners(raster: RegionRaster, low: float, high: float) -> np.ndarray:
     return np.stack(np.meshgrid(*axes), axis=-1).reshape(-1, 2)
 
 
+def _torch_lookup(raster: RegionRaster, points: np.ndarray) -> np.ndarray:
+    """The tensor branch of the raster's lookup, run on CPU tensors.
+
+    ``contains_tensor`` sends a CPU tensor to the NumPy branch, so tests reach the tensor
+    branch here, where CI runs them without a GPU. The device tables are dropped
+    afterwards, so no raster's tables outlive the test.
+    """
+    try:
+        cpu = torch.device("cpu")
+        return raster._lookup(torch.from_numpy(points), _device_tables(raster, cpu)).numpy()
+    finally:
+        _device_tables.cache_clear()
+
+
+def _devices_with_cuda() -> list[str]:
+    """The CPU, and CUDA when a device is available."""
+    return ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
 class RegionRasterTest(unittest.TestCase):
-    """Exactness against shapely.contains."""
+    """Exactness against shapely.contains on NumPy and torch inputs."""
 
     def setUp(self) -> None:
+        _device_tables.cache_clear()
+        self.addCleanup(_device_tables.cache_clear)
         self.region = _region()
         shapely.prepare(self.region)
         self.points = _probe_points(self.region, np.random.default_rng(7))
@@ -105,18 +129,105 @@ class RegionRasterTest(unittest.TestCase):
                 )
                 np.testing.assert_array_equal(raster.contains(points), expected)
 
+    def test_tensor_lookup_equals_shapely(self) -> None:
+        """Test that the tensor lookup equals shapely and answers on the input's device.
+
+        Input: the same region and points as float64 tensors, on CUDA when available, with
+        0.5 m cells and 16-cell tiles. A CPU tensor takes the NumPy lookup, which
+        ``test_cpu_tensor_takes_the_numpy_lookup`` covers.
+        Expected: ``contains_tensor`` returns a mask on the CUDA device equal to
+        shapely.contains, and so does the tensor branch of the lookup run on CPU tensors.
+        Check: the CUDA mask's device and values, and the values of the tensor branch.
+        """
+        raster = RegionRaster(self.region, cell_size=0.5, tile_cells=16)
+        if torch.cuda.is_available():
+            mask = raster.contains_tensor(torch.from_numpy(self.points).cuda())
+            self.assertEqual(mask.device.type, "cuda")
+            np.testing.assert_array_equal(mask.cpu().numpy(), self.expected)
+        np.testing.assert_array_equal(_torch_lookup(raster, self.points), self.expected)
+
+    def test_grad_tracking_tensor_reaches_shapely(self) -> None:
+        """Test that a tensor that tracks gradients is answered, its exact points too.
+
+        Input: the probe points, which include points on every edge, as a float64 tensor with
+        ``requires_grad``, on the CPU and, when available, on CUDA.
+        Expected: the lookup reads the points without their graph, so the points it sends to
+        shapely are read as an array, and the mask equals shapely.contains.
+        Check: on every available device, some points reach shapely, and the mask equals
+        shapely's.
+        """
+        raster = RegionRaster(self.region, cell_size=0.5)
+        shapely_contains = RegionRaster._shapely_contains
+        for device in _devices_with_cuda():
+            with self.subTest(device=device):
+                points = torch.from_numpy(self.points).to(device).requires_grad_()
+                exact_counts = []
+
+                def counting(raster, xy, exact_counts=exact_counts):
+                    exact_counts.append(len(xy))
+                    return shapely_contains(raster, xy)
+
+                with mock.patch.object(
+                    RegionRaster, "_shapely_contains", autospec=True, side_effect=counting
+                ):
+                    mask = raster.contains_tensor(points)
+
+                self.assertGreater(sum(exact_counts), 0)
+                np.testing.assert_array_equal(mask.cpu().numpy(), self.expected)
+
+    def test_cpu_tensor_takes_the_numpy_lookup(self) -> None:
+        """Test that a CPU tensor is answered by the NumPy lookup.
+
+        Input: the probe points as a float64 CPU tensor, with any copy of the tables to a
+        device made to fail.
+        Expected: ``contains_tensor`` answers through the NumPy lookup, which reads the
+        tensor's memory, so no tables are copied, and the mask equals shapely.contains.
+        Check: no table copy is attempted, and the mask is a boolean CPU tensor equal to
+        shapely's.
+        """
+        raster = RegionRaster(self.region, cell_size=0.5)
+        with mock.patch.object(
+            region_raster,
+            "_device_tables",
+            side_effect=AssertionError("tensor lookup of a CPU tensor"),
+        ):
+            mask = raster.contains_tensor(torch.from_numpy(self.points))
+
+        self.assertEqual(mask.dtype, torch.bool)
+        self.assertEqual(mask.device.type, "cpu")
+        np.testing.assert_array_equal(mask.numpy(), self.expected)
+
     def test_empty_region_and_empty_input(self) -> None:
         """Test that an empty region contains nothing and no points give an empty mask.
 
-        Input: a raster of an empty polygon probed with the usual points, and a raster of the
-        test region probed with zero points.
-        Expected: the empty region answers False everywhere, and zero points give shape (0,).
-        Check: both cases.
+        Input: a raster of an empty polygon, which has no grid, probed with the usual points,
+        and a raster of the test region probed with zero points, as arrays and as tensors on
+        the CPU and, when available, on CUDA.
+        Expected: the empty region answers False everywhere, and zero points give shape (0,),
+        a tensor on the input's device for a tensor; neither case reaches the grid lookup.
+        Check: ``contains`` on arrays, and ``contains_tensor`` on every available device, with
+        the grid lookup made to fail.
         """
         empty = RegionRaster(Polygon(), cell_size=0.5)
-        self.assertFalse(empty.contains(self.points).any())
         raster = RegionRaster(self.region, cell_size=0.5)
+        no_lookup = mock.patch.object(
+            RegionRaster, "_lookup", side_effect=AssertionError("grid lookup of an empty case")
+        )
+        no_lookup.start()
+        self.addCleanup(no_lookup.stop)
+        self.assertFalse(empty.contains(self.points).any())
         self.assertEqual(raster.contains(np.zeros((0, 2))).shape, (0,))
+        for device in _devices_with_cuda():
+            with self.subTest(device=device):
+                empty_mask = empty.contains_tensor(torch.from_numpy(self.points).to(device))
+                no_points = raster.contains_tensor(
+                    torch.zeros((0, 2), dtype=torch.float64, device=device)
+                )
+
+                self.assertFalse(empty_mask.any())
+                self.assertEqual(empty_mask.device.type, device)
+                self.assertEqual(tuple(no_points.shape), (0,))
+                self.assertEqual(no_points.device.type, device)
 
     def test_points_far_outside_the_raster_are_outside(self) -> None:
         """Test that points far away, not finite, or just outside the region are outside.
@@ -126,7 +237,7 @@ class RegionRasterTest(unittest.TestCase):
         just left of the region's edge there.
         Expected: the answers equal shapely.contains, which puts all of them outside, and
         no coordinate too large for a cell index is cast to one, so no warning is raised.
-        Check: the mask, with warnings turned into errors.
+        Check: the NumPy and tensor masks, with warnings turned into errors.
         """
         raster = RegionRaster(self.region, cell_size=0.5)
         far = np.array(
@@ -145,7 +256,9 @@ class RegionRasterTest(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             mask = raster.contains(far)
+            tensor_mask = _torch_lookup(raster, far)
         np.testing.assert_array_equal(mask, expected)
+        np.testing.assert_array_equal(tensor_mask, expected)
         self.assertFalse(expected.any())
 
     def test_cells_whose_centre_lies_on_an_edge_are_exact(self) -> None:
@@ -158,7 +271,7 @@ class RegionRasterTest(unittest.TestCase):
         Expected: those cells cannot use their centre as the parity reference, so their
         points are answered by shapely, and every answer equals shapely.contains in both
         orientations. Without the fallback the clockwise ring gets 400 grid points wrong.
-        Check: at least one such cell, and the mask equals shapely's.
+        Check: at least one such cell, and the NumPy and tensor masks equal shapely's.
         """
         corners = [(0, 0), (4, 0), (4, 4), (1.25, 4), (1.25, 2), (0, 2)]
         grid = np.stack(np.meshgrid(np.arange(-1, 5, 0.05), np.arange(-1, 5, 0.05)), -1)
@@ -179,6 +292,34 @@ class RegionRasterTest(unittest.TestCase):
 
                 self.assertGreater(int(raster.exact.sum()), 0)
                 np.testing.assert_array_equal(raster.contains(points), expected)
+                np.testing.assert_array_equal(_torch_lookup(raster, points), expected)
+
+    def test_device_tables_beyond_the_limit_are_evicted(self) -> None:
+        """Test that only the most recently used rasters keep their device tables.
+
+        Input: one more small raster than ``MAX_DEVICE_TABLE_SETS``, their tables copied to
+        the CPU in order, except that the first raster is used again before the last.
+        Expected: copying the last raster's tables evicts the least recently used set, the
+        second raster's, while the first raster, used again, keeps its set.
+        Check: which rasters' sets are copied again (a cache miss) when asked for once
+        more: none of the first and of the third onwards, one of the second.
+        """
+        cpu = torch.device("cpu")
+        rasters = [
+            RegionRaster(shapely.box(i, 0.0, i + 1.0, 1.0), cell_size=0.5)
+            for i in range(region_raster.MAX_DEVICE_TABLE_SETS + 1)
+        ]
+        for raster in rasters[:-1]:
+            _device_tables(raster, cpu)
+        _device_tables(rasters[0], cpu)
+        _device_tables(rasters[-1], cpu)
+
+        misses = _device_tables.cache_info().misses
+        for raster in [rasters[0], *rasters[2:]]:
+            _device_tables(raster, cpu)
+        self.assertEqual(_device_tables.cache_info().misses, misses)
+        _device_tables(rasters[1], cpu)
+        self.assertEqual(_device_tables.cache_info().misses, misses + 1)
 
 
 class RegionRasterRoundingTest(unittest.TestCase):
@@ -257,6 +398,7 @@ class RegionRasterGridEdgeTest(unittest.TestCase):
     def _assert_equals_shapely(self, region, raster: RegionRaster, points: np.ndarray) -> None:
         expected = shapely.contains_xy(region, points[:, 0], points[:, 1])
         np.testing.assert_array_equal(raster.contains(points), expected)
+        np.testing.assert_array_equal(_torch_lookup(raster, points), expected)
 
     def test_edge_in_the_last_cell_builds_and_equals_shapely(self) -> None:
         """Test that a region whose far edge lies in the raster's last cell builds and is exact.
@@ -265,7 +407,7 @@ class RegionRasterGridEdgeTest(unittest.TestCase):
         cell before the region and is a whole number of 16-cell tiles wide, so the far side at
         14 m falls in the last column (or row), whose right-hand neighbour lies past the grid.
         Expected: the raster builds, and its answers equal shapely.contains.
-        Check: a 0.1 m grid of points over the boxes and their surroundings.
+        Check: a 0.1 m grid of points over the boxes and their surroundings, NumPy and tensor.
         """
         steps = np.arange(-2.0, 17.0, 0.1)
         points = np.stack(np.meshgrid(steps, steps), -1).reshape(-1, 2)
@@ -283,7 +425,7 @@ class RegionRasterGridEdgeTest(unittest.TestCase):
         vertex lands in the first column and its left-hand neighbour lies before the grid.
         Expected: answers equal shapely.contains, also in the far right column of tiles that
         a neighbour before the grid would index from the end.
-        Check: a 5 cm grid of points along the right side of the hexagon.
+        Check: a 5 cm grid of points along the right side of the hexagon, NumPy and tensor.
         """
         region = Polygon(
             [
@@ -348,6 +490,27 @@ class LaneletMapRasterContainsTest(unittest.TestCase):
                     np.testing.assert_array_equal(
                         self.lanelet_map.contains(tokens, self.xy, margin),
                         self._shapely_reference(tokens, margin),
+                    )
+
+    def test_contains_answers_tensors_on_their_device(self) -> None:
+        """Test that LaneletMap.contains answers a tensor with a tensor on the same device.
+
+        Input: the road token with margins 0, -0.2 and 0.5 m, and the points as float64 tensors
+        on the CPU and, when available, on CUDA.
+        Expected: a torch.Tensor on the input's device, equal to the shapely definition.
+        Check: the mask's type, device and values.
+        """
+        devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+        for device in devices:
+            for margin in (0.0, -0.2, 0.5):
+                with self.subTest(device=device, margin=margin):
+                    mask = self.lanelet_map.contains(
+                        ("road",), torch.from_numpy(self.xy).to(device), margin
+                    )
+                    self.assertIsInstance(mask, torch.Tensor)
+                    self.assertEqual(mask.device.type, device)
+                    np.testing.assert_array_equal(
+                        mask.cpu().numpy(), self._shapely_reference(("road",), margin)
                     )
 
     def test_region_absent_from_the_map_is_empty(self) -> None:

@@ -21,5 +21,18 @@ lidar_pointcloud_num_features: 5
 # Intensity of the strongest return in the stored point clouds
 lidar_intensity_scale: 255.0
 
+# Frame the records keep their boxes, camera projections and frame pose in, both with x forward
+# and y left as the T4 databases:
+# - lidar_forward: the sensor frame of LIDAR_TOP turned to x forward, its origin left at the lidar.
+# - ego: the ego frame, from the rear axle on the ground.
+# The point clouds are stored with y forward, the point loader moves them into this frame.
+# Every bound a task gives in the frame of its points follows this choice: the bundled task
+# configs assume lidar_forward, with their z range about the lidar and the ego box of
+# ego/renault_zoe. A database in the ego frame takes ego/renault_zoe_ego and a z range from the
+# ground.
+box3d_coordinate:
+  _target_: autoware_ml.types.spatial.CoordinateSystem
+  _args_: [lidar_forward]
+
 # Processor settings
 num_workers: 16

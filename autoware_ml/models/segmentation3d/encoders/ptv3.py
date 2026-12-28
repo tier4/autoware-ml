@@ -30,7 +30,7 @@ from typing import Any
 import spconv.pytorch as spconv
 import torch
 import torch.nn as nn
-from jaxtyping import Float
+from jaxtyping import Float, Int64
 from torch.onnx.operators import shape_as_tensor
 
 from autoware_ml.models.common.activation_checkpointing import (
@@ -463,8 +463,7 @@ class Point3DRoPE(nn.Module):
         self.base = float(base)
 
         half = self.chunk // 2
-        inv_freq = 1.0 / (self.base ** (torch.arange(0, self.chunk, 2).float() / self.chunk))
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.register_buffer("inv_freq", self.inverse_frequencies(), persistent=False)
 
         # Constant rotate-half permutation and signs over the full head dim.
         # The unrotated tail maps to itself; its zero sine cancels the term.
@@ -478,9 +477,44 @@ class Point3DRoPE(nn.Module):
             sign[start + half : start + self.chunk] = 1.0
         self.register_buffer("permutation", permutation, persistent=False)
         self.register_buffer("sign", sign, persistent=False)
+        # Per head channel: the coordinate axis and the frequency column it reads in the
+        # lookup tables; the unrotated tail reads the extra zero-frequency column.
+        frequency_count = self.inv_freq.numel()
+        self.lookup_width = frequency_count + 1
+        lookup_axis = torch.zeros(self.head_dim, dtype=torch.long)
+        lookup_column = torch.full((self.head_dim,), frequency_count, dtype=torch.long)
+        for axis in range(3):
+            start = axis * self.chunk
+            lookup_axis[start : start + self.chunk] = axis
+            lookup_column[start : start + self.chunk] = torch.arange(self.chunk) % frequency_count
+        self.register_buffer("lookup_axis", lookup_axis, persistent=False)
+        self.register_buffer("lookup_column", lookup_column, persistent=False)
+        self.register_buffer("cos_table", None, persistent=False)
+        self.register_buffer("sin_table", None, persistent=False)
+
+    def inverse_frequencies(self) -> Float[torch.Tensor, " frequencies"]:
+        """Return the float32 frequency ladder of one axis."""
+        return 1.0 / (self.base ** (torch.arange(0, self.chunk, 2).float() / self.chunk))
+
+    def bound_to_grid(self, extent: int) -> None:
+        """Look the cosines and sines up per coordinate instead of computing them.
+
+        Args:
+            extent: Exclusive upper bound of every grid coordinate passed afterwards.
+        """
+        # Float32 from the base, whatever dtype the module was cast to: half precision holds
+        # neither the positions nor the frequencies.
+        inv_freq = self.inverse_frequencies().to(self.inv_freq.device)
+        position = torch.arange(extent, dtype=torch.float32, device=inv_freq.device)
+        frequency = torch.cat([inv_freq, inv_freq.new_zeros(1)])
+        angle = position.unsqueeze(1) * frequency.unsqueeze(0)
+        self.cos_table = angle.cos().flatten()
+        self.sin_table = angle.sin().flatten()
 
     def tables(self, grid_coord: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Build full-width cosine/sine tables for one set of voxel positions.
+
+        After ``bound_to_grid`` the values are looked up instead of computed.
 
         Args:
             grid_coord: Integer voxel coordinates of shape ``(N, 3)``.
@@ -489,6 +523,9 @@ class Point3DRoPE(nn.Module):
             Cosine and sine tensors of shape ``(N, 1, head_dim)``, broadcastable
             over the head axis.
         """
+        if self.cos_table is not None:
+            index = grid_coord.long()[:, self.lookup_axis] * self.lookup_width + self.lookup_column
+            return self.cos_table[index].unsqueeze(1), self.sin_table[index].unsqueeze(1)
         position = grid_coord.to(self.inv_freq.dtype)
         angles = [
             (position[:, axis : axis + 1] * self.inv_freq.unsqueeze(0)).repeat(1, 2)
@@ -673,7 +710,13 @@ class SerializedAttention(PointModule):
             pad, unpad, cu_seqlens = self._get_padding_and_inverse(point)
             order = point.serialized_order[self.order_index][pad]
             inverse = unpad[point.serialized_inverse[self.order_index]]
-        qkv = self.qkv(point.feat[order])
+        # Gathering before the projection lets TensorRT feed attention straight from it. With
+        # RoPE a rotation kernel stays in between, and gathering first only splits the
+        # preceding LayerNorm into two kernels.
+        if self.rope is None:
+            qkv = self.qkv(point.feat[order])
+        else:
+            qkv = self.qkv(point.feat)[order]
         head_dim = channel_count // head_count
 
         # With RoPE the projection has to be split before attention so queries
@@ -1280,6 +1323,18 @@ def set_block_serialization_order(stages: PointSequential, order_count: int) -> 
                 block_index += 1
 
 
+def bound_rope_to_grid(module: nn.Module, extent: int) -> None:
+    """Bound every rotary embedding inside a module to one grid.
+
+    Args:
+        module: Module whose rotary embeddings all see the same grid.
+        extent: Exclusive upper bound of every grid coordinate passed afterwards.
+    """
+    for child in module.modules():
+        if isinstance(child, Point3DRoPE):
+            child.bound_to_grid(extent)
+
+
 def prepare_point_module_for_export(module: nn.Module) -> None:
     """Switch a PTv3 point-module hierarchy into export mode in place.
 
@@ -1477,6 +1532,19 @@ class PointTransformerV3Encoder(PointModule):
         """
         self.order = list(order)
         set_block_serialization_order(self.enc, len(self.order))
+
+    def bound_rope_to_sparse_shape(self, sparse_shape: Int64[torch.Tensor, " 3"]) -> None:
+        """Bound the rotary embedding of every stage to that stage's grid.
+
+        Args:
+            sparse_shape: Grid shape of the input stage; every input grid coordinate
+                is smaller along its axis.
+        """
+        depth = 0
+        for stage_index, stage in enumerate(self.enc.children()):
+            if stage_index > 0:
+                depth += _pooling_depth(self.stride[stage_index - 1])
+            bound_rope_to_grid(stage, int(pooled_sparse_shape(sparse_shape, depth).max()))
 
     def prepare_for_export(self, order: Sequence[str]) -> PointTransformerV3Encoder:
         """Return an isolated encoder copy configured for ONNX export.

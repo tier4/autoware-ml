@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" width="480" height="300" role="img" aria-labelledby="fig-e1-title">
+  <title id="fig-e1-title">Reliability diagram: the diagonal is perfect calibration; bars below it show an overconfident model, and the gap between bar and diagonal is the calibration error.</title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="480" height="300" rx="10" fill="var(--surface)"/>
+  <line x1="60" y1="20" x2="60" y2="250" stroke="var(--line)" stroke-width="1.5"/>
+  <line x1="60" y1="250" x2="440" y2="250" stroke="var(--line)" stroke-width="1.5"/>
+  <line x1="60" y1="250" x2="440" y2="20" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <text x="430" y="38" class="svg-label small" text-anchor="end">perfect calibration</text>
+  <rect x="130" y="210" width="34" height="40" fill="var(--accent)" opacity="0.7"/>
+  <rect x="206" y="176" width="34" height="74" fill="var(--accent)" opacity="0.7"/>
+  <rect x="282" y="150" width="34" height="100" fill="var(--accent)" opacity="0.7"/>
+  <rect x="358" y="120" width="34" height="130" fill="var(--accent)" opacity="0.7"/>
+  <line x1="147" y1="210" x2="147" y2="197" stroke="var(--danger)" stroke-width="2"/>
+  <line x1="299" y1="150" x2="299" y2="105" stroke="var(--danger)" stroke-width="2"/>
+  <text x="250" y="278" class="svg-label" text-anchor="middle">confidence (max softmax) -></text>
+  <text x="26" y="140" class="svg-label" text-anchor="middle" transform="rotate(-90 26 140)">accuracy</text>
+  <text x="315" y="74" class="svg-label strong" fill="var(--danger)" text-anchor="middle">gap = |acc - conf|</text>
+</svg>

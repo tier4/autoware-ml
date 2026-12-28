@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import unittest
+
 import pytest
 from omegaconf import OmegaConf
 
@@ -89,3 +91,70 @@ def test_encoder_metainfo_stamps_the_attention_windows(config_name: str) -> None
     assert patch_sizes == list(cfg.model.encoder.enc_patch_size)
     assert len(patch_sizes) == len(cfg.model.encoder.stride) + 1
     assert all(isinstance(size, int) and size > 0 for size in patch_sizes)
+
+
+class TestSparse4DDeployMetainfo(unittest.TestCase):
+    """Metainfo and precision of the Sparse4D graphs, from the voxel012 base experiment."""
+
+    CONFIG = "tasks/multi/sparse4d/t4dataset/voxel012_b8_24e_t4dataset_122m"
+
+    def test_encoder_metainfo_matches_the_export(self) -> None:
+        """
+        Input: the Sparse4D config.
+        Expected: the encoder graph declares the export orders and one attention window per
+        level, straight from the encoder config.
+        """
+        cfg = compose_task(self.CONFIG)
+        module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, "lidar_encoder")
+        self.assertEqual(
+            list(module_cfg.metainfo.serialization_orders), list(PTv3BaseModel.EXPORT_ORDER)
+        )
+        patch_sizes = OmegaConf.to_container(module_cfg.metainfo.patch_sizes, resolve=True)
+        self.assertEqual(patch_sizes, list(cfg.model.encoder.enc_patch_size))
+        self.assertEqual(len(patch_sizes), len(cfg.model.encoder.stride) + 1)
+        self.assertTrue(all(isinstance(size, int) and size > 0 for size in patch_sizes))
+
+    def test_metainfo_interpolations_resolve_for_every_module(self) -> None:
+        """
+        Input: every module of the Sparse4D config.
+        Expected: the metainfo resolves at composition, the head graphs name their classes.
+        """
+        cfg = compose_task(self.CONFIG)
+        for module_name in cfg.deploy.onnx.modules:
+            with self.subTest(module=module_name):
+                module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, module_name)
+                metainfo = OmegaConf.to_container(module_cfg.metainfo, resolve=True)
+                self.assertTrue(metainfo)
+                if module_name in ("seg3d_head", "det3d_head"):
+                    self.assertGreater(len(metainfo["class_names"]), 0)
+
+    def test_det3d_head_exports_without_a_precision_conversion(self) -> None:
+        """
+        Input: the Sparse4D config.
+        Expected: the model trains in bf16 mixed precision and the det head graph, which sets its
+        own layer types, takes no precision conversion.
+        """
+        cfg = compose_task(self.CONFIG)
+        module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, "det3d_head")
+        self.assertEqual(cfg.trainer.precision, "bf16-mixed")
+        self.assertEqual(module_cfg.precision, "fp32")
+
+    def test_shared_track_settings_reach_every_reader(self) -> None:
+        """
+        Input: the Sparse4D config.
+        Expected: one track_birth_score and min_observed_points for the head, its metainfo, the
+        tracking suites and the observed detection suites, so a deployment starts tracks at the
+        score the model was trained and scored with.
+        """
+        cfg = compose_task(self.CONFIG)
+        module_cfg = merge_module_onnx_cfg(cfg.deploy.onnx, "det3d_head")
+        self.assertEqual(module_cfg.metainfo.track_birth_score, cfg.track_birth_score)
+        self.assertEqual(cfg.model.bbox_head.tracking.track_birth_score, cfg.track_birth_score)
+        self.assertEqual(cfg.model.bbox_head.tracking.min_observed_points, cfg.min_observed_points)
+        self.assertTrue(cfg.tracking_metric_suites)
+        for suite in cfg.tracking_metric_suites:
+            self.assertEqual(suite.score_threshold, cfg.track_birth_score)
+            self.assertEqual(suite.min_observed_points, cfg.min_observed_points)
+        self.assertTrue(cfg.observed_detection3d_metric_suites)
+        for suite in cfg.observed_detection3d_metric_suites:
+            self.assertEqual(suite.min_observed_points, cfg.min_observed_points)
