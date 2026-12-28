@@ -119,15 +119,19 @@ def write_lidar_frame(
         "lidar_pointcloud_relative_path": relative,
         "lidar_pointcloud_source_relative_path": None,
         "lidar_pointcloud_num_features": 5,
-        "lidar_sensor_to_ego_pose_matrix": np.eye(4).tolist(),
+        "box3d_coordinate_to_ego_pose_matrix": np.eye(4).tolist(),
         "lidar_frame_ego_pose_to_global_matrix": np.eye(4).tolist(),
         "lidar_sensor_to_lidar_sweep_matrix": np.eye(4).tolist(),
+        "box3d_coordinate_to_lidar_sensor_matrix": np.eye(4).tolist(),
         "lidar_pointcloud_semantic_mask_relative_path": mask_relative,
     }
 
 
 def write_corpus(
-    root: Path, num_records: int, unmasked_records: frozenset[int] = frozenset()
+    root: Path,
+    num_records: int,
+    unmasked_records: frozenset[int] = frozenset(),
+    non_key_records: frozenset[int] = frozenset(),
 ) -> pl.DataFrame:
     """Write a small synthetic corpus and return its record table.
 
@@ -135,6 +139,8 @@ def write_corpus(
         root: Database root the relative paths resolve against.
         num_records: Number of frames to write.
         unmasked_records: Positions of the records written without a semantic mask.
+        non_key_records: Positions of the records written as frames between key frames, without
+            a mask and without boxes.
 
     Returns:
         pl.DataFrame: The record table of the corpus.
@@ -147,10 +153,11 @@ def write_corpus(
                 record_index,
                 frame_index,
                 record_index * NUM_SWEEPS + frame_index,
-                masked=record_index not in unmasked_records,
+                masked=record_index not in unmasked_records | non_key_records,
             )
             for frame_index in range(NUM_SWEEPS)
         ]
+        lidar_frames[0]["lidar_keyframe"] = record_index not in non_key_records
 
         box = np.zeros(len(Box3DFieldIndex), dtype=np.float64)
         box[Box3DFieldIndex.X] = 1.0
@@ -175,7 +182,9 @@ def write_corpus(
                     "category_names": ["car"],
                     "category_indices": [0],
                 },
-                DatasetTableSchema.BOXES_3D.name: [
+                DatasetTableSchema.BOXES_3D.name: []
+                if record_index in non_key_records
+                else [
                     {
                         "box3d_params": box.tolist(),
                         "box3d_instance_id": f"box-{record_index}",

@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 from types import MappingProxyType
 
-from jaxtyping import Bool, Float32, Int32, Int64
+from jaxtyping import Bool, Float32, Int32, Int64, Shaped
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -928,6 +928,29 @@ class TransFusionHead(nn.Module):
         )
         return ("dense_heatmap", "query_heatmap_score", "query_labels", *branches)
 
+    def decode_export_tensors(
+        self, tensors: Mapping[str, Shaped[torch.Tensor, "*shape"]]
+    ) -> ModelPredictions:
+        """Decode the tensors a graph exported under :attr:`export_output_names`.
+
+        Args:
+            tensors: The exported head outputs by name.
+
+        Returns:
+            The predictions :meth:`decode_outputs` gives for the same head outputs.
+
+        Raises:
+            KeyError: If ``tensors`` misses one of the exported outputs.
+        """
+        return self.decode_outputs(
+            Detection3DHeadOutputs(
+                center_head_outputs=None,
+                transfusion_head_outputs=TransFusionHeadOutputs.from_export_tensors(
+                    tensors, self.export_output_names
+                ),
+            )
+        )
+
     def decode_outputs(self, outputs: Detection3DHeadOutputs) -> ModelPredictions:
         """Decode predictions into metric-space boxes.
 
@@ -963,13 +986,46 @@ class TransFusionHead(nn.Module):
         if batch_vels is not None:
             batch_vels = batch_vels[..., -self.num_proposals :].float()
 
-        bbox_scores, bbox_classes = self.bbox_coder.decode_heatmaps(heatmaps=batch_scores)
-        pred_bboxes = self.bbox_coder.decode_boxes(
+        return self.decode_proposals(
+            scores=batch_scores,
             rots=batch_rots,
             dims=batch_dims,
             centers=batch_centers,
             heights=batch_heights,
             vels=batch_vels,
+        )
+
+    def decode_proposals(
+        self,
+        scores: Float32[torch.Tensor, "batch_size num_classes num_proposals"],
+        rots: Float32[torch.Tensor, "batch_size 2 num_proposals"],
+        dims: Float32[torch.Tensor, "batch_size 3 num_proposals"],
+        centers: Float32[torch.Tensor, "batch_size 2 num_proposals"],
+        heights: Float32[torch.Tensor, "batch_size 1 num_proposals"],
+        vels: Float32[torch.Tensor, "batch_size 2 num_proposals"] | None,
+    ) -> ModelPredictions:
+        """Decode the scored proposals of the last decoder layer into the final detections.
+
+        Args:
+            scores: Score of every class per proposal, already calibrated by the dense
+                heatmap.
+            rots: Rotation channels of the proposals.
+            dims: Dimension channels of the proposals.
+            centers: BEV center channels of the proposals.
+            heights: Height channel of the proposals.
+            vels: Velocity channels of the proposals, None for a head without velocity.
+
+        Returns:
+            The boxes that pass the configured score, range and NMS filters, one entry per batch
+            element.
+        """
+        bbox_scores, bbox_classes = self.bbox_coder.decode_heatmaps(heatmaps=scores)
+        pred_bboxes = self.bbox_coder.decode_boxes(
+            rots=rots,
+            dims=dims,
+            centers=centers,
+            heights=heights,
+            vels=vels,
         )
 
         # Create keep_masks based on score_thresholds and post_center_range

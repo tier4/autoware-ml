@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 250" width="660" height="250" role="img" aria-labelledby="fig-margin-title">
+  <title id="fig-margin-title">
+    The border margin erodes only the outer border of the union of all mapped regions: strips along the top of the walkway and the bottom of the road are excluded, while the internal road-to-walkway
+    border keeps its points on both sides - no dead gap between adjacent regions.
+  </title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="660" height="250" rx="10" fill="var(--surface)"/>
+  <!-- walkway band -->
+  <rect x="10" y="50" width="640" height="42" fill="var(--accent)" opacity="0.16"/>
+  <text x="24" y="78" class="svg-label small" fill="var(--accent-text)">walkway</text>
+  <!-- road band, adjacent below -->
+  <rect x="10" y="92" width="640" height="98" fill="var(--ego)" opacity="0.14"/>
+  <text x="24" y="150" class="svg-label small" fill="var(--ego)">road</text>
+  <!-- eroded strips along the OUTER border of the union -->
+  <rect x="10" y="50" width="640" height="12" fill="var(--danger)" opacity="0.14"/>
+  <rect x="10" y="178" width="640" height="12" fill="var(--danger)" opacity="0.14"/>
+  <line x1="10" y1="62" x2="650" y2="62" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <line x1="10" y1="178" x2="650" y2="178" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="340" y="174" class="svg-label small" fill="var(--danger)" text-anchor="middle">outer border ⊖ margin (negative margin) -> excluded</text>
+  <!-- internal border: intact -->
+  <line x1="10" y1="92" x2="650" y2="92" stroke="var(--ink2)" stroke-width="1.5"/>
+  <text x="340" y="110" class="svg-label small" text-anchor="middle">internal border (road &lt;-> walkway) - not eroded, no gap</text>
+  <!-- margin dimension bracket -->
+  <path d="M 626 178 L 634 178 L 634 190 L 626 190" fill="none" stroke="var(--danger)" stroke-width="1.5"/>
+  <text x="620" y="188" class="svg-label small" fill="var(--danger)" text-anchor="end">margin</text>
+  <!-- points: kept near the internal border, both sides -->
+  <circle cx="460" cy="87" r="5" fill="var(--obj)"/>
+  <circle cx="460" cy="98" r="5" fill="var(--obj)"/>
+  <text x="472" y="90" class="svg-label small">kept - both sides</text>
+  <!-- points: dropped inside the eroded strips -->
+  <circle cx="150" cy="56" r="5" fill="var(--obj)" opacity="0.4"/>
+  <text x="162" y="60" class="svg-label small" fill="var(--muted)">dropped</text>
+  <circle cx="150" cy="184" r="5" fill="var(--obj)" opacity="0.4"/>
+  <text x="162" y="188" class="svg-label small" fill="var(--muted)">dropped</text>
+  <!-- kept point well inside the road -->
+  <circle cx="150" cy="135" r="5" fill="var(--obj)"/>
+  <text x="162" y="139" class="svg-label small">kept</text>
+  <text x="330" y="236" class="svg-label small" text-anchor="middle">erosion applies to the union of ALL regions - never per region</text>
+</svg>

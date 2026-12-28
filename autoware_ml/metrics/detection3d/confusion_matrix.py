@@ -29,8 +29,7 @@ import numpy as np
 
 from autoware_ml.metrics.base import EvalStage, Metric, MetricFilter
 from autoware_ml.metrics.confusion_report import confusion_cells
-from autoware_ml.metrics.detection3d.criticality import greedy_match
-from autoware_ml.metrics.detection3d.matching import Detection3DState
+from autoware_ml.metrics.detection3d.matching import Detection3DState, GreedyMatcher
 from autoware_ml.metrics.detection3d.structures import DEFAULT_TP_THRESHOLD
 from autoware_ml.metrics.report import MetricReport
 from autoware_ml.types.metrics import MatchCost
@@ -91,10 +90,13 @@ class ConfusionMatrix(Metric[Detection3DState]):
             pred_centers = sample.pred_boxes[:, :2].cpu().numpy()[keep]
             if pred_centers.shape[0] == 0:
                 continue
-            is_tp, matched_gt = greedy_match(
-                gt_centers, pred_centers, pred_scores[keep], self.match_threshold
-            )
-            true_labels = sample.gt_labels.cpu().numpy()[matched_gt[is_tp]]
+            is_tp, matched_gt_index, _ = GreedyMatcher.from_centers(
+                gt_centers,
+                sample.ignored_gt_boxes[:, :2].cpu().numpy(),
+                pred_centers,
+                pred_scores[keep],
+            ).match(self.match_threshold)
+            true_labels = sample.gt_labels.cpu().numpy()[matched_gt_index[is_tp]]
             pred_labels = sample.pred_labels.cpu().numpy()[keep][is_tp]
             pairs = np.concatenate([true_labels, pred_labels])
             if pairs.shape[0] and (pairs.min() < 0 or pairs.max() >= num_classes):

@@ -34,7 +34,8 @@ class Detection2DGTSample(NamedTuple):
 
     The boxes can come from any source: projected from the 3D boxes of the sample, as
     LoadAnnotations2DFromBoxes3D does, or annotated in 2D. Either way they are in pixels of the
-    images the sample serves, after every image-space augmentation.
+    images the sample holds: the image-space transforms move the boxes it already carries, so
+    the boxes of a served sample are in pixels of its augmented images.
 
     Attributes:
         gt_bboxes_2d: Boxes of every camera, one row per box laid out by Box2DFieldIndex:

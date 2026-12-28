@@ -20,7 +20,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
 
 - **NVIDIA GPU** with CUDA support (Compute Capability 8.0+)
 
-- **NVIDIA Driver** version 570 or higher
+- **NVIDIA Driver** version 580 or higher
 
     === "With Docker"
         - **Docker Engine** version 20.10 or higher
@@ -80,12 +80,12 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         If not installed or outdated:
 
         ```bash
+        # Install prerequisites
+        sudo apt-get install -y software-properties-common build-essential dkms
+
         # Add NVIDIA driver repository
         sudo add-apt-repository ppa:graphics-drivers/ppa
         sudo apt-get update
-
-        # Install prerequisites
-        sudo apt-get install -y software-properties-common build-essential dkms
 
         # Install NVIDIA driver (version 580 recommended)
         sudo apt-get install -y nvidia-driver-580
@@ -116,13 +116,13 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         sudo mkdir -p /etc/apt/keyrings
 
         # Add Docker's GPG key
-        curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+        sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
         sudo chmod 644 /etc/apt/keyrings/docker.asc
 
         # Add the repository
         echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
             https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | \
-            sudo tee /etc/apt/sources.list.d/docker.sources > /dev/null
+            sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
 
         # Install Docker
         sudo apt-get update
@@ -172,7 +172,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         Verify GPU access in Docker:
 
         ```bash
-        docker run --rm --gpus all nvidia/cuda:12.8.1-base-ubuntu22.04 nvidia-smi
+        docker run --rm --gpus all nvidia/cuda:13.0.3-base-ubuntu22.04 nvidia-smi
         ```
 
         You should see your GPU information printed.
@@ -196,9 +196,9 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         sudo dpkg -i cuda-keyring_1.1-1_all.deb
         sudo apt-get update
 
-        # NVIDIA's guide uses `cuda-toolkit`; Autoware-ML pins the 12.8 series
+        # NVIDIA's guide uses `cuda-toolkit`; Autoware-ML pins the 13.0 series
         # to match the repository's current CUDA stack.
-        sudo apt-get install -y cuda-toolkit-12-8
+        sudo apt-get install -y cuda-toolkit-13-0
 
         cat <<'EOF' | sudo tee /etc/profile.d/cuda-toolkit.sh >/dev/null
         export CUDA_HOME=/usr/local/cuda
@@ -251,12 +251,20 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
         curl -fsSL https://pixi.sh/install.sh | sh
         ```
 
-        If you prefer, you can start a new shell instead of exporting `PATH`
+        After `install.sh` you can start a new shell instead of exporting `PATH`
         manually in the current session.
 
 ---
 
 ## Project Setup
+
+Create the settings of the checkout from the template, then set the dataset root in it, see
+[Settings](#settings):
+
+```bash
+cd ~/autoware-ml
+cp .env.example .env
+```
 
 === "With Docker"
 
@@ -293,8 +301,8 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
     Before running `pixi`, make sure the machine-level GPU prerequisites are
     already installed:
 
-    - NVIDIA driver compatible with CUDA 12.8
-    - CUDA toolkit with `nvcc` available on `PATH`
+    - NVIDIA driver 580 or newer, compatible with CUDA 13.0
+    - CUDA toolkit 13.0 with `nvcc` available on `PATH`
 
     The local `dev` environment can still build CUDA-backed native
     dependencies and Autoware-ML ops, so the CUDA toolkit is a required local
@@ -306,7 +314,7 @@ Autoware-ML runs well in a Docker container with GPU support. We encourage you t
     cd ~/autoware-ml
     ```
 
-    Then choose **one** of the two environments below:
+    Then choose **one** of the environments below:
 
     === "Runtime / use only"
 
@@ -360,8 +368,9 @@ We assume all datasets are stored in the same directory. You can organize paths 
 ## Settings
 
 The settings of a checkout live in `.env` at the repository root. Docker and `pixi` runs read
-the same file, and it is the only place autoware-ml reads them from. Set the dataset root
-there:
+the same file, and it is the only place autoware-ml reads them from. Git ignores it, so every
+checkout and worktree holds its own copy, created from `.env.example` in
+[Project Setup](#project-setup). Set the dataset root there:
 
 ```bash
 # Required, read only.
@@ -374,7 +383,7 @@ AUTOWARE_ML_DATA_PATH=/path/to/your/datasets
 | `AUTOWARE_ML_CONFIGS_PATH`   | External configs, see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists) | Only the bundled configs                   |
 | `AUTOWARE_ML_SCENARIOS_PATH` | Root of the scenario lists, the T4Dataset configs read `t4dataset/` below it                              | T4Dataset configs stop with an error       |
 | `AUTOWARE_ML_CACHE_PATH`     | Root of the cached record tables                                                                          | `.cache` of the repository root            |
-| `AUTOWARE_ML_WORKING_DIR`    | Root of the experiment outputs                                                                            | The repository root                        |
+| `AUTOWARE_ML_WORKING_DIR`    | Root of the outputs of a run without the MLflow logger                                                    | The repository root                        |
 
 Every setting is an absolute host path. `./docker/container.sh --run` and the
 [dev container](devcontainer.md) mount each setting that is set at the same path inside the

@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 import torch
 
+from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.geometry.images import ImageSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
@@ -432,6 +433,54 @@ class TestAffine(unittest.TestCase):
                 output.augmented_camera_intrinsics[0], output.augmented_camera_intrinsics[1]
             )
         )
+
+    def test_warp_moves_the_2d_boxes_to_the_extent_of_their_warped_corners(self) -> None:
+        """Test that the warp moves the 2D boxes of every camera by the affine of its pixels.
+
+        Input: the two 12 x 8 cameras, each with two boxes and their centers, warped with
+        seed 0, whose affines are drawn again from the same seed, one per camera in order.
+        Expected: every box becomes the extent of its four warped corners clipped to the
+        image, and its center the warped center clamped into it, both computed by hand.
+        Check: the moved boxes of every camera, to 1e-4 pixel.
+        """
+        boxes = torch.tensor([[2.0, 1.0, 6.0, 4.0, 4.0, 2.5], [7.0, 3.0, 11.0, 7.0, 9.0, 5.0]])
+        sample = self.sample._replace(
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[boxes, boxes.clone()],
+                gt_labels_2d=[torch.tensor([0, 1], dtype=torch.int32)] * 2,
+            )
+        )
+        transform = Affine(probability=1.0, max_distortion=0.1)
+        np.random.seed(0)
+        moved = transform(sample).detection2d_gt_sample
+        np.random.seed(0)
+        affines = [
+            torch.from_numpy(transform.sample_affine_matrix(HEIGHT, WIDTH)).float()
+            for _ in range(2)
+        ]
+
+        size = torch.tensor([WIDTH, HEIGHT], dtype=torch.float32)
+        for camera, affine in enumerate(affines):
+            expected = []
+            for x_min, y_min, x_max, y_max, center_x, center_y in boxes.tolist():
+                corners = torch.tensor(
+                    [
+                        [x_min, y_min, 1.0],
+                        [x_max, y_min, 1.0],
+                        [x_min, y_max, 1.0],
+                        [x_max, y_max, 1.0],
+                    ]
+                )
+                warped = (corners @ affine.T)[:, :2]
+                center = (affine @ torch.tensor([center_x, center_y, 1.0]))[:2]
+                low = torch.minimum(warped.amin(dim=0).clamp(min=0.0), size)
+                high = torch.minimum(warped.amax(dim=0).clamp(min=0.0), size)
+                center = torch.minimum(center.clamp(min=0.0), size)
+                expected.append([*low.tolist(), *high.tolist(), *center.tolist()])
+            with self.subTest(camera=camera):
+                torch.testing.assert_close(
+                    moved.gt_bboxes_2d[camera], torch.tensor(expected), rtol=0, atol=1e-4
+                )
 
     def test_zoom_keeps_viewport_inside_source_image(self) -> None:
         transform = Affine(probability=1.0, max_distortion=0.2)

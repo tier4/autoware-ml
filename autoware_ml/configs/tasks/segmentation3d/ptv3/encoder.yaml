@@ -19,3 +19,7 @@ enable_rpe: false
 enable_flash: true
 upcast_attention: false
 upcast_softmax: false
+# Recompute attention and MLP activations in the backward pass: most of the training memory
+# saved for a slower step. Turn it on only when training does not fit in GPU memory; see
+# "Activation checkpointing" in docs/models/ptv3.md.
+activation_checkpointing: false

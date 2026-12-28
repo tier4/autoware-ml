@@ -1,0 +1,9 @@
+# Records the runs in a local MLflow store. The runs keep their files next to the database.
+defaults:
+  - base
+  - _self_
+
+_target_: autoware_ml.loggers.mlflow_logger.MlflowExperimentLogger
+# Arguments of lightning.pytorch.loggers.MLFlowLogger.
+trainer_logger:
+  tracking_uri: sqlite:///mlruns/mlflow.db

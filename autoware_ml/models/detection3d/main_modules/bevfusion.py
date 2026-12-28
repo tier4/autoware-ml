@@ -20,7 +20,7 @@ This module contains the high-level BEVFusion detector wrapper and export ABI.
 from __future__ import annotations
 
 from copy import deepcopy
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 
 from jaxtyping import Bool, Float32, Int32, Int64
@@ -39,9 +39,13 @@ from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTBatch
+from autoware_ml.deployment.graphs import (
+    DeploymentGraph,
+    ExportModule,
+    GraphExecutor,
+    GraphTensor,
+)
 from autoware_ml.metrics.base import MetricSuite
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
-from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.detection3d.main_modules.bevfusions.bevfusion_lidar import (
     BEVFusionLidar,
 )
@@ -52,6 +56,7 @@ from autoware_ml.models.detection3d.main_modules.bevfusions.bevfusion_camera imp
 from autoware_ml.models.detection3d.task_modules.partial_annotations import PartialAnnotations
 from autoware_ml.models.detection3d.heads.transfusions.transfusion_head import TransFusionHead
 from autoware_ml.models.detection3d.main_modules.bevfusions.export_wrappers import (
+    decode_exported_detection3d_outputs,
     export_detection3d_outputs,
 )
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
@@ -60,13 +65,88 @@ from autoware_ml.ops.voxelization.voxelization import VoxelsData
 from autoware_ml.utils.deploy import ExportSpec
 
 
-class _BEVFusionExportWrapperBase(nn.Module):
-    """Shared base for BEVFusion main body export wrappers.
+class BEVFusionLidarExportModule(ExportModule):
+    """The ``bevfusion_lidar`` graph: the lidar-only main body on single-sample voxel tensors.
 
-    Holds the wrapped model and the logic to rebuild a
-    :class:`ModelBatchInputs` from the flat single-sample tensors the
-    deployment runtime provides. Subclasses only define ``forward`` with the
-    tensor signature expected by their export target.
+    Used when the image branch is disabled. The module holds the export copies of the lidar
+    branch and the detection head, and exposes the same single-sample tensor interface as the
+    camera-lidar main body without the image inputs.
+    """
+
+    def __init__(self, lidar_network: BEVFusionLidar, bbox_head: TransFusionHead) -> None:
+        """Initialize the lidar-only export module.
+
+        Args:
+            lidar_network: The model's lidar branch; the graph traces its export copy.
+            bbox_head: The model's detection head; the graph traces its export copy.
+        """
+        super().__init__()
+        self.lidar_network = lidar_network.prepare_for_export()
+        self.bbox_head = bbox_head.prepare_for_export()
+
+    def forward(
+        self,
+        voxels: Float32[torch.Tensor, "num_voxels max_num_points num_point_features"],
+        coors: Int32[torch.Tensor, "num_voxels 3"],
+        num_points_per_voxel: Int32[torch.Tensor, " num_voxels"],
+    ) -> tuple[
+        Float32[torch.Tensor, "num_box_code num_proposals"],
+        Float32[torch.Tensor, " num_proposals"],
+        Int64[torch.Tensor, " num_proposals"],
+    ]:
+        """Run the lidar branch and the detection head on one sample's voxels.
+
+        Args:
+            voxels: Voxel features.
+            coors: Voxel coordinates in ``(z, y, x)`` order without batch column.
+                Must be in this order to align with autoware.
+            num_points_per_voxel: Number of points in each voxel.
+
+        Returns:
+            Tuple of ``bbox_pred``, ``score``, and ``label_pred``.
+        """
+        # The sparse middle encoder consumes ``(batch, z, y, x)`` coordinates; the sample is 0.
+        batch_coords = torch.cat([coors.new_zeros(coors.shape[0], 1), coors], dim=1)
+        lidar_bev = self.lidar_network(
+            voxels=voxels,
+            coords=batch_coords,
+            num_points=num_points_per_voxel,
+            batch_size=1,
+            other_bev_features=None,
+        )
+        return export_detection3d_outputs(self.bbox_head, self.bbox_head(lidar_bev))
+
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``bevfusion_lidar`` graph.
+
+        Returns:
+            The graph from the single sample's voxel tensors to ``bbox_pred``, ``score`` and
+            ``label_pred``, bound as the ``autoware_bevfusion`` runtime loads it.
+        """
+        return DeploymentGraph(
+            "bevfusion_lidar",
+            module=self,
+            input_names=("voxels", "coors", "num_points_per_voxel"),
+            output_names=("bbox_pred", "score", "label_pred"),
+            onnx_dynamic_axes={
+                "voxels": {0: "voxels_num"},
+                "coors": {0: "voxels_num"},
+                "num_points_per_voxel": {0: "voxels_num"},
+            },
+        )
+
+
+class _BEVFusionExportWrapper(nn.Module):
+    """Wrap the camera-lidar main body export.
+
+    The wrapper holds the export copy of the model, rebuilds a :class:`ModelBatchInputs`
+    from the flat single-sample tensors the deployment runtime provides, exposes a
+    tensor-only signature and returns runtime-decodable detection outputs. The signature
+    takes ``depth_maps`` where the previous export took ``points``, ``lidar2image`` and
+    ``img_aug_matrix``: the ``autoware_bevfusion`` runtime node still binds the old inputs
+    and does not build depth maps, so it has to be updated before a camera-lidar model
+    exported here can be deployed. See ``docs/models/bevfusion.md``, section
+    "Runtime compatibility".
     """
 
     def __init__(self, model: BEVFusionDetection3DModel) -> None:
@@ -121,61 +201,6 @@ class _BEVFusionExportWrapperBase(nn.Module):
             image_data=None,
             range_view_data=None,
         )
-
-
-class _BEVFusionLidarExportWrapper(_BEVFusionExportWrapperBase):
-    """Wrap the lidar-only BEVFusion main body export.
-
-    Used when the image branch is disabled. The wrapper exposes the same
-    single-sample tensor interface as the camera-lidar main body without the
-    image inputs.
-    """
-
-    def forward(
-        self,
-        voxels: Float32[torch.Tensor, "num_voxels max_num_points num_point_features"],
-        coors: Int32[torch.Tensor, "num_voxels 3"],
-        num_points_per_voxel: Int32[torch.Tensor, " num_voxels"],
-    ) -> tuple[
-        Float32[torch.Tensor, "num_box_code num_proposals"],
-        Float32[torch.Tensor, " num_proposals"],
-        Int64[torch.Tensor, " num_proposals"],
-    ]:
-        """Run export-time inference on lidar voxel inputs.
-
-        Args:
-            voxels: Voxel features.
-            coors: Voxel coordinates in ``(z, y, x)`` order without batch column.
-                Must be in this order to align with autoware.
-            num_points_per_voxel: Number of points in each voxel.
-
-        Returns:
-            Tuple of ``bbox_pred``, ``score``, and ``label_pred``.
-        """
-        multi_task_batch_inputs = self._construct_multi_task_batch_inputs(
-            voxels=voxels,
-            coors=coors,
-            num_points_per_voxel=num_points_per_voxel,
-        )
-        outputs = self.model._forward_with_batch_size(
-            multi_task_batch_inputs=multi_task_batch_inputs,
-            batch_size=1,
-            image_bev=None,  # No image BEV since this is lidar-only
-        )
-        return export_detection3d_outputs(self.model.bbox_head, outputs)
-
-
-class _BEVFusionExportWrapper(_BEVFusionExportWrapperBase):
-    """Wrap the camera-lidar main body export.
-
-    The wrapper exposes a tensor-only signature and returns runtime-decodable
-    detection outputs. The signature takes ``depth_maps`` where the previous
-    export took ``points``, ``lidar2image`` and ``img_aug_matrix``: the
-    ``autoware_bevfusion`` runtime node still binds the old inputs and does not
-    build depth maps, so it has to be updated before a camera-lidar model
-    exported here can be deployed. See ``docs/models/bevfusion.md``, section
-    "Runtime compatibility".
-    """
 
     def forward(
         self,
@@ -244,6 +269,7 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
         log_dict_configs: LogDictConfigs,
         optimizer: Callable[..., Optimizer] | None = None,
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
+        metric_suites: Sequence[MetricSuite] | None = None,
         metrics: Sequence[MetricSuite] | None = None,
         partial_annotations: PartialAnnotations | None = None,
     ) -> None:
@@ -260,7 +286,8 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
             log_dict_configs: Logging configuration for training and validation.
             optimizer: Optimizer factory.
             scheduler: Scheduler factory.
-            metrics: Detection metrics accumulated during validation and test.
+            metric_suites: Detection metric suites accumulated during validation and test.
+            metrics: Deprecated name of ``metric_suites``.
             partial_annotations: Maps the dataset's per-sample annotation flag to the classes
                 the head must not supervise in that sample. None supervises every class.
 
@@ -272,6 +299,7 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
             data_preprocessor=data_preprocessor,
             optimizer=optimizer,
             scheduler=scheduler,
+            metric_suites=metric_suites,
             metrics=metrics,
             log_dict_configs=log_dict_configs,
         )
@@ -328,20 +356,6 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
                 "BEVFusion image and lidar branches must share the same BEV shape. "
                 f"Got image BEV shape {image_bev_shape} and lidar BEV shape {lidar_bev_shape}."
             )
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode detections and pair them with ground truth for metrics."""
-        if outputs.detection3d_head_outputs is None:
-            raise ValueError(
-                "ModelOutputs must contain detection3d_head_outputs for BEVFusion build_eval_output pass."
-            )
-
-        return EvalOutput(
-            detection3d=detection3d_eval_output(
-                predictions=self.bbox_head.decode_outputs(outputs.detection3d_head_outputs),
-                batch_inputs=batch,
-            )
-        )
 
     def _forward_export(
         self,
@@ -527,18 +541,72 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
         )
         return multi_task_predictions
 
-    def _prepare_export_model(self) -> "BEVFusionDetection3DModel":
-        """Return an export-ready model copy with exportable submodules.
+    def deployment_graphs(self) -> Sequence[DeploymentGraph] | None:
+        """Declare the single-sample lidar-only graph, named and bound as the runtime loads it.
 
         Returns:
-            Deep copy of the model with the sparse middle encoder and the
-            detection head replaced by their ONNX-exportable variants.
+            The graph, or ``None`` for camera-only and camera-lidar models, which keep the
+            hand-written :meth:`build_export_specs`.
         """
-        model = deepcopy(self).eval()
-        if model.lidar_network is not None:
-            model.lidar_network.prepare_for_export()
-        model.bbox_head = model.bbox_head.prepare_for_export()
-        return model
+        if self.camera_network is not None or self.lidar_network is None:
+            return None
+        return (
+            BEVFusionLidarExportModule(self.lidar_network, self.bbox_head).build_deployment_graph(),
+        )
+
+    def deployment_forward(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        executors: Mapping[str, GraphExecutor],
+        device: torch.device,
+    ) -> Mapping[str, GraphTensor]:
+        """Run ``bevfusion_lidar`` on the voxels of the batch's only sample.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed single-sample batch, holding the voxels.
+            executors: The executors of this run, one per declared graph, by graph name.
+            device: Device the graph runs on; unused, the graph reads the voxels as they are.
+
+        Returns:
+            ``bbox_pred``, ``score`` and ``label_pred`` of the sample.
+
+        Raises:
+            ValueError: On a batch of more than one sample; the graph is single-sample.
+        """
+        if multi_task_batch_inputs.batch_size() != 1:
+            raise ValueError(
+                "BEVFusion's deployed graph is single-sample, but the batch holds "
+                f"{multi_task_batch_inputs.batch_size()} samples. Deploy with batch_size=1."
+            )
+        voxels, coors, num_points_per_voxel = self._first_sample_voxel_inputs(
+            multi_task_batch_inputs
+        )
+        return executors["bevfusion_lidar"].run(
+            voxels=voxels, coors=coors, num_points_per_voxel=num_points_per_voxel
+        )
+
+    def decode_deployed_outputs(
+        self, multi_task_batch_inputs: ModelBatchInputs, outputs: Mapping[str, GraphTensor]
+    ) -> ModelPredictions:
+        """Decode the deployed proposals with the head's post-processing, as
+        :meth:`decode_outputs` decodes ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed single-sample batch the run started
+                from, unused.
+            outputs: ``bbox_pred``, ``score`` and ``label_pred`` of the sample, as
+                :meth:`deployment_forward` returned them.
+
+        Returns:
+            The detections of the sample.
+
+        Raises:
+            KeyError: If ``outputs`` misses ``bbox_pred``, ``score`` or ``label_pred``.
+        """
+        del multi_task_batch_inputs
+        return decode_exported_detection3d_outputs(
+            self.bbox_head, outputs["bbox_pred"], outputs["score"], outputs["label_pred"]
+        )
 
     def build_export_specs(
         self, multi_task_batch_inputs: ModelBatchInputs
@@ -546,7 +614,8 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
         """Build the ONNX export specifications.
 
         Lidar-only models export one ``bevfusion_lidar`` main body, which the
-        ``autoware_bevfusion`` runtime consumes unchanged. Camera-lidar models
+        ``autoware_bevfusion`` runtime consumes unchanged; its spec is derived from
+        :meth:`deployment_graphs` and :meth:`deployment_forward`. Camera-lidar models
         export the ``bevfusion_image_backbone`` (raw ``uint8`` images to neck
         features) and the ``bevfusion_camera_lidar`` main body consuming those
         features together with precomputed depth maps and BEV-pool metadata.
@@ -565,25 +634,17 @@ class BEVFusionDetection3DModel(ModuleBaseModel):
             ValueError: If the batch lacks the voxel data, or lacks image data or
                 depth maps when the camera branch is configured.
         """
+        if self.camera_network is None:
+            return super().build_export_specs(multi_task_batch_inputs)
+
         voxels, coors, num_points_per_voxel = self._first_sample_voxel_inputs(
             multi_task_batch_inputs
         )
-        export_model = self._prepare_export_model()
-
-        if self.camera_network is None:
-            return {
-                "bevfusion_lidar": ExportSpec(
-                    module=_BEVFusionLidarExportWrapper(export_model),
-                    args=(voxels, coors, num_points_per_voxel),
-                    input_names=["voxels", "coors", "num_points_per_voxel"],
-                    output_names=["bbox_pred", "score", "label_pred"],
-                    dynamic_axes={
-                        "voxels": {0: "voxels_num"},
-                        "coors": {0: "voxels_num"},
-                        "num_points_per_voxel": {0: "voxels_num"},
-                    },
-                )
-            }
+        # An eval copy with the ONNX-exportable middle encoder and detection head.
+        export_model = deepcopy(self).eval()
+        if export_model.lidar_network is not None:
+            export_model.lidar_network = export_model.lidar_network.prepare_for_export()
+        export_model.bbox_head = export_model.bbox_head.prepare_for_export()
 
         image_data = multi_task_batch_inputs.image_data
         if image_data is None:

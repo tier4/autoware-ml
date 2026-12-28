@@ -1,2 +1,4 @@
-# Renault Zoe body in the LIDAR_TOP frame, [x_min, y_min, z_min, x_max, y_max, z_max]
-box: [-0.87, -1.65, -1.95, 0.87, 2.54, -0.27]
+# Renault Zoe body in the lidar_forward frame of the nuScenes database, x forward and y left about
+# LIDAR_TOP: [x_min, y_min, z_min, x_max, y_max, z_max]. A database in the ego frame takes
+# renault_zoe_ego.
+box: [-1.65, -0.87, -1.95, 2.54, 0.87, -0.27]

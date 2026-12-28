@@ -43,12 +43,12 @@ prefix does not pay for them again.
 from __future__ import annotations
 
 from math import inf, nan
-from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
 import numpy as np
 
+from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.filters import (
     DEFAULT_DRIVABLE_REGION,
     box_footprints_map,
@@ -93,15 +93,10 @@ class CollisionTTC:
     """Per-box reachability TTC for one detection frame.
 
     Args:
-        class_names: Ordered final class names (label index to name).
+        class_table: Motion model and max speed of every class, by label.
         vehicle: Ego body dimensions, a platform property with no default (ego has no
             detection box), measured from the rear axle the ego pose refers to.
             Object bodies come from their box.
-        motion_models: Class name to motion model, one entry per class name. The class catalog
-            of the metrics carries this table, model names are read into :class:`MotionModel`
-            here.
-        max_speeds: Omnidirectional class name to max speed in m/s, one entry per
-            omnidirectional class. The class catalog of the metrics carries this table.
         region: Drivable region tokens the wheeled fronts are clipped to.
         params: Reachability parameters (horizon, dt, curvature bound).
         max_speed_mps: Off-map fallback speed for ego and wheeled agents. On the
@@ -110,36 +105,19 @@ class CollisionTTC:
 
     def __init__(
         self,
-        class_names: tuple[str, ...] | list[str],
+        class_table: Detection3DClassTable,
         *,
         vehicle: VehicleGeometry,
-        motion_models: Mapping[str, MotionModel | str],
-        max_speeds: Mapping[str, float],
         region: tuple[str, ...] = DEFAULT_DRIVABLE_REGION,
         params: ReachabilityParams | None = None,
         max_speed_mps: float = 16.7,
     ) -> None:
-        """Validate the motion model of every class and the max speeds of the omnidirectional ones."""
-        self.class_names = tuple(class_names)
+        """Store the collision model of the classes and of ego."""
+        self.class_table = class_table
         self.region = tuple(region)
         self.params = params or ReachabilityParams()
-        self.motion_models = {name: MotionModel(model) for name, model in motion_models.items()}
-        self.max_speeds = {name: float(speed) for name, speed in max_speeds.items()}
         self.max_speed_mps = float(max_speed_mps)
         self.vehicle = vehicle
-        unmapped = sorted(set(self.class_names) - set(self.motion_models))
-        if unmapped:
-            raise ValueError(f"no motion model mapped for classes {unmapped}.")
-        missing_speeds = sorted(
-            name
-            for name in self.class_names
-            if self.motion_models[name] == MotionModel.OMNIDIRECTIONAL
-            and name not in self.max_speeds
-        )
-        if missing_speeds:
-            raise ValueError(
-                f"no max speed configured for omnidirectional classes {missing_speeds}."
-            )
 
     def available(self, lanelet_map_path: str | None) -> bool:
         """False for frames with no lanelet map, excluded from the criticality metrics.
@@ -240,8 +218,7 @@ class CollisionTTC:
         Returns:
             The agent for this box.
         """
-        name = self.class_names[label]
-        motion_model = self.motion_models[name]
+        motion_model = self.class_table.motion_models[label]
         cx, cy = float(centroid[0]), float(centroid[1])
         length, width = float(box[3]), float(box[4])
         if motion_model == MotionModel.STATIC:
@@ -262,4 +239,6 @@ class CollisionTTC:
             )
         # An omnidirectional agent runs at its class speed in any direction, so its body is a
         # disc across the widest extent the box reports.
-        return Agent.omnidirectional(cx, cy, self.max_speeds[name], max(length, width) / 2.0)
+        return Agent.omnidirectional(
+            cx, cy, self.class_table.max_speeds[label], max(length, width) / 2.0
+        )

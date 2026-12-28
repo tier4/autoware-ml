@@ -21,8 +21,12 @@ every level of the neck's pyramid.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+import itertools
+
 from jaxtyping import Float32
 import torch
+from torch.func import functional_call
 import torch.nn as nn
 
 MultiviewFeatures = Float32[
@@ -116,3 +120,25 @@ class MultiviewImageEncoder(nn.Module):
         """
         levels = encode_multiview_pyramid(self.img_backbone, self.img_neck, image_batch)
         return levels if self.return_all_levels else levels[0]
+
+    def feature_size(self, image_size: Sequence[int]) -> tuple[int, int]:
+        """Return the height and width of the primary feature of an image of ``image_size``.
+
+        The encoder runs on meta tensors, which carry shapes but no data: nothing is computed,
+        and the parameters, buffers and training mode are left as they are.
+
+        Args:
+            image_size: Height and width of the input image.
+
+        Returns:
+            Height and width of the first neck level.
+        """
+        meta_state = {
+            name: torch.empty_like(tensor, device="meta")
+            for name, tensor in itertools.chain(self.named_parameters(), self.named_buffers())
+        }
+        image = torch.empty(1, 1, 3, image_size[0], image_size[1], device="meta")
+        with torch.no_grad():
+            features = functional_call(self, meta_state, (image,))
+        primary = features[0] if self.return_all_levels else features
+        return int(primary.shape[-2]), int(primary.shape[-1])

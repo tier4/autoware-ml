@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 180" width="660" height="180" role="img" aria-labelledby="fig-nds-title">
+  <title id="fig-nds-title">Block diagram of the composite score. The mean AP contributes half of the score and the complement of the mean true-positive errors contributes the other half.</title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="8" y="8" width="644" height="164" rx="10" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="330" y="34" class="svg-label strong" text-anchor="middle">Half detection quality, half true-positive quality</text>
+  <rect x="40" y="62" width="170" height="60" rx="8" fill="var(--accent)" opacity="0.14"/>
+  <rect x="40" y="62" width="170" height="60" rx="8" fill="none" stroke="var(--accent)"/>
+  <text x="125" y="88" class="svg-label strong" text-anchor="middle">mean AP</text>
+  <text x="125" y="108" class="svg-label small" text-anchor="middle">weight 5</text>
+  <text x="235" y="98" class="svg-label strong" text-anchor="middle">+</text>
+  <rect x="260" y="62" width="256" height="60" rx="8" fill="var(--chip-bg)" stroke="var(--line)"/>
+  <text x="388" y="80" class="svg-label small" text-anchor="middle">1 - mean TP error, weight 5</text>
+  <rect x="272" y="90" width="52" height="22" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="298" y="105" class="svg-label small" text-anchor="middle">ATE</text>
+  <rect x="332" y="90" width="52" height="22" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="358" y="105" class="svg-label small" text-anchor="middle">AOE</text>
+  <rect x="392" y="90" width="52" height="22" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="418" y="105" class="svg-label small" text-anchor="middle">ASE</text>
+  <rect x="452" y="90" width="52" height="22" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="478" y="105" class="svg-label small" text-anchor="middle">AVE</text>
+  <line x1="526" y1="92" x2="560" y2="92" stroke="var(--ink2)" stroke-width="2"/>
+  <polygon points="560,87 572,92 560,97" fill="var(--ink2)"/>
+  <rect x="578" y="62" width="64" height="60" rx="8" fill="var(--ego)" opacity="0.14"/>
+  <rect x="578" y="62" width="64" height="60" rx="8" fill="none" stroke="var(--ego)"/>
+  <text x="610" y="97" class="svg-label strong" text-anchor="middle">NDS</text>
+  <text x="330" y="152" class="svg-label small" text-anchor="middle">The errors are read at one configured operating threshold, then the sum is scaled to the 0 to 1 range.</text>
+</svg>

@@ -14,6 +14,6 @@
 
 """CLI-facing MLflow command functions."""
 
-from autoware_ml.utils.mlflow_store import export_experiment_from_db, run_mlflow_ui
+from autoware_ml.utils.mlflow_store import run_mlflow_ui
 
-__all__ = ["export_experiment_from_db", "run_mlflow_ui"]
+__all__ = ["run_mlflow_ui"]

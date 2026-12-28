@@ -39,7 +39,7 @@ services:
       - /dev/dri:/dev/dri:ro
       - ${HOME}/.ssh:/home/autoware-ml/.ssh
       - <<: *same-path-mount
-        source: ${AUTOWARE_ML_DATA_PATH:?set AUTOWARE_ML_DATA_PATH in .env}
+        source: ${AUTOWARE_ML_DATA_PATH:?copy .env.example to .env and set AUTOWARE_ML_DATA_PATH}
         target: ${AUTOWARE_ML_DATA_PATH}
         read_only: true
       - <<: *same-path-mount

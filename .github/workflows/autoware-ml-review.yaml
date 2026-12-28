@@ -1,0 +1,33 @@
+name: autoware-ml-review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  autoware-ml-review:
+    if: ${{ github.event.pull_request.user.type != 'Bot' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      pull-requests: read
+
+    steps:
+      - name: Require an autoware-ml-reviewer review
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          reviews=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
+            --jq '.[] | select(.body | startswith("[autoware-ml-reviewer]")) | .id' | wc -l)
+          if [ "$reviews" -eq 0 ]; then
+            echo "No [autoware-ml-reviewer] review yet: run /autoware-ml-review $PR in Claude Code." >&2
+            exit 1
+          fi
+          echo "$reviews [autoware-ml-reviewer] reviews."

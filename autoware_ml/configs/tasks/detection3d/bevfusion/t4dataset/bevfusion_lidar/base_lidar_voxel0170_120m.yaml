@@ -10,3 +10,10 @@ model:
       # (Y, X, Z) voxel grid and dense (Y, X, Z) output of the sparse encoder.
       sparse_shape: [1440, 1440, 41]
       dense_output_shapes: [180, 180, 2]
+
+deploy:
+  tensorrt:
+    modules:
+      bevfusion_lidar:
+        axis_ranges:
+          voxels_num: [1, 80000, "${eval_max_voxels}"]

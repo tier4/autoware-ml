@@ -47,6 +47,7 @@ class _SampleData:
     ego_pose_token: str = "pose"
     is_key_frame: bool = True
     timestamp: int = 0
+    info_filename: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,9 +121,10 @@ def test_the_sweep_window_stops_at_the_scene_start(generator: T4RecordsGenerator
         ),
         lidar_pointcloud_source_relative_path=None,
         lidar_pointcloud_num_features=5,
-        lidar_sensor_to_ego_pose_matrix=np.eye(4),
+        box3d_coordinate_to_ego_pose_matrix=np.eye(4),
         lidar_frame_ego_pose_to_global_matrix=np.eye(4),
         lidar_sensor_to_lidar_sweep_matrix=np.eye(4),
+        box3d_coordinate_to_lidar_sensor_matrix=np.eye(4),
         lidar_pointcloud_semantic_mask_relative_path=None,
     )
 
@@ -138,3 +140,22 @@ def test_the_sweep_window_stops_at_the_scene_start(generator: T4RecordsGenerator
         f"{_SCENE_DIR}/data/LIDAR_TOP/{token}.bin"
         for token in ("frame1", "frame0", "frame2", "frame3")
     ]
+
+
+def test_every_lidar_frame_is_stored_in_the_frame_of_the_parquet(
+    generator: T4RecordsGenerator,
+) -> None:
+    """
+    Input: a lidar frame of the chain and the sweeps of its window.
+    Expected: the T4 point files are stored in the frame of the parquet, so the frame and
+        each of its sweeps carry the identity as the way from that frame to their point file.
+    """
+    sample_frame = generator._lidar_frame_data_model(
+        "frame1", generator.t4_devkit_dataset.get_sample_data_path("frame1")
+    )
+
+    frames = generator._extract_lidar_window(sample_frame)
+
+    assert [frame.lidar_frame_id for frame in frames] == ["frame1", "frame0", "frame2", "frame3"]
+    for frame in frames:
+        np.testing.assert_array_equal(frame.box3d_coordinate_to_lidar_sensor_matrix, np.eye(4))

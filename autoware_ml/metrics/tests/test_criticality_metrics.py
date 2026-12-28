@@ -18,7 +18,6 @@ collision provider would), plus the shared matching / weighted-AP helpers."""
 
 from __future__ import annotations
 
-from dataclasses import replace
 from math import inf, isnan
 
 import numpy as np
@@ -27,9 +26,9 @@ import torch
 
 from autoware_ml.metrics.base import EvalStage
 from autoware_ml.metrics.detection3d.collision_weighted_map import CollisionWeightedMeanAP
-from autoware_ml.metrics.detection3d.criticality import greedy_match, weighted_average_precision
+from autoware_ml.metrics.detection3d.criticality import weighted_average_precision
 from autoware_ml.metrics.detection3d.critical_fp_fn import CriticalFPFN
-from autoware_ml.metrics.detection3d.matching import Detection3DState
+from autoware_ml.metrics.detection3d.matching import Detection3DState, GreedyMatcher
 from autoware_ml.metrics.detection3d.structures import Detection3DSample
 from autoware_ml.metrics.tests.conftest import collision_box
 from autoware_ml.metrics.report import MetricKey
@@ -52,13 +51,17 @@ def _sample(preds, pred_scores, pred_labels, gts, gt_labels, pred_ttc=None, gt_t
         gt_labels=torch.tensor(gt_labels, dtype=torch.long)
         if gt_labels
         else torch.zeros(0, dtype=torch.long),
+        ignored_gt_boxes=torch.zeros((0, 9)),
+        ignored_gt_labels=torch.zeros(0, dtype=torch.long),
         pred_ttc=torch.tensor(pred_ttc, dtype=torch.float32) if n_pred else torch.zeros(0),
         gt_ttc=torch.tensor(gt_ttc, dtype=torch.float32) if n_gt else torch.zeros(0),
     )
 
 
-def test_greedy_match_basic() -> None:
-    tp, matched = greedy_match(np.array([[0.0, 0.0]]), np.array([[0.5, 0.0]]), np.array([0.9]), 2.0)
+def test_greedy_matcher_basic() -> None:
+    tp, matched, _ = GreedyMatcher.from_centers(
+        np.array([[0.0, 0.0]]), np.zeros((0, 2)), np.array([[0.5, 0.0]]), np.array([0.9])
+    ).match(2.0)
     assert tp.tolist() == [True]
     assert matched.tolist() == [0]
 
@@ -113,18 +116,15 @@ def test_critical_fp_fn_excludes_uncovered_frames() -> None:
     covered_fp = _sample(
         [collision_box(10.0), collision_box(30.0)], [0.9, 0.9], [0, 0], [collision_box(10.0)], [0]
     )
-    uncovered = replace(
-        _sample(
-            [collision_box(30.0)],
-            [0.9],
-            [0],
-            [collision_box(50.0)],
-            [0],
-            pred_ttc=[inf],
-            gt_ttc=[inf],
-        ),
-        ttc_covered=False,
-    )
+    uncovered = _sample(
+        [collision_box(30.0)],
+        [0.9],
+        [0],
+        [collision_box(50.0)],
+        [0],
+        pred_ttc=[inf],
+        gt_ttc=[inf],
+    ).model_copy(update={"ttc_covered": False})
     state = Detection3DState(samples=[covered_fp, uncovered], class_names=("car",))
     out = CriticalFPFN(confidences=(0.5,), match_threshold=2.0).evaluate(state, EvalStage.TEST)
     # Denominator is 1 (the covered frame), not 2.
@@ -137,8 +137,8 @@ def test_critical_fp_fn_excludes_uncovered_frames() -> None:
 
 
 def test_critical_fp_fn_no_coverage_is_nan() -> None:
-    frame = replace(
-        _sample([collision_box(10.0)], [0.9], [0], [collision_box(10.0)], [0]), ttc_covered=False
+    frame = _sample([collision_box(10.0)], [0.9], [0], [collision_box(10.0)], [0]).model_copy(
+        update={"ttc_covered": False}
     )
     state = Detection3DState(samples=[frame], class_names=("car",))
     out = CriticalFPFN(confidences=(0.5,)).evaluate(state, EvalStage.TEST)

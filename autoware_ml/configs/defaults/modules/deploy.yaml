@@ -10,3 +10,4 @@ deploy:
   tensorrt:
     enabled: true
     workspace_size: 4294967296
+    plugin_libraries: []

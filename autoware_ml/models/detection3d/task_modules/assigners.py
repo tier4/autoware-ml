@@ -25,6 +25,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from jaxtyping import Float32, Bool, Int32, Int64
+import numpy as np
 import torch
 from scipy.optimize import linear_sum_assignment
 
@@ -35,6 +36,24 @@ from autoware_ml.models.detection3d.task_modules.match_costs import (
     IoU3DCost,
 )
 from autoware_ml.types.geometry import Box3DFieldIndex
+
+
+def hungarian_match_host(
+    cost: Float32[np.ndarray, "num_proposals num_gts"],
+) -> tuple[Int64[np.ndarray, " num_matches"], Int64[np.ndarray, " num_matches"]]:
+    """Run SciPy's Hungarian solver on one cost block already on the host.
+
+    A head matching many samples copies the costs of the whole batch to the host once and matches
+    every sample here, so the host waits for the GPU once.
+
+    Args:
+        cost: Pairwise cost block ``(num_proposals, num_gts)`` of finite values.
+
+    Returns:
+        The matched proposal rows and ground-truth columns.
+    """
+    matched_rows, matched_cols = linear_sum_assignment(cost)
+    return matched_rows.astype(np.int64), matched_cols.astype(np.int64)
 
 
 def hungarian_match(
@@ -49,7 +68,7 @@ def hungarian_match(
         The matched proposal rows and ground-truth columns, as long tensors on the device of
         ``cost``.
     """
-    matched_rows, matched_cols = linear_sum_assignment(cost.detach().cpu().numpy())
+    matched_rows, matched_cols = hungarian_match_host(cost.detach().cpu().numpy())
     return (
         torch.as_tensor(matched_rows, device=cost.device, dtype=torch.long),
         torch.as_tensor(matched_cols, device=cost.device, dtype=torch.long),

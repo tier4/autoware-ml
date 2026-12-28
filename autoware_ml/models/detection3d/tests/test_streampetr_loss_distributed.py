@@ -29,6 +29,7 @@ from __future__ import annotations
 import unittest
 
 import torch
+from torch.nn.utils.rnn import pad_sequence
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 
@@ -37,6 +38,7 @@ from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     StreamPETRHeadOutputs,
 )
 from autoware_ml.models.detection3d.heads.streampetr import StreamPETRHead
+from autoware_ml.models.detection3d.tests.streampetr_fixtures import pad_ground_truth
 from autoware_ml.models.detection3d.task_modules.assigners import HungarianAssigner3D
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NMSFreeBBoxCoder3D
 from autoware_ml.models.detection3d.task_modules.match_costs import (
@@ -124,8 +126,7 @@ def _matching_losses(
     )
     losses = head.loss(
         outputs,
-        [frame[2] for frame in frames],
-        [frame[3] for frame in frames],
+        *pad_ground_truth([frame[2] for frame in frames], [frame[3] for frame in frames]),
         padding_mask=torch.zeros(len(frames), dtype=torch.bool),
     )
     return torch.stack([losses["loss_cls"].detach(), losses["loss_bbox"].detach()])
@@ -161,15 +162,13 @@ def _dn_mixed_gt_worker(rank: int, world_size: int) -> None:
     all_cls_scores = torch.randn(num_layers, 1, _NUM_QUERIES, _NUM_CLASSES, generator=generator)
     all_bbox_preds = torch.randn(num_layers, 1, _NUM_QUERIES, 10, generator=generator)
     if rank == 0:
-        pad = 8
-        num_known = gt_labels.numel() * head.scalar
+        pad = gt_labels.numel() * head.scalar
         denoising = StreamPETRDenoisingOutputs(
             cls_scores=torch.randn(num_layers, 1, pad, _NUM_CLASSES, generator=generator),
             bbox_preds=torch.randn(num_layers, 1, pad, 10, generator=generator),
-            known_labels=gt_labels.repeat(head.scalar),
-            known_boxes=gt_boxes.repeat(head.scalar, 1),
-            batch_indices=torch.zeros(num_known, dtype=torch.long),
-            slot_indices=torch.arange(num_known),
+            known_labels=gt_labels.repeat(head.scalar).unsqueeze(0),
+            known_boxes=gt_boxes.repeat(head.scalar, 1).unsqueeze(0),
+            valid_masks=torch.ones(1, pad, dtype=torch.bool),
         )
     else:
         denoising = None
@@ -178,7 +177,9 @@ def _dn_mixed_gt_worker(rank: int, world_size: int) -> None:
     )
 
     losses = head.loss(
-        outputs, [gt_boxes], [gt_labels], padding_mask=torch.zeros(1, dtype=torch.bool)
+        outputs,
+        *pad_ground_truth([gt_boxes], [gt_labels]),
+        padding_mask=torch.zeros(1, dtype=torch.bool),
     )
 
     # The worker runs in its own process, so it checks with a case of its own.
@@ -233,15 +234,14 @@ def _layer_loss(
         denoising = StreamPETRDenoisingOutputs(
             cls_scores=known_outputs[..., :_NUM_CLASSES],
             bbox_preds=known_outputs[..., _NUM_CLASSES:],
-            known_labels=torch.cat([labels.repeat(_SCALAR) for *_, labels in frames]),
-            known_boxes=torch.cat([boxes.repeat(_SCALAR, 1) for _, _, boxes, _ in frames]),
-            batch_indices=torch.cat(
-                [
-                    torch.full((count,), index, dtype=torch.long)
-                    for index, count in enumerate(num_known)
-                ]
+            known_labels=pad_sequence(
+                [labels.repeat(_SCALAR) for *_, labels in frames], batch_first=True
             ),
-            slot_indices=torch.cat([torch.arange(count) for count in num_known]),
+            known_boxes=pad_sequence(
+                [boxes.repeat(_SCALAR, 1) for _, _, boxes, _ in frames], batch_first=True
+            ),
+            valid_masks=torch.arange(max(num_known)).unsqueeze(0)
+            < torch.tensor(num_known).unsqueeze(1),
         )
     head_outputs = StreamPETRHeadOutputs(
         all_cls_scores=queries[..., :_NUM_CLASSES],
@@ -250,8 +250,7 @@ def _layer_loss(
     )
     return head.loss(
         head_outputs,
-        [boxes for _, _, boxes, _ in frames],
-        [labels for *_, labels in frames],
+        *pad_ground_truth([boxes for _, _, boxes, _ in frames], [labels for *_, labels in frames]),
         padding_mask=torch.zeros(len(frames), dtype=torch.bool),
         gt_annotated_class_masks=annotated_class_masks,
     )["loss"]

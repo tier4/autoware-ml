@@ -33,11 +33,12 @@ from torch.optim.lr_scheduler import LRScheduler
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_predictions import ModelPredictions
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
-from autoware_ml.dataclasses.models.detection3d.head_outputs import Detection3DHeadOutputs
-from autoware_ml.deployment.graphs import DeploymentGraph, GraphExecutor
+from autoware_ml.dataclasses.models.detection3d.head_outputs import (
+    CenterHeadOutputs,
+    Detection3DHeadOutputs,
+)
+from autoware_ml.deployment.graphs import DeploymentGraph, ExportModule, GraphExecutor
 from autoware_ml.metrics.base import MetricSuite
-from autoware_ml.metrics.detection3d.eval_output import detection3d_eval_output
-from autoware_ml.metrics.eval_output import EvalOutput
 from autoware_ml.models.module_base_model import LogDictConfigs, ModuleBaseModel
 from autoware_ml.models.detection3d.encoders.pillars.pillar_feature_net import PillarFeatureNet
 from autoware_ml.models.detection3d.encoders.pillars.point_pillar_scatter import PointPillarsScatter
@@ -45,11 +46,11 @@ from autoware_ml.models.detection3d.heads.centerhead import CenterHead
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 
 
-class _CenterPointVoxelEncoderExportWrapper(nn.Module):
-    """Export the PointPillars PFN stack from decorated input features."""
+class CenterPointVoxelEncoderExportModule(ExportModule):
+    """The ``pts_voxel_encoder_centerpoint`` graph: decorated pillar features in, PFN features out."""
 
     def __init__(self, voxel_encoder: PillarFeatureNet) -> None:
-        """Initialize the voxel encoder export wrapper.
+        """Initialize the voxel encoder export module.
 
         Args:
             voxel_encoder: Pillar feature network whose PFN layers are exported.
@@ -64,22 +65,39 @@ class _CenterPointVoxelEncoderExportWrapper(nn.Module):
         """Encode already-decorated pillar features."""
         return self.voxel_encoder.encode_decorated(input_features)
 
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``pts_voxel_encoder_centerpoint`` graph.
 
-class _CenterPointBackboneNeckHeadExportWrapper(nn.Module):
-    """Export CenterPoint backbone, neck, and dense head from BEV features."""
+        Returns:
+            The graph from the decorated pillar features to the pillar features.
+        """
+        return DeploymentGraph(
+            "pts_voxel_encoder_centerpoint",
+            module=self,
+            input_names=("input_features",),
+            output_names=("pillar_features",),
+            onnx_dynamic_axes={
+                "input_features": {0: "num_voxels", 1: "num_max_points"},
+                "pillar_features": {0: "num_voxels"},
+            },
+        )
+
+
+class CenterPointBackboneNeckHeadExportModule(ExportModule):
+    """The ``pts_backbone_neck_head_centerpoint`` graph: BEV features in, head maps out."""
 
     def __init__(self, backbone: nn.Module, neck: nn.Module, bbox_head: CenterHead) -> None:
-        """Initialize the backbone-neck-head export wrapper.
+        """Initialize the backbone-neck-head export module.
 
         Args:
             backbone: BEV backbone.
             neck: BEV neck.
-            bbox_head: Export-ready CenterPoint dense head, from ``prepare_for_export()``.
+            bbox_head: The model's CenterPoint dense head; the graph traces its export copy.
         """
         super().__init__()
         self.backbone = backbone
         self.neck = neck
-        self.bbox_head = bbox_head
+        self.bbox_head = bbox_head.prepare_for_export()
         # The order the deployed runtime expects, the velocity branch last. Do not reorder.
         self.output_names = ["heatmap", "reg", "height", "dim", "rot"]
         if self.bbox_head.use_velocity:
@@ -93,6 +111,25 @@ class _CenterPointBackboneNeckHeadExportWrapper(nn.Module):
         bev_features = self.backbone(spatial_features)
         bev_features = self.neck(bev_features)
         return self.bbox_head(bev_features).export_tensors(self.output_names)
+
+    def build_deployment_graph(self) -> DeploymentGraph:
+        """Declare this module as the ``pts_backbone_neck_head_centerpoint`` graph.
+
+        Returns:
+            The graph from the scattered BEV features to the head maps, in runtime order.
+        """
+        dynamic_axes = {"spatial_features": {0: "batch_size", 2: "H", 3: "W"}}
+        # The head maps are the canvas down-sampled by out_size_factor, so not H x W.
+        dynamic_axes.update(
+            {name: {0: "batch_size", 2: "out_height", 3: "out_width"} for name in self.output_names}
+        )
+        return DeploymentGraph(
+            "pts_backbone_neck_head_centerpoint",
+            module=self,
+            input_names=("spatial_features",),
+            output_names=tuple(self.output_names),
+            onnx_dynamic_axes=dynamic_axes,
+        )
 
 
 class CenterPointDetection3DModel(ModuleBaseModel):
@@ -113,6 +150,7 @@ class CenterPointDetection3DModel(ModuleBaseModel):
         log_dict_configs: LogDictConfigs,
         optimizer: Callable[..., Optimizer] | None = None,
         scheduler: Callable[[Optimizer], LRScheduler] | None = None,
+        metric_suites: Sequence[MetricSuite] | None = None,
         metrics: Sequence[MetricSuite] | None = None,
     ) -> None:
         """
@@ -128,12 +166,14 @@ class CenterPointDetection3DModel(ModuleBaseModel):
             log_dict_configs: Logging configuration for training and validation.
             optimizer: Optimizer factory.
             scheduler: Scheduler factory.
-            metrics: Detection metrics accumulated during validation and test.
+            metric_suites: Detection metric suites accumulated during validation and test.
+            metrics: Deprecated name of ``metric_suites``.
         """
         super().__init__(
             data_preprocessor=data_preprocessor,
             optimizer=optimizer,
             scheduler=scheduler,
+            metric_suites=metric_suites,
             metrics=metrics,
             log_dict_configs=log_dict_configs,
         )
@@ -142,20 +182,6 @@ class CenterPointDetection3DModel(ModuleBaseModel):
         self.pts_backbone = pts_backbone
         self.pts_neck = pts_neck
         self.bbox_head = bbox_head
-
-    def build_eval_output(self, batch: ModelBatchInputs, outputs: ModelOutputs) -> EvalOutput:
-        """Decode detections and pair them with ground truth for metrics."""
-        if outputs.detection3d_head_outputs is None:
-            raise ValueError(
-                "ModelOutputs must contain detection3d_head_outputs for CenterPoint build_eval_output pass."
-            )
-
-        return EvalOutput(
-            detection3d=detection3d_eval_output(
-                predictions=self.bbox_head.decode_outputs(outputs.detection3d_head_outputs),
-                batch_inputs=batch,
-            )
-        )
 
     def forward(self, multi_task_batch_inputs: ModelBatchInputs) -> ModelOutputs:
         """Run the detector on voxelized lidar inputs.
@@ -218,7 +244,19 @@ class CenterPointDetection3DModel(ModuleBaseModel):
     def decode_outputs(
         self, multi_task_batch_inputs: ModelBatchInputs, outputs: ModelOutputs
     ) -> ModelPredictions:
-        """Decode predictions for inference."""
+        """Decode predictions for inference.
+
+        Args:
+            multi_task_batch_inputs: Model inputs of the prediction step, unused.
+            outputs: Raw head outputs returned by :meth:`forward`.
+
+        Returns:
+            Decoded detector predictions for the current batch.
+
+        Raises:
+            ValueError: If ``outputs`` holds no detection head outputs.
+        """
+        del multi_task_batch_inputs
         if outputs.detection3d_head_outputs is None:
             raise ValueError(
                 "ModelOutputs must contain detection3d_head_outputs for CenterPoint decode_outputs pass."
@@ -235,35 +273,11 @@ class CenterPointDetection3DModel(ModuleBaseModel):
         Returns:
             The voxel encoder graph and the backbone-neck-head graph, in run order.
         """
-        head_wrapper = _CenterPointBackboneNeckHeadExportWrapper(
-            self.pts_backbone, self.pts_neck, self.bbox_head.prepare_for_export()
-        )
-        head_axes = {"spatial_features": {0: "batch_size", 2: "H", 3: "W"}}
-        # The head maps are the canvas down-sampled by out_size_factor, so not H x W.
-        head_axes.update(
-            {
-                name: {0: "batch_size", 2: "out_height", 3: "out_width"}
-                for name in head_wrapper.output_names
-            }
-        )
         return (
-            DeploymentGraph(
-                "pts_voxel_encoder_centerpoint",
-                module=_CenterPointVoxelEncoderExportWrapper(self.pts_voxel_encoder),
-                input_names=("input_features",),
-                output_names=("pillar_features",),
-                onnx_dynamic_axes={
-                    "input_features": {0: "num_voxels", 1: "num_max_points"},
-                    "pillar_features": {0: "num_voxels"},
-                },
-            ),
-            DeploymentGraph(
-                "pts_backbone_neck_head_centerpoint",
-                module=head_wrapper,
-                input_names=("spatial_features",),
-                output_names=tuple(head_wrapper.output_names),
-                onnx_dynamic_axes=head_axes,
-            ),
+            CenterPointVoxelEncoderExportModule(self.pts_voxel_encoder).build_deployment_graph(),
+            CenterPointBackboneNeckHeadExportModule(
+                self.pts_backbone, self.pts_neck, self.bbox_head
+            ).build_deployment_graph(),
         )
 
     def deployment_forward(
@@ -303,4 +317,35 @@ class CenterPointDetection3DModel(ModuleBaseModel):
         )
         return executors["pts_backbone_neck_head_centerpoint"].run(
             spatial_features=spatial_features
+        )
+
+    def decode_deployed_outputs(
+        self,
+        multi_task_batch_inputs: ModelBatchInputs,
+        outputs: Mapping[str, Float32[torch.Tensor, "batch_size channels height width"]],
+    ) -> ModelPredictions:
+        """Decode the deployed head maps as :meth:`decode_outputs` decodes ``forward()``'s.
+
+        Args:
+            multi_task_batch_inputs: The preprocessed batch the run started from, unused.
+            outputs: The head maps :meth:`deployment_forward` returned, by name; ``vel`` is
+                read only when the head has a velocity branch.
+
+        Returns:
+            The detections of every sample.
+
+        Raises:
+            KeyError: When ``outputs`` misses a head map, and ``vel`` only with a velocity head.
+        """
+        del multi_task_batch_inputs
+        head_outputs = CenterHeadOutputs(
+            heatmap=outputs["heatmap"],
+            reg=outputs["reg"],
+            height=outputs["height"],
+            dim=outputs["dim"],
+            rot=outputs["rot"],
+            vel=outputs["vel"] if self.bbox_head.use_velocity else None,
+        )
+        return self.bbox_head.decode_outputs(
+            Detection3DHeadOutputs(center_head_outputs=head_outputs, transfusion_head_outputs=None)
         )

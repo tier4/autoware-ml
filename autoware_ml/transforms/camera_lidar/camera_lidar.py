@@ -481,8 +481,9 @@ class LidarCameraFusion(BaseTransform):
         Args:
             max_depth: Maximum depth of the projected points in meters.
             dilation_size: Half size of the square patch painted around every projected point.
-            ego_box: Ego vehicle box ``[x_min, y_min, z_min, x_max, y_max, z_max]`` in the lidar
-                frame used to drop occluded points, ``None`` to keep every point.
+            ego_box: Ego vehicle box ``[x_min, y_min, z_min, x_max, y_max, z_max]`` in the frame
+                the points are served in, the frame of the parquet, used to drop occluded
+                points, ``None`` to keep every point.
             occlusion_adjust_margin: Distance in meters kept between a camera lying inside the
                 ego box and the box wall moved behind it.
 
@@ -580,7 +581,8 @@ class LidarCameraFusion(BaseTransform):
         """Render the depth and intensity channels of one camera.
 
         Args:
-            xyz: Point coordinates in the lidar frame, shape ``(num_points, 3)``.
+            xyz: Point coordinates in the frame the points are served in, shape
+                ``(num_points, 3)``.
             intensities: Point intensities in unit range, shape ``(num_points,)``.
             lidar2cam: 4x4 lidar-to-camera transform, including the misalignment noise when
                 the augmentation ran.
@@ -612,7 +614,7 @@ class LidarCameraFusion(BaseTransform):
     def camera_center_in_lidar(
         lidar2cam: npt.NDArray[np.float64], noise: npt.NDArray[np.float64] | None
     ) -> npt.NDArray[np.float64]:
-        """Return the true camera center in the lidar frame.
+        """Return the true camera center in the frame the points are served in.
 
         The misalignment noise acts in the camera frame, ``T_noisy = T_noise @ T_lidar2cam``,
         so it is undone before inverting the transform to keep the occlusion filtering
@@ -623,7 +625,7 @@ class LidarCameraFusion(BaseTransform):
             noise: 4x4 noise composed into ``lidar2cam``, ``None`` when none was applied.
 
         Returns:
-            Camera center in the lidar frame, shape ``(3,)``.
+            Camera center in the frame the points are served in, shape ``(3,)``.
         """
         lidar2cam_true = lidar2cam if noise is None else np.linalg.inv(noise) @ lidar2cam
         rotation = lidar2cam_true[:3, :3]
@@ -643,10 +645,12 @@ class LidarCameraFusion(BaseTransform):
         The z bounds are left untouched.
 
         Args:
-            xyz: Point coordinates in the lidar frame, shape ``(num_points, 3)``.
-            camera_center: Camera center in the lidar frame, shape ``(3,)``.
+            xyz: Point coordinates in the frame the points are served in, shape
+                ``(num_points, 3)``.
+            camera_center: Camera center in the frame the points are served in, shape
+                ``(3,)``.
             ego_box: Ego vehicle box ``[x_min, y_min, z_min, x_max, y_max, z_max]`` in the
-                lidar frame.
+                frame the points are served in.
 
         Returns:
             Boolean mask, ``True`` for occluded points.
@@ -682,7 +686,8 @@ class LidarCameraFusion(BaseTransform):
         """Transform lidar points into the camera frame.
 
         Args:
-            xyz: Point coordinates in the lidar frame, shape ``(num_points, 3)``.
+            xyz: Point coordinates in the frame the points are served in, shape
+                ``(num_points, 3)``.
             lidar2cam: 4x4 lidar-to-camera transform.
 
         Returns:
@@ -808,6 +813,8 @@ class Affine(ImageSpaceTransform):
         - camera_image_data.images: warped images (when applied).
         - camera_image_data.augmented_camera_intrinsics / image_augmentation_matrices /
           lidar2images: composed with the affine (when applied).
+        - detection2d_gt_sample: 2D boxes moved by the affine (when applied and the sample
+          has some).
     """
 
     _required_keys = ["camera_image_data"]
@@ -829,7 +836,8 @@ class Affine(ImageSpaceTransform):
             model_gt_sample: Sample holding ``camera_image_data``.
 
         Returns:
-            Updated ModelGTSample with the warped images and the composed calibration.
+            Updated ModelGTSample with the warped images, the composed calibration and its 2D
+            boxes, when it has some, moved by the affine.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -852,12 +860,11 @@ class Affine(ImageSpaceTransform):
             ).reshape(int(height), int(width), -1)
             warped_images.append(torch.from_numpy(warped_hwc).permute(2, 0, 1))
 
-        return model_gt_sample._replace(
-            camera_image_data=self.apply_image_space_transform(
-                camera_image_data,
-                torch.stack(warped_images, dim=0).to(images),
-                torch.from_numpy(pixel_affines).to(torch.float32),
-            )
+        return self.apply_image_transform_to_sample(
+            model_gt_sample,
+            camera_image_data,
+            torch.stack(warped_images, dim=0).to(images),
+            torch.from_numpy(pixel_affines).to(torch.float32),
         )
 
     def sample_affine_matrix(self, height: int, width: int) -> npt.NDArray[np.float64]:

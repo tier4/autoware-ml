@@ -63,15 +63,11 @@ def make_cuda_ext(
     if torch.cuda.is_available() or os.getenv("FORCE_CUDA", "0") == "1":
         define_macros.append(("WITH_CUDA", None))
         extension = CUDAExtension
+        # BuildExtension adds the -gencode flags of the TORCH_CUDA_ARCH_LIST environment variable
         extra_compile_args["nvcc"] = extra_args + [
             "-D__CUDA_NO_HALF_OPERATORS__",
             "-D__CUDA_NO_HALF_CONVERSIONS__",
             "-D__CUDA_NO_HALF2_OPERATORS__",
-            "-gencode=arch=compute_80,code=sm_80",
-            "-gencode=arch=compute_86,code=sm_86",
-            "-gencode=arch=compute_89,code=sm_89",
-            "-gencode=arch=compute_90,code=sm_90",
-            "-gencode=arch=compute_120,code=sm_120",
         ]
         sources += sources_cuda
     else:

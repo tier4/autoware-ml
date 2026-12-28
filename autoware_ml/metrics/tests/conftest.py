@@ -14,7 +14,7 @@
 
 """Shared scaffolding for the map-backed metric tests.
 
-The collision provider needs a vehicle, a class list and a lanelet map, and every
+The collision provider needs a vehicle, a class table and a lanelet map, and every
 collision test needs the same ones. The map stub answers only what the provider
 asks of it: the drivable union and the local speed limit.
 
@@ -32,6 +32,7 @@ from unittest import mock
 
 import pytest
 
+from autoware_ml.metrics.class_catalog import Detection3DClassTable
 from autoware_ml.metrics.geometry.lanelet import LaneletMap
 from autoware_ml.metrics.geometry.reachability import VehicleGeometry
 
@@ -110,6 +111,43 @@ CLASS_NAMES = (
     "debris",
     "bicycle_rack",
     "vehicle_extension",
+)
+
+
+_WHEELED = {"group": "grouped_vehicle", "max_distance": 121.0, "motion_model": "wheeled"}
+_STATIC = {"group": "grouped_obstacle", "max_distance": 121.0, "motion_model": "static"}
+CLASS_TABLE = Detection3DClassTable.from_catalog(
+    {
+        "car": _WHEELED,
+        "truck": _WHEELED,
+        "bus": _WHEELED,
+        "train": _WHEELED,
+        "motorcycle": _WHEELED,
+        "bicycle": {
+            "group": "grouped_living",
+            "max_distance": 121.0,
+            "motion_model": "omnidirectional",
+            "max_speed": 6.0,
+        },
+        "pedestrian": {
+            "group": "grouped_living",
+            "max_distance": 121.0,
+            "motion_model": "omnidirectional",
+            "max_speed": 3.0,
+        },
+        "animal": {
+            "group": "grouped_living",
+            "max_distance": 121.0,
+            "motion_model": "omnidirectional",
+            "max_speed": 4.0,
+        },
+        "barrier": _STATIC,
+        "traffic_cone": _STATIC,
+        "debris": _STATIC,
+        "bicycle_rack": _STATIC,
+        "vehicle_extension": _STATIC,
+    },
+    CLASS_NAMES,
 )
 
 

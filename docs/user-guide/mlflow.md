@@ -19,15 +19,6 @@ Open [http://localhost:5000](http://localhost:5000) in your browser.
 - `--port`, `-p`: Custom port (default: 5000)
 - `--db-path`: SQLite database path (default: `mlruns/mlflow.db`)
 
-By default, the UI opens the shared tracking DB directly. To isolate a single experiment for sharing or inspection, export it first:
-
-```bash
-autoware-ml mlflow export --config-name segmentation3d/ptv3/nuscenes/voxel005_b16_50e_nuscenes_51m --export-dir /tmp/ptv3_mlflow
-autoware-ml mlflow ui --db-path /tmp/ptv3_mlflow/mlflow.db
-```
-
-This creates an extracted MLflow store for that experiment and lets you open the UI against the exported DB.
-
 For remote access, run MLflow directly with `--host 0.0.0.0`.
 
 If MLflow is running on a remote machine, `0.0.0.0` only makes it listen on that machine. You still need to forward the port to your local machine. A common option is SSH port forwarding:
@@ -49,8 +40,11 @@ Training runs automatically log:
 - **Metrics**: Loss curves, task-specific metrics, learning rate
 - **Hyperparameters**: Complete Hydra configuration
 - **Artifacts**: Resolved config snapshots, run metadata, saved checkpoints, and deploy exports
+- **System metrics**: CPU, memory and GPU usage while the stage runs
 
-Testing and deployment create separate runs in the same experiment and keep lineage to the source training run. Deployment runs also log exported ONNX and TensorRT artifacts.
+Testing and deployment create separate runs in the same experiment and keep lineage to the source training run. Testing runs also log system metrics. Deployment runs also log exported ONNX and TensorRT artifacts.
+
+A run ends `FINISHED` when its stage returns and `FAILED` when anything after its creation raises, for training, testing and deployment alike.
 
 ## Using the UI
 

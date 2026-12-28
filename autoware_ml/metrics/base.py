@@ -34,13 +34,15 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Generic, TypeVar
+from typing import Any, ClassVar, Generic, TypeVar
 
 from jaxtyping import Bool, Float
 import numpy as np
 import torch.distributed
+from torch import Tensor
 import torchmetrics
 
 from autoware_ml.dataclasses.batch.frame_meta import FrameMetaSample
@@ -125,11 +127,14 @@ class MetricFilter(ABC):
     the frame metadata
     (:class:`~autoware_ml.dataclasses.batch.frame_meta.FrameMetaSample`), e.g. the
     ego pose. A filter that does makes its suite require the frame metadata,
-    checked loud at the first batch.
+    checked loud at the first batch. ``accepts_tensors`` tells whether
+    ``keep_points`` takes the points as the tensor the model produced; a filter that
+    leaves it unset gets them as a NumPy array.
     """
 
     name: str = ""
     needs_frame_meta: bool = False
+    accepts_tensors: bool = False
 
     @property
     def cache_key(self) -> str:
@@ -138,12 +143,21 @@ class MetricFilter(ABC):
 
     @abstractmethod
     def keep_points(
-        self, points: Float[np.ndarray, "num_points 3"], frame_meta: FrameMetaSample | None
-    ) -> Bool[np.ndarray, " num_points"]:
+        self,
+        points: Float[np.ndarray, "num_points 3"] | Float[Tensor, "num_points 3"],
+        frame_meta: FrameMetaSample | None,
+    ) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
         """Boolean mask over the points to retain.
 
+        The suites hand a filter that sets ``accepts_tensors`` the points as the tensor
+        the model produced, so it can mask them on their device, and any other filter a
+        NumPy array copied to the host. The suites take the mask as an array or as a
+        tensor on any device. A filter that accepts tensors returns the mask the way the
+        points came in: an array for an array, and for a tensor a tensor on its device.
+
         Args:
-            points: Point positions in base_link.
+            points: Point positions in base_link, an array, or a tensor when the filter
+                sets ``accepts_tensors``.
             frame_meta: Metadata of the frame, ``None`` when the dataset attached none.
 
         Returns:
@@ -201,8 +215,8 @@ class MetricFilter(ABC):
         """
         if frame_meta is None:
             raise ValueError(
-                f"Filter {self.name!r} reads the frame metadata, the model's "
-                "build_eval_output must attach it."
+                f"Filter {self.name!r} reads the frame metadata, which the eval output "
+                "copies from the batch: the dataset must supply it."
             )
         return frame_meta
 
@@ -211,19 +225,24 @@ class IdentityFilter(MetricFilter):
     """The default filter. Keeps everything, adds no key prefix."""
 
     name = ""
+    accepts_tensors = True
 
     def keep_points(
-        self, points: Float[np.ndarray, "num_points 3"], frame_meta: FrameMetaSample | None
-    ) -> Bool[np.ndarray, " num_points"]:
+        self,
+        points: Float[np.ndarray, "num_points 3"] | Float[Tensor, "num_points 3"],
+        frame_meta: FrameMetaSample | None,
+    ) -> Bool[np.ndarray, " num_points"] | Bool[Tensor, " num_points"]:
         """All-true mask over the given points.
 
         Args:
-            points: Point positions in base_link.
+            points: Point positions in base_link, an array or a tensor.
             frame_meta: Metadata of the frame, unused here.
 
         Returns:
             Boolean mask of true values, one per point.
         """
+        if isinstance(points, Tensor):
+            return torch.ones(len(points), dtype=torch.bool, device=points.device)
         return np.ones((len(points),), dtype=bool)
 
     def keep_boxes(
@@ -319,10 +338,12 @@ class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
     and once per range, then asks each stage-applicable metric to ``evaluate``.
 
     Subclasses implement the task-specific parts only: ``add_state`` (in their
-    ``__init__``), ``update``, ``state_for`` and ``requirements``.
+    ``__init__``), ``update``, ``state_for`` and ``requirements``. A suite that reports no
+    filtered slices sets ``supports_filters`` to False and refuses a filtered component.
     """
 
     prefix: str = ""
+    supports_filters: ClassVar[bool] = True
 
     full_state_update: bool = False
 
@@ -346,11 +367,23 @@ class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
                 The eval mixin fails loud on a prefix collision.
             **kwargs: Forwarded to ``torchmetrics.Metric`` (for example
                 ``sync_on_compute``).
+
+        Raises:
+            ValueError: If a component sets a filter and the suite reports no filtered slices.
         """
         super().__init__(**kwargs)
         if prefix is not None:
             self.prefix = str(prefix)
         self.components = list(components)
+        filtered = [
+            type(component).__name__
+            for component in self.components
+            if component.filter is not IDENTITY
+        ]
+        if filtered and not self.supports_filters:
+            raise ValueError(
+                f"{type(self).__name__} reports no filtered slices, {filtered} set a filter."
+            )
         self.ranges = tuple(ranges)
         self._stage = EvalStage.TEST
         # Availability-gated filters (lanelet region / collision area) register here so
@@ -602,6 +635,32 @@ class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
         if metric_filter.needs_frame_meta:
             metric_filter.require_frame_meta(frame_meta)
         return metric_filter.available(frame_meta)
+
+    @staticmethod
+    def _keep_points(
+        metric_filter: MetricFilter,
+        xyz: Float[Tensor, "num_points 3"],
+        frame_meta: FrameMetaSample | None,
+        host_xyz: Callable[[], Float[np.ndarray, "num_points 3"]],
+    ) -> Bool[Tensor, " num_points"]:
+        """The filter's keep-mask of a frame's points, as a boolean tensor on their device.
+
+        A filter that accepts tensors gets ``xyz`` as it is; any other gets the host array
+        ``host_xyz`` returns, which the caller makes once per frame.
+
+        Args:
+            metric_filter: The filter to ask.
+            xyz: The frame's point positions, on the model's device.
+            frame_meta: Metadata of the frame, ``None`` when the dataset attached none.
+            host_xyz: Returns ``xyz`` as a NumPy array on the host.
+
+        Returns:
+            Boolean mask over the points, on the device of ``xyz``.
+        """
+        points = xyz if metric_filter.accepts_tensors else host_xyz()
+        return torch.as_tensor(
+            metric_filter.keep_points(points, frame_meta), dtype=torch.bool, device=xyz.device
+        )
 
     def _log_coverage(self) -> None:
         """Log per-filter frame coverage once per epoch.

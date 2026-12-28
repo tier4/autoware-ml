@@ -59,6 +59,7 @@ class Detection3DGTBatchTestCase(unittest.TestCase):
             bbox_labels=bbox_labels,
             bbox_label_names=self.LABEL_NAMES,
             bbox_num_lidar_points=bbox_num_lidar_points,
+            bbox_instance_ids=torch.arange(num_bboxes) + 100,
             bbox_center_coordinate_type=Box3DCenterCoordinateType.GRAVITY_CENTER,
         )
 
@@ -84,7 +85,7 @@ class TestDetection3DGTBatchFields(Detection3DGTBatchTestCase):
     def test_field_order(self) -> None:
         """
         Input: the class itself.
-        Expected: the tuple exposes its five fields in the documented order, since downstream
+        Expected: the tuple exposes its six fields in the documented order, since downstream
         code unpacks the batch positionally.
         Check: compare ``_fields`` against the expected names.
         """
@@ -95,6 +96,7 @@ class TestDetection3DGTBatchFields(Detection3DGTBatchTestCase):
                 "gt_labels_3d",
                 "gt_valid_bboxes",
                 "gt_bboxes_num_points",
+                "gt_bboxes_instance_ids",
                 "gt_traffic_cone_barrier_bbox_status",
             ),
         )
@@ -110,6 +112,7 @@ class TestDetection3DGTBatchFields(Detection3DGTBatchTestCase):
             gt_labels_3d=torch.zeros((1, 2), dtype=torch.int32),
             gt_valid_bboxes=torch.zeros((1,), dtype=torch.int32),
             gt_bboxes_num_points=torch.zeros((1, 2), dtype=torch.int32),
+            gt_bboxes_instance_ids=torch.full((1, 2), -1),
         )
 
         self.assertIsNone(batch.gt_traffic_cone_barrier_bbox_status)
@@ -149,8 +152,8 @@ class TestCollateGtSamples(Detection3DGTBatchTestCase):
         Input: the fixture samples with 2 and 3 boxes and a budget of 4 boxes per sample.
         Expected: every field gets a leading batch dimension of 2 and a box dimension of 4. The
         valid slots hold the source boxes in order, the padding slots hold zeros for parameters
-        and point counts and -1 for labels, and the valid counts are 2 and 3. No flag was given,
-        so the traffic cone status is None.
+        and point counts and -1 for labels and instance ids, and the valid counts are 2 and 3.
+        No flag was given, so the traffic cone status is None.
         Check: compare shapes, slice the valid rows against the source tensors, and assert the
         padding rows are all zero or all -1.
         """
@@ -180,12 +183,18 @@ class TestCollateGtSamples(Detection3DGTBatchTestCase):
         self.assertEqual(batch.gt_labels_3d[1, 3:].tolist(), [-1])
         self.assertTrue(torch.all(batch.gt_bboxes_num_points[0, 2:] == 0))
         self.assertTrue(torch.all(batch.gt_bboxes_num_points[1, 3:] == 0))
+        self.assertEqual(batch.gt_bboxes_instance_ids[0].tolist(), [100, 101, -1, -1])
+        self.assertEqual(batch.gt_bboxes_instance_ids[1].tolist(), [100, 101, 102, -1])
+        self.assertEqual(
+            [ids.tolist() for ids in batch.valid_bboxes_instance_ids()],
+            [[100, 101], [100, 101, 102]],
+        )
 
     def test_output_dtypes(self) -> None:
         """
         Input: the fixture samples.
         Expected: box parameters stay float32 and the labels, valid counts and point counts are
-        int32, as the model heads consume them.
+        int32, as the model heads consume them, and the instance ids are int64.
         Check: read the dtype of every collated field.
         """
         batch = self.collate()
@@ -194,12 +203,13 @@ class TestCollateGtSamples(Detection3DGTBatchTestCase):
         self.assertEqual(batch.gt_labels_3d.dtype, torch.int32)
         self.assertEqual(batch.gt_valid_bboxes.dtype, torch.int32)
         self.assertEqual(batch.gt_bboxes_num_points.dtype, torch.int32)
+        self.assertEqual(batch.gt_bboxes_instance_ids.dtype, torch.int64)
 
     def test_trims_samples_exceeding_max_num_bboxes(self) -> None:
         """
         Input: one sample with 5 boxes and a budget of 3.
-        Expected: only the first 3 boxes are kept, the valid count is 3, and the trimming is
-        reported through the module logger at INFO level.
+        Expected: only the first 3 boxes are kept with their ids, the valid count is 3, and the
+        trimming is reported through the module logger at INFO level.
         Check: capture the log, compare the kept rows against the first 3 source boxes, and look
         for the word "trimmed" in the log output.
         """
@@ -214,13 +224,14 @@ class TestCollateGtSamples(Detection3DGTBatchTestCase):
         self.assertTrue(torch.equal(batch.gt_bboxes_3d[0], sample.bbox_params[:3]))
         self.assertEqual(batch.gt_labels_3d[0].tolist(), [0, 1, 2])
         self.assertEqual(batch.gt_bboxes_num_points[0].tolist(), [1, 11, 21])
+        self.assertEqual(batch.gt_bboxes_instance_ids[0].tolist(), [100, 101, 102])
         self.assertTrue(any("trimmed" in message for message in logs.output))
 
     def test_sample_without_bboxes_is_fully_padded(self) -> None:
         """
         Input: a sample with 0 boxes next to a sample with 1 box, and a budget of 2.
         Expected: the empty sample still occupies a batch row, with a valid count of 0, labels
-        of -1 and zero parameters and point counts.
+        and instance ids of -1 and zero parameters and point counts.
         Check: read the valid counts and assert every slot of the first row is padding.
         """
         batch = self.collate(samples=[self.make_bboxes(0), self.make_bboxes(1)], max_num=2)
@@ -229,6 +240,7 @@ class TestCollateGtSamples(Detection3DGTBatchTestCase):
         self.assertEqual(batch.gt_labels_3d[0].tolist(), [-1, -1])
         self.assertTrue(torch.all(batch.gt_bboxes_3d[0] == 0))
         self.assertTrue(torch.all(batch.gt_bboxes_num_points[0] == 0))
+        self.assertEqual(batch.gt_bboxes_instance_ids[0].tolist(), [-1, -1])
 
     def test_exact_max_num_bboxes_has_no_padding(self) -> None:
         """

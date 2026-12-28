@@ -67,6 +67,7 @@ class AV2MotionScenarios(Scenarios):
 
         scenario_data: dict[SplitType, Sequence[ScenarioData]] = {}
         for dataset_params in self.dataset_params:
+            dataset_params.reject_dataset_options("Argoverse 2 motion forecasting")
             split = self._split_of(dataset_params)
             if split in scenario_data:
                 raise ValueError(

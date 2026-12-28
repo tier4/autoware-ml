@@ -1,0 +1,5 @@
+# Renault Zoe body in the ego frame of the nuScenes database, x forward and y left from the rear
+# axle on the ground: [x_min, y_min, z_min, x_max, y_max, z_max]. It is the box of renault_zoe
+# shifted by the translation of the mounting of LIDAR_TOP, 0.94 m ahead of and 1.84 m above the ego
+# origin. The tilt of the mounting, 1.4 degrees, is left out.
+box: [-0.71, -0.87, -0.11, 3.48, 0.87, 1.57]

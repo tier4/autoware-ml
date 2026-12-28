@@ -23,6 +23,7 @@ from omegaconf import DictConfig, OmegaConf
 import torch
 
 from autoware_ml.models.module_base_model import ModuleBaseModel
+from autoware_ml.models.segmentation3d.heads.ptv3 import PTv3Seg3DDecoderHead
 from autoware_ml.preprocessing.data_preprocessor import DataPreprocessor
 from autoware_ml.utils.checkpoints import apply_matching_weights
 
@@ -61,7 +62,7 @@ def build_model(
         device: Device to load the model onto.
         weights_path: Path(s) to the weights file(s) to load into the model.
         resume_checkpoint_path: Path to the checkpoint file to resume training from.
-        set_eval: Whether to set the model to evaluation mode after loading weights.
+        set_eval: Whether to set the model to evaluation mode, with or without weights.
         enforce_full_coverage: Whether to enforce that all model parameters are covered by the weights.
         skip_mismatched_weights: Whether to skip, with a warning, weight tensors whose key matches a
             model tensor of a different shape instead of raising.
@@ -77,6 +78,7 @@ def build_model(
     # too. The deploy script exports from `model.device`, so a model left on the CPU would trace
     # on the CPU whatever device was requested.
     model = instantiate(cfg.model, data_preprocessor=data_preprocessor).to(device)
+    check_segmentation_taxonomy(cfg, model)
 
     if weights_path is not None:
         apply_matching_weights(
@@ -87,23 +89,43 @@ def build_model(
             logger=logger,
             enforce_full_coverage=enforce_full_coverage,
             skip_mismatched_shapes=skip_mismatched_weights,
-            set_eval=set_eval,
         )
+    if set_eval:
+        model.eval()
 
     if resume_checkpoint_path is not None:
-        progress = torch.load(
-            resume_checkpoint_path, map_location=device, weights_only=False, mmap=True
-        )
-        logger.info(
-            "Resuming from '%s': checkpoint saved at epoch %d (global step %d), "
-            "training continues at epoch %d.",
-            resume_checkpoint_path,
-            progress["epoch"],
-            progress["global_step"],
-            progress["epoch"] + 1,
-        )
+        _log_resume_position(resume_checkpoint_path)
     logger.info(f"Model built successfully with {model}.")
     return model
+
+
+def check_segmentation_taxonomy(cfg: DictConfig, model: torch.nn.Module) -> None:
+    """
+    Check every PTv3 segmentation head of a model against the segmentation taxonomy.
+
+    The datamodule resolves the targets with the taxonomy of the configuration, the head picks
+    its loss path from the label sets it was built with, and neither sees the other. Here both
+    are in reach, so a head built without the sets of the taxonomy fails once when the model is
+    built, not with an index error or a device-side assert in the first step.
+
+    Args:
+        cfg: Hydra configuration, with the taxonomy under ``taxonomy.segmentation3d`` when the
+            task segments.
+        model: Built model.
+
+    Raises:
+        ValueError: If a segmentation head differs from the taxonomy in its classes, its ignore
+            index or its label sets.
+    """
+    taxonomy_cfg = OmegaConf.select(cfg, "taxonomy.segmentation3d")
+    if taxonomy_cfg is None:
+        return
+    heads = [module for module in model.modules() if isinstance(module, PTv3Seg3DDecoderHead)]
+    if not heads:
+        return
+    taxonomy = instantiate(taxonomy_cfg)
+    for head in heads:
+        head.check_taxonomy(taxonomy)
 
 
 def resolve_weights_paths(cfg: DictConfig, resuming: bool = False) -> list[Path] | None:
@@ -165,3 +187,41 @@ def build_weight_checkpoint_paths(cfg: DictConfig) -> tuple[Sequence[Path], Path
             raise FileNotFoundError(f"Weights file not found: {path}")
 
     return weight_paths, checkpoint_path
+
+
+def _log_resume_position(checkpoint_path: str) -> None:
+    """Log where in training a resumed run continues.
+
+    A checkpoint written after the last batch of an epoch continues with the next
+    epoch; one written mid-epoch continues the same epoch after its last trained batch.
+
+    Args:
+        checkpoint_path: Full Lightning checkpoint the run resumes from.
+
+    Raises:
+        KeyError: Raised when the checkpoint misses the loop state Lightning writes.
+    """
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False, mmap=True)
+    epoch, global_step = checkpoint["epoch"], checkpoint["global_step"]
+    batch_progress = checkpoint["loops"]["fit_loop"]["epoch_loop.batch_progress"]
+    if batch_progress["is_last_batch"]:
+        logger.info(
+            "Resuming from '%s': checkpoint saved at the end of epoch %d (global step %d), "
+            "training continues at epoch %d.",
+            checkpoint_path,
+            epoch,
+            global_step,
+            epoch + 1,
+        )
+        return
+    batches_done = batch_progress["current"]["processed"]
+    logger.info(
+        "Resuming from '%s': checkpoint saved in epoch %d after batch %d (global step %d), "
+        "training continues epoch %d with batch %d.",
+        checkpoint_path,
+        epoch,
+        batches_done,
+        global_step,
+        epoch,
+        batches_done + 1,
+    )

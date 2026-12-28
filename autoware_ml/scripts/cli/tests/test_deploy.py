@@ -17,26 +17,34 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
+import unittest
 from unittest.mock import MagicMock, patch
 
-from mlflow.entities import RunStatus
+from mlflow.entities import Run, RunStatus
 from mlflow.tracking import MlflowClient
 from omegaconf import DictConfig, OmegaConf
 import pytest
 
-from autoware_ml.builders.tests.conftest import HydraRuntime
-from autoware_ml.scripts.cli import deploy as deploy_script
-from autoware_ml.utils.mlflow_helpers import (
+from autoware_ml.builders.tests.conftest import (
+    HYDRA_CONFIG_NAME,
+    HydraRuntime,
+    clear_hydra_runtime,
+    seed_hydra_runtime,
+)
+from autoware_ml.loggers.mlflow_logger import MLFLOW_PARENT_RUN_ID
+from autoware_ml.loggers.run import (
     CONFIG_ARTIFACTS_DIRNAME,
     RUN_METADATA_FILENAME,
-    generate_run_name,
-    prepare_run_context,
     resolve_deploy_lineage,
     resolve_experiment_name,
 )
+from autoware_ml.scripts.cli import deploy as deploy_script
 
 CONFIG_NAME = "detection3d/tiny/tiny_b1_1e_corpus"
 
@@ -114,8 +122,6 @@ def test_resolve_deploy_lineage_keeps_single_checkpoint_parent(tmp_path: Path) -
 
 def _deploy_cfg(tmp_path: Path, logger_enabled: bool = True) -> DictConfig:
     """The nodes of a task config that ``run_deploy`` reads before building anything."""
-    store_dir = tmp_path / "mlruns"
-    store_dir.mkdir(exist_ok=True)
     return OmegaConf.create(
         {
             "experiment_group_name": "centerpoint/t4_v2",
@@ -126,8 +132,11 @@ def _deploy_cfg(tmp_path: Path, logger_enabled: bool = True) -> DictConfig:
             "deploy": {"onnx": {"modules": {"head": {}}}},
             "logger": (
                 {
-                    "_target_": "lightning.pytorch.loggers.MLFlowLogger",
-                    "tracking_uri": f"sqlite:///{store_dir / 'mlflow.db'}",
+                    "_target_": "autoware_ml.loggers.mlflow_logger.MlflowExperimentLogger",
+                    "trainer_logger": {
+                        "tracking_uri": f"sqlite:///{tmp_path / 'mlruns' / 'mlflow.db'}"
+                    },
+                    "tags": {},
                 }
                 if logger_enabled
                 else None
@@ -143,17 +152,13 @@ def _checkpoint(tmp_path: Path) -> Path:
     return checkpoint_path
 
 
-def _run_status(cfg: DictConfig, run_id: str) -> str:
-    return MlflowClient(tracking_uri=cfg.logger.tracking_uri).get_run(run_id).info.status
-
-
-def _only_run_id(cfg: DictConfig) -> str:
-    client = MlflowClient(tracking_uri=cfg.logger.tracking_uri)
+def _only_run(cfg: DictConfig) -> Run:
+    client = MlflowClient(tracking_uri=cfg.logger.trainer_logger.tracking_uri)
     experiment = client.get_experiment_by_name(resolve_experiment_name(cfg))
     assert experiment is not None
     runs = client.search_runs([experiment.experiment_id])
     assert len(runs) == 1
-    return runs[0].info.run_id
+    return runs[0]
 
 
 def _built(module_names: tuple[str, ...] = ("head",)) -> tuple[MagicMock, MagicMock, dict]:
@@ -161,55 +166,58 @@ def _built(module_names: tuple[str, ...] = ("head",)) -> tuple[MagicMock, MagicM
     return MagicMock(), MagicMock(), {name: MagicMock() for name in module_names}
 
 
-def test_record_deploy_run_writes_config_overrides_metadata_and_params(
+def test_run_deploy_records_the_config_overrides_metadata_and_params(
     tmp_path: Path, hydra_runtime: HydraRuntime
 ) -> None:
     """
-    Input: a deploy run prepared in a SQLite store under the seeded Hydra runtime, with one
-        source checkpoint.
-    Expected: the run's artifacts hold ``config/resolved.yaml``, ``config/overrides.txt`` with
-        the Hydra task overrides and ``run_metadata.json`` with the deploy stage and the source
-        checkpoints, and the config is logged as run parameters.
-    Check: the files, their content and the run parameters read back.
+    Input: MLflow enabled, one source checkpoint of the training run ``train-run`` and a
+        stubbed export.
+    Expected: the deploy run holds ``config/resolved.yaml``, ``config/overrides.txt`` with the
+        Hydra task overrides and ``run_metadata.json`` with the deploy stage, the source run
+        and the source checkpoints, the run nests under the training run and the config is
+        logged as run parameters.
+    Check: the files, their content, the lineage tags and the run parameters read back.
     """
     cfg = _deploy_cfg(tmp_path)
-    experiment_name = resolve_experiment_name(cfg)
-    run_context = prepare_run_context(
-        cfg.logger.tracking_uri,
+    checkpoint_path = _write_checkpoint_metadata(
+        tmp_path,
+        "source",
+        run_id="train-run",
+        experiment_name=resolve_experiment_name(cfg),
         config_name=CONFIG_NAME,
-        hydra_dir=hydra_runtime.work_dir,
-        stage="deploy",
-        experiment_name=experiment_name,
-        run_name=generate_run_name("deploy", experiment_name, cfg.experiment_uid),
     )
-    checkpoint_path = _checkpoint(tmp_path)
-    source_checkpoints = [{"checkpoint_path": str(checkpoint_path), "run_id": "train-run"}]
+    checkpoint_path.write_text("", encoding="utf-8")
 
-    deploy_script.record_deploy_run(
-        cfg,
-        run_context,
-        CONFIG_NAME,
-        parent_run_id="train-run",
-        checkpoint_path=checkpoint_path,
-        source_checkpoints=source_checkpoints,
-    )
+    with (
+        patch.object(
+            deploy_script,
+            "build_weight_checkpoint_paths",
+            return_value=([checkpoint_path], checkpoint_path),
+        ),
+        patch.object(deploy_script, "_build", return_value=_built()),
+        patch.object(deploy_script, "_export"),
+    ):
+        deploy_script.run_deploy(cfg)
 
-    config_dir = run_context.artifact_dir / CONFIG_ARTIFACTS_DIRNAME
+    mlflow_run = _only_run(cfg)
+    artifact_dir = Path(mlflow_run.data.tags["artifact_dir"])
+    config_dir = artifact_dir / CONFIG_ARTIFACTS_DIRNAME
     assert OmegaConf.load(config_dir / "resolved.yaml").experiment_name == "base"
     assert (config_dir / "overrides.txt").read_text(encoding="utf-8").splitlines() == list(
         hydra_runtime.overrides
     )
-    metadata = json.loads(
-        (run_context.artifact_dir / RUN_METADATA_FILENAME).read_text(encoding="utf-8")
-    )
+    metadata = json.loads((artifact_dir / RUN_METADATA_FILENAME).read_text(encoding="utf-8"))
+    assert metadata["logger"] == "mlflow"
     assert metadata["stage"] == "deploy"
-    assert metadata["run_id"] == run_context.run_id
-    assert metadata["config_name"] == CONFIG_NAME
+    assert metadata["run_id"] == mlflow_run.info.run_id
+    assert metadata["config_name"] == HYDRA_CONFIG_NAME.removeprefix("tasks/")
     assert metadata["source_run_id"] == "train-run"
     assert metadata["checkpoint_path"] == str(checkpoint_path)
-    assert metadata["source_checkpoints"] == source_checkpoints
-    run = MlflowClient(tracking_uri=cfg.logger.tracking_uri).get_run(run_context.run_id)
-    assert run.data.params["experiment_name"] == "base"
+    assert metadata["source_checkpoints"][0]["checkpoint_path"] == str(checkpoint_path)
+    assert metadata["source_checkpoints"][0]["run_id"] == "train-run"
+    assert mlflow_run.data.tags[MLFLOW_PARENT_RUN_ID] == "train-run"
+    assert mlflow_run.data.tags["source_run_id"] == "train-run"
+    assert mlflow_run.data.params["experiment_name"] == "base"
 
 
 def test_run_deploy_refuses_configured_tensor_names_before_the_run_exists(
@@ -218,7 +226,7 @@ def test_run_deploy_refuses_configured_tensor_names_before_the_run_exists(
     """
     Input: MLflow enabled and a deploy config whose module entry names the outputs.
     Expected: the deploy fails naming the entry before the checkpoints are resolved, the
-        MLflow run is created or the model is built.
+        deploy run is created or the model is built.
     Check: the raised error, that nothing after the config checks ran, and the absence of the
         SQLite store.
     """
@@ -267,6 +275,40 @@ def test_run_deploy_refuses_a_module_without_an_entry_before_the_run_exists(
     assert not (tmp_path / "mlruns" / "mlflow.db").exists()
 
 
+def test_run_deploy_checks_the_plugin_libraries_of_an_enabled_build_before_the_run_exists(
+    tmp_path: Path, hydra_runtime: HydraRuntime
+) -> None:
+    """Test that the listed plugin libraries are checked before anything runs, if TensorRT builds.
+
+    Input: MLflow enabled and a ``deploy.tensorrt`` listing a library that was never built,
+        enabled, then disabled.
+    Expected: enabled, FileNotFoundError naming the library before the checkpoints are
+        resolved or the MLflow run is created; disabled, the deploy goes on to the checkpoints.
+    Check: the raised errors, the checkpoint lookup and the absence of the SQLite store.
+    """
+    cfg = _deploy_cfg(tmp_path)
+    cfg.deploy.tensorrt = {"enabled": True, "plugin_libraries": [str(tmp_path / "missing.so")]}
+
+    with (
+        patch.object(deploy_script, "build_weight_checkpoint_paths") as checkpoint_paths_mock,
+        pytest.raises(FileNotFoundError, match="plugin library not found: .*missing.so"),
+    ):
+        deploy_script.run_deploy(cfg)
+    checkpoint_paths_mock.assert_not_called()
+    assert not (tmp_path / "mlruns" / "mlflow.db").exists()
+
+    cfg.deploy.tensorrt.enabled = False
+    with (
+        patch.object(
+            deploy_script,
+            "build_weight_checkpoint_paths",
+            side_effect=RuntimeError("checkpoints resolved"),
+        ),
+        pytest.raises(RuntimeError, match="checkpoints resolved"),
+    ):
+        deploy_script.run_deploy(cfg)
+
+
 def test_run_deploy_marks_the_run_failed_when_the_export_raises(
     tmp_path: Path, hydra_runtime: HydraRuntime
 ) -> None:
@@ -291,12 +333,49 @@ def test_run_deploy_marks_the_run_failed_when_the_export_raises(
     ):
         deploy_script.run_deploy(cfg)
 
-    run_id = _only_run_id(cfg)
-    assert _run_status(cfg, run_id) == RunStatus.to_string(RunStatus.FAILED)
-    artifact_dir = Path(
-        MlflowClient(tracking_uri=cfg.logger.tracking_uri).get_run(run_id).data.tags["artifact_dir"]
-    )
-    assert (artifact_dir / RUN_METADATA_FILENAME).is_file()
+    mlflow_run = _only_run(cfg)
+    assert mlflow_run.info.status == RunStatus.to_string(RunStatus.FAILED)
+    assert (Path(mlflow_run.data.tags["artifact_dir"]) / RUN_METADATA_FILENAME).is_file()
+
+
+class TestRunDeployHoldsItsRun(unittest.TestCase):
+    """A deploy run started without the CLI is closed as failed from its creation on."""
+
+    def setUp(self) -> None:
+        """Create the temporary directory and seed the Hydra runtime of the deploy."""
+        self.tmp_path = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp_path)
+        seed_hydra_runtime(self.tmp_path)
+        self.addCleanup(clear_hydra_runtime)
+
+    def test_config_that_does_not_resolve_fails_the_run(self) -> None:
+        """
+        Input: a deploy run directly from the entrypoint, with a config node that interpolates
+            an unset environment variable and that the model build does not read.
+        Expected: the run is created, the config fails to resolve and the run ends FAILED
+            instead of staying RUNNING.
+        Check: the raised error and the status of the only run.
+        """
+        cfg = _deploy_cfg(self.tmp_path)
+        cfg.unused = "${oc.env:AUTOWARE_ML_TEST_UNSET_VARIABLE}"
+        checkpoint_path = _checkpoint(self.tmp_path)
+
+        with (
+            patch.dict(os.environ),
+            patch.object(
+                deploy_script,
+                "build_weight_checkpoint_paths",
+                return_value=([checkpoint_path], checkpoint_path),
+            ),
+            patch.object(deploy_script, "_build", return_value=_built()),
+            patch.object(deploy_script, "_export") as export_mock,
+        ):
+            os.environ.pop("AUTOWARE_ML_TEST_UNSET_VARIABLE", None)
+            with self.assertRaisesRegex(Exception, "AUTOWARE_ML_TEST_UNSET_VARIABLE"):
+                deploy_script.run_deploy(cfg)
+
+        export_mock.assert_not_called()
+        self.assertEqual(_only_run(cfg).info.status, RunStatus.to_string(RunStatus.FAILED))
 
 
 def test_run_deploy_marks_the_run_finished_and_exports_into_the_run(
@@ -304,8 +383,8 @@ def test_run_deploy_marks_the_run_finished_and_exports_into_the_run(
 ) -> None:
     """
     Input: MLflow enabled and an export that succeeds.
-    Expected: the export receives the deploy run, whose ``exports`` directory lies in the run's
-        artifacts, and the run ends FINISHED.
+    Expected: the export receives the deploy run, whose ``exports`` directory lies in the run
+        directory, and the run ends FINISHED.
     Check: the export call and the run status.
     """
     cfg = _deploy_cfg(tmp_path)
@@ -322,17 +401,16 @@ def test_run_deploy_marks_the_run_finished_and_exports_into_the_run(
     ):
         deploy_script.run_deploy(cfg)
 
-    run_context = export_mock.call_args.kwargs["run_context"]
-    assert run_context is not None
-    assert run_context.exports_dir == run_context.artifact_dir / "exports"
-    assert _run_status(cfg, run_context.run_id) == RunStatus.to_string(RunStatus.FINISHED)
+    run = export_mock.call_args.kwargs["run"]
+    assert run.exports_dir == run.artifact_dir / "exports"
+    assert _only_run(cfg).info.status == RunStatus.to_string(RunStatus.FINISHED)
 
 
 def test_run_deploy_without_logger_exports_into_the_experiment_run_dir(
     tmp_path: Path, hydra_runtime: HydraRuntime
 ) -> None:
     """
-    Input: MLflow disabled, with the model build and the export stubbed.
+    Input: no experiment logger, with the model build and the export stubbed.
     Expected: no store is touched and the export writes the built model to the config's
         ``experiment_run_dir`` without a tracker or run id.
     Check: the ``deploy`` call and the absence of the SQLite file.

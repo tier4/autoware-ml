@@ -26,28 +26,25 @@ from __future__ import annotations
 from typing import NamedTuple
 import unittest
 
+from jaxtyping import Float, Int64
 import torch
+from torch.nn.utils.rnn import pad_sequence
 
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     StreamPETRDenoisingOutputs,
     StreamPETRHeadOutputs,
 )
-from autoware_ml.models.detection3d.heads.streampetr import StreamPETRHead
-from autoware_ml.models.detection3d.task_modules.assigners import HungarianAssigner3D
-from autoware_ml.models.detection3d.task_modules.bbox_coders import NMSFreeBBoxCoder3D
-from autoware_ml.models.detection3d.task_modules.match_costs import (
-    BBox3DL1Cost,
-    ClassificationCost,
-    IoU3DCost,
+from autoware_ml.models.detection3d.tests.streampetr_fixtures import (
+    NUM_LAYERS,
+    NUM_QUERIES,
+    SCALAR,
+    build_streampetr_head,
+    pad_ground_truth,
 )
 
 CLASS_NAMES = ["car", "truck", "bus", "bicycle", "pedestrian", "traffic_cone", "barrier"]
 NUM_CLASSES = len(CLASS_NAMES)
 TRAFFIC_CONE, BARRIER = 5, 6
-NUM_QUERIES = 16
-NUM_LAYERS = 2
-SCALAR = 2
-POINT_CLOUD_RANGE = [-10.0, -10.0, -5.0, 10.0, 10.0, 5.0]
 
 
 class _Batch(NamedTuple):
@@ -55,11 +52,12 @@ class _Batch(NamedTuple):
 
     cls_scores: torch.Tensor
     bbox_preds: torch.Tensor
-    gt_boxes: list[torch.Tensor]
-    gt_labels: list[torch.Tensor]
+    gt_boxes: Float[torch.Tensor, "batch_size max_num_boxes 9"]
+    gt_labels: Int64[torch.Tensor, "batch_size max_num_boxes"]
+    gt_valid_bboxes: Int64[torch.Tensor, " batch_size"]
     padding_mask: torch.Tensor
     annotated_class_masks: torch.Tensor
-    # The denoising queries, None without boxes: (logits, boxes, labels, samples, slots).
+    # The denoising queries, None without boxes: (logits, boxes, labels, valid masks).
     denoising: tuple[torch.Tensor, ...] | None
 
 
@@ -72,39 +70,7 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
         sample 2 pads the batch and is flagged as annotated with every class. Without boxes the
         samples hold none, so every query is unmatched and there is no denoising.
         """
-        torch.manual_seed(0)
-        self.head = StreamPETRHead(
-            class_names=CLASS_NAMES,
-            in_channels=32,
-            hidden_dim=32,
-            num_queries=NUM_QUERIES,
-            num_decoder_layers=NUM_LAYERS,
-            num_heads=4,
-            feedforward_channels=64,
-            memory_len=16,
-            topk_proposals=4,
-            num_propagated=4,
-            with_dn=True,
-            depth_num=8,
-            position_range=[-12.0, -12.0, -6.0, 12.0, 12.0, 6.0],
-            scalar=SCALAR,
-            noise_scale=0.5,
-            split=0.5,
-            bbox_coder=NMSFreeBBoxCoder3D(
-                pc_range=POINT_CLOUD_RANGE,
-                post_center_range=[-12.0, -12.0, -6.0, 12.0, 12.0, 6.0],
-                score_threshold=0.01,
-                max_num=8,
-            ),
-            assigner=HungarianAssigner3D(
-                cls_cost=ClassificationCost(weight=2.0),
-                reg_cost=BBox3DL1Cost(weight=0.25),
-                iou_cost=IoU3DCost(weight=0.0),
-                point_cloud_range=POINT_CLOUD_RANGE,
-            ),
-            point_cloud_range=POINT_CLOUD_RANGE,
-            code_weights=[2.0, 2.0] + [1.0] * 8,
-        ).train()
+        self.head = build_streampetr_head(CLASS_NAMES)
         self.batch_with_boxes = self._build_batch(with_boxes=True)
         self.batch_without_boxes = self._build_batch(with_boxes=False)
 
@@ -125,22 +91,26 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
 
         denoising = None
         if with_boxes:
-            # One query per box and group, laid out as the head lays them out (two slots per
-            # sample and group); three of them are noised into the background.
-            known_labels = torch.cat(labels).repeat(SCALAR)
-            known_labels[[1, 3, 6]] = NUM_CLASSES
+            # One query per box slot and group, laid out as the head lays them out (two slots
+            # per sample and group); three of them are noised into the background.
+            padded_labels = pad_sequence(labels, batch_first=True, padding_value=-1)
+            known_labels = padded_labels.repeat(1, SCALAR)
+            known_labels[0, 1] = NUM_CLASSES
+            known_labels[1, 1] = NUM_CLASSES
+            known_labels[1, 2] = NUM_CLASSES
             denoising = (
                 torch.randn(NUM_LAYERS, 3, 2 * SCALAR, NUM_CLASSES, generator=generator),
                 torch.randn(NUM_LAYERS, 3, 2 * SCALAR, 10, generator=generator),
                 known_labels,
-                torch.tensor([0, 0, 1, 1]).repeat(SCALAR),
-                torch.tensor([0, 1, 0, 1, 2, 3, 2, 3]),
+                (padded_labels >= 0).repeat(1, SCALAR),
             )
+        gt_boxes, gt_labels, gt_valid_bboxes = pad_ground_truth(boxes, labels)
         return _Batch(
             cls_scores=torch.randn(NUM_LAYERS, 3, NUM_QUERIES, NUM_CLASSES, generator=generator),
             bbox_preds=torch.randn(NUM_LAYERS, 3, NUM_QUERIES, 10, generator=generator),
-            gt_boxes=boxes,
-            gt_labels=labels,
+            gt_boxes=gt_boxes,
+            gt_labels=gt_labels,
+            gt_valid_bboxes=gt_valid_bboxes,
             padding_mask=torch.tensor([False, False, True]),
             annotated_class_masks=annotated_class_masks,
             denoising=denoising,
@@ -156,9 +126,7 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
         ]
         denoising = None
         if batch.denoising is not None:
-            dn_cls_scores, dn_bbox_preds, known_labels, batch_indices, slot_indices = (
-                batch.denoising
-            )
+            dn_cls_scores, dn_bbox_preds, known_labels, valid_masks = batch.denoising
             leaves += [
                 dn_cls_scores.clone().requires_grad_(),
                 dn_bbox_preds.clone().requires_grad_(),
@@ -167,9 +135,8 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
                 cls_scores=leaves[2],
                 bbox_preds=leaves[3],
                 known_labels=known_labels,
-                known_boxes=torch.cat(batch.gt_boxes).repeat(SCALAR, 1),
-                batch_indices=batch_indices,
-                slot_indices=slot_indices,
+                known_boxes=batch.gt_boxes.repeat(1, SCALAR, 1),
+                valid_masks=valid_masks,
             )
         outputs = StreamPETRHeadOutputs(
             all_cls_scores=leaves[0], all_bbox_preds=leaves[1], denoising=denoising
@@ -178,6 +145,7 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
             outputs,
             batch.gt_boxes,
             batch.gt_labels,
+            batch.gt_valid_bboxes,
             padding_mask=batch.padding_mask,
             gt_annotated_class_masks=masks,
         )
@@ -195,16 +163,20 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
         weights = supervised[None, :, None, :].repeat(NUM_LAYERS, 1, NUM_QUERIES, 1)
         for layer in range(NUM_LAYERS):
             targets = self.head._get_targets(
-                batch.cls_scores[layer], batch.bbox_preds[layer], batch.gt_boxes, batch.gt_labels
+                batch.cls_scores[layer],
+                batch.bbox_preds[layer],
+                batch.gt_boxes,
+                batch.gt_labels,
+                batch.gt_valid_bboxes,
             )
-            for sample, sample_targets in enumerate(targets):
-                weights[layer, sample, sample_targets.labels >= 0] = 1.0
+            weights[layer][targets.labels >= 0] = 1.0
         if batch.denoising is None:
             return [weights]
-        dn_cls_scores, _, known_labels, batch_indices, slot_indices = batch.denoising
+        dn_cls_scores, _, known_labels, valid_masks = batch.denoising
         dn_weights = torch.zeros_like(dn_cls_scores)
-        for label, sample, slot in zip(known_labels, batch_indices, slot_indices):
-            dn_weights[:, sample, slot] = 1.0 if label < NUM_CLASSES else supervised[sample]
+        for sample, slot in torch.nonzero(valid_masks).tolist():
+            kept = known_labels[sample, slot] < NUM_CLASSES
+            dn_weights[:, sample, slot] = 1.0 if kept else supervised[sample]
         return [weights, dn_weights]
 
     def test_every_classification_term_takes_the_annotated_classes_of_its_sample(self) -> None:
@@ -304,6 +276,7 @@ class TestStreamPETRPartialAnnotations(unittest.TestCase):
                         ),
                         batch.gt_boxes,
                         batch.gt_labels,
+                        batch.gt_valid_bboxes,
                         **arguments,
                     )
 

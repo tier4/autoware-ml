@@ -1,26 +1,25 @@
 # @package _global_
 # Root of every experiment config. It composes the runtime modules of the task configs and adds
 # the experiment bookkeeping on top: the experiment name, the run directory layout and the
-# callbacks every experiment shares.
+# callbacks every experiment shares. The experiment logger is chosen with logger=<name> and
+# removed with ~logger.
 defaults:
   - /defaults/modules/callbacks
-  - /defaults/modules/logger
+  - /logger: mlflow
   - /defaults/modules/deploy
   - /defaults/modules/trainer
   - /defaults/modules/model
   - /defaults/modules/paths
-  - /defaults/modules/run
   - override /hydra/hydra_logging: none # Disable hydra's logging
   - _self_
 
 hydra:
   run:
-    # The CLI sets AUTOWARE_ML_HYDRA_RUN_DIR to the MLflow run's directory. A direct entrypoint
-    # run falls back to the same experiment root the MLflow artifacts use, keyed on the
-    # <experiment_group_name>/<experiment_name> experiment, see generate_hydra_run_dir.
-    dir: ${oc.env:AUTOWARE_ML_HYDRA_RUN_DIR,mlruns/${experiment_group_dir}/artifacts/_hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}}
-  sweep:
-    dir: mlruns/optuna/${experiment_group_dir}/_hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}
+    # The CLI sets AUTOWARE_ML_HYDRA_RUN_DIR to the directory of the run it created. A direct
+    # entrypoint run, and a CLI run without an experiment logger, use a dated scratch directory
+    # under the working directory, keyed on the <experiment_group_name>/<experiment_name>
+    # experiment, see generate_scratch_hydra_dir.
+    dir: ${oc.env:AUTOWARE_ML_HYDRA_RUN_DIR,${working_dir}/tasks/${experiment_group_dir}/_hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}}
   output_subdir: code/hydra # Store hydra's config breakdown here for debugging
   # Note: hydra.searchpath cannot be set here. Hydra only accepts it in the primary
   # config (the one passed to --config-name), and this file is always reached through a
@@ -34,7 +33,7 @@ num_workers: ???
 database: ???
 datamodule: ???
 optimizer: ???
-metrics: ???
+metric_suites: ???
 metric_ranges: ???
 experiment_group_name: ???
 experiment_name: ???

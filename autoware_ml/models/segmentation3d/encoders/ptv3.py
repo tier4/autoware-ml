@@ -24,14 +24,19 @@ import math
 from copy import deepcopy
 from dataclasses import dataclass
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import spconv.pytorch as spconv
 import torch
 import torch.nn as nn
-from jaxtyping import Float
+from jaxtyping import Float, Int64
 from torch.onnx.operators import shape_as_tensor
 
+from autoware_ml.models.common.activation_checkpointing import (
+    checkpoint_function,
+    checkpointing_active,
+)
 from autoware_ml.ops.indexing.operators import argsort
 from autoware_ml.ops.segment.segment_csr import segment_csr
 from autoware_ml.ops.spconv.sparse_conv import ExportableSubMConv3d
@@ -458,8 +463,7 @@ class Point3DRoPE(nn.Module):
         self.base = float(base)
 
         half = self.chunk // 2
-        inv_freq = 1.0 / (self.base ** (torch.arange(0, self.chunk, 2).float() / self.chunk))
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.register_buffer("inv_freq", self.inverse_frequencies(), persistent=False)
 
         # Constant rotate-half permutation and signs over the full head dim.
         # The unrotated tail maps to itself; its zero sine cancels the term.
@@ -473,9 +477,44 @@ class Point3DRoPE(nn.Module):
             sign[start + half : start + self.chunk] = 1.0
         self.register_buffer("permutation", permutation, persistent=False)
         self.register_buffer("sign", sign, persistent=False)
+        # Per head channel: the coordinate axis and the frequency column it reads in the
+        # lookup tables; the unrotated tail reads the extra zero-frequency column.
+        frequency_count = self.inv_freq.numel()
+        self.lookup_width = frequency_count + 1
+        lookup_axis = torch.zeros(self.head_dim, dtype=torch.long)
+        lookup_column = torch.full((self.head_dim,), frequency_count, dtype=torch.long)
+        for axis in range(3):
+            start = axis * self.chunk
+            lookup_axis[start : start + self.chunk] = axis
+            lookup_column[start : start + self.chunk] = torch.arange(self.chunk) % frequency_count
+        self.register_buffer("lookup_axis", lookup_axis, persistent=False)
+        self.register_buffer("lookup_column", lookup_column, persistent=False)
+        self.register_buffer("cos_table", None, persistent=False)
+        self.register_buffer("sin_table", None, persistent=False)
+
+    def inverse_frequencies(self) -> Float[torch.Tensor, " frequencies"]:
+        """Return the float32 frequency ladder of one axis."""
+        return 1.0 / (self.base ** (torch.arange(0, self.chunk, 2).float() / self.chunk))
+
+    def bound_to_grid(self, extent: int) -> None:
+        """Look the cosines and sines up per coordinate instead of computing them.
+
+        Args:
+            extent: Exclusive upper bound of every grid coordinate passed afterwards.
+        """
+        # Float32 from the base, whatever dtype the module was cast to: half precision holds
+        # neither the positions nor the frequencies.
+        inv_freq = self.inverse_frequencies().to(self.inv_freq.device)
+        position = torch.arange(extent, dtype=torch.float32, device=inv_freq.device)
+        frequency = torch.cat([inv_freq, inv_freq.new_zeros(1)])
+        angle = position.unsqueeze(1) * frequency.unsqueeze(0)
+        self.cos_table = angle.cos().flatten()
+        self.sin_table = angle.sin().flatten()
 
     def tables(self, grid_coord: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Build full-width cosine/sine tables for one set of voxel positions.
+
+        After ``bound_to_grid`` the values are looked up instead of computed.
 
         Args:
             grid_coord: Integer voxel coordinates of shape ``(N, 3)``.
@@ -484,6 +523,9 @@ class Point3DRoPE(nn.Module):
             Cosine and sine tensors of shape ``(N, 1, head_dim)``, broadcastable
             over the head axis.
         """
+        if self.cos_table is not None:
+            index = grid_coord.long()[:, self.lookup_axis] * self.lookup_width + self.lookup_column
+            return self.cos_table[index].unsqueeze(1), self.sin_table[index].unsqueeze(1)
         position = grid_coord.to(self.inv_freq.dtype)
         angles = [
             (position[:, axis : axis + 1] * self.inv_freq.unsqueeze(0)).repeat(1, 2)
@@ -668,7 +710,13 @@ class SerializedAttention(PointModule):
             pad, unpad, cu_seqlens = self._get_padding_and_inverse(point)
             order = point.serialized_order[self.order_index][pad]
             inverse = unpad[point.serialized_inverse[self.order_index]]
-        qkv = self.qkv(point.feat[order])
+        # Gathering before the projection lets TensorRT feed attention straight from it. With
+        # RoPE a rotation kernel stays in between, and gathering first only splits the
+        # preceding LayerNorm into two kernels.
+        if self.rope is None:
+            qkv = self.qkv(point.feat[order])
+        else:
+            qkv = self.qkv(point.feat)[order]
         head_dim = channel_count // head_count
 
         # With RoPE the projection has to be split before attention so queries
@@ -834,6 +882,7 @@ class Block(PointModule):
         enable_conv: bool = True,
         enable_attn: bool = True,
         rope_base: float | None = None,
+        activation_checkpointing: bool = False,
     ) -> None:
         """Initialize one PTv3 attention block.
 
@@ -863,6 +912,11 @@ class Block(PointModule):
                 stages.
             rope_base: Frequency base for axis-split 3D rotary embedding, or
                 ``None`` to disable it.
+            activation_checkpointing: Recompute the attention and MLP activations of the
+                block in the backward pass instead of keeping them, trading roughly a third
+                more compute for most of the block's activation memory. Training only. Worth
+                it only when training does not fit in GPU memory otherwise, see
+                ``docs/models/ptv3.md``.
 
         Raises:
             ValueError: Raised when the block would carry no operation at all.
@@ -871,6 +925,7 @@ class Block(PointModule):
         if not enable_conv and not enable_attn:
             raise ValueError("A block must enable at least one of convolution or attention.")
         self.pre_norm = pre_norm
+        self.activation_checkpointing = bool(activation_checkpointing)
         self.enable_conv = bool(enable_conv)
         self.enable_attn = bool(enable_attn)
 
@@ -926,22 +981,74 @@ class Block(PointModule):
             point = self.norm0(point)
 
         if self.enable_attn:
-            shortcut = point.feat
-            if self.pre_norm:
-                point = self.norm1(point)
-            point = self.drop_path(self.attn(point))
-            point.feat = shortcut + point.feat
-            if not self.pre_norm:
-                point = self.norm1(point)
-
-            shortcut = point.feat
-            if self.pre_norm:
-                point = self.norm2(point)
-            point = self.drop_path(self.mlp(point))
-            point.feat = shortcut + point.feat
-            if not self.pre_norm:
-                point = self.norm2(point)
+            if checkpointing_active(self, self.activation_checkpointing):
+                # Only the features are differentiable inputs. The window metadata comes from a
+                # copy of the point taken now, so the recomputation in the backward pass reads
+                # it as the forward did, and the checkpoint restores the dropout RNG state.
+                point.feat = checkpoint_function(
+                    partial(self._attention_and_mlp, Point(point)), self, point.feat
+                )
+            else:
+                point.feat = self._attention_and_mlp(point, point.feat)
         point.sparse_conv_feat = point.sparse_conv_feat.replace_feature(point.feat)
+        return point
+
+    def _attention_and_mlp(
+        self, point: Point, feat: Float[torch.Tensor, "num_points channels"]
+    ) -> Float[torch.Tensor, "num_points channels"]:
+        """Run the attention and MLP sublayers on ``feat`` and return the new features.
+
+        Works on a shallow copy of ``point``: under activation checkpointing this function
+        runs again during the backward pass, and the copy keeps that recomputation from
+        rewriting the features of the caller's container. The tensors are shared, not copied.
+
+        Args:
+            point: Point container carrying the serialization and window metadata.
+            feat: Input features of the sublayers.
+
+        Returns:
+            Features after both residual sublayers.
+        """
+        point = Point(point)
+        point.feat = feat
+        point = self._attention_sublayer(point)
+        point = self._mlp_sublayer(point)
+        return point.feat
+
+    def _attention_sublayer(self, point: Point) -> Point:
+        """Apply the residual serialized attention sublayer.
+
+        Args:
+            point: Point container carrying the serialization and window metadata.
+
+        Returns:
+            Point container with the attention residual added to its features.
+        """
+        shortcut = point.feat
+        if self.pre_norm:
+            point = self.norm1(point)
+        point = self.drop_path(self.attn(point))
+        point.feat = shortcut + point.feat
+        if not self.pre_norm:
+            point = self.norm1(point)
+        return point
+
+    def _mlp_sublayer(self, point: Point) -> Point:
+        """Apply the residual MLP sublayer.
+
+        Args:
+            point: Point container processed by the sublayer.
+
+        Returns:
+            Point container with the MLP residual added to its features.
+        """
+        shortcut = point.feat
+        if self.pre_norm:
+            point = self.norm2(point)
+        point = self.drop_path(self.mlp(point))
+        point.feat = shortcut + point.feat
+        if not self.pre_norm:
+            point = self.norm2(point)
         return point
 
 
@@ -1216,6 +1323,18 @@ def set_block_serialization_order(stages: PointSequential, order_count: int) -> 
                 block_index += 1
 
 
+def bound_rope_to_grid(module: nn.Module, extent: int) -> None:
+    """Bound every rotary embedding inside a module to one grid.
+
+    Args:
+        module: Module whose rotary embeddings all see the same grid.
+        extent: Exclusive upper bound of every grid coordinate passed afterwards.
+    """
+    for child in module.modules():
+        if isinstance(child, Point3DRoPE):
+            child.bound_to_grid(extent)
+
+
 def prepare_point_module_for_export(module: nn.Module) -> None:
     """Switch a PTv3 point-module hierarchy into export mode in place.
 
@@ -1295,6 +1414,7 @@ class PointTransformerV3Encoder(PointModule):
         enc_conv: Sequence[bool] | bool = True,
         enc_attn: Sequence[bool] | bool = True,
         enc_rope_base: Sequence[float | None] | float | None = None,
+        activation_checkpointing: bool = False,
     ) -> None:
         """Initialize the PTv3 encoder.
 
@@ -1328,6 +1448,8 @@ class PointTransformerV3Encoder(PointModule):
                 every stage.
             enc_rope_base: Rotary-embedding frequency base, either one value for
                 every stage or one per stage. ``None`` disables RoPE.
+            activation_checkpointing: Recompute the attention and MLP activations of every
+                block in the backward pass, see :class:`Block`.
         """
         super().__init__()
         self.in_channels = in_channels
@@ -1380,6 +1502,7 @@ class PointTransformerV3Encoder(PointModule):
                         enable_conv=self.enc_conv[stage_index],
                         enable_attn=self.enc_attn[stage_index],
                         rope_base=self.enc_rope_base[stage_index],
+                        activation_checkpointing=activation_checkpointing,
                     ),
                     name=f"block{block_index}",
                 )
@@ -1409,6 +1532,19 @@ class PointTransformerV3Encoder(PointModule):
         """
         self.order = list(order)
         set_block_serialization_order(self.enc, len(self.order))
+
+    def bound_rope_to_sparse_shape(self, sparse_shape: Int64[torch.Tensor, " 3"]) -> None:
+        """Bound the rotary embedding of every stage to that stage's grid.
+
+        Args:
+            sparse_shape: Grid shape of the input stage; every input grid coordinate
+                is smaller along its axis.
+        """
+        depth = 0
+        for stage_index, stage in enumerate(self.enc.children()):
+            if stage_index > 0:
+                depth += _pooling_depth(self.stride[stage_index - 1])
+            bound_rope_to_grid(stage, int(pooled_sparse_shape(sparse_shape, depth).max()))
 
     def prepare_for_export(self, order: Sequence[str]) -> PointTransformerV3Encoder:
         """Return an isolated encoder copy configured for ONNX export.
@@ -1484,6 +1620,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
         enc_conv: Sequence[bool] = (True, True, True, False, False),
         enc_attn: Sequence[bool] = (False, False, False, True, True),
         enc_rope_base: Sequence[float | None] | float | None = 100.0,
+        activation_checkpointing: bool = False,
     ) -> None:
         """Initialize the LitePT encoder.
 
@@ -1516,6 +1653,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_conv: Per-stage convolution flags.
             enc_attn: Per-stage attention flags.
             enc_rope_base: Rotary-embedding frequency base per stage.
+            activation_checkpointing: See :class:`PointTransformerV3Encoder`.
         """
         super().__init__(
             in_channels=in_channels,
@@ -1542,6 +1680,7 @@ class LitePTEncoder(PointTransformerV3Encoder):
             enc_conv=enc_conv,
             enc_attn=enc_attn,
             enc_rope_base=enc_rope_base,
+            activation_checkpointing=activation_checkpointing,
         )
 
 

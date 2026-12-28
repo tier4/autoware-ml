@@ -16,21 +16,35 @@
 
 from collections.abc import Sequence
 import unittest
+from unittest import mock
 
 from jaxtyping import Float32
 import numpy as np
 import torch
 from torch import Tensor
 
+from autoware_ml.dataclasses.batch.detection2d import Detection2DGTSample
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
-from autoware_ml.transforms.base import TransformsCompose
+from autoware_ml.transforms.base import BaseTransform, TransformsCompose
+from autoware_ml.transforms.camera.annotations2d import LoadAnnotations2DFromBoxes3D
 from autoware_ml.transforms.camera.resize import (
+    CoverResizeCropFlipRotImage,
     CropAndScale,
+    ImageAugmentationParameters,
+    ImageSpaceTransform,
     PadMultiViewImage,
     ResizeCropFlipRotImage,
     ResizeMultiviewImages,
+    ValidationHorizontalCropPosition,
+    ValidationVerticalCropPosition,
 )
+from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import PinholeCameraTestCase
+from autoware_ml.types.geometry import Box2DFieldIndex
+
+
+# Size of the pinhole images the 2D box tests move boxes on.
+PINHOLE_WIDTH, PINHOLE_HEIGHT = 160, 96
 
 
 class CameraImageDataTestCase(unittest.TestCase):
@@ -810,6 +824,380 @@ class TestResizeCropFlipRotImage(CameraImageDataTestCase):
         self.assertAlmostEqual(centroid_y, float(predicted[1]), delta=0.05)
 
 
+class TestCoverResizeCropFlipRotImage(CameraImageDataTestCase):
+    """Unit tests for the CoverResizeCropFlipRotImage transform."""
+
+    def test_wider_target_fixes_the_width_and_rounds_the_height_upward(self) -> None:
+        """Test the resized size when the width asks for the larger resize.
+
+        Input: a 32x48 image and a 10x20 target, the width resize 20/48 above 10/32.
+        Expected: the width is the target width and the height ceil(32 * 20 / 48) = 14.
+        """
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        parameters = transform.sample_augmentation(self.image_height, self.image_width)
+
+        self.assertEqual((parameters.resized_height, parameters.resized_width), (14, 20))
+
+    def test_taller_target_fixes_the_height_and_rounds_the_width_upward(self) -> None:
+        """Test the resized size when the height asks for the larger resize.
+
+        Input: a 32x48 image and a 20x10 target, the height resize 20/32 above 10/48.
+        Expected: the height is the target height and the width ceil(48 * 20 / 32) = 30.
+        """
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        parameters = transform.sample_augmentation(self.image_height, self.image_width)
+
+        self.assertEqual((parameters.resized_height, parameters.resized_width), (20, 30))
+
+    def test_fixed_side_is_exact_where_the_float_resize_overshoots(self) -> None:
+        """Test that the side set to the target does not gain a pixel from a float error.
+
+        Input: a 7x70 image and a 29x64 target, where ceil(7 * (29 / 7)) is 30 in floats.
+        Expected: the resized height is exactly the target height, the width ten times it.
+        """
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[29, 64],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        parameters = transform.sample_augmentation(7, 70)
+
+        self.assertEqual((parameters.resized_height, parameters.resized_width), (29, 290))
+
+    def test_crop_is_centered_in_validation(self) -> None:
+        """Test that validation centers the crop and neither flips nor rotates.
+
+        Input: a 32x48 image with a 10x20 target, then a 20x10 target, a flip and a rotation
+        range, in validation.
+        Expected: the crop sits in the middle of the 14x20 resized image along the height and
+        of the 20x30 one along the width, neither flipped nor rotated, and the output has the
+        target size with consistent intrinsics.
+        """
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+            random_horizontal_flip=True,
+            rotation_range=[-10.0, 10.0],
+        )
+        tall = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        parameters = transform.sample_augmentation(self.image_height, self.image_width)
+        tall_parameters = tall.sample_augmentation(self.image_height, self.image_width)
+        output = transform(self.build_multi_task_gt_sample())
+
+        self.assertEqual((parameters.crop_top, parameters.crop_left), (2, 0))
+        self.assertEqual((tall_parameters.crop_top, tall_parameters.crop_left), (0, 10))
+        self.assertFalse(parameters.horizontal_flip)
+        self.assertEqual(parameters.rotation, 0.0)
+        assert output.camera_image_data is not None
+        self.assertEqual(output.camera_image_data.images.shape, (self.num_cameras, 3, 10, 20))
+        self.assert_augmentation_matrices_match_intrinsics(output.camera_image_data)
+        self.assert_projection_is_consistent(output.camera_image_data)
+
+    def test_validation_crop_keeps_the_top_or_the_bottom_when_asked(self) -> None:
+        """Test that validation keeps the asked part of the resized image along the height.
+
+        Input: a 32x48 image with a 10x20 target, resized to 14x20, in validation with the
+        crop position set to the top, then the bottom, then the center.
+        Expected: the crop starts at row 0, then at row 4 so it ends on the last row, then at
+        row 2. The top crop holds the first rows of the bottom one shifted by 4 rows, and the
+        intrinsics stay consistent.
+        """
+        top = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.TOP,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+        bottom = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.BOTTOM,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+        center = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        top_parameters = top.sample_augmentation(self.image_height, self.image_width)
+        bottom_parameters = bottom.sample_augmentation(self.image_height, self.image_width)
+        center_parameters = center.sample_augmentation(self.image_height, self.image_width)
+        sample = self.build_multi_task_gt_sample()
+        top_output = top(sample)
+        bottom_output = bottom(sample)
+
+        self.assertEqual((top_parameters.crop_top, top_parameters.crop_left), (0, 0))
+        self.assertEqual((bottom_parameters.crop_top, bottom_parameters.crop_left), (4, 0))
+        self.assertEqual((center_parameters.crop_top, center_parameters.crop_left), (2, 0))
+        assert top_output.camera_image_data is not None
+        assert bottom_output.camera_image_data is not None
+        torch.testing.assert_close(
+            top_output.camera_image_data.images[:, :, 4:, :],
+            bottom_output.camera_image_data.images[:, :, :6, :],
+        )
+        self.assert_augmentation_matrices_match_intrinsics(top_output.camera_image_data)
+        self.assert_projection_is_consistent(top_output.camera_image_data)
+        self.assert_augmentation_matrices_match_intrinsics(bottom_output.camera_image_data)
+        self.assert_projection_is_consistent(bottom_output.camera_image_data)
+
+    def test_validation_crop_keeps_the_left_or_the_right_when_asked(self) -> None:
+        """Test that validation keeps the asked part of the resized image along the width.
+
+        Input: a 32x48 image with a 20x10 target, resized to 20x30, in validation with the
+        horizontal crop position set to the left, then the right, then the center.
+        Expected: the crop starts at column 0, then at column 20 so it ends on the last
+        column, then at column 10, and the intrinsics stay consistent.
+        """
+        left = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.LEFT,
+        )
+        right = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.RIGHT,
+        )
+        center = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=False,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        left_parameters = left.sample_augmentation(self.image_height, self.image_width)
+        right_parameters = right.sample_augmentation(self.image_height, self.image_width)
+        center_parameters = center.sample_augmentation(self.image_height, self.image_width)
+        left_output = left(self.build_multi_task_gt_sample())
+        right_output = right(self.build_multi_task_gt_sample())
+
+        self.assertEqual((left_parameters.crop_top, left_parameters.crop_left), (0, 0))
+        self.assertEqual((right_parameters.crop_top, right_parameters.crop_left), (0, 20))
+        self.assertEqual((center_parameters.crop_top, center_parameters.crop_left), (0, 10))
+        assert left_output.camera_image_data is not None
+        assert right_output.camera_image_data is not None
+        self.assert_augmentation_matrices_match_intrinsics(left_output.camera_image_data)
+        self.assert_projection_is_consistent(left_output.camera_image_data)
+        self.assert_augmentation_matrices_match_intrinsics(right_output.camera_image_data)
+        self.assert_projection_is_consistent(right_output.camera_image_data)
+
+    def test_validation_crop_position_is_ignored_in_training(self) -> None:
+        """Test that training places the crop at random whatever the validation position.
+
+        Input: a 32x48 image with a 20x10 target, resized to 20x30, in training with the
+        validation crop position set to the bottom right, then to the center with the same
+        seed.
+        Expected: both transforms draw the same augmentation.
+        """
+        bottom = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.BOTTOM,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.RIGHT,
+        )
+        center = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        bottom_parameters = bottom.sample_augmentation(
+            self.image_height, self.image_width, np.random.RandomState(0)
+        )
+        center_parameters = center.sample_augmentation(
+            self.image_height, self.image_width, np.random.RandomState(0)
+        )
+
+        self.assertEqual(bottom_parameters, center_parameters)
+
+    def test_crop_position_that_is_not_a_member_of_its_enum_raises(self) -> None:
+        """Test that a crop position is accepted only as a member of the enum of its axis.
+
+        Input: a vertical crop position given as the string ``center``, then a horizontal
+            one given as a member of the vertical enum.
+        Expected: a TypeError at construction for both.
+        """
+        with self.assertRaises(TypeError):
+            CoverResizeCropFlipRotImage(
+                target_size=[10, 20],
+                training=False,
+                validation_vertical_crop_position="center",
+                validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+            )
+        with self.assertRaises(TypeError):
+            CoverResizeCropFlipRotImage(
+                target_size=[10, 20],
+                training=False,
+                validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+                validation_horizontal_crop_position=ValidationVerticalCropPosition.TOP,
+            )
+
+    def test_crop_is_placed_at_random_inside_the_resized_image_in_training(self) -> None:
+        """Test that training slides the crop over the whole overflow and never past it.
+
+        Input: a 32x48 image with a 10x20 target, then a 20x10 target, drawn 200 times each.
+        Expected: the crop offset along the overflowing side takes every value from 0 to the
+        overflow, both ends included, and stays 0 along the side set to the target.
+        """
+        np.random.seed(0)
+        wide = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+        tall = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        wide_draws = [
+            wide.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
+        ]
+        tall_draws = [
+            tall.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
+        ]
+
+        self.assertEqual({draw.crop_top for draw in wide_draws}, set(range(5)))
+        self.assertEqual({draw.crop_left for draw in wide_draws}, {0})
+        self.assertEqual({draw.crop_top for draw in tall_draws}, {0})
+        self.assertEqual({draw.crop_left for draw in tall_draws}, set(range(21)))
+
+    def test_flip_and_rotation_are_drawn_in_training_when_asked(self) -> None:
+        """Test that training draws the flip and the rotation, and only when they are set.
+
+        Input: a 32x48 image and a 10x20 target drawn 200 times in training, once with a flip
+        and a rotation range of -10 to 10 degrees and once with neither.
+        Expected: with them the images are flipped in some draws and not in others, and the
+        rotations take both signs inside the range. Without them no draw flips or rotates.
+        """
+        np.random.seed(0)
+        augmenting = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+            random_horizontal_flip=True,
+            rotation_range=[-10.0, 10.0],
+        )
+        plain = CoverResizeCropFlipRotImage(
+            target_size=[10, 20],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        augmenting_draws = [
+            augmenting.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
+        ]
+        plain_draws = [
+            plain.sample_augmentation(self.image_height, self.image_width) for _ in range(200)
+        ]
+
+        rotations = [draw.rotation for draw in augmenting_draws]
+        self.assertEqual({draw.horizontal_flip for draw in augmenting_draws}, {False, True})
+        self.assertLess(min(rotations), 0.0)
+        self.assertGreater(max(rotations), 0.0)
+        self.assertGreaterEqual(min(rotations), -10.0)
+        self.assertLessEqual(max(rotations), 10.0)
+        self.assertEqual({draw.horizontal_flip for draw in plain_draws}, {False})
+        self.assertEqual({draw.rotation for draw in plain_draws}, {0.0})
+
+    def test_a_random_state_draws_the_augmentation_of_the_global_one(self) -> None:
+        """Test that the augmentation is drawn from the random state given, and only from it.
+
+        Input: a training transform with a flip, a rotation range and a 20x10 target sampling
+        a 32x48 image, once from the global random state of NumPy seeded with 5 and once
+        from a random state of its own seeded with 5.
+        Expected: both samples are the same crop box, flip and rotation, and sampling from a
+        random state of its own leaves the next draw of the global one as it was.
+        """
+        transform = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+            random_horizontal_flip=True,
+            rotation_range=[-10.0, 10.0],
+        )
+
+        np.random.seed(5)
+        from_global = transform.sample_augmentation(self.image_height, self.image_width)
+        from_its_own = transform.sample_augmentation(
+            self.image_height, self.image_width, np.random.RandomState(5)
+        )
+        np.random.seed(5)
+        expected_next_draw = float(np.random.uniform())
+        np.random.seed(5)
+        transform.sample_augmentation(self.image_height, self.image_width, np.random.RandomState(3))
+        next_draw = float(np.random.uniform())
+
+        self.assertEqual(from_its_own, from_global)
+        self.assertEqual(next_draw, expected_next_draw)
+
+    def test_cameras_share_one_draw_when_asked(self) -> None:
+        """Test that `per_camera_augmentation` decides whether the cameras share a draw.
+
+        Input: a two-camera frame of 32x48 images and a 20x10 target in training, augmented
+        once with one draw for all the cameras and once with a draw per camera.
+        Expected: the two cameras get equal augmented intrinsics when they share the draw
+        and different ones when each draws its own.
+        """
+        np.random.seed(0)
+        shared = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+            per_camera_augmentation=False,
+        )
+        per_camera = CoverResizeCropFlipRotImage(
+            target_size=[20, 10],
+            training=True,
+            validation_vertical_crop_position=ValidationVerticalCropPosition.CENTER,
+            validation_horizontal_crop_position=ValidationHorizontalCropPosition.CENTER,
+        )
+
+        shared_output = shared(self.build_multi_task_gt_sample())
+        per_camera_output = per_camera(self.build_multi_task_gt_sample())
+
+        assert shared_output.camera_image_data is not None
+        assert per_camera_output.camera_image_data is not None
+        shared_intrinsics = shared_output.camera_image_data.augmented_camera_intrinsics
+        per_camera_intrinsics = per_camera_output.camera_image_data.augmented_camera_intrinsics
+        self.assertTrue(torch.equal(shared_intrinsics[0], shared_intrinsics[1]))
+        self.assertFalse(torch.equal(per_camera_intrinsics[0], per_camera_intrinsics[1]))
+
+
 class TestImageAugmentationMatrices(CameraImageDataTestCase):
     """Unit tests for the composed image augmentation matrices."""
 
@@ -1075,6 +1463,269 @@ class TestImageAugmentationMatrices(CameraImageDataTestCase):
                 torch.eye(4, dtype=torch.float32).repeat(self.num_cameras, 1, 1),
             )
         )
+
+
+class TestImageSpaceBoxes2D(PinholeCameraTestCase):
+    """The 2D boxes a sample carries follow the affine of its pixels."""
+
+    def _sample_with_boxes(self) -> ModelGTSample:
+        """Build a sample of two forward cameras with 3D boxes inside both images.
+
+        Returns:
+            The sample, with its 3D boxes and without 2D boxes.
+        """
+        images = self.build_pinhole_images(
+            (self.LIDAR2CAM_FORWARD, self.LIDAR2CAM_FORWARD), PINHOLE_WIDTH, PINHOLE_HEIGHT
+        )
+        boxes = self.build_boxes(
+            [
+                [10.0, 2.0, 0.0, 2.0, 1.5, 1.5, 0.0],
+                [12.0, -3.0, 0.5, 2.0, 2.0, 1.0, 0.3],
+                [20.0, 1.0, -0.5, 4.0, 2.0, 1.5, 0.0],
+            ],
+            [0, 1, 2],
+        )
+        return self.build_sample(images)._replace(detection3d_gt_bboxes_3d=boxes)
+
+    def test_boxes_follow_as_a_projection_after_the_transform(self) -> None:
+        """Test that a transform moves the 2D boxes where a projection after it puts them.
+
+        Input: three 3D boxes inside two 160 x 96 pinhole images, projected to 2D boxes either
+        before an image-space transform or after it, with the same seed: a resize to half the
+        size, a crop and scale, and a resize, crop at a non-zero left and bottom and horizontal
+        flip to 64 x 128 drawn per camera.
+        Expected: the boxes moved by the transform equal the boxes projected through the
+        augmented intrinsics, every Box2DFieldIndex column and label, since the transforms are
+        axis-aligned and the boxes lie inside the images.
+        Check: the boxes and labels of every camera, to 1e-3 pixel.
+        """
+        transforms: tuple[tuple[str, BaseTransform], ...] = (
+            (
+                "resize",
+                ResizeMultiviewImages(target_size=[PINHOLE_HEIGHT // 2, PINHOLE_WIDTH // 2]),
+            ),
+            ("crop and scale", CropAndScale(probability=1.0, crop_ratio=0.8)),
+            (
+                "resize, crop and flip",
+                ResizeCropFlipRotImage(
+                    target_size=[64, 128],
+                    resize_range=(0.9, 1.2),
+                    bottom_crop_ratio_range=(0.0, 0.1),
+                    training=True,
+                    random_horizontal_flip=True,
+                ),
+            ),
+        )
+        project = LoadAnnotations2DFromBoxes3D()
+        for name, transform in transforms:
+            with self.subTest(transform=name):
+                sample = self._sample_with_boxes()
+                np.random.seed(0)
+                moved = transform(project(sample)).detection2d_gt_sample
+                np.random.seed(0)
+                projected = project(transform(sample)).detection2d_gt_sample
+
+                for camera in range(2):
+                    torch.testing.assert_close(
+                        moved.gt_bboxes_2d[camera],
+                        projected.gt_bboxes_2d[camera],
+                        rtol=0,
+                        atol=1e-3,
+                    )
+                    self.assertEqual(
+                        moved.gt_labels_2d[camera].tolist(),
+                        projected.gt_labels_2d[camera].tolist(),
+                    )
+
+    def test_boxes_leaving_the_image_are_clipped_or_dropped(self) -> None:
+        """Test that a box is clipped to the transformed image, or dropped once outside it.
+
+        Input: one camera with three boxes and their centers, moved 50 pixels left and 15
+        pixels up into a 100 x 80 image: one box lands fully left of the image, one across its
+        left and top edges, one inside it.
+        Expected: the first is dropped; the second is clipped at x = 0 and y = 0 and its
+        center, now left of the image, is clamped to x = 0; the third moves by 50 and 15
+        pixels; the labels follow their boxes.
+        Check: the moved boxes and labels.
+        """
+        boxes = torch.tensor(
+            [
+                [10.0, 10.0, 30.0, 30.0, 20.0, 20.0],
+                [40.0, 10.0, 70.0, 30.0, 45.0, 20.0],
+                [80.0, 20.0, 120.0, 60.0, 100.0, 40.0],
+            ]
+        )
+        sample = Detection2DGTSample(
+            gt_bboxes_2d=[boxes], gt_labels_2d=[torch.tensor([0, 1, 2], dtype=torch.int32)]
+        )
+        shift = ImageSpaceTransform.image_scale_and_translation_matrix(1.0, 1.0, -50.0, -15.0)
+
+        moved = ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
+            sample, shift.unsqueeze(0), 80, 100
+        )
+
+        torch.testing.assert_close(
+            moved.gt_bboxes_2d[0],
+            torch.tensor([[0.0, 0.0, 20.0, 15.0, 0.0, 5.0], [30.0, 5.0, 70.0, 45.0, 50.0, 25.0]]),
+        )
+        self.assertEqual(moved.gt_labels_2d[0].tolist(), [1, 2])
+
+    def test_boxes_are_clipped_to_the_size_of_the_new_image(self) -> None:
+        """Test that the boxes are clipped to the size of the transformed image.
+
+        Input: a sample whose box touches the bottom right corner of its 160 x 96 images,
+        resized to 320 x 192.
+        Expected: the box doubles to the bottom right corner of the larger image, unclipped
+        by the size of the input image.
+        Check: the moved box.
+        """
+        corner_box = torch.tensor([[150.0, 90.0, 160.0, 96.0, 155.0, 93.0]])
+        corner_sample = self.build_sample(
+            self.build_pinhole_images((self.LIDAR2CAM_FORWARD,), PINHOLE_WIDTH, PINHOLE_HEIGHT)
+        )._replace(
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[corner_box], gt_labels_2d=[torch.tensor([0], dtype=torch.int32)]
+            )
+        )
+
+        resized = ResizeMultiviewImages(target_size=[2 * PINHOLE_HEIGHT, 2 * PINHOLE_WIDTH])(
+            corner_sample
+        )
+
+        torch.testing.assert_close(resized.detection2d_gt_sample.gt_bboxes_2d[0], corner_box * 2)
+
+    def test_a_rotation_gives_the_box_enclosing_the_rotated_corners(self) -> None:
+        """Test that a rotated box becomes the box enclosing its four rotated corners.
+
+        Input: a box of a 160 x 96 image rotated by 30 degrees about the image center, the
+        affine of ResizeCropFlipRotImage.
+        Expected: the extent of the four rotated corners, and the rotated center.
+        Check: the moved box against the corners rotated by hand.
+        """
+        x_min, y_min, x_max, y_max = 60.0, 30.0, 100.0, 60.0
+        sample = Detection2DGTSample(
+            gt_bboxes_2d=[torch.tensor([[x_min, y_min, x_max, y_max, 80.0, 45.0]])],
+            gt_labels_2d=[torch.tensor([0], dtype=torch.int32)],
+        )
+        rotation = ImageSpaceTransform.image_rotation_matrix(30.0, PINHOLE_HEIGHT, PINHOLE_WIDTH)
+
+        moved = ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
+            sample, rotation.unsqueeze(0), PINHOLE_HEIGHT, PINHOLE_WIDTH
+        )
+
+        corners = torch.tensor(
+            [[x_min, y_min, 1.0], [x_max, y_min, 1.0], [x_min, y_max, 1.0], [x_max, y_max, 1.0]]
+        )
+        rotated = corners @ rotation.T
+        center = rotation @ torch.tensor([80.0, 45.0, 1.0])
+        expected = {
+            Box2DFieldIndex.X_MIN: rotated[:, 0].min(),
+            Box2DFieldIndex.Y_MIN: rotated[:, 1].min(),
+            Box2DFieldIndex.X_MAX: rotated[:, 0].max(),
+            Box2DFieldIndex.Y_MAX: rotated[:, 1].max(),
+            Box2DFieldIndex.CENTER_X: center[0],
+            Box2DFieldIndex.CENTER_Y: center[1],
+        }
+        for field, value in expected.items():
+            with self.subTest(field=field.name):
+                torch.testing.assert_close(moved.gt_bboxes_2d[0][0, field], value)
+
+    def test_a_box_the_crop_removes_is_not_rotated_back_into_the_image(self) -> None:
+        """Test that a box the crop removes stays dropped when the rotation turns its place back.
+
+        Input: a 140 x 100 image cropped 20 pixels from the left to 100 x 100, then rotated by
+        10 degrees, with a box left of the crop and one inside it.
+        Expected: the box left of the crop is dropped with its label, although its moved corners
+        land in the zero-filled corner the rotation brings in; the box inside the crop becomes
+        the box enclosing its rotated corners.
+        Check: the boxes and labels.
+        """
+        images = self.build_pinhole_images((self.LIDAR2CAM_FORWARD,), 140, 100)
+        boxes = torch.tensor(
+            [[10.0, 75.0, 18.0, 85.0, 14.0, 80.0], [60.0, 40.0, 80.0, 60.0, 70.0, 50.0]]
+        )
+        sample = self.build_sample(images)._replace(
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[boxes], gt_labels_2d=[torch.tensor([1, 2], dtype=torch.int32)]
+            )
+        )
+        transform = ResizeCropFlipRotImage(
+            target_size=[100, 100],
+            resize_range=[1.0, 1.0],
+            bottom_crop_ratio_range=[0.0, 0.0],
+            training=True,
+        )
+        parameters = ImageAugmentationParameters(
+            resized_height=100,
+            resized_width=140,
+            crop_top=0,
+            crop_left=20,
+            horizontal_flip=False,
+            rotation=10.0,
+        )
+
+        with mock.patch.object(transform, "sample_augmentation", return_value=parameters):
+            augmented = transform(sample).detection2d_gt_sample
+
+        inside_box = Detection2DGTSample(
+            gt_bboxes_2d=[boxes[1:]], gt_labels_2d=[torch.tensor([2], dtype=torch.int32)]
+        )
+        shift_and_rotation = ImageSpaceTransform.image_rotation_matrix(
+            10.0, 100, 100
+        ) @ ImageSpaceTransform.image_scale_and_translation_matrix(1.0, 1.0, -20.0, 0.0)
+        expected = ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
+            inside_box, shift_and_rotation.unsqueeze(0), 100, 100
+        )
+        torch.testing.assert_close(augmented.gt_bboxes_2d[0], expected.gt_bboxes_2d[0])
+        self.assertEqual(augmented.gt_labels_2d[0].tolist(), [2])
+
+    def test_a_camera_without_boxes_keeps_its_place(self) -> None:
+        """Test that a camera without 2D boxes keeps its place next to one with boxes.
+
+        Input: two 160 x 96 cameras, the first without boxes and the second with one box and
+        label, resized to half their size.
+        Expected: the first camera keeps an empty (0, 6) box tensor and no label; the box of
+        the second halves and keeps its label.
+        Check: the boxes and labels of both cameras.
+        """
+        images = self.build_pinhole_images(
+            (self.LIDAR2CAM_FORWARD, self.LIDAR2CAM_FORWARD), PINHOLE_WIDTH, PINHOLE_HEIGHT
+        )
+        box = torch.tensor([[10.0, 10.0, 30.0, 30.0, 20.0, 20.0]])
+        sample = self.build_sample(images)._replace(
+            detection2d_gt_sample=Detection2DGTSample(
+                gt_bboxes_2d=[torch.zeros(0, len(Box2DFieldIndex)), box],
+                gt_labels_2d=[
+                    torch.zeros(0, dtype=torch.int32),
+                    torch.tensor([3], dtype=torch.int32),
+                ],
+            )
+        )
+
+        resized = ResizeMultiviewImages(target_size=[PINHOLE_HEIGHT // 2, PINHOLE_WIDTH // 2])(
+            sample
+        ).detection2d_gt_sample
+
+        self.assertEqual(tuple(resized.gt_bboxes_2d[0].shape), (0, len(Box2DFieldIndex)))
+        self.assertEqual(resized.gt_labels_2d[0].tolist(), [])
+        torch.testing.assert_close(resized.gt_bboxes_2d[1], box / 2)
+        self.assertEqual(resized.gt_labels_2d[1].tolist(), [3])
+
+    def test_rejects_boxes_of_another_camera_count(self) -> None:
+        """Test that 2D boxes of another number of cameras than the affines are refused.
+
+        Input: the boxes of one camera and the affines of two.
+        Expected: refused, instead of moving the boxes of a camera by another one's affine.
+        Check: the ValueError.
+        """
+        sample = Detection2DGTSample(
+            gt_bboxes_2d=[torch.zeros(0, 6)], gt_labels_2d=[torch.zeros(0, dtype=torch.int32)]
+        )
+
+        with self.assertRaises(ValueError):
+            ImageSpaceTransform.apply_image_transform_to_bboxes_2d(
+                sample, torch.eye(3).repeat(2, 1, 1), 8, 8
+            )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 280" width="420" height="280" role="img" aria-labelledby="fig-e3-title">
+  <title id="fig-e3-title">A two-by-two of correctness versus confidence; the confident-and-wrong quadrant is the dangerous one this metric measures.</title>
+  <style>
+    svg {
+      --ink: #1B2420; --ink2: #47524C; --muted: #68736D; --line: #DEE4DF;
+      --surface: #FFFFFF; --chip-bg: #EDF1EE; --code-bg: #F0F3F0;
+      --accent: #0F8A6C; --accent-text: #0A6B52; --danger: #B3261E;
+      --ego: #2B5FD9; --obj: #C2410C;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #E4EAE5; --ink2: #A9B5AE; --muted: #7E8A83; --line: #28322C;
+        --surface: #161D19; --chip-bg: #1D2621; --code-bg: #131A16;
+        --accent: #2AA47B; --accent-text: #56C79C; --danger: #E5776C;
+      }
+    }
+    .svg-label { font-family: system-ui, sans-serif; font-size: 12px; fill: var(--ink2); }
+    .svg-label.small { font-size: 10.5px; fill: var(--muted); }
+    .svg-label.strong { font-weight: 600; fill: var(--ink); }
+  </style>
+  <rect x="0" y="0" width="420" height="280" rx="10" fill="var(--surface)"/>
+  <line x1="60" y1="30" x2="60" y2="230" stroke="var(--line)" stroke-width="1.5"/>
+  <line x1="60" y1="230" x2="380" y2="230" stroke="var(--line)" stroke-width="1.5"/>
+  <rect x="60" y="130" width="160" height="100" fill="var(--accent)" opacity="0.12"/>
+  <rect x="220" y="130" width="160" height="100" fill="var(--accent)" opacity="0.12"/>
+  <rect x="60" y="30" width="160" height="100" fill="var(--accent)" opacity="0.12"/>
+  <rect x="220" y="30" width="160" height="100" fill="var(--danger)" opacity="0.22"/>
+  <text x="140" y="185" class="svg-label small" text-anchor="middle">uncertain &amp; correct</text>
+  <text x="300" y="185" class="svg-label small" text-anchor="middle">confident &amp; correct</text>
+  <text x="140" y="85" class="svg-label small" text-anchor="middle">uncertain &amp; wrong</text>
+  <text x="300" y="80" class="svg-label strong" text-anchor="middle" fill="var(--danger)">confident</text>
+  <text x="300" y="96" class="svg-label strong" text-anchor="middle" fill="var(--danger)">&amp; wrong</text>
+  <text x="220" y="256" class="svg-label" text-anchor="middle">confidence -></text>
+  <text x="26" y="130" class="svg-label" text-anchor="middle" transform="rotate(-90 26 130)">wrong &lt;- -> correct</text>
+</svg>
