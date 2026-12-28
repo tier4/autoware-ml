@@ -88,10 +88,7 @@ class ImageGTBatch(NamedTuple):
 
         for sample in images_gt_samples:
             if sample.images.dtype != torch.float32:
-                raise ValueError(
-                    f"The models read float32 images, got {sample.images.dtype}. Run "
-                    "ConvertImagesToFloat after the resize and crop of the pipeline."
-                )
+                raise ValueError(f"The models read float32 images, got {sample.images.dtype}.")
 
         # Stack the per-camera tensors of every sample along a new leading batch dimension,
         # so every field is laid out as (batch_size, num_cameras, ...).

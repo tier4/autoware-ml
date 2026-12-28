@@ -195,12 +195,12 @@ class TestImageGTBatchCollate(ImageGTBatchTestCase):
         """
         Input: one float32 sample and one whose images are still uint8.
         Expected: collating raises, since the models would read 0-255 pixels as unit range.
-        Check: the ValueError names the transform that converts them.
+        Check: the ValueError names the expected and the actual dtype.
         """
         uint8_sample = self.samples[1].model_copy(
             update={"images": self.samples[1].images.to(torch.uint8)}
         )
-        with self.assertRaisesRegex(ValueError, "ConvertImagesToFloat"):
+        with self.assertRaisesRegex(ValueError, "float32 images, got torch.uint8"):
             ImageGTBatch.collate_gt_samples([self.samples[0], uint8_sample])
 
     def test_mismatched_camera_counts_raise(self) -> None:
