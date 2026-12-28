@@ -289,12 +289,16 @@ class Metric(ABC, Generic[StateT]):
     instead of caching empty placeholders. ``range_invariant`` declares that the
     metric's values do not depend on the radial window (a frame count, say), so
     the suite reports it once per filter slice instead of once per range.
+    ``reads_frames`` declares that the metric reads the frames of its state in
+    ``evaluate``. The point cloud suite caches the points of the split only for such
+    a metric. The default is the safe one, a metric that reads none turns it off.
     """
 
     needs_ttc: bool = False
     ttc_score_floor: float = 0.0
     needs_boxes: bool = False
     range_invariant: bool = False
+    reads_frames: bool = True
 
     def __init__(
         self,
@@ -549,16 +553,44 @@ class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
         the same accumulation.
         """
         report = MetricReport()
-        groups: dict[str, tuple[MetricFilter, list[Metric[StateT]]]] = {}
-        for component in components:
-            metric_filter = component.filter
-            groups.setdefault(metric_filter.cache_key, (metric_filter, []))[1].append(component)
-        for metric_filter, group_components in groups.values():
+        for metric_filter, group_components in self._filter_groups(components):
             # Groups are keyed by cache_key but keys carry the filter's display
             # name: two same-name filters with different parameters must not
             # silently overwrite each other across groups, the merge rejects that.
             report.merge(self._run_group(metric_filter, group_components, state_builder))
         return report
+
+    @staticmethod
+    def _filter_groups(
+        components: list[Metric[StateT]],
+    ) -> list[tuple[MetricFilter, list[Metric[StateT]]]]:
+        """Group the components that select the same elements.
+
+        Args:
+            components: Components of one view.
+
+        Returns:
+            Per ``cache_key``, the first filter carrying it and the components of the group.
+        """
+        groups: dict[str, tuple[MetricFilter, list[Metric[StateT]]]] = {}
+        for component in components:
+            metric_filter = component.filter
+            groups.setdefault(metric_filter.cache_key, (metric_filter, []))[1].append(component)
+        return list(groups.values())
+
+    def _range_windows(self, component: Metric[StateT]) -> tuple[MetricRange | None, ...]:
+        """The range windows a component reports at this stage.
+
+        Args:
+            component: Component to look up.
+
+        Returns:
+            ``None`` for the whole range and then every configured range, ``None`` alone for
+            a range-invariant component, nothing for one that does not run at this stage.
+        """
+        if self._stage not in component.stages:
+            return ()
+        return (None,) if component.range_invariant else (None, *self.ranges)
 
     def _note_frame(self) -> None:
         """Tally one accumulated frame. Subclasses call this once per frame in ``update``."""
@@ -706,9 +738,7 @@ class MetricSuite(torchmetrics.Metric, ABC, Generic[StateT]):
         for metric_range, suffix in windows:
             state = state_builder(metric_range, metric_filter)
             for component in components:
-                if self._stage not in component.stages:
-                    continue
-                if metric_range is not None and component.range_invariant:
+                if metric_range not in self._range_windows(component):
                     continue
                 # Keys are placed under the component's OWN filter name: filters
                 # are grouped by cache_key (equal masks), but two same-mask

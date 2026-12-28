@@ -29,19 +29,40 @@ per-class values become per-group and intra-group confusion counts as correct.
 
 from __future__ import annotations
 
-import numpy as np
+from dataclasses import dataclass
 
-from autoware_ml.metrics.base import EvalStage, Metric
+import numpy as np
+from jaxtyping import Int
+
 from autoware_ml.metrics.report import MetricReport
 from autoware_ml.metrics.segmentation3d.point_cloud import (
-    PointCloudSeg3DState,
+    FramePoints,
+    FrameStatisticsMetric,
+    PointClassView,
     class_token,
     valid_point_mask,
 )
 from autoware_ml.metrics.segmentation3d.spatial import tolerant_error_mask
 
 
-class NeighbourhoodTolerantErrorRate(Metric[PointCloudSeg3DState]):
+@dataclass
+class TolerantErrorStatistics:
+    """Tolerant-error counts of one bucket, added up over its frames.
+
+    Attributes:
+        scored_per_class: Scored points per target class.
+        wrong_per_class: Points still wrong after the neighbourhood rescue, per target class.
+        scored_points: Points the filter and the ignore index kept.
+        wrong_points: Scored points still wrong after the neighbourhood rescue.
+    """
+
+    scored_per_class: Int[np.ndarray, " num_classes"]
+    wrong_per_class: Int[np.ndarray, " num_classes"]
+    scored_points: int = 0
+    wrong_points: int = 0
+
+
+class NeighbourhoodTolerantErrorRate(FrameStatisticsMetric[TolerantErrorStatistics]):
     """Fraction of valid points that are wrong with no correct-class neighbour."""
 
     def __init__(
@@ -63,47 +84,73 @@ class NeighbourhoodTolerantErrorRate(Metric[PointCloudSeg3DState]):
         if self.radius < 0.0:
             raise ValueError("radius must be >= 0, zero disables the tolerance.")
 
-    def evaluate(self, state: PointCloudSeg3DState, stage: EvalStage) -> MetricReport:
+    def new_statistics(self, view: PointClassView) -> TolerantErrorStatistics:
+        """Build the counts of a bucket no frame was added to.
+
+        Args:
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            The zero counts.
+        """
+        return TolerantErrorStatistics(
+            scored_per_class=np.zeros(view.num_classes, dtype=np.int64),
+            wrong_per_class=np.zeros(view.num_classes, dtype=np.int64),
+        )
+
+    def add_frame(
+        self, statistics: TolerantErrorStatistics, frame: FramePoints, view: PointClassView
+    ) -> None:
+        """Add the tolerant errors of one frame.
+
+        Args:
+            statistics: Counts of the bucket so far.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+        """
+        # Scored points are the ones the filter and the ignore index kept, a point is
+        # wrong when the neighbourhood rescue still leaves it disagreeing with its target.
+        num_classes = view.num_classes
+        valid = valid_point_mask(frame, num_classes, view.ignore_index)
+        if not valid.any():
+            return
+        coord, pred, target = frame.coord[valid], frame.pred[valid], frame.target[valid]
+        # The neighbourhood rescue uses every valid point's prediction, so the
+        # mask is computed once over the whole frame and then counted per class.
+        errors = tolerant_error_mask(coord, pred, target, self.radius)
+        statistics.scored_points += int(valid.sum())
+        statistics.wrong_points += int(errors.sum())
+        statistics.scored_per_class += np.bincount(target, minlength=num_classes)
+        statistics.wrong_per_class += np.bincount(target[errors], minlength=num_classes)
+
+    def report(self, statistics: TolerantErrorStatistics, view: PointClassView) -> MetricReport:
         """Report the tolerant error rate, whole-scene and per class.
 
         Args:
-            state: Point-cache state for one (filter, range) bucket.
-            stage: Evaluation stage being reported.
+            statistics: Counts of every frame of the bucket.
+            view: Class taxonomy of the bucket.
 
         Returns:
             This metric's report.
         """
-        # Scored points are the ones the filter and the ignore index kept, a point is
-        # wrong when the neighbourhood rescue still leaves it disagreeing with its target.
-        num_classes = state.num_classes
-        wrong_points = scored_points = 0
-        wrong_per_class = np.zeros(num_classes, dtype=np.int64)
-        scored_per_class = np.zeros(num_classes, dtype=np.int64)
-        for frame in state.frames:
-            valid = valid_point_mask(frame, num_classes, state.ignore_index)
-            if not valid.any():
-                continue
-            coord, pred, target = frame.coord[valid], frame.pred[valid], frame.target[valid]
-            # The neighbourhood rescue uses every valid point's prediction, so the
-            # mask is computed once over the whole frame and then counted per class.
-            errors = tolerant_error_mask(coord, pred, target, self.radius)
-            scored_points += int(valid.sum())
-            wrong_points += int(errors.sum())
-            scored_per_class += np.bincount(target, minlength=num_classes)
-            wrong_per_class += np.bincount(target[errors], minlength=num_classes)
-
         report = MetricReport()
         report.record(
-            "tolerant_error_rate", wrong_points / scored_points if scored_points else float("nan")
+            "tolerant_error_rate",
+            statistics.wrong_points / statistics.scored_points
+            if statistics.scored_points
+            else float("nan"),
         )
-        report.record("tolerant_error_count", float(wrong_points))
-        for class_index in range(num_classes):
-            name = class_token(class_index, state.class_names)
+        report.record("tolerant_error_count", float(statistics.wrong_points))
+        for class_index in range(view.num_classes):
+            name = class_token(class_index, view.class_names)
             report.record(
                 f"tolerant_error_rate_{name}",
-                int(wrong_per_class[class_index]) / int(scored_per_class[class_index])
-                if scored_per_class[class_index]
+                int(statistics.wrong_per_class[class_index])
+                / int(statistics.scored_per_class[class_index])
+                if statistics.scored_per_class[class_index]
                 else float("nan"),
             )
-            report.record(f"tolerant_error_count_{name}", float(wrong_per_class[class_index]))
+            report.record(
+                f"tolerant_error_count_{name}", float(statistics.wrong_per_class[class_index])
+            )
         return report

@@ -97,16 +97,21 @@ function torchmetrics uses to combine that state across GPUs.
 | ------------------------------------------ | ---------- | --------------------------------------- | --------------------------------------------------------- |
 | `Detection3DMetricSuite`                   | `det3d`    | `EvalOutput.detection3d` frames         | per-frame box tensors as list states (`None`)             |
 | `Segmentation3DConfusionMatrixMetricSuite` | `seg3d`    | `EvalOutput.segmentation3d` frames      | one confusion tensor over (filter, range) buckets (`sum`) |
-| `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-frame point tensors (`None`)                          |
+| `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-bucket statistics of its metrics, held on one process |
 | `TrackingMetricSuite`                      | `track`    | `EvalOutput.detection3d` with track ids | per-frame box and track id tensors (`None`)               |
 
 - **Confusion counts `sum`.** A confusion matrix is a bounded sufficient statistic, so adding the
   per-rank tensors is exact.
-- **Frames gather with no reduction.** Detection matching is score ordered inside each frame and
-  the point-level metrics read raw points, so those states stay per-frame list elements.
+- **Frames gather with no reduction.** Detection matching is score ordered inside each frame, so
+  those states stay per-frame list elements.
+- **Point metrics add frames up.** A point-level metric gets every frame of its buckets at
+  `update` and adds it to its statistics, which are all the suite keeps of the frame. The
+  statistics are not synced across ranks, so the suite runs on one process. The raw points of
+  the split are cached, as per-frame list states, only when a metric reads them at epoch end.
 - **Filter keep-masks are tensors.** Evaluation filters need the ego pose and the scene's lanelet
-  map, which are not tensors, so their keep-masks are computed per frame at `update` and stored
-  as boolean states. DDP gathers only tensors.
+  map, which are not tensors, so their keep-masks are computed per frame at `update`. The
+  detection suite stores them as boolean states, since DDP gathers only tensors. The segmentation
+  suites apply them at once.
 
 The eval output is the typed `EvalOutput` of `autoware_ml/metrics/eval_output.py`. Its parts are
 optional, so a model fills the one(s) its task produces.
@@ -208,6 +213,14 @@ implements `evaluate` and declares `stages` and an optional `filter`. The suite 
 metrics it was given and runs each one against the state its filter selects. Adding a metric
 means adding a `Metric` subclass and listing it in config, never editing the suite.
 
+A point-level metric of the point cloud suite subclasses `FrameStatisticsMetric` and implements
+`new_statistics`, `add_frame` and `report` instead of `evaluate`: the suite hands it each frame
+of a bucket once, in the order the frames were evaluated, and the metric adds the frame to its
+statistics in place. A point metric that implements `evaluate` alone still works and reads
+every frame of its bucket at epoch end; the suite then caches the raw points of the whole split
+for it, 24 bytes per point and 32 bytes with the grouped view. A metric that reads no frame of
+its state, such as the frame count, sets `reads_frames` to False and causes no cache.
+
 A filter implements `keep_points` and `keep_boxes`, one mask over the points and one over the
 detection boxes of a frame, and reads what it needs off the frame's `FrameMetaSample`. A filter
 that reads it sets `needs_frame_meta`, which makes its suite require the frame metadata, and may
@@ -295,15 +308,16 @@ whole-scene metrics are not touched: a component with a filter is one more slice
 %%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 400}}}%%
 flowchart LR
     masks["update()<br/>one keep mask per filter<br/>and frame"]
-    select["compute()<br/>keep the elements<br/>of the filter"]
+    select["Selection<br/>keep the elements<br/>of the filter"]
     window["Range window<br/>clip by distance"]
     metric["Metric<br/>matches and counts"]
     masks --> select --> window --> metric
 ```
 
 - **At update** - The suite asks every filter of its components for a keep mask of the frame,
-  from the frame metadata (ego pose, lanelet map), and stores the masks with the state. A filter
-  is asked only at the stages one of its components runs in.
+  from the frame metadata (ego pose, lanelet map). A filter is asked only at the stages one of
+  its components runs in. The detection suite stores the masks with the state and applies them at
+  compute, the segmentation suites apply them to the frame at once.
 - **At compute** - The suite builds one state per filter and range window with `state_for()`,
   and every component evaluates the state of its filter.
 - **Detection** - The mask selects the ground truth boxes, the ignored boxes and the predictions
@@ -314,9 +328,10 @@ flowchart LR
   slice whose ground truth box lies outside is a false positive there, and a ground truth box
   inside whose prediction lies outside is a miss, though the two match in the whole scene.
 - **Segmentation** - The mask selects points, and a point keeps its prediction and its label
-  together. The confusion suite adds the kept points of a frame to the bucket of the filter, the
-  point cloud suite keeps a mask over the points and one over the detection ground truth boxes
-  of the frame.
+  together. The confusion suite adds the kept points of a frame to the bucket of the filter. The
+  point cloud suite also masks the detection ground truth boxes, and hands the kept points and
+  boxes of the frame to its point-level metrics. It stores the masks only next to cached raw
+  points.
 - **Frames** - A frame the filter cannot evaluate, such as one of a scene without a lanelet map,
   leaves the slice whole, see Coverage below.
 - **Keys** - The name of the filter is a level of the key, as in

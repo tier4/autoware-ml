@@ -30,14 +30,39 @@ most one bin width in the separation, negligible at the default resolution).
 
 from __future__ import annotations
 
-import numpy as np
+from dataclasses import dataclass
 
-from autoware_ml.metrics.base import EvalStage, Metric
+import numpy as np
+from jaxtyping import Float
+
 from autoware_ml.metrics.report import MetricReport
 from autoware_ml.metrics.segmentation3d.point_cloud import (
-    PointCloudSeg3DState,
+    FramePoints,
+    FrameStatisticsMetric,
+    PointClassView,
     valid_point_mask,
 )
+
+
+@dataclass
+class EntropyStatistics:
+    """Entropy histograms and sums of one bucket, added up over its frames.
+
+    Attributes:
+        wrong_hist: Entropy histogram of the misclassified points.
+        correct_hist: Entropy histogram of the correctly classified points.
+        wrong_entropy: Entropy summed over the misclassified points.
+        correct_entropy: Entropy summed over the correctly classified points.
+        wrong_count: Misclassified points.
+        correct_count: Correctly classified points.
+    """
+
+    wrong_hist: Float[np.ndarray, " num_bins"]
+    correct_hist: Float[np.ndarray, " num_bins"]
+    wrong_entropy: float = 0.0
+    correct_entropy: float = 0.0
+    wrong_count: int = 0
+    correct_count: int = 0
 
 
 def binned_auroc(positive_hist: np.ndarray, negative_hist: np.ndarray) -> float:
@@ -63,7 +88,7 @@ def binned_auroc(positive_hist: np.ndarray, negative_hist: np.ndarray) -> float:
     return (wins + 0.5 * ties) / (num_positive * num_negative)
 
 
-class UncertaintyUsefulness(Metric[PointCloudSeg3DState]):
+class UncertaintyUsefulness(FrameStatisticsMetric[EntropyStatistics]):
     """AUROC of entropy as a misclassification detector, plus mean entropy split."""
 
     def __init__(
@@ -84,43 +109,67 @@ class UncertaintyUsefulness(Metric[PointCloudSeg3DState]):
         if self.num_bins < 2:
             raise ValueError("num_bins must be >= 2.")
 
-    def evaluate(self, state: PointCloudSeg3DState, stage: EvalStage) -> MetricReport:
-        """Accumulate per-frame entropy histograms and score the AUROC.
+    def new_statistics(self, view: PointClassView) -> EntropyStatistics:
+        """Build the histograms of a bucket no frame was added to.
 
         Args:
-            state: Point-cache state for one (filter, range) bucket.
-            stage: Evaluation stage being reported.
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            The empty histograms.
+        """
+        return EntropyStatistics(
+            wrong_hist=np.zeros(self.num_bins, dtype=np.float64),
+            correct_hist=np.zeros(self.num_bins, dtype=np.float64),
+        )
+
+    def add_frame(
+        self, statistics: EntropyStatistics, frame: FramePoints, view: PointClassView
+    ) -> None:
+        """Add the entropy of one frame's wrong and correct points.
+
+        Args:
+            statistics: Histograms and sums of the bucket so far.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+        """
+        valid = valid_point_mask(frame, view.num_classes, view.ignore_index)
+        if not valid.any():
+            return
+        entropy = frame.entropy[valid]
+        wrong = frame.pred[valid] != frame.target[valid]
+        bins = np.minimum((entropy * self.num_bins).astype(np.int64), self.num_bins - 1)
+        statistics.wrong_hist += np.bincount(bins[wrong], minlength=self.num_bins)
+        statistics.correct_hist += np.bincount(bins[~wrong], minlength=self.num_bins)
+        statistics.wrong_entropy += float(entropy[wrong].sum(dtype=np.float64))
+        statistics.correct_entropy += float(entropy[~wrong].sum(dtype=np.float64))
+        statistics.wrong_count += int(wrong.sum())
+        statistics.correct_count += int((~wrong).sum())
+
+    def report(self, statistics: EntropyStatistics, view: PointClassView) -> MetricReport:
+        """Score the AUROC of the entropy histograms and the mean entropy split.
+
+        Args:
+            statistics: Histograms and sums of every frame of the bucket.
+            view: Class taxonomy of the bucket.
 
         Returns:
             This metric's report.
         """
-        wrong_hist = np.zeros(self.num_bins, dtype=np.float64)
-        correct_hist = np.zeros(self.num_bins, dtype=np.float64)
-        wrong_entropy = correct_entropy = 0.0
-        wrong_count = correct_count = 0
-        for frame in state.frames:
-            valid = valid_point_mask(frame, state.num_classes, state.ignore_index)
-            if not valid.any():
-                continue
-            entropy = frame.entropy[valid]
-            wrong = frame.pred[valid] != frame.target[valid]
-            bins = np.minimum((entropy * self.num_bins).astype(np.int64), self.num_bins - 1)
-            wrong_hist += np.bincount(bins[wrong], minlength=self.num_bins)
-            correct_hist += np.bincount(bins[~wrong], minlength=self.num_bins)
-            wrong_entropy += float(entropy[wrong].sum(dtype=np.float64))
-            correct_entropy += float(entropy[~wrong].sum(dtype=np.float64))
-            wrong_count += int(wrong.sum())
-            correct_count += int((~wrong).sum())
-
         # Every key is always present, a bucket without errors reports NaN rather
         # than a key that comes and goes between epochs.
         report = MetricReport()
-        report.record("entropy_auroc", binned_auroc(wrong_hist, correct_hist))
+        report.record("entropy_auroc", binned_auroc(statistics.wrong_hist, statistics.correct_hist))
         report.record(
-            "mean_entropy_wrong", wrong_entropy / wrong_count if wrong_count else float("nan")
+            "mean_entropy_wrong",
+            statistics.wrong_entropy / statistics.wrong_count
+            if statistics.wrong_count
+            else float("nan"),
         )
         report.record(
             "mean_entropy_correct",
-            correct_entropy / correct_count if correct_count else float("nan"),
+            statistics.correct_entropy / statistics.correct_count
+            if statistics.correct_count
+            else float("nan"),
         )
         return report

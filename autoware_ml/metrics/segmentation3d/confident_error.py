@@ -24,15 +24,31 @@ confident-phantom rate, whole-scene it characterizes the model overall.
 
 from __future__ import annotations
 
-from autoware_ml.metrics.base import EvalStage, Metric
+from dataclasses import dataclass
+
 from autoware_ml.metrics.report import MetricReport
 from autoware_ml.metrics.segmentation3d.point_cloud import (
-    PointCloudSeg3DState,
+    FramePoints,
+    FrameStatisticsMetric,
+    PointClassView,
     valid_point_mask,
 )
 
 
-class ConfidentErrorRate(Metric[PointCloudSeg3DState]):
+@dataclass
+class ConfidentErrorStatistics:
+    """Error counts of one bucket, added up over its frames.
+
+    Attributes:
+        error_total: Misclassified points.
+        confident_total: Misclassified points whose entropy is below the threshold.
+    """
+
+    error_total: int = 0
+    confident_total: int = 0
+
+
+class ConfidentErrorRate(FrameStatisticsMetric[ConfidentErrorStatistics]):
     """Fraction of misclassified points made at high confidence (low entropy)."""
 
     def __init__(
@@ -54,32 +70,53 @@ class ConfidentErrorRate(Metric[PointCloudSeg3DState]):
         if not 0.0 <= self.entropy_threshold <= 1.0:
             raise ValueError("entropy_threshold must be in [0, 1], the entropy is normalized.")
 
-    def evaluate(self, state: PointCloudSeg3DState, stage: EvalStage) -> MetricReport:
-        """Split misclassified points by confidence across frames.
+    def new_statistics(self, view: PointClassView) -> ConfidentErrorStatistics:
+        """Build the counts of a bucket no frame was added to.
 
         Args:
-            state: Point-cache state for one (filter, range) bucket.
-            stage: Evaluation stage being reported.
+            view: Class taxonomy of the bucket.
+
+        Returns:
+            The zero counts.
+        """
+        return ConfidentErrorStatistics()
+
+    def add_frame(
+        self, statistics: ConfidentErrorStatistics, frame: FramePoints, view: PointClassView
+    ) -> None:
+        """Add the errors of one frame, split by confidence.
+
+        Args:
+            statistics: Counts of the bucket so far.
+            frame: Points of the frame the bucket's filter and range kept.
+            view: Class taxonomy of the bucket.
+        """
+        valid = valid_point_mask(frame, view.num_classes, view.ignore_index)
+        if not valid.any():
+            return
+        wrong = frame.pred[valid] != frame.target[valid]
+        if not wrong.any():
+            return
+        entropy = frame.entropy[valid][wrong]
+        statistics.error_total += int(wrong.sum())
+        statistics.confident_total += int((entropy < self.entropy_threshold).sum())
+
+    def report(self, statistics: ConfidentErrorStatistics, view: PointClassView) -> MetricReport:
+        """Report the share and the count of the confident errors.
+
+        Args:
+            statistics: Counts of every frame of the bucket.
+            view: Class taxonomy of the bucket.
 
         Returns:
             This metric's report.
         """
-        error_total = confident_total = 0
-        for frame in state.frames:
-            valid = valid_point_mask(frame, state.num_classes, state.ignore_index)
-            if not valid.any():
-                continue
-            wrong = frame.pred[valid] != frame.target[valid]
-            if not wrong.any():
-                continue
-            entropy = frame.entropy[valid][wrong]
-            error_total += int(wrong.sum())
-            confident_total += int((entropy < self.entropy_threshold).sum())
-
         report = MetricReport()
         report.record(
             "confident_error_rate",
-            (confident_total / error_total) if error_total else float("nan"),
+            (statistics.confident_total / statistics.error_total)
+            if statistics.error_total
+            else float("nan"),
         )
-        report.record("confident_error_count", float(confident_total))
+        report.record("confident_error_count", float(statistics.confident_total))
         return report
