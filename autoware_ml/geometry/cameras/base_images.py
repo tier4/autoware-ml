@@ -19,10 +19,44 @@ It is a base class for all image data structures, providing common attributes an
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TypeAlias
 
 from jaxtyping import Bool, Float32, Float64, Int64, UInt8
 from pydantic import BaseModel, ConfigDict, model_validator
 import torch
+
+# Images are uint8 in [0, 255] as they are loaded, and float32 once ConvertImagesToFloat has run.
+CameraImagesTensor: TypeAlias = (
+    Float32[torch.Tensor, "num_cameras num_channels height width"]
+    | UInt8[torch.Tensor, "num_cameras num_channels height width"]
+)
+CameraImageTensor: TypeAlias = (
+    Float32[torch.Tensor, "num_channels height width"]
+    | UInt8[torch.Tensor, "num_channels height width"]
+)
+
+
+def validate_fill_value(fill_value: float | torch.Tensor, dtype: torch.dtype) -> None:
+    """
+    Raise when a fill value would be truncated by the images it is written to.
+
+    A value in unit range, valid for float32 images, would silently become 0 in uint8 ones.
+
+    Args:
+      fill_value: One value, or one value per channel.
+      dtype: Type of the images.
+
+    Raises:
+      ValueError: If the images are uint8 and a value is not a whole number in [0, 255].
+    """
+    if dtype != torch.uint8:
+        return
+    values = torch.as_tensor(fill_value, dtype=torch.float32)
+    if torch.any((values != values.round()) | (values < 0) | (values > 255)):
+        raise ValueError(
+            f"The images are uint8, so a fill value is a whole number in [0, 255], got "
+            f"{values.tolist()}. Scale it, or run the transform after ConvertImagesToFloat."
+        )
 
 
 def compose_lidar2images(
@@ -102,10 +136,7 @@ class BaseImages(BaseModel):
         revalidate_instances="always",
     )
 
-    images: (
-        Float32[torch.Tensor, "num_cameras num_channels height width"]
-        | UInt8[torch.Tensor, "num_cameras num_channels height width"]
-    )
+    images: CameraImagesTensor
     depth_maps: Float32[torch.Tensor, "num_cameras num_depth_channels height width"] | None = None
     timestamps: Float64[torch.Tensor, " num_cameras"]
     camera_intrinsics: Float32[torch.Tensor, "num_cameras 3 3"]
