@@ -39,6 +39,18 @@ class _Double(nn.Module):
         return x * 2
 
 
+class _ModeRecorder(nn.Module):
+    """Return the input, and note whether the module was in training mode."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.training_modes: list[bool] = []
+
+    def forward(self, x: Shaped[torch.Tensor, " num"]) -> Shaped[torch.Tensor, " num"]:
+        self.training_modes.append(self.training)
+        return x
+
+
 class _SplitHead(nn.Module):
     def forward(self, x):
         return x + 1, x - 1
@@ -151,6 +163,21 @@ class TestRunDeploymentInTorch(unittest.TestCase):
         """
         outputs = _run(graphs=_toy_graphs(encoder=nn.Linear(1, 1)))
         self.assertFalse(outputs["plus"].requires_grad)
+
+    def test_the_modules_run_as_they_are(self) -> None:
+        """Test that a run uses the graph modules themselves, in their current mode.
+
+        Input: the toy deployment with an ``encoder`` that notes its mode in ``forward()``, run
+            in training mode and then in eval mode.
+        Expected: the encoder noted one run in each mode, so no run switched it or used a copy.
+        Check: the modes it noted.
+        """
+        encoder = _ModeRecorder()
+        graphs = _toy_graphs(encoder=encoder)
+        _run(graphs=graphs)
+        encoder.eval()
+        _run(graphs=graphs)
+        self.assertEqual(encoder.training_modes, [True, False])
 
     def test_graph_output_arity_is_checked(self) -> None:
         """Test that a graph returning fewer tensors than it declares is rejected, by name.
