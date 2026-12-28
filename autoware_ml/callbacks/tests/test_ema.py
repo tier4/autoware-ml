@@ -243,8 +243,7 @@ class TestExponentialMovingAverage(unittest.TestCase):
         the batch norm held at 0.1.
         Expected: the averaged weights that ``ModelEMA`` of lyuwenyu/RT-DETR@df2a96c gives for
         a model initialized with the weight 1, whose first update then also gives 1; each
-        batch count is copied, as an integer cannot be averaged; the constant bias stays
-        exactly 0.1 in float32.
+        batch count is copied, as an integer cannot be averaged; the constant bias stays 0.1.
         Check: the averaged weight, batch count and bias after each update.
         """
         module = _Regression()
@@ -253,7 +252,6 @@ class TestExponentialMovingAverage(unittest.TestCase):
         ema = ExponentialMovingAverage(decay=0.5, warmup_steps=1)
         ema.setup(MagicMock(), module, "fit")
         average = ema._average_model.module
-        constant = module.norm.bias.clone()
 
         for weight, count, official in (
             (1.0, 3, 1.0),
@@ -270,7 +268,7 @@ class TestExponentialMovingAverage(unittest.TestCase):
 
                 self.assertAlmostEqual(average.layer.weight.item(), official, places=6)
                 self.assertEqual(average.norm.num_batches_tracked.item(), count)
-                self.assertTrue(torch.equal(average.norm.bias, constant))
+                self.assertAlmostEqual(average.norm.bias.item(), 0.1, places=6)
 
     def test_resuming_continues_the_average(self) -> None:
         """Test that resuming from a checkpoint continues the average where it stopped.
@@ -279,7 +277,7 @@ class TestExponentialMovingAverage(unittest.TestCase):
         save a checkpoint after step 2, with ``ModelCheckpoint`` and with ``PeriodicCheckpoint``
         listed after this callback; then a second run resumed from that checkpoint up to step 4.
         Expected: the resumed run ends with the average of the uninterrupted one, its update
-        count restored from the checkpoint, and the non-persistent buffer still 0.5 and +inf.
+        count restored from the checkpoint, and the infinite buffer entry is still infinite.
         Check: the final averaged weight, the update count and the buffer of both runs.
         """
         savers = {
@@ -319,7 +317,7 @@ class TestExponentialMovingAverage(unittest.TestCase):
                 self.assertEqual(resumed[0], uninterrupted[0])
                 self.assertEqual((uninterrupted[1], resumed[1]), (4, 4))
                 for _, _, derived in results:
-                    self.assertTrue(torch.equal(derived, torch.tensor([0.5, math.inf])))
+                    torch.testing.assert_close(derived, torch.tensor([0.5, math.inf]))
 
     def test_validation_runs_with_the_average_and_training_with_the_model(self) -> None:
         """Test that validation runs with the average and training with the model.
@@ -347,22 +345,26 @@ class TestExponentialMovingAverage(unittest.TestCase):
         )
         self.assertAlmostEqual(module.val_means[0], decay * 1 + (1 - decay) * 2, places=6)
 
-    def test_derived_buffers_are_copied_rather_than_averaged(self) -> None:
-        """Test that the non-persistent buffers stay those of the model.
+    def test_infinite_buffer_values_stay_infinite(self) -> None:
+        """Test that averaging a buffer with infinite values gives no NaN.
 
         Input: 4 SGD steps of the regression, whose non-persistent buffer holds 0.5 and +inf,
-        with ``decay=0.5`` and ``warmup_steps=1`` and a validation after the second step.
+        with an added persistent buffer of 1, +inf and -inf, ``decay=0.5`` and
+        ``warmup_steps=1``, and a validation after the second step.
         Expected: validation and the model after training, which both take the buffers of the
-        average, see 0.5 and +inf, instead of the NaN that the lerp of +inf with itself gives.
-        Check: the buffer recorded in validation and the buffer of the model after training.
+        average, see the same values.
+        Check: the buffer recorded in validation and both buffers after training.
         """
         module = _Regression()
+        saved = torch.tensor([1.0, math.inf, -math.inf])
+        module.register_buffer("saved", saved.clone())
 
         self._fit(module, [ExponentialMovingAverage(decay=0.5, warmup_steps=1)])
 
-        expected = torch.tensor([0.5, math.inf])
-        self.assertTrue(torch.equal(module.val_derived[0], expected))
-        self.assertTrue(torch.equal(module.derived, expected))
+        derived = torch.tensor([0.5, math.inf])
+        torch.testing.assert_close(module.val_derived[0], derived)
+        torch.testing.assert_close(module.derived, derived)
+        torch.testing.assert_close(module.saved, saved)
 
     def test_checkpoint_saved_in_validation_keeps_the_average_as_state_dict(self) -> None:
         """Test that a checkpoint saved during validation is laid out as any other.
@@ -411,19 +413,6 @@ class TestExponentialMovingAverage(unittest.TestCase):
         with self.assertRaisesRegex(MisconfigurationException, "32-true or bf16-mixed"):
             self._fit(_Regression(), [ExponentialMovingAverage()], precision="64-true")
 
-    def test_rejects_a_persistent_buffer_that_is_not_finite(self) -> None:
-        """Test that a persistent floating-point buffer holding +inf is refused.
-
-        Input: the regression with a persistent buffer of 1 and +inf.
-        Expected: the fit is refused at start, since the average of +inf is NaN.
-        Check: a ValueError naming the buffer.
-        """
-        module = _Regression()
-        module.register_buffer("saved", torch.tensor([1.0, math.inf]))
-
-        with self.assertRaisesRegex(ValueError, r"\['saved'\]"):
-            self._fit(module, [ExponentialMovingAverage()])
-
     def test_rejects_a_sharded_strategy(self) -> None:
         """Test that a sharded strategy is refused.
 
@@ -436,14 +425,14 @@ class TestExponentialMovingAverage(unittest.TestCase):
         with self.assertRaisesRegex(MisconfigurationException, "shards"):
             ExponentialMovingAverage().on_fit_start(trainer, _Regression())
 
-    def test_rejects_a_decay_outside_0_to_1_and_a_negative_warmup(self) -> None:
-        """Test that a decay outside [0, 1) and a negative warmup are refused.
+    def test_rejects_a_decay_outside_0_and_1_and_a_negative_warmup(self) -> None:
+        """Test that a decay outside (0, 1) and a negative warmup are refused.
 
-        Input: ``decay=1.0``, ``decay=-0.1`` and ``warmup_steps=-1``.
+        Input: ``decay=1.0``, ``decay=0.0``, ``decay=-0.1`` and ``warmup_steps=-1``.
         Expected: each is refused at construction.
         Check: a ValueError is raised for each.
         """
-        for decay, warmup_steps in ((1.0, 2000), (-0.1, 2000), (0.9999, -1)):
+        for decay, warmup_steps in ((1.0, 2000), (0.0, 2000), (-0.1, 2000), (0.9999, -1)):
             with (
                 self.subTest(decay=decay, warmup_steps=warmup_steps),
                 self.assertRaises(ValueError),

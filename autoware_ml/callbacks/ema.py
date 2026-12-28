@@ -43,17 +43,16 @@ class ExponentialMovingAverage(WeightAveraging):
         average = d * average + (1 - d) * weight,  d = decay * (1 - exp(-n / warmup_steps))
 
     with ``d = decay`` when ``warmup_steps`` is 0. One update follows every optimizer step.
-    Parameters and persistent floating-point buffers are averaged; integer and non-persistent
-    buffers are copied from the model.
+    Parameters and floating-point buffers are averaged, integer buffers are copied from the
+    model. An infinite value of a buffer stays infinite.
 
     ``WeightAveraging`` validates with the average, saves it as the ``state_dict`` of a
     checkpoint, with the model weights as ``current_model_state`` to resume from, and copies it
     into the model when training ends.
 
     Fitting fails at start when the model is not float32 (``32-true`` and ``bf16-mixed``
-    precision), when a persistent floating-point buffer is not finite, under a sharded
-    strategy, and when a ``PeriodicCheckpoint`` comes before this callback, since it would save
-    the average before the update of its step.
+    precision), under a sharded strategy, and when a ``PeriodicCheckpoint`` comes before this
+    callback, since it would save the average before the update of its step.
     """
 
     def __init__(
@@ -68,21 +67,20 @@ class ExponentialMovingAverage(WeightAveraging):
             warmup_steps: Time constant of the warmup, in updates; 0 keeps the decay constant.
 
         Raises:
-            ValueError: If ``decay`` is not in [0, 1) or ``warmup_steps`` is negative.
+            ValueError: If ``decay`` is not in (0, 1) or ``warmup_steps`` is negative.
         """
-        if not 0.0 <= decay < 1.0:
-            raise ValueError(f"decay must be in [0, 1), got {decay}.")
+        if not 0.0 < decay < 1.0:
+            raise ValueError(f"decay must be in (0, 1), got {decay}.")
         if warmup_steps < 0:
             raise ValueError(f"warmup_steps must be at least 0, got {warmup_steps}.")
         self.decay = decay
         self.warmup_steps = warmup_steps
         super().__init__(use_buffers=True, multi_avg_fn=self._update)
-        self._derived_buffer_names: list[str] = []
         # Whether the model holds the average, as during validation
         self._swapped = False
 
     def setup(self, trainer: Trainer, pl_module: LightningModule, stage: str) -> None:
-        """Create the average when fitting begins and list the buffers it copies.
+        """Create the average when fitting begins.
 
         Args:
             trainer: The trainer.
@@ -100,13 +98,9 @@ class ExponentialMovingAverage(WeightAveraging):
                     "before the update of its step, list it after."
                 )
         super().setup(trainer, pl_module, stage)
-        saved = pl_module.state_dict().keys()
-        self._derived_buffer_names = [
-            name for name, _ in pl_module.named_buffers() if name not in saved
-        ]
 
     def on_fit_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
-        """Reject the strategies, precisions and buffers the average does not support.
+        """Reject the strategies and precisions the average does not support.
 
         The precision plugin has converted the model at this point, unlike in ``setup``.
 
@@ -117,7 +111,6 @@ class ExponentialMovingAverage(WeightAveraging):
         Raises:
             MisconfigurationException: Under a sharded strategy, or when the model is not
                 float32.
-            ValueError: If a persistent floating-point buffer is not finite.
         """
         if isinstance(trainer.strategy, SHARDED_STRATEGIES):
             raise MisconfigurationException(
@@ -131,52 +124,6 @@ class ExponentialMovingAverage(WeightAveraging):
                 f"{type(self).__name__} averages float32 weights, the model has "
                 f"{sorted(map(str, dtypes))}. Use the 32-true or bf16-mixed precision."
             )
-        derived = set(self._derived_buffer_names)
-        infinite = [
-            name
-            for name, buffer in pl_module.named_buffers()
-            if name not in derived and buffer.is_floating_point() and not buffer.isfinite().all()
-        ]
-        if infinite:
-            raise ValueError(
-                f"The persistent buffers {infinite} are not finite, and their average would be "
-                "NaN. Register them with persistent=False if they are derived from the "
-                "configuration."
-            )
-
-    def on_train_batch_end(
-        self,
-        trainer: Trainer,
-        pl_module: LightningModule,
-        outputs: Any,
-        batch: Any,
-        batch_idx: int,
-    ) -> None:
-        """Update the average after an optimizer step, then copy the derived buffers.
-
-        Args:
-            trainer: The trainer.
-            pl_module: The model.
-            outputs: Outputs of the training step.
-            batch: The batch.
-            batch_idx: Index of the batch.
-        """
-        super().on_train_batch_end(trainer, pl_module, outputs, batch, batch_idx)
-        self._copy_derived_buffers(pl_module)
-
-    @torch.no_grad()
-    def _copy_derived_buffers(self, pl_module: LightningModule) -> None:
-        """Copy the non-persistent buffers of the model into the average.
-
-        They hold values derived from the configuration, where averaging an infinite value
-        would give NaN.
-
-        Args:
-            pl_module: The model.
-        """
-        average = self._average_model.module
-        for name in self._derived_buffer_names:
-            average.get_buffer(name).copy_(pl_module.get_buffer(name))
 
     def on_save_checkpoint(
         self, trainer: Trainer, pl_module: LightningModule, checkpoint: dict[str, Any]
@@ -240,4 +187,6 @@ class ExponentialMovingAverage(WeightAveraging):
             torch._foreach_copy_(averages, weights)
             return
         decay = self.decay_at(int(num_averaged) + 1)
-        torch._foreach_lerp_(averages, weights, 1.0 - decay)
+        # A lerp would compute inf - inf for an infinite value, which is NaN
+        torch._foreach_mul_(averages, decay)
+        torch._foreach_add_(averages, weights, alpha=1.0 - decay)

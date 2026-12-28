@@ -291,8 +291,7 @@ the callbacks and saves the model weights instead. The average holds a second co
 on its device.
 
 Fitting fails at start under a sharded strategy, in a precision other than `32-true` and
-`bf16-mixed`, when a persistent floating-point buffer is not finite, and when a
-`PeriodicCheckpoint` comes before `ema` in the callbacks. Adding `ema` in the base config,
+`bf16-mixed`, and when a `PeriodicCheckpoint` comes before `ema` in the callbacks. Adding `ema` in the base config,
 before `/defaults/preemption`, keeps it first.
 
 ### `logger`
