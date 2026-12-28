@@ -32,7 +32,7 @@ from pydantic import ValidationError
 import torch
 from torch import nn
 
-from autoware_ml.datamodule.data_module import DataLoaderConfig
+from autoware_ml.datamodule.data_module import DataLoaderConfig, DataModule
 from autoware_ml.deployment.backends.tensorrt_engine_runner import TensorRTEngineRunner
 from autoware_ml.deployment.quantization import quantize_model as quantize_script
 from autoware_ml.deployment.quantization.config import QuantizationConfig
@@ -110,7 +110,8 @@ def _data_module(images: Sequence[Float32[torch.Tensor, "1 2 height width"]]) ->
     Returns:
         The data module, which records its calls.
     """
-    datamodule = Mock(validation_dataloader_config=DataLoaderConfig(batch_size=4, shuffle=True))
+    configured = DataLoaderConfig(batch_size=4, shuffle=True, num_workers=3)
+    datamodule = Mock(spec=DataModule, validation_dataloader_config=configured)
     datamodule.build_dataloader.return_value = [_Batch(image) for image in images]
     return datamodule
 
@@ -188,20 +189,21 @@ class TestQuantizeModel(unittest.TestCase):
             calibration samples.
         Expected: a range between 2 and 4 for the first convolution, whose input reaches 2 and
             then 4; the record tables prepared, as the calibration comes first in a deploy; the
-            validation split loaded in order, one sample per batch.
-        Check: the range, the calls that set up the data module and the dataloader settings.
+            validation split loaded in order, one sample per batch, with the configured workers.
+        Check: the range, and the calls of the data module with the dataloader settings.
         """
         self._quantize(("backbone.0",), calibration_samples=2)
 
         amax = self.model.backbone[0].input_quantizer.amax.item()
         self.assertGreater(amax, 2)
         self.assertLessEqual(amax, 4)
+        config = DataLoaderConfig(batch_size=1, shuffle=False, num_workers=3)
         self.assertEqual(
-            self.datamodule.mock_calls[:3],
+            self.datamodule.mock_calls,
             [
                 call.prepare_data(),
                 call.setup("validate"),
-                call.build_dataloader(SplitType.VAL, DataLoaderConfig(batch_size=1, shuffle=False)),
+                call.build_dataloader(SplitType.VAL, config),
             ],
         )
 
