@@ -148,8 +148,9 @@ class ExponentialMovingAverage(WeightAveraging):
         dtypes = {param.dtype for param in pl_module.parameters()}
         if dtypes != {torch.float32}:
             raise MisconfigurationException(
-                f"{type(self).__name__} averages float32 weights, the model has "
-                f"{sorted(map(str, dtypes))}. Use the 32-true, bf16-mixed or 16-mixed precision."
+                f"{type(self).__name__} needs float32 weights, the model has "
+                f"{sorted(map(str, dtypes))}. Use 32-true, or bf16-mixed or 16-mixed, which keep "
+                "the weights in float32."
             )
 
     def on_save_checkpoint(
