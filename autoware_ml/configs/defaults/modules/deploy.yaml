@@ -11,8 +11,8 @@ deploy:
     enabled: true
     workspace_size: 4294967296
     plugin_libraries: []
-  # INT8 quantization before the export. The activation ranges are computed on the first samples
-  # of the validation split.
+  # INT8 quantization before the export. The activation ranges and the corrections of the biases
+  # are computed on the first samples of the validation split.
   quantization:
     # The submodules whose 2D convolutions are quantized, none by default.
     modules: []
