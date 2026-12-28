@@ -49,7 +49,7 @@ def make_sparse_tensor(
 
 
 def make_point(num_points: int, channels: int, device: torch.device, seed: int = 0) -> Point:
-    """Return a two-sample point container, sparsified, on a 64^3 grid."""
+    """Return a two-sample point container, made sparse, on a 64^3 grid."""
     generator = torch.Generator().manual_seed(seed)
     grid_coord = torch.unique(torch.randint(0, 64, (num_points, 3), generator=generator), dim=0)
     count = grid_coord.shape[0]
