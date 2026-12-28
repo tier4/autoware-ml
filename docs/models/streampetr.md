@@ -176,6 +176,7 @@ Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artif
 | `autoware_ml/datamodule/base_dataset.py`                             | Scene grouping of the record table                                             |
 | `autoware_ml/dataclasses/batch/frame_meta.py`                        | Per-frame pose, scene and sample time                                          |
 | `autoware_ml/dataclasses/batch/detection2d.py`                       | 2D boxes padded to `max_num_2d_gt_bboxes`                                      |
+| `autoware_ml/transforms/camera/loading.py`                           | `LoadImagesFromFile` (uint8) and `ConvertImagesToFloat` (float32 in [0, 1])    |
 | `autoware_ml/transforms/camera/annotations2d.py`                     | 2D targets projected from the 3D boxes                                         |
 | `autoware_ml/transforms/camera/permutation.py`                       | `ShuffleCameraOrder`, T4 training only                                         |
 | `autoware_ml/transforms/camera/masking.py`                           | `MaskEgoVehicle`, `BBoxesEgoVehicleFilter`, T4 training only                   |

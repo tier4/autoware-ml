@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from jaxtyping import UInt8
 import torch
 from torchvision.io import ImageReadMode, decode_image
 
@@ -29,8 +30,9 @@ class LoadImagesFromFile(BaseTransform):
     """Load the images of every camera of the sample together with their calibration.
 
     The cameras are stacked along the leading dimension in the order of the image samples. The
-    pixel values are served in unit range by default, which is the range the models and the
-    camera-lidar fusion read.
+    images stay the uint8 they are decoded to, which keeps the transforms on the full-resolution
+    images cheap. The models read float32 images, so :class:`ConvertImagesToFloat` has to run
+    later in the pipeline.
 
     Required keys:
         - image_samples: one record per camera, with the image path and the calibration.
@@ -44,34 +46,27 @@ class LoadImagesFromFile(BaseTransform):
     def __init__(
         self,
         color_type: ImageChannel = ImageChannel.RGB,
-        normalize_to_unit: bool = True,
     ) -> None:
         """Initialize the LoadImagesFromFile transform.
 
         Args:
             color_type: Output color format, only rgb is supported now.
-            normalize_to_unit: Whether to divide pixel values by ``255``.
         """
         super().__init__(probability=None)
         self.color_type = color_type
-        self.normalize_to_unit = normalize_to_unit
 
-    def load_image(self, image_path: str) -> torch.Tensor:
-        """Read one image from disk as a float32 (num_channels, height, width) tensor.
+    def load_image(self, image_path: str) -> UInt8[torch.Tensor, "num_channels height width"]:
+        """Read one image from disk.
 
         Args:
             image_path: Path of the image file.
 
         Returns:
-            torch.Tensor: The image in channel first layout, in unit range when
-              ``normalize_to_unit`` is set and in ``[0, 255]`` otherwise.
+            The uint8 image in channel first layout.
         """
         # The channel orders are named after torchvision's read modes.
         read_mode = ImageReadMode[self.color_type.name]
-        decoded_image = decode_image(image_path, mode=read_mode).to(torch.float32)
-        if self.normalize_to_unit:
-            decoded_image = decoded_image / 255.0
-        return decoded_image
+        return decode_image(image_path, mode=read_mode)
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Load the images of the sample and their calibration.
@@ -112,3 +107,54 @@ class LoadImagesFromFile(BaseTransform):
             noises=None,  # Set once the misalignment augmentation has run
         )
         return model_gt_sample._replace(camera_image_data=camera_image_data)
+
+
+class ConvertImagesToFloat(BaseTransform):
+    """Convert uint8 camera images to float32 images, in unit range by default.
+
+    Required keys:
+        - camera_image_data: the uint8 images of every camera.
+    """
+
+    _required_keys = ["camera_image_data"]
+
+    def __init__(self, normalize_to_unit: bool = True) -> None:
+        """Initialize the ConvertImagesToFloat transform.
+
+        Args:
+            normalize_to_unit: Whether to divide pixel values by ``255``.
+        """
+        super().__init__(probability=None)
+        self.normalize_to_unit = normalize_to_unit
+
+    def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
+        """Convert the images of every camera.
+
+        Args:
+            model_gt_sample: ModelGTSample instance containing uint8 `camera_image_data`.
+
+        Returns:
+            Updated ModelGTSample instance whose images are float32, in unit range when
+            ``normalize_to_unit`` is set and in ``[0, 255]`` otherwise.
+
+        Raises:
+            ValueError: If the images are not uint8, as they may be in unit range already.
+        """
+        # This is checked in the _validate_required_keys()
+        camera_image_data: BaseImages = (
+            model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
+        )
+        images = camera_image_data.images
+        if images.dtype != torch.uint8:
+            raise ValueError(
+                f"ConvertImagesToFloat converts uint8 images, got {images.dtype}. Run it "
+                "once per pipeline, after LoadImagesFromFile."
+            )
+        images = images.to(torch.float32)
+        if self.normalize_to_unit:
+            images.div_(255.0)
+        # model_copy does not validate what it is given, so the copy is validated explicitly.
+        converted_camera_image_data = BaseImages.model_validate(
+            camera_image_data.model_copy(update={"images": images})
+        )
+        return model_gt_sample._replace(camera_image_data=converted_camera_image_data)

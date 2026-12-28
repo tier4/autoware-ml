@@ -105,3 +105,32 @@ def test_detection3d_evaluation_drops_the_boxes_of_ignored_classes(
     config: str, split: str, steps: list[str]
 ) -> None:
     assert any(t.endswith("boxes3d.filters.BBoxesIgnoreIndexFilter") for t in steps)
+
+
+_LOADING = "camera.loading.LoadImagesFromFile"
+_CONVERSION = "camera.loading.ConvertImagesToFloat"
+_CAMERA_PIPELINES = [
+    (config, split, steps)
+    for config, split, steps in _PIPELINES
+    if any(target.endswith(_LOADING) for target in steps)
+]
+
+
+@pytest.mark.parametrize(
+    "config, split, steps", _CAMERA_PIPELINES, ids=[f"{c}:{s}" for c, s, _ in _CAMERA_PIPELINES]
+)
+def test_loaded_images_are_converted_to_float_once(
+    config: str, split: str, steps: list[str]
+) -> None:
+    """Test that every pipeline converts the uint8 images it loads.
+
+    Input: every pipeline an experiment config writes that loads images.
+    Expected: one conversion after the loading, since the models read float32 images. The T4
+    pipelines convert after the last resize, so only the cropped pixels are converted.
+    """
+    (loading,) = [i for i, target in enumerate(steps) if target.endswith(_LOADING)]
+    (conversion,) = [i for i, target in enumerate(steps) if target.endswith(_CONVERSION)]
+    assert loading < conversion
+    if "/t4dataset/" in config:
+        resizes = [i for i, target in enumerate(steps) if ".camera.resize." in target]
+        assert all(resize < conversion for resize in resizes)

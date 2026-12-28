@@ -80,6 +80,8 @@ datasets:
 
           filter_attributes: ${filter_attributes}
 
+        # The images stay uint8 until ConvertImagesToFloat: resizing full-resolution float images
+        # takes about twice the loading time.
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
 
@@ -109,6 +111,9 @@ datasets:
           bottom_crop_ratio_range: [0.0, 0.0]
           random_horizontal_flip: true
           training: true
+
+        - _target_: autoware_ml.transforms.camera.loading.ConvertImagesToFloat
+          _convert_: all
 
         # The frame pose folds the augmentation, so the temporal memory sees one world.
         - _target_: autoware_ml.transforms.camera_lidar.geometry.GlobalRotScaleTrans
@@ -169,6 +174,9 @@ datasets:
           resize_range: 0.02
           bottom_crop_ratio_range: [0.0, 0.0]
           training: false
+
+        - _target_: autoware_ml.transforms.camera.loading.ConvertImagesToFloat
+          _convert_: all
 
         - _target_: autoware_ml.transforms.boxes3d.filters.BBoxesIgnoreIndexFilter
           _convert_: all

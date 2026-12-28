@@ -18,13 +18,15 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
 import torch
 from torchvision.io import write_png
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.dataclasses.geometry.images import ImageSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
-from autoware_ml.transforms.camera.loading import LoadImagesFromFile
+from autoware_ml.transforms.camera.loading import ConvertImagesToFloat, LoadImagesFromFile
+from autoware_ml.transforms.camera.resize import ResizeCropFlipRotImage
 from autoware_ml.types.geometry import ImageChannel
 
 # Red varies along the rows only and green along the columns only, so a vertical flip, a
@@ -108,29 +110,20 @@ class TestLoadImagesFromFile(unittest.TestCase):
             segmentation3d_gt_sample=None,
         )
 
-    def expected_images(self, camera_names: list[str], normalize_to_unit: bool) -> torch.Tensor:
-        """Build the float32 tensor the loader must serve for the cameras, in the given order.
+    def expected_images(self, camera_names: list[str]) -> torch.Tensor:
+        """Build the uint8 tensor the loader must serve for the cameras, in the given order.
 
         Args:
             camera_names: Names of the cameras in loading order.
-            normalize_to_unit: Whether the loader divides the pixels by 255.
 
         Returns:
-            torch.Tensor: float32 (num_cameras, 3, IMAGE_HEIGHT, IMAGE_WIDTH) expected images.
+            torch.Tensor: uint8 (num_cameras, 3, IMAGE_HEIGHT, IMAGE_WIDTH) expected images.
         """
-        pixels = torch.stack(
-            [build_image_pixels(self.camera_markers[name]) for name in camera_names]
-        ).to(torch.float32)
-        if normalize_to_unit:
-            return pixels / 255.0
-        return pixels
+        return torch.stack([build_image_pixels(self.camera_markers[name]) for name in camera_names])
 
-    def test_defaults_serve_rgb_images_in_unit_range(self) -> None:
-        """Test that the defaults load rgb images divided by 255 in sample order."""
-        transform = LoadImagesFromFile()
-
-        self.assertEqual(transform.color_type, ImageChannel.RGB)
-        self.assertTrue(transform.normalize_to_unit)
+    def test_defaults_serve_rgb_images(self) -> None:
+        """Test that the defaults load rgb images."""
+        self.assertEqual(LoadImagesFromFile().color_type, ImageChannel.RGB)
 
     def test_missing_image_samples_key(self) -> None:
         """Test that missing 'image_samples' raises KeyError."""
@@ -150,19 +143,16 @@ class TestLoadImagesFromFile(unittest.TestCase):
             [self.build_image_sample("camera0"), self.build_image_sample("camera1")]
         )
 
-        output = LoadImagesFromFile(normalize_to_unit=False)(sample)
+        output = LoadImagesFromFile()(sample)
 
         assert output.camera_image_data is not None
         camera_image_data = output.camera_image_data
         self.assertIsInstance(camera_image_data, BaseImages)
         self.assertEqual(camera_image_data.camera_names, ["camera0", "camera1"])
         self.assertEqual(camera_image_data.images.shape, (2, 3, IMAGE_HEIGHT, IMAGE_WIDTH))
-        self.assertEqual(camera_image_data.images.dtype, torch.float32)
+        self.assertEqual(camera_image_data.images.dtype, torch.uint8)
         self.assertTrue(
-            torch.equal(
-                camera_image_data.images,
-                self.expected_images(["camera0", "camera1"], normalize_to_unit=False),
-            )
+            torch.equal(camera_image_data.images, self.expected_images(["camera0", "camera1"]))
         )
         self.assertEqual(camera_image_data.timestamps.shape, (2,))
         self.assertEqual(camera_image_data.timestamps.dtype, torch.float64)
@@ -176,54 +166,96 @@ class TestLoadImagesFromFile(unittest.TestCase):
         """Test that the channels are served as rgb in (channel, height, width) layout."""
         sample = self.build_model_gt_sample([self.build_image_sample("camera0")])
 
-        output = LoadImagesFromFile(normalize_to_unit=False)(sample)
+        output = LoadImagesFromFile()(sample)
 
         assert output.camera_image_data is not None
         image = output.camera_image_data.images[0]
-        expected_red = ROW_GRADIENT.to(torch.float32).view(IMAGE_HEIGHT, 1)
-        expected_green = COLUMN_GRADIENT.to(torch.float32).view(1, IMAGE_WIDTH)
+        expected_red = ROW_GRADIENT.view(IMAGE_HEIGHT, 1)
+        expected_green = COLUMN_GRADIENT.view(1, IMAGE_WIDTH)
         # Channel 0 is red: a vertical gradient, constant along every row.
         self.assertTrue(torch.equal(image[0], expected_red.expand(IMAGE_HEIGHT, IMAGE_WIDTH)))
         # Channel 1 is green: a horizontal gradient, constant along every column.
         self.assertTrue(torch.equal(image[1], expected_green.expand(IMAGE_HEIGHT, IMAGE_WIDTH)))
         # Channel 2 is blue: the uniform marker of camera0.
-        self.assertTrue(torch.equal(image[2], torch.full((IMAGE_HEIGHT, IMAGE_WIDTH), 10.0)))
+        self.assertTrue(torch.all(image[2] == 10))
         # A bgr load, a flip along either axis or a transposed load would not match.
         self.assertFalse(torch.equal(image, image.flip(0)))
         self.assertFalse(torch.equal(image, image.flip(1)))
         self.assertFalse(torch.equal(image, image.flip(2)))
         self.assertNotEqual(image.shape, image.transpose(1, 2).shape)
 
-    def test_normalize_to_unit(self) -> None:
-        """Test that pixel values are divided by 255 only when requested."""
-        sample = self.build_model_gt_sample(
-            [self.build_image_sample("camera0"), self.build_image_sample("camera1")]
-        )
+    def test_conversion_divides_by_255_only_when_requested(self) -> None:
+        """Test the pixels ConvertImagesToFloat serves with and without normalize_to_unit.
 
-        normalized = LoadImagesFromFile(normalize_to_unit=True)(sample)
-        raw = LoadImagesFromFile(normalize_to_unit=False)(sample)
-
-        assert normalized.camera_image_data is not None
-        assert raw.camera_image_data is not None
-        self.assertEqual(normalized.camera_image_data.images.dtype, torch.float32)
-        self.assertEqual(raw.camera_image_data.images.dtype, torch.float32)
-        self.assertTrue(
-            torch.equal(
-                normalized.camera_image_data.images,
-                self.expected_images(["camera0", "camera1"], normalize_to_unit=True),
+        Input: the uint8 images of two cameras whose gradients span [0, 255].
+        Expected: float32 images in [0, 1] by default, and the decoded values with
+        normalize_to_unit off.
+        """
+        sample = LoadImagesFromFile()(
+            self.build_model_gt_sample(
+                [self.build_image_sample("camera0"), self.build_image_sample("camera1")]
             )
         )
-        self.assertTrue(
-            torch.equal(
-                raw.camera_image_data.images,
-                self.expected_images(["camera0", "camera1"], normalize_to_unit=False),
-            )
+        pixels = self.expected_images(["camera0", "camera1"]).to(torch.float32)
+
+        normalized = ConvertImagesToFloat()(sample).camera_image_data
+        raw = ConvertImagesToFloat(normalize_to_unit=False)(sample).camera_image_data
+
+        assert normalized is not None
+        assert raw is not None
+        self.assertEqual(normalized.images.dtype, torch.float32)
+        self.assertEqual(raw.images.dtype, torch.float32)
+        self.assertTrue(torch.equal(normalized.images, pixels / 255.0))
+        self.assertTrue(torch.equal(raw.images, pixels))
+        self.assertEqual(normalized.images.max().item(), 1.0)
+
+    def test_converting_float_images_raises(self) -> None:
+        """Test that images are never divided by 255 twice.
+
+        Input: images ConvertImagesToFloat already converted.
+        Expected: ValueError from a second ConvertImagesToFloat.
+        """
+        sample = ConvertImagesToFloat()(
+            LoadImagesFromFile()(self.build_model_gt_sample([self.build_image_sample("camera0")]))
         )
-        # The gradients span the full uint8 range, so the unit range is pinned at both ends.
-        self.assertEqual(normalized.camera_image_data.images.min().item(), 0.0)
-        self.assertEqual(normalized.camera_image_data.images.max().item(), 1.0)
-        self.assertEqual(raw.camera_image_data.images.min().item(), 0.0)
-        self.assertEqual(raw.camera_image_data.images.max().item(), 255.0)
+        with self.assertRaisesRegex(ValueError, "float32"):
+            ConvertImagesToFloat()(sample)
+
+    def test_uint8_augmentation_matches_the_float_one(self) -> None:
+        """Test that the image augmentation of uint8 images matches the one of float images.
+
+        Input: one camera image resized, cropped, flipped and rotated with the same draw as
+        uint8 and as float32.
+        Expected: uint8 images stay uint8 through the augmentation, the calibration is the same,
+        and the converted pixels differ by the rounding only: at most one level for the two
+        passes of the resize and one for the rotation.
+        """
+        sample = LoadImagesFromFile()(
+            self.build_model_gt_sample([self.build_image_sample("camera0")])
+        )
+        images, intrinsics = [], []
+        for converted_first in (True, False):
+            augment = ResizeCropFlipRotImage(
+                target_size=(3, 4),
+                resize_range=(0.8, 0.8),
+                bottom_crop_ratio_range=(0.0, 0.0),
+                rotation_range=(10.0, 10.0),
+                random_horizontal_flip=True,
+                training=True,
+            )
+            np.random.seed(0)
+            output = augment(ConvertImagesToFloat()(sample) if converted_first else sample)
+            assert output.camera_image_data is not None
+            if not converted_first:
+                self.assertEqual(output.camera_image_data.images.dtype, torch.uint8)
+                output = ConvertImagesToFloat()(output)
+                assert output.camera_image_data is not None
+            images.append(output.camera_image_data.images)
+            intrinsics.append(output.camera_image_data.augmented_camera_intrinsics)
+
+        self.assertTrue(torch.equal(*intrinsics))
+        self.assertGreater(images[0].max().item(), 0.5)
+        self.assertLessEqual((images[0] - images[1]).abs().max().item(), 2.0 / 255.0)
 
     def test_metadata_carried_over(self) -> None:
         """Test that the calibration metadata of the sample is carried over."""

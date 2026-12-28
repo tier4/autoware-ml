@@ -60,6 +60,9 @@ datasets:
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
 
+        - _target_: autoware_ml.transforms.camera.loading.ConvertImagesToFloat
+          _convert_: all
+
         # The reference nuScenes recipe: resize by 0.47-0.625 into 320x800 with a random flip.
         - _target_: autoware_ml.transforms.camera.resize.ResizeCropFlipRotImage
           _convert_: all
@@ -101,6 +104,9 @@ datasets:
           max_absolute_speed: 150.0 # m/s, 540 km/h
 
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
+          _convert_: all
+
+        - _target_: autoware_ml.transforms.camera.loading.ConvertImagesToFloat
           _convert_: all
 
         - _target_: autoware_ml.transforms.camera.resize.ResizeCropFlipRotImage

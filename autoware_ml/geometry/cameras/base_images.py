@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from jaxtyping import Bool, Float32, Float64, Int64
+from jaxtyping import Bool, Float32, Float64, Int64, UInt8
 from pydantic import BaseModel, ConfigDict, model_validator
 import torch
 
@@ -56,7 +56,8 @@ class BaseImages(BaseModel):
     ``model_copy(update=...)`` and hands it back to the caller.
 
     Attributes:
-        images: Images in Tensor to represent images for a sample.
+        images: Images in Tensor to represent images for a sample. Either float32, or uint8
+        in ``[0, 255]`` until ``ConvertImagesToFloat`` has run.
         depth_maps: Tensor holding the channels the points projected onto each image carry,
         for example their depth and their intensity. None when the points have not been
         projected onto the images.
@@ -101,7 +102,10 @@ class BaseImages(BaseModel):
         revalidate_instances="always",
     )
 
-    images: Float32[torch.Tensor, "num_cameras num_channels height width"]
+    images: (
+        Float32[torch.Tensor, "num_cameras num_channels height width"]
+        | UInt8[torch.Tensor, "num_cameras num_channels height width"]
+    )
     depth_maps: Float32[torch.Tensor, "num_cameras num_depth_channels height width"] | None = None
     timestamps: Float64[torch.Tensor, " num_cameras"]
     camera_intrinsics: Float32[torch.Tensor, "num_cameras 3 3"]

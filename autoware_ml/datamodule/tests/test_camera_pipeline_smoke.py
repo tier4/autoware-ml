@@ -40,7 +40,7 @@ from autoware_ml.datamodule.tests.corpus import SCENE, write_corpus
 from autoware_ml.transforms.base import TransformsCompose
 from autoware_ml.transforms.camera.distortion import UndistortImage
 from autoware_ml.transforms.camera.resize import CropAndScale, ResizeCropFlipRotImage
-from autoware_ml.transforms.camera.loading import LoadImagesFromFile
+from autoware_ml.transforms.camera.loading import ConvertImagesToFloat, LoadImagesFromFile
 from autoware_ml.transforms.camera_lidar.camera_lidar import (
     Affine,
     AxisActivation,
@@ -153,6 +153,7 @@ class TestCameraPipelineSmoke(unittest.TestCase):
                     bottom_crop_ratio_range=[0.0, 0.0],
                     training=True,
                 ),
+                ConvertImagesToFloat(),
                 GlobalRotScaleTrans(
                     yaw_rot_range=(-0.2, 0.2),
                     scale_ratio_range=(0.95, 1.05),
@@ -177,6 +178,7 @@ class TestCameraPipelineSmoke(unittest.TestCase):
         transforms = TransformsCompose(
             pipeline=[
                 LoadImagesFromFile(),
+                ConvertImagesToFloat(),
                 LoadPointsFromFile(use_dim=(0, 1, 2, 3)),
                 CropBoxInner(crop_box=EGO_BOX),
                 UndistortImage(alpha=0.0),
@@ -221,6 +223,7 @@ class TestCameraPipelineSmoke(unittest.TestCase):
         transforms = TransformsCompose(
             pipeline=[
                 LoadImagesFromFile(),
+                ConvertImagesToFloat(),
                 LoadPointsFromFile(use_dim=(0, 1, 2, 3)),
                 LidarCameraFusion(max_depth=128.0, dilation_size=1),
             ]

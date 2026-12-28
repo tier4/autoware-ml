@@ -51,7 +51,7 @@ from enum import StrEnum
 from functools import partial
 from typing import NamedTuple
 
-from jaxtyping import Float32
+from jaxtyping import Float32, UInt8
 import numpy as np
 import torch
 from torch import Tensor
@@ -79,7 +79,8 @@ class ImageSpaceTransform(BaseTransform):
     @staticmethod
     def _apply_image_transform_to_camera_data(
         camera_image_data: BaseImages,
-        images: Float32[Tensor, "num_cameras num_channels height width"],
+        images: Float32[Tensor, "num_cameras num_channels height width"]
+        | UInt8[Tensor, "num_cameras num_channels height width"],
         image_transforms: Float32[Tensor, "num_cameras 3 3"],
     ) -> BaseImages:
         """Rebuild camera image data whose pixels were remapped by a 2D affine.
@@ -141,7 +142,8 @@ class ImageSpaceTransform(BaseTransform):
     def apply_image_transform_to_sample(
         model_gt_sample: ModelGTSample,
         camera_image_data: BaseImages,
-        images: Float32[Tensor, "num_cameras num_channels height width"],
+        images: Float32[Tensor, "num_cameras num_channels height width"]
+        | UInt8[Tensor, "num_cameras num_channels height width"],
         image_transforms: Float32[Tensor, "num_cameras 3 3"],
     ) -> ModelGTSample:
         """Rebuild a sample whose camera pixels were remapped by a 2D affine.
@@ -767,7 +769,9 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
     def _augment_images(
         self, camera_image_data: BaseImages, parameters: Sequence[ImageAugmentationParameters]
     ) -> tuple[
-        Float32[Tensor, "num_cameras num_channels height width"], Float32[Tensor, "num_cameras 3 3"]
+        Float32[Tensor, "num_cameras num_channels height width"]
+        | UInt8[Tensor, "num_cameras num_channels height width"],
+        Float32[Tensor, "num_cameras 3 3"],
     ]:
         """Augment every camera image by its given augmentation.
 
@@ -855,9 +859,13 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
 
     def apply_augmentation(
         self,
-        image: Float32[Tensor, "num_channels height width"],
+        image: Float32[Tensor, "num_channels height width"]
+        | UInt8[Tensor, "num_channels height width"],
         parameters: ImageAugmentationParameters,
-    ) -> tuple[Float32[Tensor, "num_channels height width"], Float32[Tensor, "3 3"]]:
+    ) -> tuple[
+        Float32[Tensor, "num_channels height width"] | UInt8[Tensor, "num_channels height width"],
+        Float32[Tensor, "3 3"],
+    ]:
         """Apply the sampled augmentation to a single camera image.
 
         Args:

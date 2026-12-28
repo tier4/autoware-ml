@@ -27,8 +27,8 @@ from autoware_ml.preprocessing.data_preprocessor_modules import DataPreprocessor
 class BatchNormalizeImages(DataPreprocessorModule):
     """Standardize every channel of the collated ``(B, N, C, H, W)`` images.
 
-    The images and the statistics are in [0, 1], as ``LoadImagesFromFile(normalize_to_unit=True)``
-    serves the images; the ImageNet statistics in that range are ``[0.485, 0.456, 0.406]`` and
+    The images and the statistics are in [0, 1], as ``ConvertImagesToFloat`` serves the images
+    by default; the ImageNet statistics in that range are ``[0.485, 0.456, 0.406]`` and
     ``[0.229, 0.224, 0.225]``. The layer normalizes in training and in evaluation alike. Placed
     first in ``data_preprocessor.preprocessor_modules``, it shows the later modules what the
     runtime feeds a deployed graph that takes normalized images.

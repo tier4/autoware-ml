@@ -191,6 +191,18 @@ class TestImageGTBatchCollate(ImageGTBatchTestCase):
             self.assertTrue(torch.equal(batch.lidar2images[index], sample.lidar2images))
             self.assertTrue(torch.equal(batch.lidar2cams[index], sample.lidar2cams))
 
+    def test_uint8_images_raise(self) -> None:
+        """
+        Input: one float32 sample and one whose images are still uint8.
+        Expected: collating raises, since the models would read 0-255 pixels as unit range.
+        Check: the ValueError names the transform that converts them.
+        """
+        uint8_sample = self.samples[1].model_copy(
+            update={"images": self.samples[1].images.to(torch.uint8)}
+        )
+        with self.assertRaisesRegex(ValueError, "ConvertImagesToFloat"):
+            ImageGTBatch.collate_gt_samples([self.samples[0], uint8_sample])
+
     def test_mismatched_camera_counts_raise(self) -> None:
         """
         Input: a two-camera sample next to a three-camera sample.
