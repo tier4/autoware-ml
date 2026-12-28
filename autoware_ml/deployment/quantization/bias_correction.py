@@ -61,7 +61,7 @@ def correct_biases(
             output: Its output.
 
         Returns:
-            The output without its mean error, as the layers behind will read it.
+            The output without its mean error, for the layers behind.
         """
         # The original class computes the layer without its quantizers.
         error = (output - layer.original_cls.forward(layer, *args)).mean(dim=(0, 2, 3))

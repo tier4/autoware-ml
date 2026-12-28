@@ -395,7 +395,7 @@ class TestQuantizeModel(unittest.TestCase):
             fp16. The calibration image is 32 times the tested one, which makes the steps coarse,
             and comes from the CPU, as from a dataloader.
         Expected: an engine that gives the outputs of the quantized model. In floating point they
-            are 0.010 away on average.
+            are about 0.01 away on average.
         Check: the mean difference of the outputs.
         """
         self.model.cuda()
