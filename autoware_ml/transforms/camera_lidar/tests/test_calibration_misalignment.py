@@ -69,6 +69,16 @@ def _build_sample(num_cameras: int) -> ModelGTSample:
     )
 
 
+def _with_noise(sample: ModelGTSample) -> ModelGTSample:
+    """Perturb every camera of ``sample`` by a 0.3 m shift along y, recorded in ``noises``."""
+    camera_image_data = sample.camera_image_data
+    noise = torch.eye(4).repeat(camera_image_data.lidar2cams.shape[0], 1, 1)
+    noise[:, 1, 3] = 0.3
+    return sample._replace(
+        camera_image_data=camera_image_data.apply_camera_frame_noises(noise, None)
+    )
+
+
 def _homogeneous(
     intrinsics: Float32[Tensor, "num_cameras 3 3"],
 ) -> Float32[Tensor, "num_cameras 4 4"]:
@@ -257,6 +267,50 @@ class TestCalibrationMisalignmentTransform(unittest.TestCase):
                 torch.full((2,), CalibrationStatus.MISCALIBRATED.value, dtype=torch.int64),
             )
         )
+
+    def test_skip_keeps_an_earlier_noise_miscalibrated(self) -> None:
+        """Test that a skipped augmentation keeps a sample with an earlier noise miscalibrated.
+
+        Input: a sample whose cameras already carry a noise, as after a camera error of
+        ``SensorCalibrationError``, and the augmentation with probability 0.
+        Expected: extrinsics and noise unchanged, every camera miscalibrated.
+        Check: the matrices exactly and the statuses.
+        """
+        sample = _with_noise(self.sample)
+        original = sample.camera_image_data
+        transform = CalibrationMisalignment(probability=0.0, activate=AxisActivation(roll=True))
+
+        output = transform(sample).camera_image_data
+
+        torch.testing.assert_close(output.lidar2cams, original.lidar2cams, rtol=0.0, atol=0.0)
+        torch.testing.assert_close(output.noises, original.noises, rtol=0.0, atol=0.0)
+        self.assertTrue(
+            torch.equal(
+                output.calibration_statuses,
+                torch.full((2,), CalibrationStatus.MISCALIBRATED.value, dtype=torch.int64),
+            )
+        )
+
+    def test_noise_composes_with_an_earlier_noise(self) -> None:
+        """Test that an applied noise is composed with the noise already in the sample.
+
+        Input: a sample whose cameras already carry a noise ``N`` (a 0.3 m shift along y) and
+        the roll augmentation with probability 1.
+        Expected: ``noises`` equals ``M @ N``, where ``M`` is this augmentation's noise, so
+        ``inv(noises) @ lidar2cams`` is the extrinsics before either noise.
+        Check: the recovered extrinsics within float32 tolerance, and that the stored noise is
+        not the earlier one alone.
+        """
+        sample = _with_noise(self.sample)
+        earlier_noises = sample.camera_image_data.noises.clone()
+
+        output = self.roll_transform(sample).camera_image_data
+
+        torch.testing.assert_close(
+            torch.linalg.inv(output.noises) @ output.lidar2cams,
+            self.sample.camera_image_data.lidar2cams,
+        )
+        self.assertFalse(torch.allclose(output.noises, earlier_noises))
 
     def test_input_sample_is_not_mutated(self) -> None:
         original_lidar2cams = self.sample.camera_image_data.lidar2cams.clone()

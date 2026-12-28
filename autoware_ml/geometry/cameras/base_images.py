@@ -85,10 +85,14 @@ class BaseImages(BaseModel):
         Note that a non-affine image transform, such as the undistortion applied by
         ``UndistortImage``, is not composed into it, so it describes the augmentations
         alone rather than the full raw-image-to-augmented-image mapping.
-        noises: Per-camera 4x4 homogeneous perturbation applied to ``lidar2cams`` by the
-        calibration-misalignment augmentation, ``None`` when no perturbation was applied.
-        calibration_statuses: Per-camera ``CalibrationStatus`` value written by the
-        calibration-misalignment augmentation, ``None`` until it has run.
+        noises: Per-camera 4x4 homogeneous perturbation applied to ``lidar2cams`` in the
+        camera frame, by ``CalibrationMisalignment`` or by a camera error of
+        ``SensorCalibrationError``; when both ran it is their composition, so
+        ``inv(noises) @ lidar2cams`` is always the extrinsics without any of them. ``None``
+        when no perturbation was applied.
+        calibration_statuses: Per-camera ``CalibrationStatus`` value written by
+        ``CalibrationMisalignment``, ``None`` until it has run. A camera error of
+        ``SensorCalibrationError`` marks statuses that are already there miscalibrated.
     """
 
     # ``revalidate_instances`` makes ``model_validate`` re-run the field validation on an
@@ -296,6 +300,50 @@ class BaseImages(BaseModel):
                     "lidar2images": compose_lidar2images(
                         self.augmented_camera_intrinsics, augmented_lidar2cam
                     ),
+                }
+            )
+        )
+
+    def apply_camera_frame_noises(
+        self,
+        noises: Float32[torch.Tensor, "num_cameras 4 4"],
+        calibration_statuses: Int64[torch.Tensor, " num_cameras"] | None,
+    ) -> BaseImages:
+        """
+        Compose a per-camera noise into the extrinsics and refresh the projections.
+
+        The noise acts in the camera frame, ``T_noisy = T_noise @ T_lidar2cam``, so an
+        x-translation shifts projected points along the camera's x-axis; it is the counterpart of
+        ``update_lidar_transformation_matrices``, which composes on the LiDAR side.
+        ``lidar2images`` is rebuilt from ``augmented_camera_intrinsics`` so it stays consistent
+        with any image-space augmentation that already ran. When the container already holds
+        ``noises``, the stored noise becomes ``noise @ old_noise``, so
+        ``inv(noises) @ lidar2cams`` still gives the extrinsics without any noise.
+
+        Args:
+            noises: Per-camera 4x4 noise transforms.
+            calibration_statuses: Per-camera status stored with the noise, ``None`` for a
+                container that carries no statuses.
+
+        Returns:
+            A new BaseImages holding the perturbed extrinsics. The instance it is built from is
+            left untouched.
+
+        Raises:
+            ValidationError: If the updated tensors do not match the field annotations.
+        """
+        noisy_lidar2cams = noises @ self.lidar2cams
+        total_noises = noises if self.noises is None else noises @ self.noises
+        # model_copy does not validate what it is given, so the copy is validated explicitly.
+        return BaseImages.model_validate(
+            self.model_copy(
+                update={
+                    "lidar2cams": noisy_lidar2cams,
+                    "lidar2images": compose_lidar2images(
+                        self.augmented_camera_intrinsics, noisy_lidar2cams
+                    ),
+                    "noises": total_noises,
+                    "calibration_statuses": calibration_statuses,
                 }
             )
         )
