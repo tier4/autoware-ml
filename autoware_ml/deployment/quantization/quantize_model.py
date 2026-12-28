@@ -27,6 +27,7 @@ from torch import nn
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.datamodule.data_module import DataModule
+from autoware_ml.deployment.quantization.bias_correction import correct_biases
 from autoware_ml.deployment.quantization.config import QuantizationConfig
 from autoware_ml.deployment.quantization.histogram_mse_calibrator import HistogramMseCalibrator
 from autoware_ml.models.module_base_model import ModuleBaseModel
@@ -39,8 +40,9 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
     """Quantize the input and the weight of the configured convolutions to INT8, in place.
 
     The model then computes with rounded values, and its ONNX export carries each scale in a
-    ``QuantizeLinear`` / ``DequantizeLinear`` pair. The export works with ``dynamo: false`` only,
-    and scales in fp16 need opset 19.
+    ``QuantizeLinear`` / ``DequantizeLinear`` pair. The biases of the convolutions take back the
+    shift that the rounding gives their outputs. The export works with ``dynamo: false`` only, and
+    scales in fp16 need opset 19.
 
     Args:
         model: The model with its trained weights, in eval mode.
@@ -71,6 +73,8 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
             {"quantizer_name": f"{name}.input_quantizer", "cfg": activation},
             {"quantizer_name": f"{name}.weight_quantizer", "cfg": weight},
         ]
+        if layer.bias is None:  # correct_biases() writes to it
+            layer.bias = nn.Parameter(layer.weight.new_zeros(layer.out_channels))
 
     def run_calibration(model: ModuleBaseModel) -> None:
         """Run the calibration samples through the model.
@@ -90,6 +94,9 @@ def quantize_model(model: ModuleBaseModel, cfg: QuantizationConfig, datamodule: 
                 f"The calibration samples give '{name}' no input other than zero. Leave the layer "
                 "out of deploy.quantization.modules, or calibrate on other samples."
             )
+    correct_biases(
+        model, layers.values(), calibration_batches(model, cfg.calibration_samples, datamodule)
+    )
     logger.info("Quantized %d convolutions to INT8: %s", len(layers), ", ".join(layers))
 
 

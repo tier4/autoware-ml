@@ -207,6 +207,10 @@ weight. The exported ONNX carries them as the scales of `QuantizeLinear` / `Dequ
 pairs. The checkpoint stays as it is, so a deploy with other modules or samples starts from the
 same `--weights`.
 
+The rounding also shifts the outputs of a 2D convolution, most of all where many cells hold the same
+value, as the empty cells of a BEV grid do. The deploy therefore runs the samples a second time,
+measures the mean error of every output channel and takes it back through the bias.
+
 The layers that stay in floating point follow `deploy.onnx.precision`. Combine INT8 with
 `fp16`: with `fp32` they take back what the INT8 layers save. fp16 scales need `opset_version`
 19 or later. The export needs the TorchScript exporter (`dynamo: false`), because the other one

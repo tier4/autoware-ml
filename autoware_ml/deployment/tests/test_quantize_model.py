@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
@@ -63,11 +64,11 @@ class _Batch:
 
 
 class _Model(L.LightningModule):
-    """Two convolutions, a transposed convolution and a linear head, all of them in use."""
+    """Two convolutions, the first without a bias, a transposed one and a linear head."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.backbone = nn.Sequential(nn.Conv2d(2, 4, 3), nn.ReLU(), nn.Conv2d(4, 5, 3))
+        self.backbone = nn.Sequential(nn.Conv2d(2, 4, 3, bias=False), nn.ReLU(), nn.Conv2d(4, 5, 3))
         self.neck = nn.ConvTranspose2d(5, 3, 2, stride=2)
         self.head = nn.Linear(3, 2)
         self.auxiliary = nn.Conv2d(2, 2, 1)
@@ -190,6 +191,7 @@ class TestQuantizeModel(unittest.TestCase):
         Expected: a range between 2 and 4 for the first convolution, whose input reaches 2 and
             then 4; the record tables prepared, as the calibration comes first in a deploy; the
             validation split loaded in order, one sample per batch, with the configured workers.
+            All of it twice, for the ranges and for the biases.
         Check: the range, and the calls of the data module with the dataloader settings.
         """
         self._quantize(("backbone.0",), calibration_samples=2)
@@ -200,7 +202,8 @@ class TestQuantizeModel(unittest.TestCase):
         config = DataLoaderConfig(batch_size=1, shuffle=False, num_workers=3)
         self.assertEqual(
             self.datamodule.mock_calls,
-            [
+            2
+            * [
                 call.prepare_data(),
                 call.setup("validate"),
                 call.build_dataloader(SplitType.VAL, config),
@@ -233,6 +236,53 @@ class TestQuantizeModel(unittest.TestCase):
 
         self.assertIs(type(self.model.backbone[0]), nn.Conv2d)
         self.assertEqual(self.datamodule.mock_calls, [])
+
+    def test_the_rounding_errors_of_equal_cells_do_not_shift_the_output(self) -> None:
+        """Test that the biases take the mean rounding errors of several layers in a row.
+
+        Input: an image whose cells are equal but for a corner of large values, which make the
+            steps coarse, and three quantized convolutions.
+        Expected: the mean output of the model in floating point, up to 0.001. With the trained
+            biases it is more than 0.005 away.
+        Check: the largest difference over the output channels, for both.
+        """
+        image = torch.tensor([0.3, 0.5]).view(1, 2, 1, 1).repeat(1, 1, 32, 32)
+        image[:, :, :8, :8] = 40 * torch.rand(1, 2, 8, 8)
+        self.datamodule = _data_module([image])
+        layers = [self.model.backbone[0], self.model.backbone[2], self.model.neck]
+        trained = [deepcopy(layer.bias) for layer in layers]
+        expected = self.model(2 * image).mean(dim=(0, 1, 2))
+
+        self._quantize(("backbone", "neck"), calibration_samples=1)
+
+        corrected = self.model(2 * image).mean(dim=(0, 1, 2))
+        for layer, bias in zip(layers, trained, strict=True):
+            layer.bias = bias
+        shifted = self.model(2 * image).mean(dim=(0, 1, 2))
+        self.assertLess((corrected - expected).abs().max().item(), 0.001)
+        self.assertGreater((shifted - expected).abs().max().item(), 0.005)
+
+    def test_every_sample_counts_the_same_in_a_bias(self) -> None:
+        """Test that the bias takes the mean of the errors of the samples.
+
+        Input: two images, one of them with values that are 32 times as large.
+        Expected: mean errors of the layer that cancel out between the two, and are not zero.
+        Check: the error of the first image against the one of the second with the other sign, and
+            its size.
+        """
+        inputs = [2 * self.image, 64 * self.image]
+        self.datamodule = _data_module([self.image, 32 * self.image])
+        layer = self.model.backbone[0]
+        expected = [layer(image).mean(dim=(0, 2, 3)) for image in inputs]
+
+        self._quantize(("backbone.0",), calibration_samples=2)
+
+        first, second = (
+            layer(image).mean(dim=(0, 2, 3)) - output
+            for image, output in zip(inputs, expected, strict=True)
+        )
+        torch.testing.assert_close(first, -second, rtol=0, atol=1e-5)
+        self.assertGreater(first.abs().max().item(), 1e-3)
 
     def test_too_few_validation_samples_are_refused(self) -> None:
         """Test that a calibration does not run on fewer samples than configured.
@@ -311,11 +361,16 @@ class TestQuantizeModel(unittest.TestCase):
     def test_the_exported_graph_computes_what_the_quantized_model_does(self) -> None:
         """Test that the ONNX graph carries the scales.
 
-        Input: a model with three quantized convolutions.
+        Input: a model with three quantized convolutions, two of them without a bias, and a batch
+            normalization behind the first one, as in the real models.
         Expected: a ``QuantizeLinear`` node for the input and the weight of each, and the outputs
             of the quantized model, which differ from those before the quantization.
         Check: the number of nodes, and the ONNX Runtime outputs.
         """
+        self.model.backbone[1] = nn.BatchNorm2d(4).eval()
+        nn.init.uniform_(self.model.backbone[1].running_mean)
+        nn.init.uniform_(self.model.backbone[1].running_var, 0.5, 2)
+        self.model.neck = nn.ConvTranspose2d(5, 3, 2, stride=2, bias=False)
         before = self.model(self.image)
         self._quantize(("backbone", "neck"))
         quantized = self.model(self.image)
@@ -340,7 +395,7 @@ class TestQuantizeModel(unittest.TestCase):
             fp16. The calibration image is 32 times the tested one, which makes the steps coarse,
             and comes from the CPU, as from a dataloader.
         Expected: an engine that gives the outputs of the quantized model. In floating point they
-            are 0.010 away on average.
+            are about 0.01 away on average.
         Check: the mean difference of the outputs.
         """
         self.model.cuda()

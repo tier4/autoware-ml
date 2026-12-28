@@ -26,8 +26,9 @@ class QuantizationConfig(BaseModel):
     Attributes:
         modules: Dotted names of the submodules whose 2D convolutions are quantized. A name
             stands for every layer below it. Empty exports the model as it was trained.
-        calibration_samples: How many samples the activation ranges are computed from, the first
-            ones of the validation split. They come scene by scene, so 400 are 10 to 20 scenes.
+        calibration_samples: How many samples the activation ranges and the corrections of the
+            biases are computed from, the first ones of the validation split. They come scene by
+            scene, so 400 are 10 to 20 scenes.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
