@@ -353,7 +353,7 @@ class Sparse4DModel(PTv3BaseModel):
 
         Args:
             batch: Model inputs of the evaluation step.
-            predictions: Predictions :meth:`decode_outputs` gave for the batch.
+            predictions: Decoded predictions of the batch.
 
         Returns:
             The eval output of the detection and the segmentation suites.

@@ -58,8 +58,7 @@ class DeploymentGraph:
         name: Unique graph name, also the ``deploy.onnx.modules`` key and the artifact stem.
         module: The traced module, export-ready as declared (the live submodule or an
             export copy); its positional arguments are the ``input_names`` tensors. The
-            framework switches it to eval mode for the export, runs and traces it, and
-            changes nothing else.
+            framework switches it to eval mode, runs and traces it, and changes nothing else.
         input_names: The names the deployed function passes the tensors under, in the
             module's argument order; they are the ONNX input names.
         output_names: ONNX output names, in the module's return order; a run of the graph
@@ -207,6 +206,9 @@ DeploymentForward = Callable[
     [ModelBatchInputs, Mapping[str, GraphExecutor], torch.device], Mapping[str, GraphTensor]
 ]
 
+#: The deployed inference on one backend: ``run(multi_task_batch_inputs) -> model outputs``.
+DeploymentRun = Callable[[ModelBatchInputs], Mapping[str, GraphTensor]]
+
 
 @dataclass(frozen=True)
 class DeploymentDeclaration:
@@ -284,7 +286,7 @@ def run_deployment_in_torch(
 ) -> dict[str, GraphTensor]:
     """Run the deployed function once in PyTorch, every graph on its own module.
 
-    Modules run in their current mode; export switches them to eval first.
+    Modules run in their current mode; the caller switches them to eval first.
 
     Args:
         deployment: The model's graphs and deployed function.

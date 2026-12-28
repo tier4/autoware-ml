@@ -310,8 +310,8 @@ run enforces:
   order, or a mapping with the keys in that order.
 - A `DeploymentGraph` module is export-ready as declared (the live submodule or
   the copy its `prepare_for_export()` makes); the framework switches it to eval
-  mode for the export and changes nothing else, and declares the graphs again
-  after replacing a module.
+  mode and changes nothing else, and declares the graphs again after replacing a
+  module.
 
 Each model keeps a graph in an export module, a subclass of `ExportModule`
 (`PTv3EncoderExportModule`, `CenterPointVoxelEncoderExportModule`,
@@ -339,7 +339,8 @@ A model whose deployed run is decoded into predictions also overrides
 `decode_deployed_outputs(multi_task_batch_inputs, outputs)`. It converts the
 outputs `deployment_forward()` returned, by name, into the `ModelPredictions`
 `decode_outputs()` gives for `forward()`, so whatever reads predictions reads both
-alike. The default raises `NotImplementedError`.
+alike. The default raises `NotImplementedError`. [Scoring an export](#scoring-an-export)
+needs it; CenterPoint, the PTv3 models and lidar-only BEVFusion implement it.
 
 A model that declares no graphs keeps the hand-written path: it overrides
 `build_export_spec()` and returns one `end_to_end` export module plus example
@@ -376,8 +377,8 @@ outputs = runner.run(batch)  # the model outputs by name
 The engine's tensor names are the graph's declared `input_names` and
 `output_names`, so an engine built elsewhere (with `trtexec` from the exported
 ONNX, say) loads the same way; `plugin_libraries` lists the plugin libraries it
-was built with. The runner is a Python API for now: the CLI does not verify or
-evaluate an export yet.
+was built with. The [test command](#scoring-an-export) scores the engines with
+this runner.
 
 ## Optional Graph Modification
 
@@ -397,6 +398,49 @@ deploy:
 Use for operator replacement, shape inference fixes, or custom plugin insertion.
 Modifiers run before the precision conversion and the metadata stamp, so the
 shipped file reflects them.
+
+## Scoring an Export
+
+The deploy command builds the engines and the test command scores them on ground
+truth, with the same data and metrics as a test of the checkpoint:
+
+```bash
+autoware-ml test --config-name <task>/<model>/<config> \
+    --weights <checkpoint the engines were built from> \
+    --deployed tensorrt \
+    --artifacts-dir <directory of the .engine files>
+```
+
+Engines with custom ops, such as those of BEVFusion and PTv3, need the
+[`deploy.tensorrt.plugin_libraries`](#tensorrt-settings) of their build here too.
+
+!!! warning
+    Nothing compares the engines with `--weights`. Engines built from another
+    checkpoint are scored without an error, and recorded under this one.
+
+Three tests of a checkpoint show where a score changes on the way to the engines:
+
+| Test                  | Runs                                          | What can change the score, against the row above                                  |
+| --------------------- | --------------------------------------------- | --------------------------------------------------------------------------------- |
+| without `--deployed`  | `forward()`                                   |                                                                                   |
+| `--deployed torch`    | `deployment_forward()`, graphs in PyTorch     | the deployed function and its export modules, batch size 1 and no mixed precision |
+| `--deployed tensorrt` | `deployment_forward()`, graphs on the engines | the ONNX export, `modify_graph`, `deploy.onnx.precision` and TensorRT             |
+
+The metrics have the same names in all three, so the runs compare name by name; the
+run parameter `callbacks/deployed_inference/backend` tells them apart. Small differences
+are normal for two kinds of models: PTv3 draws the serialization orders of `forward()`
+at random and exports fixed ones, and sparse convolutions (BEVFusion, PTv3) time their
+kernels in each process and keep the fastest, which moves the fourth digit of a score
+between any two runs.
+
+A test with `--deployed` runs one sample per batch without mixed precision, as the
+Autoware nodes do, whatever the config says. It logs no loss.
+`+trainer.limit_test_batches=<n>` scores the first `n` frames only.
+
+These are not the metrics of the Autoware nodes: the engines run on autoware-ml's
+preprocessing here, and the nodes apply their own thresholds, NMS, class
+remapping and label mapping. Latency is not measured either:
+`test/batch_forward_time_*` is the wall time of a test step.
 
 ## Overriding at Runtime
 

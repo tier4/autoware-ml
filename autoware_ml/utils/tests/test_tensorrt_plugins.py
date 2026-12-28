@@ -201,19 +201,15 @@ class TestResolveTensorrtPluginLibraries(_PluginLibrariesTestCase):
     def test_returns_the_listed_files_in_order_and_none_without_a_list(self) -> None:
         """Test that a list of library files comes back as listed, and no list as no library.
 
-        Input: a section listing two library files, then sections without the key, with null
-            and with an empty list.
-        Expected: the two paths in the listed order; an empty tuple for the other three.
+        Input: a list of two library files, then null and an empty list.
+        Expected: the two paths in the listed order; an empty tuple for the other two.
         Check: the returned tuples.
         """
         listed = [self.library("sparse.so"), self.library("core.so")]
-        self.assertEqual(
-            resolve_tensorrt_plugin_libraries(OmegaConf.create({"plugin_libraries": listed})),
-            tuple(listed),
-        )
-        for section in ({}, {"plugin_libraries": None}, {"plugin_libraries": []}):
-            with self.subTest(section=section):
-                self.assertEqual(resolve_tensorrt_plugin_libraries(OmegaConf.create(section)), ())
+        self.assertEqual(resolve_tensorrt_plugin_libraries(OmegaConf.create(listed)), tuple(listed))
+        for value in (None, OmegaConf.create([])):
+            with self.subTest(value=value):
+                self.assertEqual(resolve_tensorrt_plugin_libraries(value), ())
 
     def test_refuses_a_value_that_is_not_a_list_of_paths(self) -> None:
         """Test that a value other than a list of strings is refused, naming the key.
@@ -224,19 +220,20 @@ class TestResolveTensorrtPluginLibraries(_PluginLibrariesTestCase):
         Check: the error message of each value.
         """
         core = self.library("core.so")
-        for value in (core, True, False, 0, {"core": core}, [1], [True], [None]):
+        mapping, *lists = map(OmegaConf.create, ({"core": core}, [1], [True], [None]))
+        for value in (core, True, False, 0, mapping, *lists):
             with (
                 self.subTest(value=value),
                 self.assertRaisesRegex(
                     ValueError, r"deploy\.tensorrt\.plugin_libraries must be a list"
                 ),
             ):
-                resolve_tensorrt_plugin_libraries(OmegaConf.create({"plugin_libraries": value}))
+                resolve_tensorrt_plugin_libraries(value)
 
     def test_refuses_a_path_that_is_not_a_file(self) -> None:
         """Test that a missing library, a directory and an empty path are refused, naming the path.
 
-        Input: sections listing a file that was never built, a directory and an empty string.
+        Input: lists of a file that was never built, a directory and an empty string.
         Expected: FileNotFoundError naming the listed path.
         Check: the error messages.
         """
@@ -245,7 +242,7 @@ class TestResolveTensorrtPluginLibraries(_PluginLibrariesTestCase):
                 self.subTest(path=path),
                 self.assertRaisesRegex(FileNotFoundError, rf"not found: {re.escape(path)} "),
             ):
-                resolve_tensorrt_plugin_libraries(OmegaConf.create({"plugin_libraries": [path]}))
+                resolve_tensorrt_plugin_libraries(OmegaConf.create([path]))
 
 
 class TestLoadTensorrtPluginLibrary(_PluginLibrariesTestCase):
