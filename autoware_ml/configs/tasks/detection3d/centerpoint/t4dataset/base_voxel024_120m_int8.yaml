@@ -1,0 +1,21 @@
+# @package _global_
+# base_voxel024_120m, deployed with INT8 convolutions and the other layers in fp16.
+defaults:
+  - base_voxel024_120m
+  - _self_
+
+deploy:
+  quantization:
+    # The first block of the backbone costs about 1 point of mAP in INT8 and saves another 1.2 ms
+    # with TensorRT 10.8. pts_neck.blocks.2 is left out, because TensorRT 10.16 does not build the
+    # graph when all three neck blocks are INT8.
+    modules:
+      - pts_backbone
+      - pts_neck.blocks.0
+      - pts_neck.blocks.1
+      - bbox_head
+  onnx:
+    opset_version: 19
+    modules:
+      pts_backbone_neck_head_centerpoint:
+        precision: fp16
