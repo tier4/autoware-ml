@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import unittest
 
+from jaxtyping import Float32
 import numpy as np
 import torch
 
@@ -33,6 +34,7 @@ from autoware_ml.transforms.camera.masking import (
     normalize_polygon,
     rasterize_polygon,
 )
+from autoware_ml.transforms.camera.resize import ImageSpaceTransform
 from autoware_ml.transforms.camera.tests.pinhole_camera_test_case import PinholeCameraTestCase
 
 # The left half of the image: columns 0 to 2 of a 5 pixel wide image, every row.
@@ -382,6 +384,64 @@ class TestMaskEgoVehicle(MaskEgoVehicleTestCase):
         self.assertTrue(torch.all(images[0, :, :, :3] == 0.0))
 
 
+class TestMaskEgoVehicleOnResizedCameras(MaskEgoVehicleTestCase):
+    """Test MaskEgoVehicle on cameras that were resized before it."""
+
+    def with_augmentation(self, matrix: Float32[torch.Tensor, "4 4"]) -> ModelGTSample:
+        """Build a frame whose CAM_1 carries the given image augmentation matrix.
+
+        Args:
+            matrix: Image augmentation matrix given to CAM_1.
+
+        Returns:
+            The frame, with the other cameras left without augmentation.
+        """
+        sample = self.build_frame("db_j6gen2_v1/uuid/0")
+        augmentation_matrices = sample.camera_image_data.image_augmentation_matrices.clone()
+        augmentation_matrices[1] = matrix
+        return sample._replace(
+            camera_image_data=sample.camera_image_data.model_copy(
+                update={"image_augmentation_matrices": augmentation_matrices}
+            )
+        )
+
+    def test_paints_a_camera_resized_as_a_whole(self) -> None:
+        """Test that a camera resized as a whole is masked like a raw one.
+
+        Input: a frame whose CAM_1 carries a resize of the whole image, as a loader that decodes
+        at a reduced size records it.
+        Expected: the polygon is normalized, so it is painted on the same part of the image.
+        Check: the left half of CAM_1 is painted and its right half is not.
+        """
+        resize = torch.eye(4)
+        resize[0, 0] = 0.25
+        resize[1, 1] = 0.5
+
+        images = MaskEgoVehicle(polygons={"db_j6gen2": {"CAM_1": LEFT_HALF}})(
+            self.with_augmentation(resize)
+        ).camera_image_data.images
+        self.assertTrue(torch.all(images[1, :, :, : self.WIDTH // 2] == 0.0))
+        self.assertTrue(torch.all(images[1, :, :, self.WIDTH // 2 + 1 :] != 0.0))
+
+    def test_rejects_a_resize_with_a_crop(self) -> None:
+        """Test that a resize followed by a crop is still rejected, naming the camera.
+
+        Input: polygons for CAM_0 and CAM_1, and a frame whose CAM_1 carries a scale and a shift
+        of the image while CAM_0 is raw.
+        Expected: CAM_1 is no longer the whole raw image, so masking raises and names it.
+        Check: ValueError whose message names CAM_1.
+        """
+        resize_and_crop = torch.eye(4)
+        resize_and_crop[0, 0] = 0.5
+        resize_and_crop[1, 1] = 0.5
+        resize_and_crop[0, 3] = -10.0
+
+        with self.assertRaisesRegex(ValueError, "camera 'CAM_1' already carries"):
+            MaskEgoVehicle(polygons={"db_j6gen2": {"CAM_0": LEFT_HALF, "CAM_1": LEFT_HALF}})(
+                self.with_augmentation(resize_and_crop)
+            )
+
+
 # The middle of the image: pixels 80 to 119 of a 200 pixel wide image, 30 to 69 of 100 rows.
 CENTER = [[0.4, 0.3], [0.6, 0.3], [0.6, 0.7], [0.4, 0.7]]
 # The bottom fifth of the image, down to its last row.
@@ -603,7 +663,7 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
 
         sample = self.build_frame([])
         augmentation_matrices = sample.camera_image_data.image_augmentation_matrices.clone()
-        augmentation_matrices[0, 0, 0] = 0.5
+        augmentation_matrices[0, 0, 0] = -1.0
         sample = sample._replace(
             camera_image_data=sample.camera_image_data.model_copy(
                 update={"image_augmentation_matrices": augmentation_matrices}
@@ -697,7 +757,7 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
         """
         sample = self.build_frame([[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]])
         augmentation_matrices = sample.camera_image_data.image_augmentation_matrices.clone()
-        augmentation_matrices[0, 0, 0] = 0.5
+        augmentation_matrices[0, 0, 0] = -1.0
         sample = sample._replace(
             camera_image_data=sample.camera_image_data.model_copy(
                 update={"image_augmentation_matrices": augmentation_matrices}
@@ -707,6 +767,32 @@ class TestBBoxesEgoVehicleFilter(PinholeCameraTestCase):
 
         with self.assertRaises(ValueError):
             transform(sample)
+
+    def test_filters_on_a_camera_resized_as_a_whole(self) -> None:
+        """Test that the boxes of a camera resized as a whole are filtered like on a raw one.
+
+        Input: one camera halved along both sides by an image-space resize, so its 100x50 image
+        comes with halved augmented intrinsics and the matching lidar2images, a region in the
+        middle of the image (pixels 40 to 59 now), a 1 m box 10 m ahead that lands inside it
+        (about pixels 47 to 53) and one 3 m to the left that lands beside it (about 31 to 38).
+        Expected: the region is normalized and the boxes are projected with the resized
+        calibration, so only the box inside the region is dropped.
+        Check: the labels of the kept boxes.
+        """
+        rows = [[10.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0], [10.0, 3.0, 0.0, 1.0, 1.0, 1.0, 0.0]]
+        sample = self.build_frame(rows)
+        camera_image_data = sample.camera_image_data
+        halved = ImageSpaceTransform.apply_image_transform_to_sample(
+            sample,
+            camera_image_data,
+            images=camera_image_data.images[..., ::2, ::2],
+            image_transforms=ImageSpaceTransform.image_scale_and_translation_matrix(
+                scale_x=0.5, scale_y=0.5
+            ).repeat(1, 1, 1),
+        )
+        transform = BBoxesEgoVehicleFilter(polygons={"db_j6gen2": {"CAM_0": CENTER}})
+
+        self.assertEqual(self.kept_labels(transform(halved)), [1])
 
 
 if __name__ == "__main__":

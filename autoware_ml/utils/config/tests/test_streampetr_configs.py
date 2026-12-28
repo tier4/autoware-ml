@@ -207,11 +207,11 @@ class TestStreamPETRConfigs(unittest.TestCase):
         """Test that the T4 pipelines mask the ego vehicle before any augmentation.
 
         Input: the training and test pipelines of every stage.
-        Expected: the ego vehicle polygons are drawn on the raw images, so in the T4 training
-        pipelines MaskEgoVehicle and BBoxesEgoVehicleFilter follow the loaded images with only the
-        camera shuffle between them, which keeps the pixels as they are: a padding or an
-        undistortion there would leave or change the augmentation matrix and paint the wrong
-        pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
+        Expected: the ego vehicle polygons are normalized to the whole image, so in the T4
+        training pipelines MaskEgoVehicle and BBoxesEgoVehicleFilter follow the loaded images,
+        which the loader only resizes as a whole, with only the camera shuffle between them: a
+        padding or an undistortion there would leave or change the augmentation matrix and paint
+        the wrong pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
         boxes either, and both read the polygons the experiment sets, a non-empty stand-in in the
         test config. The T4 test pipelines paint the same regions, as the deployed node does,
         and keep every box for the metrics; the nuScenes stage has no ego vehicle in view.
@@ -241,6 +241,30 @@ class TestStreamPETRConfigs(unittest.TestCase):
                     self.assertEqual(drop, paint + 1)
                     self.assertLess(drop, steps.index("LoadAnnotations2DFromBoxes3D"))
                     self.assertEqual(pipeline[drop].polygons, cfg.ego_vehicle_polygons)
+
+    def test_t4_pipelines_downscale_the_images_to_the_size_their_resize_covers(self) -> None:
+        """Test that the T4 loaders downscale to the size the resize after them covers.
+
+        Input: the training and test pipelines of every stage.
+        Expected: the T4 loaders set ``cover_size`` to the target size of their
+        ResizeCropFlipRotImage, whose resize range is the single number drawn around the
+        covering factor. The nuScenes pipelines, with their absolute resize range, load the
+        images as stored.
+        Check: the ``cover_size`` of the loader, the target size and the resize range of the
+        resize of every pipeline.
+        """
+        for stage, cfg in self.configs.items():
+            for split in ("train", "test"):
+                with self.subTest(stage=stage, split=split):
+                    pipeline = cfg.datasets[split].transforms.pipeline
+                    steps = self._step_names(pipeline)
+                    loader = pipeline[steps.index("LoadImagesFromFile")]
+                    resize = pipeline[steps.index("ResizeCropFlipRotImage")]
+                    if "/t4dataset/" not in stage:
+                        self.assertNotIn("cover_size", loader)
+                        continue
+                    self.assertEqual(list(loader.cover_size), list(resize.target_size))
+                    self.assertIsInstance(resize.resize_range, float)
 
     def test_t4_stages_ignore_the_cones_and_barriers_of_the_scenes_without_them(self) -> None:
         """Test that the T4 stages leave out the cones and barriers where they are unannotated.

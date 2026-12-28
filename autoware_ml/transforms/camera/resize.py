@@ -300,6 +300,28 @@ class ImageSpaceTransform(BaseTransform):
             dtype=torch.float32,
         )
 
+    @staticmethod
+    def covering_size(
+        source_height: int, source_width: int, target_height: int, target_width: int
+    ) -> tuple[int, int]:
+        """Compute the smallest size, aspect ratio kept, at which an image covers a target size.
+
+        Args:
+            source_height: Height of the image before the resize.
+            source_width: Width of the image before the resize.
+            target_height: Height the resized image has to cover.
+            target_width: Width the resized image has to cover.
+
+        Returns:
+            Resized ``(height, width)``: one side is as long as the target and the other is at
+            least as long.
+        """
+        # The side asking for the larger resize is set to the target and the other one is
+        # rounded upward, in whole numbers so no float error adds or drops a pixel.
+        if target_width * source_height >= target_height * source_width:
+            return -(-source_height * target_width // source_width), target_width
+        return target_height, -(-source_width * target_height // source_height)
+
 
 class ImageAugmentationParameters(NamedTuple):
     """Resize, crop, flip, and rotation parameters sampled for a single camera image."""
@@ -1067,14 +1089,9 @@ class CoverResizeCropFlipRotImage(ResizeCropFlipRotImage):
         random = random_source(random_state)
         target_height, target_width = self.target_size
 
-        # The side asking for the larger resize is set to the target and the other one is
-        # rounded upward, in whole numbers so no float error adds or drops a pixel.
-        if target_width * source_height >= target_height * source_width:
-            resized_width = target_width
-            resized_height = -(-source_height * target_width // source_width)
-        else:
-            resized_height = target_height
-            resized_width = -(-source_width * target_height // source_height)
+        resized_height, resized_width = self.covering_size(
+            source_height, source_width, target_height, target_width
+        )
 
         max_crop_top = resized_height - target_height
         max_crop_left = resized_width - target_width

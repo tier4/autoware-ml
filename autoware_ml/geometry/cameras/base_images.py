@@ -73,7 +73,8 @@ class BaseImages(BaseModel):
         model (4, 5, 8, 12 or 14), hence a sequence of 1D tensors rather than a single
         stacked tensor. An empty tensor for pre-undistorted images.
         augmented_camera_intrinsics: Updated intrinsic matrix after image-space transforms.
-        The loading transforms initialize it with a copy of ``camera_intrinsics``.
+        The loading transforms initialize it with a copy of ``camera_intrinsics``, scaled when
+        the loader downscales the images.
         image_augmentation_matrices: Composition of the 2D affines applied to the pixels
         by the image-space augmentations, mapping a pixel of the raw loaded image onto
         its location in ``images``. It is stored as a 4x4 homogeneous matrix: the 2D
@@ -236,8 +237,9 @@ class BaseImages(BaseModel):
         reported.
 
         Returns:
-            Per camera, whether its image augmentation matrix differs from the identity the
-            loading starts from, see :meth:`identity_image_augmentation_matrices`.
+            Per camera, whether its image augmentation matrix differs from the identity of an
+            image served as stored, see :meth:`identity_image_augmentation_matrices`. A camera
+            the loader downscaled is reported too.
         """
         identity = torch.eye(
             4,
