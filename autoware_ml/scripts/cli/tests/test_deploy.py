@@ -415,7 +415,7 @@ class TestDeployQuantizesTheModel(unittest.TestCase):
         """
         for section, message in (
             ({"module": ["head"]}, "module\n.*Extra inputs are not permitted"),
-            ({"modules": ["head"]}, "deploy.onnx.dynamo=false"),
+            ({"modules": ["head"]}, "INT8 layers need 'dynamo: false'"),
         ):
             self.cfg.deploy.quantization = section
             with (

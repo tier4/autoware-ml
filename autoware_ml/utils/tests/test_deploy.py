@@ -21,6 +21,7 @@ from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf
 import re
+import unittest
 
 import onnx
 import pytest
@@ -84,20 +85,29 @@ def test_configured_names_are_refused_when_the_config_is_read() -> None:
             validate_onnx_names_not_configured(OmegaConf.create(cfg))
 
 
-def test_settings_that_cannot_export_int8_layers_are_refused() -> None:
-    """INT8 layers need the TorchScript exporter in every graph, and opset 19 where it is fp16."""
-    fp16 = {"dynamo": False, "opset_version": 19, "precision": "fp16"}
-    for accepted in (fp16, {"dynamo": False, "opset_version": 17}):
-        validate_int8_export_settings(OmegaConf.create({**accepted, "modules": {"head": {}}}))
-    for override, setting in (
-        ({"dynamo": True}, "deploy.onnx.dynamo=false for 'head'"),
-        ({"opset_version": 18}, "deploy.onnx.opset_version 19 or later for 'head', got 18"),
-    ):
-        modules = {"backbone": {}, "head": override}
-        with pytest.raises(ValueError, match=re.escape(setting)):
-            validate_int8_export_settings(OmegaConf.create({**fp16, "modules": modules}))
-    with pytest.raises(ValueError, match="dynamo"):  # its default is true
-        validate_int8_export_settings(OmegaConf.create({"modules": {"head": {}}}))
+class TestInt8ExportSettings(unittest.TestCase):
+    """The ``deploy.onnx`` settings a deploy with INT8 layers accepts."""
+
+    def test_settings_that_cannot_export_int8_layers_are_refused(self) -> None:
+        """Test that every graph needs the TorchScript exporter, and opset 19 where it is fp16.
+
+        Input: settings that fit, in fp16 and in fp32; the same with one graph that sets another
+            exporter or opset; settings that leave the exporter at its default.
+        Expected: the first two pass; each of the others is refused with the graph and the value.
+        Check: the error messages.
+        """
+        fp16 = {"dynamo": False, "opset_version": 19, "precision": "fp16"}
+        for settings in (fp16, {"dynamo": False, "opset_version": 17}):
+            validate_int8_export_settings(OmegaConf.create({**settings, "modules": {"head": {}}}))
+
+        for settings, override, message in (
+            (fp16, {"dynamo": True}, "'dynamo: false', .* of 'head' give true"),
+            (fp16, {"opset_version": 18}, "opset_version 19 .* of 'head' give 18"),
+            ({}, {}, "'dynamo: false', .* of 'head' give true"),
+        ):
+            modules = {"backbone": {"dynamo": False}, "head": override}
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                validate_int8_export_settings(OmegaConf.create({**settings, "modules": modules}))
 
 
 def _identity_spec(dynamic_axes: dict[str, dict[int, str]] | None = None) -> ExportSpec:
