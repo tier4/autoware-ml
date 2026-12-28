@@ -11,11 +11,11 @@ time, and stamps every exported module with its identity and provenance.
 ## Deployment Pipeline
 
 ```text
-Checkpoint (.ckpt) -> ONNX (.onnx) -> graph modifiers -> precision -> metadata stamp -> TensorRT (.engine)
+Checkpoint (.ckpt) -> INT8 quantization (optional) -> ONNX (.onnx) -> graph modifiers -> precision -> metadata stamp -> TensorRT (.engine)
 ```
 
-Each stage runs per module. The stamp is applied to the final ONNX, so the
-shipped file always carries its own metadata.
+Each stage after the quantization runs per module. The stamp is applied to the
+final ONNX, so the shipped file always carries its own metadata.
 
 ## Basic Usage
 
@@ -171,7 +171,8 @@ shape ranges, stay in `deploy.tensorrt.modules.<module>.input_shapes`.
 
 **precision**: `fp32` exports the model unchanged. `fp16` halves the weights and
 internal tensors but keeps graph inputs and outputs fp32, so consumers keep their
-fp32 buffers either way. Calibrated precisions such as `int8` are out of scope here.
+fp32 buffers either way. INT8 layers are chosen separately, see
+[INT8 Quantization](#int8-quantization).
 
 An fp16 export only works if the inference engine honors its dtypes instead of
 reassigning them. In Autoware, that means `trt_precision: strongly-typed` on the
@@ -181,6 +182,50 @@ node.
 axis name the spec declares over the inputs. Set `dynamo: false` for models
 that export through the TorchScript exporter and its ONNX symbolic functions;
 it takes the spec's `dynamic_axes` directly.
+
+### INT8 Quantization
+
+`deploy.quantization` runs the 2D convolutions of the submodules it lists in INT8:
+
+```yaml
+deploy:
+  quantization:
+    modules: [pts_backbone, pts_neck.blocks.0, pts_neck.blocks.1, bbox_head]
+    calibration_samples: 400
+  onnx:
+    dynamo: false
+    opset_version: 19
+    precision: fp16
+```
+
+A name stands for every convolution below it. By default the list is empty and the model
+is exported as it was trained. The deploy quantizes the model with NVIDIA's Model Optimizer
+before the export: it runs the first `calibration_samples` samples of the validation split,
+one per batch and without training augmentation, and gives each convolution one range for its
+input, the one with the lowest squared rounding error, and one range per output channel for its
+weight. The exported ONNX carries them as the scales of `QuantizeLinear` / `DequantizeLinear`
+pairs. The checkpoint stays as it is, so a deploy with other modules or samples starts from the
+same `--weights`.
+
+The layers that stay in floating point follow `deploy.onnx.precision`. Combine INT8 with
+`fp16`: with `fp32` they take back what the INT8 layers save. fp16 scales need `opset_version`
+19 or later. The export needs the TorchScript exporter (`dynamo: false`), because the other one
+does not know the quantizers. Every entry of `deploy.onnx.modules` has to meet both, whether its
+graph holds INT8 layers or not; the deploy checks this before the calibration.
+
+Which submodules keep their accuracy in INT8, and how much time they save, depends on the model.
+Score the engines with and without a submodule in the list with the
+[test command](#scoring-an-export), and time them with `trtexec`. Build the engine after every
+change of the list, because TensorRT does not build every combination.
+
+The deploy stops when a submodule holds no 2D convolution, when the validation split has too few
+samples, and when a convolution reads only zeros in them or a value that is not finite.
+
+The first quantization takes a few minutes longer, because Model Optimizer compiles its CUDA
+kernels. It keeps them in `~/.cache/torch_extensions`, which a new container of
+`docker/container.sh` starts without. To compile them only once there too, run
+`export TORCH_EXTENSIONS_DIR=/workspace/.cache/torch_extensions` in the container, which keeps
+them in the repository folder of the host.
 
 ### TensorRT Settings
 
@@ -266,7 +311,7 @@ supported: the linked library's `getCreators` is read as its own.
 
 Engines are always built strongly typed: the builder uses exactly the precisions
 the ONNX carries and never picks its own. Choose the engine's numerics with
-`deploy.onnx.precision`.
+`deploy.onnx.precision` and [`deploy.quantization`](#int8-quantization).
 
 ## Model-Owned Export Wrappers
 
@@ -425,6 +470,9 @@ Three tests of a checkpoint show where a score changes on the way to the engines
 | without `--deployed`  | `forward()`                                   |                                                                                   |
 | `--deployed torch`    | `deployment_forward()`, graphs in PyTorch     | the deployed function and its export modules, batch size 1 and no mixed precision |
 | `--deployed tensorrt` | `deployment_forward()`, graphs on the engines | the ONNX export, `modify_graph`, `deploy.onnx.precision` and TensorRT             |
+
+A deploy with [INT8 layers](#int8-quantization) leaves the checkpoint as it is, so the first two
+tests run in floating point. The last row then also contains what INT8 costs.
 
 The metrics have the same names in all three, so the runs compare name by name; the
 run parameter `callbacks/deployed_inference/backend` tells them apart. Small differences

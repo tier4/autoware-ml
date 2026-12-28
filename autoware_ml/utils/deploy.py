@@ -40,6 +40,7 @@ from torch.export import Dim
 
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.ops.segment.scatter_reduce import register_scatter_reduce_onnx_symbolic
+from autoware_ml.utils.onnx_precision import OnnxPrecision, resolve_onnx_precision
 from autoware_ml.utils.tensorrt_plugins import (
     register_tensorrt_plugins,
     resolve_tensorrt_plugin_libraries,
@@ -290,6 +291,34 @@ def validate_onnx_names_not_configured(onnx_cfg: DictConfig) -> None:
             f"{configured} are not read: the export spec names the graph inputs and outputs "
             "and declares the dynamic axes. Remove the entries."
         )
+
+
+def validate_int8_export_settings(onnx_cfg: DictConfig) -> None:
+    """Refuse the settings that cannot export INT8 layers.
+
+    ``run_deploy`` checks it before the calibration. Only the export shows which graph holds the
+    layers, so the settings of every graph have to fit.
+
+    Args:
+        onnx_cfg: ``deploy.onnx``, with one ``modules`` entry per exported module.
+
+    Raises:
+        ValueError: If a module exports with ``dynamo: true``, which does not know the quantizers,
+            or in fp16 below opset 19, where the scales of INT8 layers have to be fp32.
+    """
+    for module_name in onnx_cfg.get("modules") or {}:
+        module_cfg = merge_module_onnx_cfg(onnx_cfg, module_name)
+        if module_cfg.get("dynamo", True):
+            raise ValueError(
+                "INT8 layers need 'dynamo: false', but the deploy.onnx settings of "
+                f"'{module_name}' give true."
+            )
+        fp16 = resolve_onnx_precision(module_cfg) is OnnxPrecision.FP16
+        if fp16 and module_cfg.opset_version < 19:
+            raise ValueError(
+                "INT8 layers need opset_version 19 or later with fp16, but the deploy.onnx "
+                f"settings of '{module_name}' give {module_cfg.opset_version}."
+            )
 
 
 def export_to_onnx(spec: ExportSpec, onnx_cfg: DictConfig, output_path: Path) -> None:

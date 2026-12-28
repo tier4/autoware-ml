@@ -37,6 +37,8 @@ from autoware_ml.builders.tests.conftest import (
     clear_hydra_runtime,
     seed_hydra_runtime,
 )
+from autoware_ml.deployment.quantization import quantize_model as quantize_script
+from autoware_ml.deployment.quantization.config import QuantizationConfig
 from autoware_ml.loggers.mlflow_logger import MLFLOW_PARENT_RUN_ID
 from autoware_ml.loggers.run import (
     CONFIG_ARTIFACTS_DIRNAME,
@@ -45,6 +47,7 @@ from autoware_ml.loggers.run import (
     resolve_experiment_name,
 )
 from autoware_ml.scripts.cli import deploy as deploy_script
+from autoware_ml.utils.runtime import get_config_path
 
 CONFIG_NAME = "detection3d/tiny/tiny_b1_1e_corpus"
 
@@ -376,6 +379,104 @@ class TestRunDeployHoldsItsRun(unittest.TestCase):
 
         export_mock.assert_not_called()
         self.assertEqual(_only_run(cfg).info.status, RunStatus.to_string(RunStatus.FAILED))
+
+
+class TestDeployQuantizesTheModel(unittest.TestCase):
+    """The ``deploy.quantization`` section quantizes the built model before its export."""
+
+    def setUp(self) -> None:
+        """Create the config of a deploy without a logger."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        seed_hydra_runtime(Path(directory.name))
+        self.addCleanup(clear_hydra_runtime)
+        self.cfg = _deploy_cfg(Path(directory.name), logger_enabled=False)
+
+    def test_the_default_deploy_config_lists_every_key_and_no_module(self) -> None:
+        """Test that the bundled default config lists every key of the section and no module.
+
+        Input: ``configs/defaults/modules/deploy.yaml``.
+        Expected: the section holds every field of the class with its default, so each can be
+            overridden on the command line, and quantizes nothing.
+        Check: the section equals the fields of a config built without arguments, and its modules.
+        """
+        defaults = OmegaConf.load(Path(get_config_path()) / "defaults/modules/deploy.yaml")
+        section = OmegaConf.to_container(defaults.deploy.quantization)
+        self.assertEqual(section, QuantizationConfig().model_dump(mode="json"))
+        self.assertEqual(section["modules"], [])
+
+    def test_a_wrong_config_is_refused_before_anything_is_built(self) -> None:
+        """Test that the section and the export settings it needs are checked first.
+
+        Input: a section that spells ``modules`` as ``module``; a correct one with the default
+            exporter, which does not know the quantizers.
+        Expected: an error naming the key, before the checkpoints are resolved.
+        Check: the error, and that the checkpoint lookup did not run.
+        """
+        for section, message in (
+            ({"module": ["head"]}, "module\n.*Extra inputs are not permitted"),
+            ({"modules": ["head"]}, "INT8 layers need 'dynamo: false'"),
+        ):
+            self.cfg.deploy.quantization = section
+            with (
+                self.subTest(section),
+                patch.object(deploy_script, "build_weight_checkpoint_paths") as paths_mock,
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                deploy_script.run_deploy(self.cfg)
+            paths_mock.assert_not_called()
+
+    def test_the_section_of_the_config_reaches_the_build(self) -> None:
+        """Test that the deploy builds with the configured section, not with the default one.
+
+        Input: a config that quantizes the ``head``.
+        Expected: the build gets this section.
+        Check: the arguments of the build.
+        """
+        self.cfg.deploy.onnx.dynamo = False
+        self.cfg.deploy.quantization = {"modules": ["head"]}
+
+        with (
+            patch.object(
+                deploy_script, "build_weight_checkpoint_paths", return_value=([], Path("best.ckpt"))
+            ),
+            patch.object(deploy_script, "_build", return_value=_built()) as build_mock,
+            patch.object(deploy_script, "_export"),
+        ):
+            deploy_script.run_deploy(self.cfg)
+
+        build_mock.assert_called_once_with(self.cfg, QuantizationConfig(modules=("head",)), [])
+
+    def test_the_model_is_quantized_between_its_weights_and_its_export_specs(self) -> None:
+        """Test that the deploy quantizes the built model, and only on request.
+
+        Input: a section without a module, then one with the ``head``.
+        Expected: no quantization without a module; with one, the built model is quantized on
+            the data module before its export specs are resolved.
+        Check: the calls of the quantization, which itself checks that no spec was resolved.
+        """
+        with (
+            patch.object(deploy_script, "validate_cuda_available"),
+            patch.object(deploy_script, "configure_torch_runtime"),
+            patch.object(deploy_script.torch.cuda, "get_device_name"),
+            patch.object(deploy_script, "build_datamodule") as datamodule_mock,
+            patch.object(deploy_script, "build_data_preprocessor"),
+            patch.object(deploy_script, "build_model") as model_mock,
+            patch.object(deploy_script, "resolve_export_specs", return_value={}) as specs_mock,
+            patch.object(quantize_script, "quantize_model") as quantize_mock,
+        ):
+            deploy_script._build(self.cfg, QuantizationConfig(), [])
+            quantize_mock.assert_not_called()
+
+            specs_mock.reset_mock()
+            quantize_mock.side_effect = lambda *_: specs_mock.assert_not_called()
+            quantization_cfg = QuantizationConfig(modules=("head",))
+            deploy_script._build(self.cfg, quantization_cfg, [])
+
+        quantize_mock.assert_called_once_with(
+            model_mock.return_value, quantization_cfg, datamodule_mock.return_value
+        )
+        specs_mock.assert_called_once()
 
 
 def test_run_deploy_marks_the_run_finished_and_exports_into_the_run(

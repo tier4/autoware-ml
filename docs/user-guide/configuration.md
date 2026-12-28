@@ -300,7 +300,7 @@ without an experiment logger. The bundled task and model configs set nothing abo
 
 ### `deploy`
 
-ONNX and TensorRT export settings:
+ONNX and TensorRT export settings, and the [INT8 quantization](deployment.md#int8-quantization) before the export:
 
 ```yaml
 deploy:

@@ -58,8 +58,7 @@ def resolve_onnx_precision(onnx_cfg: Any) -> OnnxPrecision:
     except ValueError:
         raise ValueError(
             f"Unsupported deploy.onnx.precision '{precision}'. Supported values: "
-            f"{', '.join(OnnxPrecision)}. Precisions that require calibration (e.g. int8) "
-            "are out of scope for export-time conversion."
+            f"{', '.join(OnnxPrecision)}. INT8 layers are chosen in deploy.quantization."
         ) from None
 
 

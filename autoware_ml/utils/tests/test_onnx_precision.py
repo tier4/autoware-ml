@@ -16,6 +16,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import tempfile
+import unittest
+
 import numpy as np
 import onnx
 import pytest
@@ -148,3 +152,38 @@ def test_fp16_conversion_rejects_subgraphs(tmp_path) -> None:
 
     with pytest.raises(NotImplementedError, match="if0"):
         convert_onnx_precision(onnx_path, OnnxPrecision.FP16)
+
+
+class TestInt8Layers(unittest.TestCase):
+    """The fp16 conversion of a graph with ``QuantizeLinear`` / ``DequantizeLinear`` pairs."""
+
+    def test_the_scales_become_fp16(self) -> None:
+        """Test that the conversion takes INT8 layers.
+
+        Input: a quantize / dequantize pair at opset 19, the first one with fp16 scales.
+        Expected: the scale is fp16, the zero point stays INT8 and the graph is valid.
+        Check: the types of the constants and the ONNX checker.
+        """
+        scale = numpy_helper.from_array(np.array(0.5, dtype=np.float32), name="scale")
+        zero_point = numpy_helper.from_array(np.array(0, dtype=np.int8), name="zero_point")
+        graph = helper.make_graph(
+            [
+                helper.make_node("QuantizeLinear", ["x", "scale", "zero_point"], ["codes"]),
+                helper.make_node("DequantizeLinear", ["codes", "scale", "zero_point"], ["y"]),
+            ],
+            "int8",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [4])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [4])],
+            [scale, zero_point],
+        )
+        int8 = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 19)])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "int8.onnx"
+            onnx.save(int8, path)
+            model = onnx.load(convert_onnx_precision(path, OnnxPrecision.FP16))
+
+        self.assertEqual(
+            {constant.name: constant.data_type for constant in model.graph.initializer},
+            {"scale": TensorProto.FLOAT16, "zero_point": TensorProto.INT8},
+        )
+        onnx.checker.check_model(model, full_check=True)

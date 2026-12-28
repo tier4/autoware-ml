@@ -40,6 +40,7 @@ from autoware_ml.builders.model_builder import (
 )
 from autoware_ml.datamodule.data_module import DataModule
 from autoware_ml.deployment.deployment_export import DeploymentExport
+from autoware_ml.deployment.quantization.config import QuantizationConfig
 from autoware_ml.models.module_base_model import ModuleBaseModel
 from autoware_ml.loggers.run import RunContext, resolve_deploy_lineage, write_run_records
 from autoware_ml.utils.onnx_meta import release_to_model_version
@@ -48,6 +49,7 @@ from autoware_ml.utils.deploy import (
     resolve_export_specs,
     should_export_stage,
     validate_cuda_available,
+    validate_int8_export_settings,
     validate_onnx_modules_exported,
     validate_onnx_names_not_configured,
 )
@@ -140,6 +142,9 @@ def run_deploy(cfg: DictConfig) -> None:
     if should_export_stage(cfg.deploy.get("tensorrt")):
         # Checked now, loaded by the build.
         resolve_tensorrt_plugin_libraries(cfg.deploy.tensorrt.get("plugin_libraries"))
+    quantization_cfg = QuantizationConfig.from_deploy_cfg(cfg.deploy)
+    if quantization_cfg.modules:
+        validate_int8_export_settings(cfg.deploy.onnx)
     if release is None:
         logger.warning(
             "Deploying without --release — artifacts will be stamped 'unversioned' "
@@ -164,7 +169,7 @@ def run_deploy(cfg: DictConfig) -> None:
 
     # Built before the deploy creates its run: a model that does not build, or a module without
     # its deploy.onnx.modules entry, stops the deploy before anything is exported.
-    datamodule, model, export_specs = _build(cfg, weights_path)
+    datamodule, model, export_specs = _build(cfg, quantization_cfg, weights_path)
     validate_onnx_modules_exported(cfg.deploy.onnx, export_specs)
 
     experiment_logger = build_experiment_logger(cfg)
@@ -207,12 +212,13 @@ def run_deploy(cfg: DictConfig) -> None:
 
 
 def _build(
-    cfg: DictConfig, weights_path: list[Path]
+    cfg: DictConfig, quantization_cfg: QuantizationConfig, weights_path: list[Path]
 ) -> tuple[DataModule, ModuleBaseModel, MappingProxyType[str, ExportSpec]]:
-    """Build the data module and the model, and resolve what the model exports.
+    """Build the data module and the model, quantize it, and resolve what the model exports.
 
     Args:
         cfg: Hydra configuration.
+        quantization_cfg: The ``deploy.quantization`` section.
         weights_path: Checkpoints the model is built from.
 
     Returns:
@@ -239,6 +245,13 @@ def _build(
         set_eval=True,
         enforce_full_coverage=True,
     )
+    if quantization_cfg.modules:
+        # Imported on use, because it takes two seconds and no other deploy needs ModelOpt.
+        from autoware_ml.deployment.quantization.quantize_model import (  # noqa: PLC0415
+            quantize_model,
+        )
+
+        quantize_model(model, quantization_cfg, datamodule)
     export_specs = resolve_export_specs(datamodule=datamodule, model=model, device=device)
     return datamodule, model, MappingProxyType(export_specs)
 
