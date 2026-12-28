@@ -114,6 +114,32 @@ class _Regression(LightningModule):
         return torch.optim.SGD(self.parameters(), lr=0.1)
 
 
+class _StopInValidation(Callback):
+    """Raise in the first validation batch, where the model holds the average."""
+
+    def on_validation_batch_start(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: object,
+        batch_idx: int,
+        dataloader_idx: int = 0,
+    ) -> None:
+        """Raise an error.
+
+        Args:
+            trainer: The trainer.
+            pl_module: The model.
+            batch: The batch.
+            batch_idx: Index of the batch.
+            dataloader_idx: Index of the dataloader.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("validation stopped")
+
+
 class TestExponentialMovingAverage(unittest.TestCase):
     """The decay, the updates of the average and the weights validation runs with."""
 
@@ -386,6 +412,41 @@ class TestExponentialMovingAverage(unittest.TestCase):
         self.assertAlmostEqual(
             checkpoint["current_model_state"]["layer.weight"].item(), 0.36, places=6
         )
+
+    def test_a_callback_that_has_fitted_before_starts_over(self) -> None:
+        """Test that a second fit with the same callback ignores the state of the first.
+
+        Input: a fit that raises in the validation after step 2, where the model holds the
+        average; then a fit of a new model with the same callback, which saves a checkpoint
+        after step 2, and the same fit with a new callback.
+        Expected: both second fits make 4 updates and give the same average, and the
+        checkpoints hold the same average and model weights.
+        Check: the update count, the weight after training and the weights of the checkpoints.
+        """
+        reused = ExponentialMovingAverage(decay=0.5, warmup_steps=1)
+        with self.assertRaisesRegex(RuntimeError, "validation stopped"):
+            self._fit(_Regression(), [reused, _StopInValidation()])
+
+        results = []
+        for ema in (reused, ExponentialMovingAverage(decay=0.5, warmup_steps=1)):
+            with tempfile.TemporaryDirectory() as directory:
+                saver = ModelCheckpoint(
+                    dirpath=directory, filename="{step}", every_n_train_steps=2, save_top_k=-1
+                )
+                module = _Regression()
+                self._fit(module, [ema, saver], enable_checkpointing=True)
+                checkpoint = torch.load(f"{directory}/step=2.ckpt", weights_only=False)
+            results.append(
+                (
+                    int(ema._average_model.n_averaged),
+                    module.layer.weight.item(),
+                    checkpoint["state_dict"]["layer.weight"].item(),
+                    checkpoint["current_model_state"]["layer.weight"].item(),
+                )
+            )
+
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0][0], 4)
 
     def test_rejects_a_periodic_checkpoint_listed_before_it(self) -> None:
         """Test that a PeriodicCheckpoint listed first is refused.

@@ -27,6 +27,7 @@ from typing import Any
 from jaxtyping import Int, Shaped
 from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.callbacks import WeightAveraging
+from lightning.pytorch.trainer.states import TrainerFn
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 import torch
 from torch import Tensor
@@ -90,14 +91,18 @@ class ExponentialMovingAverage(WeightAveraging):
         Raises:
             ValueError: If a ``PeriodicCheckpoint`` comes before this callback.
         """
-        if stage == "fit":
-            earlier = callbacks_before(trainer, self)
-            if any(isinstance(callback, PeriodicCheckpoint) for callback in earlier):
-                raise ValueError(
-                    f"A PeriodicCheckpoint before {type(self).__name__} saves the average "
-                    "before the update of its step, list it after."
-                )
+        if stage != TrainerFn.FITTING:
+            return
+        earlier = callbacks_before(trainer, self)
+        if any(isinstance(callback, PeriodicCheckpoint) for callback in earlier):
+            raise ValueError(
+                f"A PeriodicCheckpoint before {type(self).__name__} saves the average "
+                "before the update of its step, list it after."
+            )
         super().setup(trainer, pl_module, stage)
+        # A callback that has fitted before starts over; a resumed run restores the step later
+        self._latest_update_step = 0
+        self._swapped = False
 
     def on_fit_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Reject the strategies and precisions the average does not support.
@@ -139,20 +144,31 @@ class ExponentialMovingAverage(WeightAveraging):
             checkpoint: The checkpoint being saved.
         """
         super().on_save_checkpoint(trainer, pl_module, checkpoint)
-        if self._swapped and "current_model_state" in checkpoint:
+        if self._swapped:
             checkpoint["state_dict"], checkpoint["current_model_state"] = (
                 checkpoint["current_model_state"],
                 checkpoint["state_dict"],
             )
 
-    def _swap_models(self, pl_module: LightningModule) -> None:
-        """Swap the weights of the model and of the average, and record which one it holds.
+    def on_validation_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        """Swap the average into the model and record it.
 
         Args:
+            trainer: The trainer.
             pl_module: The model.
         """
-        super()._swap_models(pl_module)
-        self._swapped = not self._swapped
+        super().on_validation_epoch_start(trainer, pl_module)
+        self._swapped = self._average_model is not None
+
+    def on_validation_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        """Swap the model weights back and record it.
+
+        Args:
+            trainer: The trainer.
+            pl_module: The model.
+        """
+        super().on_validation_epoch_end(trainer, pl_module)
+        self._swapped = False
 
     def decay_at(self, update: int) -> float:
         """Decay of the given update, counted from 1.
