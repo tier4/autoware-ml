@@ -505,7 +505,7 @@ flowchart LR
 
 The deployment process:
 
-1. **Load checkpoint** - Instantiates model from config and loads weights from checkpoint
+1. **Load checkpoint** - Instantiates model from config, loads weights from checkpoint and quantizes the submodules listed in `deploy.quantization`
 2. **Get input sample** - Uses the predict dataloader to obtain a preprocessed sample for deployment
 3. **Resolve export specs** - Runs the model's `deployment_forward()` once on the sample and derives one export spec per declared graph, traced on the tensors the function passed it
 4. **Export to ONNX** - Traces each graph's module, supporting dynamic shapes for variable input sizes

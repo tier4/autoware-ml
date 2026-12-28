@@ -36,6 +36,9 @@ from onnxconverter_common import float16
 
 logger = logging.getLogger(__name__)
 
+# The first opset whose QuantizeLinear and DequantizeLinear take fp16.
+_FP16_SCALE_OPSET = 19
+
 
 class OnnxPrecision(StrEnum):
     """
@@ -58,8 +61,7 @@ def resolve_onnx_precision(onnx_cfg: Any) -> OnnxPrecision:
     except ValueError:
         raise ValueError(
             f"Unsupported deploy.onnx.precision '{precision}'. Supported values: "
-            f"{', '.join(OnnxPrecision)}. Precisions that require calibration (e.g. int8) "
-            "are out of scope for export-time conversion."
+            f"{', '.join(OnnxPrecision)}. INT8 layers are chosen in deploy.quantization."
         ) from None
 
 
@@ -103,6 +105,14 @@ def _convert_to_fp16(onnx_path: Path) -> Path:
         raise NotImplementedError(
             "fp16 conversion does not support models with subgraphs (If/Loop/Scan); "
             f"found: {', '.join(subgraph_nodes)}"
+        )
+    opset = next(entry.version for entry in model.opset_import if entry.domain in ("", "ai.onnx"))
+    if opset < _FP16_SCALE_OPSET and any(
+        node.op_type == "QuantizeLinear" for node in model.graph.node
+    ):
+        raise ValueError(
+            f"{onnx_path.name} has INT8 layers, whose scales can be fp16 from opset "
+            f"{_FP16_SCALE_OPSET} on, but deploy.onnx.opset_version is {opset}."
         )
 
     # keep_io_types keeps the graph boundary fp32 via cast layers inside the model, so engine

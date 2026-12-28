@@ -16,6 +16,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import tempfile
+import unittest
+
 import numpy as np
 import onnx
 import pytest
@@ -148,3 +152,55 @@ def test_fp16_conversion_rejects_subgraphs(tmp_path) -> None:
 
     with pytest.raises(NotImplementedError, match="if0"):
         convert_onnx_precision(onnx_path, OnnxPrecision.FP16)
+
+
+class TestInt8Layers(unittest.TestCase):
+    """The fp16 conversion of a graph with ``QuantizeLinear`` / ``DequantizeLinear`` pairs."""
+
+    @staticmethod
+    def _int8_graph(opset: int) -> onnx.ModelProto:
+        """Build a graph that quantizes its input and restores it.
+
+        Args:
+            opset: The opset of the graph.
+
+        Returns:
+            The model.
+        """
+        scale = numpy_helper.from_array(np.array(0.5, dtype=np.float32), name="scale")
+        zero_point = numpy_helper.from_array(np.array(0, dtype=np.int8), name="zero_point")
+        graph = helper.make_graph(
+            [
+                helper.make_node("QuantizeLinear", ["x", "scale", "zero_point"], ["codes"]),
+                helper.make_node("DequantizeLinear", ["codes", "scale", "zero_point"], ["y"]),
+            ],
+            "int8",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [4])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [4])],
+            [scale, zero_point],
+        )
+        return helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+
+    def test_the_scales_become_fp16_from_opset_19_on(self) -> None:
+        """Test that the conversion takes INT8 layers from opset 19 on, and not before.
+
+        Input: a quantize / dequantize pair at opset 18 and at opset 19.
+        Expected: opset 18 is refused with a message naming the setting, because its scales
+            have to be fp32; at opset 19 the scale is fp16, the zero point stays INT8 and the
+            graph is valid.
+        Check: the error, the types of the constants and the ONNX checker.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "int8.onnx"
+            onnx.save(self._int8_graph(opset=18), path)
+            with self.assertRaisesRegex(ValueError, "deploy.onnx.opset_version is 18"):
+                convert_onnx_precision(path, OnnxPrecision.FP16)
+
+            onnx.save(self._int8_graph(opset=19), path)
+            model = onnx.load(convert_onnx_precision(path, OnnxPrecision.FP16))
+
+        self.assertEqual(
+            {constant.name: constant.data_type for constant in model.graph.initializer},
+            {"scale": TensorProto.FLOAT16, "zero_point": TensorProto.INT8},
+        )
+        onnx.checker.check_model(model, full_check=True)
