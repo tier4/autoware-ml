@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import importlib.metadata
+import json
 import logging
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -78,6 +80,21 @@ class T4ScenarioRecords:
     dataset_params: DatasetParams
     records: Sequence[DatasetRecord]
     mask_category_names: frozenset[str]
+
+
+def t4_devkit_revision() -> str:
+    """
+    Identify the installed t4-devkit, by its version and by its commit when it is installed
+    from a git revision, where the version alone does not tell two revisions apart.
+
+    Returns:
+      str: The version, followed by the commit if the installation records one.
+    """
+
+    distribution = importlib.metadata.distribution("t4-devkit")
+    direct_url = distribution.read_text("direct_url.json")
+    commit = json.loads(direct_url).get("vcs_info", {}).get("commit_id") if direct_url else None
+    return distribution.version if commit is None else f"{distribution.version}+{commit}"
 
 
 def _apply_t4_records_generator(
@@ -193,8 +210,9 @@ class T4Dataset(BaseDatabase):
         Get the explicit content fields that identify the cached records of the database.
 
         Extends the base fields with the lidar channel and annotation directory the records
-        are built from, and the sweep window the records generator stores per sample. The
-        root path stays out: the records store paths relative to it and are re-rooted when read.
+        are built from, the sweep window the records generator stores per sample, and the
+        t4-devkit the scenes are loaded with: another devkit can load the same scene as other
+        records. The root path stays out: the records store paths relative to it and are re-rooted when read.
 
         Returns:
           Mapping[str, str]: Field name to its content representation, in a fixed order.
@@ -205,6 +223,7 @@ class T4Dataset(BaseDatabase):
             "lidar_channel": self._lidar_channel.value,
             "box_annotation_dir": self._box_annotation_dir,
             "max_sweeps": str(MAX_SWEEPS),
+            "t4_devkit": t4_devkit_revision(),
         }
 
     def __eq__(self, other: DatabaseInterface) -> bool:

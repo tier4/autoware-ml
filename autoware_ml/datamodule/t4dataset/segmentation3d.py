@@ -14,6 +14,7 @@
 
 """Dataset task reading the semantic labels of the T4 lidar frames."""
 
+from jaxtyping import Int64
 import numpy as np
 import logging
 
@@ -23,6 +24,7 @@ import torch
 from autoware_ml.databases.schemas.category_mapping import CategoryMappingDataModel
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
 from autoware_ml.databases.schemas.lidar_frames import LidarFrameDataModel
+from autoware_ml.databases.t4channel.channel_files import is_channel_file, read_point_labels
 from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.datamodule.base_dataset_task import BaseDatasetTask
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
@@ -113,9 +115,7 @@ class T4Segmentation3DTask(BaseDatasetTask):
                 "semantic mask, so 3D segmentation cannot be supervised on it."
             )
 
-        raw_labels = np.fromfile(
-            self.semantic_mask_path(lidar_frame), dtype=SEMANTIC_MASK_DTYPE
-        ).astype(np.int64)
+        raw_labels = self.read_raw_labels(lidar_frame)
         category_mapping = CategoryMappingDataModel.load_from_dictionary(
             self.dataset_records_dataframe.item(idx, DatasetTableSchema.CATEGORY_MAPPING.name)
         )
@@ -132,6 +132,36 @@ class T4Segmentation3DTask(BaseDatasetTask):
                 ),
                 ignore_index=self.taxonomy.ignore_index,
             ),
+        )
+
+    def read_raw_labels(self, lidar_frame: LidarFrameDataModel) -> Int64[np.ndarray, " num_points"]:
+        """
+        Read the raw category index of every point of a lidar frame.
+
+        A T4dataset 1.0 scene stores the labels of every frame of the lidar channel in one
+        Parquet file, which the record names as the mask of the frame and reads at the index
+        of the frame. Any other scene stores one mask file per frame.
+
+        Args:
+          lidar_frame: Lidar frame carrying a semantic mask.
+
+        Returns:
+          Int64[np.ndarray, " num_points"]: Raw category index per point.
+
+        Raises:
+          ValueError: If the record names the label file of a channel as the mask without a
+            frame index.
+        """
+        mask_path = self.semantic_mask_path(lidar_frame)
+        if not is_channel_file(mask_path):
+            return np.fromfile(mask_path, dtype=SEMANTIC_MASK_DTYPE).astype(np.int64)
+        if lidar_frame.lidar_pointcloud_frame_index is None:
+            raise ValueError(
+                f"The lidar frame {lidar_frame.lidar_frame_id} names the label file "
+                f"{mask_path} of its channel as its semantic mask without a frame index."
+            )
+        return read_point_labels(mask_path, lidar_frame.lidar_pointcloud_frame_index).astype(
+            np.int64
         )
 
     def semantic_mask_path(self, lidar_frame: LidarFrameDataModel) -> str:

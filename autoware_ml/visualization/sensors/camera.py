@@ -28,6 +28,7 @@ import cv2
 from jaxtyping import Float32, Int64, UInt8
 import numpy as np
 
+from autoware_ml.databases.t4channel.channel_files import read_video_frame
 from autoware_ml.visualization.colors import (
     build_label_palette,
     depths_to_colors,
@@ -71,7 +72,8 @@ class CameraCalibration:
     Image file and calibration of one camera of a sample.
 
     Attributes:
-        image_path: Path of the camera image.
+        image_path: Path of the camera image, or of the video of the camera channel.
+        frame_index: Index of the frame in the video, None for an image file.
         intrinsics: Pinhole intrinsics of the image.
         lidar_to_camera: Homogeneous transform from the LiDAR frame to the camera frame.
     """
@@ -79,6 +81,7 @@ class CameraCalibration:
     image_path: str
     intrinsics: Float32[np.ndarray, "3 3"]
     lidar_to_camera: Float32[np.ndarray, "4 4"]
+    frame_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -205,7 +208,7 @@ def _build_single_camera_events(
         tuple: The three events, the intrinsics, the LiDAR-to-camera transform and the image
             resolution as width and height.
     """
-    image_array = _load_image(camera.image_path)
+    image_array = _load_image(camera.image_path, camera.frame_index)
     height, width = image_array.shape[:2]
 
     intrinsic = np.asarray(camera.intrinsics, dtype=np.float32).reshape(3, 3)
@@ -435,8 +438,12 @@ def _build_projected_box_events(
     return events
 
 
-def _load_image(img_path: str) -> UInt8[np.ndarray, "height width 3"]:
-    """Load an RGB image from disk using cv2."""
+def _load_image(
+    img_path: str, frame_index: int | None = None
+) -> UInt8[np.ndarray, "height width 3"]:
+    """Load an RGB image from an image file using cv2, or from a frame of a channel video."""
+    if frame_index is not None:
+        return read_video_frame(img_path, frame_index)
     # cv2.imread only warns on stderr for a missing file, so check it first.
     image = cv2.imread(img_path, cv2.IMREAD_COLOR) if Path(img_path).is_file() else None
     if image is None:

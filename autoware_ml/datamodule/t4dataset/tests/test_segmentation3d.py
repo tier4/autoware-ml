@@ -24,6 +24,7 @@ import numpy as np
 import polars as pl
 
 from autoware_ml.databases.schemas.dataset_schemas import DatasetTableSchema
+from autoware_ml.databases.t4channel.tests.channel_file_fixtures import write_point_label_file
 from autoware_ml.databases.taxonomy import LabelTaxonomy, LabelVocabulary
 from autoware_ml.datamodule.t4dataset.segmentation3d import T4Segmentation3DTask
 
@@ -36,9 +37,13 @@ TAXONOMY = LabelTaxonomy(
 
 # The record stores the mask path relative to the database root, the task joins it onto the root
 MASK_RELATIVE_PATH = "db_v1/scene/dataset_v1/data/lidar_token/0.bin"
+# A T4dataset 1.0 scene keeps the labels of a lidar channel in one Parquet file
+LABEL_FILE_RELATIVE_PATH = "db_v1/scene/1/annotation/lidarseg/LIDAR_TOP.parquet"
 
 
-def build_records_dataframe(mask_path: str | None, categories: dict[str, int]) -> pl.DataFrame:
+def build_records_dataframe(
+    mask_path: str | None, categories: dict[str, int], frame_index: int | None = None
+) -> pl.DataFrame:
     """Build a one row record table holding a lidar frame and a category mapping."""
     lidar_frame = {
         "lidar_frame_id": "frame",
@@ -54,6 +59,7 @@ def build_records_dataframe(mask_path: str | None, categories: dict[str, int]) -
         "lidar_sensor_to_lidar_sweep_matrix": np.eye(4).tolist(),
         "box3d_coordinate_to_lidar_sensor_matrix": np.eye(4).tolist(),
         "lidar_pointcloud_semantic_mask_relative_path": mask_path,
+        "lidar_pointcloud_frame_index": frame_index,
     }
     return pl.DataFrame(
         {
@@ -83,14 +89,55 @@ class TestT4Segmentation3DTask(unittest.TestCase):
         np.array([0, 1, 2, 3], dtype=np.uint8).tofile(mask_path)
 
     def _build_task(
-        self, mask_path: str | None = MASK_RELATIVE_PATH, **categories: int
+        self,
+        mask_path: str | None = MASK_RELATIVE_PATH,
+        frame_index: int | None = None,
+        **categories: int,
     ) -> T4Segmentation3DTask:
         """Build the task over a one row record table."""
         return T4Segmentation3DTask(
             database_root_path=str(self.root),
-            dataset_records_dataframe=build_records_dataframe(mask_path, categories),
+            dataset_records_dataframe=build_records_dataframe(mask_path, categories, frame_index),
             taxonomy=TAXONOMY,
         )
+
+    def _write_label_file(self) -> None:
+        """Write a T4dataset 1.0 label file whose second frame carries the labels 2, 0, 1, 3."""
+        write_point_label_file(self.root / LABEL_FILE_RELATIVE_PATH, [4, [2, 0, 1, 3]])
+
+    def test_reads_the_labels_of_the_frame_from_the_label_file_of_a_channel(self) -> None:
+        """
+        Input: a label file whose second frame carries the raw labels 2, 0, 1, 3, and a record
+        that names the file with the frame index 1 and maps car, police_car, tree and unpainted
+        to the indices 0 to 3.
+        Expected: the semantic mask of the sample is the labels of the second frame resolved
+        through the taxonomy: 1, 0, 0, -1.
+        """
+        self._write_label_file()
+        task = self._build_task(
+            mask_path=LABEL_FILE_RELATIVE_PATH,
+            frame_index=1,
+            car=0,
+            police_car=1,
+            tree=2,
+            unpainted=3,
+        )
+
+        sample = task.get_data_sample(0)
+
+        assert sample.segmentation3d_gt_sample is not None
+        self.assertEqual(sample.segmentation3d_gt_sample.gt_semantic_mask.tolist(), [1, 0, 0, -1])
+
+    def test_a_label_file_mask_without_a_frame_index_is_rejected(self) -> None:
+        """
+        Input: a record whose semantic mask path names a label file and that has no frame index.
+        Expected: getting the sample raises a ValueError that says the mask has no frame index.
+        """
+        self._write_label_file()
+        task = self._build_task(mask_path=LABEL_FILE_RELATIVE_PATH, car=0)
+
+        with self.assertRaisesRegex(ValueError, "without a frame index"):
+            task.get_data_sample(0)
 
     def test_resolves_every_category_through_the_taxonomy(self) -> None:
         task = self._build_task(car=0, police_car=1, tree=2, unpainted=3)
