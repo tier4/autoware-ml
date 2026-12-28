@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from types import EllipsisType
 import tempfile
 import unittest
 
@@ -32,7 +31,7 @@ from autoware_ml.databases.schemas.image_frames import ImageFrameDataModel
 
 
 class TestBox2DSchema(unittest.TestCase):
-    """Unit tests for Box2DDataModel and the boxes_2d columns of the records."""
+    """Unit tests for Box2DDataModel and the boxes_2d column of the records."""
 
     # More attributes than a set keeps sorted by chance, so the stored order shows the sorting
     _ATTRIBUTES = (
@@ -99,25 +98,30 @@ class TestBox2DSchema(unittest.TestCase):
         )
 
     @classmethod
+    def _sample_time_frames(cls) -> list[list[ImageFrameDataModel]]:
+        """Build the image frames of a sample with CAM_FRONT and CAM_BACK and no sweeps.
+
+        Returns:
+            The frames of both cameras at the sample time, as the only list.
+        """
+        return [[cls._frame("CAM_FRONT"), cls._frame("CAM_BACK")]]
+
+    @staticmethod
     def _record(
-        cls,
         sample_id: str,
         boxes_2d: Sequence[Box2DDataModel] | None,
-        image_frames: Sequence[Sequence[ImageFrameDataModel]] | None | EllipsisType = ...,
+        image_frames: Sequence[Sequence[ImageFrameDataModel]] | None,
     ) -> DatasetRecord:
         """Build a record without lidar frames that carries the given 2D boxes.
 
         Args:
             sample_id: ID of the sample.
             boxes_2d: 2D boxes of the record, None for a scene without 2D boxes.
-            image_frames: Image frames of the record, the frames of CAM_FRONT and CAM_BACK at
-                the sample time when not given.
+            image_frames: Image frames of the record.
 
         Returns:
             The record.
         """
-        if image_frames is ...:
-            image_frames = [[cls._frame("CAM_FRONT"), cls._frame("CAM_BACK")]]
         return DatasetRecord(
             scenario_id="scene",
             sample_id=sample_id,
@@ -148,9 +152,9 @@ class TestBox2DSchema(unittest.TestCase):
             self._box([0.0, 0.0, 1440.0, 1080.0], "back", "CAM_BACK"),
         ]
         records = [
-            self._record("annotated", boxes),
-            self._record("annotated_without_boxes", []),
-            self._record("without_2d_boxes", None),
+            self._record("annotated", boxes, self._sample_time_frames()),
+            self._record("annotated_without_boxes", [], self._sample_time_frames()),
+            self._record("without_2d_boxes", None, self._sample_time_frames()),
         ]
         frame = pl.DataFrame(
             [record.to_dictionary() for record in records],
@@ -212,7 +216,11 @@ class TestBox2DSchema(unittest.TestCase):
         """
         sweep = self._frame("CAM_LEFT")
         cases = (
-            ("unknown frame", [self._box([0.0, 0.0, 1.0, 1.0], channel="CAM_RIGHT")], ...),
+            (
+                "unknown frame",
+                [self._box([0.0, 0.0, 1.0, 1.0], channel="CAM_RIGHT")],
+                self._sample_time_frames(),
+            ),
             (
                 "sweep frame",
                 [self._box([0.0, 0.0, 1.0, 1.0], channel="CAM_LEFT")],
