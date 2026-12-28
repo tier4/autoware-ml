@@ -60,6 +60,7 @@ datasets:
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
 
+        # Before the resize, unlike in the T4 stages, so the resized pixels are not rounded to uint8.
         - _target_: autoware_ml.transforms.camera.loading.ConvertImagesToFloat
           _convert_: all
 
@@ -106,6 +107,7 @@ datasets:
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
 
+        # Before the resize, unlike in the T4 stages, so the resized pixels are not rounded to uint8.
         - _target_: autoware_ml.transforms.camera.loading.ConvertImagesToFloat
           _convert_: all
 

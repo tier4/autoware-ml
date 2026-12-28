@@ -140,8 +140,7 @@ class TestTransformPipelines(unittest.TestCase):
         """Test that every pipeline converts the uint8 images it loads.
 
         Input: every pipeline that loads images.
-        Expected: one conversion after the loading, since the models read float32 images. The T4
-        pipelines convert after the last resize, so only the cropped pixels are converted.
+        Expected: one conversion after the loading, since the models read float32 images.
         """
         for pipeline in self.pipelines:
             loadings = pipeline.indices(_LOADING)
@@ -152,12 +151,24 @@ class TestTransformPipelines(unittest.TestCase):
                 self.assertEqual(len(loadings), 1)
                 self.assertEqual(len(conversions), 1)
                 self.assertLess(loadings[0], conversions[0])
-                if "/t4dataset/" in pipeline.config:
-                    resizes = [
-                        i for i, step in enumerate(pipeline.steps) if ".camera.resize." in step
-                    ]
-                    if resizes:
-                        self.assertLess(resizes[-1], conversions[0])
+
+    def test_t4_images_are_converted_after_the_last_resize(self) -> None:
+        """Test that the T4 pipelines resize uint8 images.
+
+        Input: every T4 pipeline that resizes and converts images.
+        Expected: the conversion comes after the last resize, so only the cropped pixels are
+        converted, and there is at least one such pipeline.
+        """
+        checked = 0
+        for pipeline in self.pipelines:
+            resizes = [i for i, step in enumerate(pipeline.steps) if ".camera.resize." in step]
+            conversions = pipeline.indices(_CONVERSION)
+            if "/t4dataset/" not in pipeline.config or not resizes or not conversions:
+                continue
+            checked += 1
+            with self.subTest(config=pipeline.config, split=pipeline.split):
+                self.assertLess(resizes[-1], conversions[0])
+        self.assertGreater(checked, 0)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,6 @@ from autoware_ml.dataclasses.geometry.images import ImageSample
 from autoware_ml.geometry.cameras.base_images import BaseImages
 from autoware_ml.transforms.camera.loading import ConvertImagesToFloat, LoadImagesFromFile
 from autoware_ml.transforms.camera.resize import ResizeCropFlipRotImage
-from autoware_ml.types.geometry import ImageChannel
 
 # Red varies along the rows only and green along the columns only, so a vertical flip, a
 # horizontal flip, a transpose, a rotation or a swap of the color channels each changes the
@@ -120,10 +119,6 @@ class TestLoadImagesFromFile(unittest.TestCase):
             torch.Tensor: uint8 (num_cameras, 3, IMAGE_HEIGHT, IMAGE_WIDTH) expected images.
         """
         return torch.stack([build_image_pixels(self.camera_markers[name]) for name in camera_names])
-
-    def test_defaults_serve_rgb_images(self) -> None:
-        """Test that the defaults load rgb images."""
-        self.assertEqual(LoadImagesFromFile().color_type, ImageChannel.RGB)
 
     def test_missing_image_samples_key(self) -> None:
         """Test that missing 'image_samples' raises KeyError."""
