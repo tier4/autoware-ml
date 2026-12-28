@@ -531,7 +531,7 @@ class PadMultiViewImage(ImageSpaceTransform):
         )
 
         images = camera_image_data.images
-        self.validate_image_fill_values(self.pad_value, images.dtype)
+        self.validate_fill_values(self.pad_value, images.dtype)
         height, width = images.shape[-2:]
         target_height, target_width = self.resolve_padded_size(height, width)
         if target_height < height or target_width < width:

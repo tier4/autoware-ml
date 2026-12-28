@@ -404,7 +404,7 @@ class MaskEgoVehicle(BaseTransform):
                 f"fill_value has {self.fill_value.numel()} values, but the images have "
                 f"{num_channels} channels: give one value, or one per channel."
             )
-        self.validate_image_fill_values(self.fill_value, images.dtype)
+        self.validate_fill_values(self.fill_value, images.dtype)
         height, width = images.shape[-2:]
         fill_value = self.fill_value.to(images.dtype).reshape(-1, 1)
         for index, name in cameras:

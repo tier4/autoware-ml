@@ -21,6 +21,7 @@ pipelines and provides sequential composition helpers.
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
+from jaxtyping import Float32
 import numpy as np
 import torch
 
@@ -137,22 +138,28 @@ class BaseTransform(ABC):
             if getattr(model_gt_sample, key) is None:
                 raise KeyError(f"{self.__class__.__name__}: Missing required key '{key}'")
 
-    def validate_image_fill_values(
-        self, fill_values: float | torch.Tensor, dtype: torch.dtype
+    def validate_fill_values(
+        self, fill_values: float | Float32[torch.Tensor, "..."], dtype: torch.dtype
     ) -> None:
-        """Raise when fill values would be truncated by the images they are written to.
+        """Raise when fill values do not fit the images they are written to.
 
-        A value in unit range, valid for float32 images, would silently become 0 in uint8 ones.
+        Images are float32, which takes every value, or uint8, where a value in unit range would
+        silently become 0.
 
         Args:
             fill_values: One value, or one value per channel.
-            dtype: Type of the images.
+            dtype: Type of the images, float32 or uint8.
 
         Raises:
-            ValueError: If the images are uint8 and a value is not a whole number in [0, 255].
+            ValueError: If the images are neither float32 nor uint8, or they are uint8 and a value
+                is not a whole number in [0, 255].
         """
-        if dtype != torch.uint8:
+        if dtype == torch.float32:
             return
+        if dtype != torch.uint8:
+            raise ValueError(
+                f"{self.__class__.__name__}: the images are float32 or uint8, got {dtype}."
+            )
         values = torch.as_tensor(fill_values, dtype=torch.float32)
         if torch.any((values != values.round()) | (values < 0) | (values > 255)):
             raise ValueError(
