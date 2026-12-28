@@ -65,7 +65,6 @@ from autoware_ml.geometry.cameras.base_images import (
     CameraImagesTensor,
     CameraImageTensor,
     compose_lidar2images,
-    validate_fill_value,
 )
 from autoware_ml.transforms.base import BaseTransform, random_source
 from autoware_ml.types.geometry import Box2DFieldIndex
@@ -532,7 +531,7 @@ class PadMultiViewImage(ImageSpaceTransform):
         )
 
         images = camera_image_data.images
-        validate_fill_value(self.pad_value, images.dtype)
+        self.validate_image_fill_values(self.pad_value, images.dtype)
         height, width = images.shape[-2:]
         target_height, target_width = self.resolve_padded_size(height, width)
         if target_height < height or target_width < width:

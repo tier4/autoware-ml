@@ -22,6 +22,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
 import numpy as np
+import torch
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 
@@ -135,6 +136,30 @@ class BaseTransform(ABC):
         for key in self._required_keys:
             if getattr(model_gt_sample, key) is None:
                 raise KeyError(f"{self.__class__.__name__}: Missing required key '{key}'")
+
+    def validate_image_fill_values(
+        self, fill_values: float | torch.Tensor, dtype: torch.dtype
+    ) -> None:
+        """Raise when fill values would be truncated by the images they are written to.
+
+        A value in unit range, valid for float32 images, would silently become 0 in uint8 ones.
+
+        Args:
+            fill_values: One value, or one value per channel.
+            dtype: Type of the images.
+
+        Raises:
+            ValueError: If the images are uint8 and a value is not a whole number in [0, 255].
+        """
+        if dtype != torch.uint8:
+            return
+        values = torch.as_tensor(fill_values, dtype=torch.float32)
+        if torch.any((values != values.round()) | (values < 0) | (values > 255)):
+            raise ValueError(
+                f"{self.__class__.__name__}: the images are uint8, so a fill value is a whole "
+                f"number in [0, 255], got {values.tolist()}. Scale it, or run the transform "
+                "after ConvertImagesToFloat."
+            )
 
     def _should_apply(self, random_state: np.random.RandomState | None = None) -> bool:
         """Determine if transform should be applied based on probability.

@@ -36,29 +36,6 @@ CameraImageTensor: TypeAlias = (
 )
 
 
-def validate_fill_value(fill_value: float | torch.Tensor, dtype: torch.dtype) -> None:
-    """
-    Raise when a fill value would be truncated by the images it is written to.
-
-    A value in unit range, valid for float32 images, would silently become 0 in uint8 ones.
-
-    Args:
-      fill_value: One value, or one value per channel.
-      dtype: Type of the images.
-
-    Raises:
-      ValueError: If the images are uint8 and a value is not a whole number in [0, 255].
-    """
-    if dtype != torch.uint8:
-        return
-    values = torch.as_tensor(fill_value, dtype=torch.float32)
-    if torch.any((values != values.round()) | (values < 0) | (values > 255)):
-        raise ValueError(
-            f"The images are uint8, so a fill value is a whole number in [0, 255], got "
-            f"{values.tolist()}. Scale it, or run the transform after ConvertImagesToFloat."
-        )
-
-
 def compose_lidar2images(
     camera_intrinsics: Float32[torch.Tensor, "num_cameras 3 3"],
     lidar2cams: Float32[torch.Tensor, "num_cameras 4 4"],
