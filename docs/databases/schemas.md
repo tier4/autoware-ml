@@ -53,7 +53,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
     lidar_sources: Sequence[LidarSourceDataModel] | None
     category_mapping: CategoryMappingDataModel | None
     boxes_3d: Sequence[Box3DDataModel] | None
-    boxes_2d: Sequence[Box2DDataModel] | None = None
+    boxes_2d: Sequence[Box2DDataModel] | None
     motion: MotionDataModel | None = None
 
     def to_dictionary(self) -> Mapping[str, Any]: ...

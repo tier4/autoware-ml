@@ -288,6 +288,7 @@ class TestArgoverse2Dataset(Argoverse2DatasetTestCase):
             image_frames=None,
             category_mapping=None,
             boxes_3d=None,
+            boxes_2d=None,
             motion=motion,
         )
         records = pl.DataFrame(

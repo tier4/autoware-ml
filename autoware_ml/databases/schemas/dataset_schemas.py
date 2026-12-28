@@ -199,7 +199,7 @@ class DatasetRecord(BaseModel, DataModelInterface):
     image_frames: Sequence[Sequence[ImageFrameDataModel]] | None
     category_mapping: CategoryMappingDataModel | None
     boxes_3d: Sequence[Box3DDataModel] | None
-    boxes_2d: Sequence[Box2DDataModel] | None = None
+    boxes_2d: Sequence[Box2DDataModel] | None
     motion: MotionDataModel | None = None
 
     @model_validator(mode="after")

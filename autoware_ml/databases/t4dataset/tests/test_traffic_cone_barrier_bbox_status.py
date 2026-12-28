@@ -105,6 +105,7 @@ def _dataset_record(status: bool | None) -> DatasetRecord:
         image_frames=None,
         category_mapping=None,
         boxes_3d=None,
+        boxes_2d=None,
     )
 
 
@@ -209,6 +210,7 @@ class TestDatasetRecordTable(unittest.TestCase):
             image_frames=None,
             category_mapping=None,
             boxes_3d=None,
+            boxes_2d=None,
         )
 
         self.assertIsNone(record.traffic_cone_barrier_bbox_status)

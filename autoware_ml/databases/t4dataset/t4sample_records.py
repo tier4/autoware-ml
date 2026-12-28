@@ -60,4 +60,5 @@ class T4SampleRecord(BaseModel):
             image_frames=self.image_frame_data_models,
             category_mapping=self.category_mapping_data_model,
             boxes_3d=self.boxes_3d_data_model,
+            boxes_2d=None,
         )
