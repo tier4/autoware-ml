@@ -33,8 +33,8 @@ CONTRAST_PIVOT = 0.5
 class PhotometricDistortion(BaseTransform):
     """Apply random brightness, contrast, saturation and hue to every image.
 
-    Operates on the camera images (num_cameras, 3, H, W) in unit range, as served by the
-    loading transform. Every camera of the sample draws its own distortion.
+    Operates on the camera images (num_cameras, 3, H, W) in unit range, as served by
+    ``ConvertImagesToFloat``. Every camera of the sample draws its own distortion.
 
     Required keys:
         - camera_image_data: (num_cameras, 3, H, W) float32 RGB images in [0, 1].
@@ -76,11 +76,19 @@ class PhotometricDistortion(BaseTransform):
 
         Returns:
             Updated ModelGTSample instance with distorted images.
+
+        Raises:
+            ValueError: If the images are not float32.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
+        if camera_image_data.images.dtype != torch.float32:
+            raise ValueError(
+                f"{self.__class__.__name__} runs after ConvertImagesToFloat, got "
+                f"{camera_image_data.images.dtype} images."
+            )
 
         distorted = torch.stack(
             [

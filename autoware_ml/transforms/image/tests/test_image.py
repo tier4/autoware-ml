@@ -23,7 +23,7 @@ import torch
 from torch import Tensor
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
-from autoware_ml.geometry.cameras.base_images import BaseImages
+from autoware_ml.geometry.cameras.base_images import BaseImages, CameraImagesTensor
 from autoware_ml.transforms.image.image import PhotometricDistortion
 
 
@@ -55,7 +55,7 @@ class TestPhotometricDistortion(unittest.TestCase):
 
     def build_multi_task_gt_sample(
         self,
-        images: Float32[Tensor, "num_cameras num_channels height width"],
+        images: CameraImagesTensor,
     ) -> ModelGTSample:
         """Build a minimal sample holding only camera image data.
 
@@ -94,7 +94,7 @@ class TestPhotometricDistortion(unittest.TestCase):
             num_cameras: Number of cameras.
 
         Returns:
-            Random images in the unit range the loader serves.
+            Random images in the unit range ConvertImagesToFloat serves.
         """
         return torch.rand((num_cameras, 3, 4, 5), dtype=torch.float32)
 
@@ -257,6 +257,20 @@ class TestPhotometricDistortion(unittest.TestCase):
         output = PhotometricDistortion(probability=0.0, brightness=0.5, hue=0.1)(sample)
 
         self.assertIs(output, sample)
+
+    def test_uint8_images_raise(self) -> None:
+        """Test that images that were not converted to float are rejected.
+
+        Input: uint8 images and a contrast change alone, which would compute on them without an
+        error and return a nearly black image.
+        Expected: ValueError naming the transform that has to run first.
+        """
+        images = torch.full((1, 3, 4, 5), 100, dtype=torch.uint8)
+
+        with self.assertRaisesRegex(ValueError, "after ConvertImagesToFloat, got torch.uint8"):
+            PhotometricDistortion(probability=None, contrast=0.5)(
+                self.build_multi_task_gt_sample(images)
+            )
 
     def test_missing_camera_image_data_key(self) -> None:
         """Test that missing 'camera_image_data' raises KeyError."""

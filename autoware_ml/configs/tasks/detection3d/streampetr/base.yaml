@@ -23,7 +23,7 @@ optimizer:
 # Preprocessing, not model, so the deployed graphs never see it: the runtime normalizes itself.
 data_preprocessor:
   preprocessor_modules:
-    # ImageNet statistics of RGB images in [0, 1], the range the loader serves.
+    # ImageNet statistics of RGB images in [0, 1], the range ConvertImagesToFloat serves.
     - _target_: autoware_ml.preprocessing.camera.normalize.BatchNormalizeImages
       mean: [0.485, 0.456, 0.406]
       std: [0.229, 0.224, 0.225]

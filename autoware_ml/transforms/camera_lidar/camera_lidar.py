@@ -963,7 +963,7 @@ class SaveFusionPreview(BaseTransform):
             The unmodified ModelGTSample.
 
         Raises:
-            ValueError: If the images carry no depth maps.
+            ValueError: If the images carry no depth maps or are not float32.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
@@ -973,6 +973,11 @@ class SaveFusionPreview(BaseTransform):
             raise ValueError(
                 f"{self.__class__.__name__} runs after LidarCameraFusion, the images carry "
                 "no depth maps"
+            )
+        if camera_image_data.images.dtype != torch.float32:
+            raise ValueError(
+                f"{self.__class__.__name__} runs after ConvertImagesToFloat, got "
+                f"{camera_image_data.images.dtype} images"
             )
 
         # Created here rather than in __init__ so that building a config writes nothing.
