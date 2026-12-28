@@ -171,10 +171,14 @@ class DatasetRecord(BaseModel, DataModelInterface):
       # Category data
       category_mapping: Category mapping data model.
 
+      # 3D box data
+      boxes_3d: 3D boxes of the sample. None when the dataset has no 3D boxes for the sample.
+
       # 2D box data
       boxes_2d: 2D boxes on the camera images of the sample, each on one of the frames of the
-        sample time, ``image_frames[0]``. None when the dataset has no 2D boxes for the sample's
-        scene, empty when it has but none for this sample.
+        sample time, ``image_frames[0]``. None when no 2D annotations are available for the
+        sample: its scene has none, or the sample has no camera frame at its time. Empty when
+        the sample has camera frames and its scene is annotated, but no box is on them.
 
       # Motion data
       motion: Motion data model of a motion forecasting scenario, None for a record of

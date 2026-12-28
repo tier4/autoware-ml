@@ -190,7 +190,11 @@ Each list entry is a `Box3DDataModel` with the following struct fields:
 
 ### `boxes_2d` struct fields
 
-Each list entry is a `Box2DDataModel` with the following struct fields. The column is null when the database provides no 2D boxes for the sample, and an empty list when it does but the sample has none. Each database documents when it provides them. A record with `boxes_2d`, even an empty list, is refused when it has no image frames of the sample time `image_frames[0]`, or when a box names an image frame that is not one of them. A box is refused when its extent is not four values, is not finite or past the float32 range, or is inverted; a box of zero width or height is kept as given.
+Each list entry is a `Box2DDataModel` with the struct fields below.
+
+- **Null or empty**: the column is null when no 2D annotations are available for the sample, because its scene has none or the sample has no camera frame at its time. It is an empty list when they are available but no box is on the images of the sample. Each database documents when it provides them.
+- **Image frame**: a record with `boxes_2d`, even an empty list, is refused when it has no image frames of the sample time `image_frames[0]`, or when a box names an image frame that is not one of them.
+- **Extent**: a box is refused when its extent is not four values, is not finite or past the float32 range, or is inverted. A box of zero width or height is kept as given.
 
 | Field                      | Polars type         | Description                                                                                                                                         |
 | -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

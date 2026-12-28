@@ -54,14 +54,13 @@ class Box2DDataModel(BaseModel, DataModelInterface):
 
     Attributes:
       box2d_params: Box extent ``(x_min, y_min, x_max, y_max)`` in pixels of the image the frame
-        names, as the dataset stores it, the leading fields of Box2DFieldIndex. The record
-        stores no object center.
+        names, as the dataset stores it, the leading fields of Box2DFieldIndex without the
+        object center.
       box2d_image_frame_id: ID of the image frame the box is drawn on, the ``image_frame_id`` of
         one of the frames of the sample time in the record, which also names its camera.
       box2d_annotation_id: ID of the annotation in the dataset the box comes from, to trace a
         box back to it.
-      box2d_instance_id: ID of the object instance as the dataset gives it. It is never looked
-        up, as a dataset may name instances it does not list.
+      box2d_instance_id: ID of the object instance as the dataset gives it.
       box2d_dataset_label_name: Label name of the box in the dataset.
       box2d_label_name: Fine label name of the box, for a task to resolve to its class index.
       box2d_attributes: Attributes of the box.
