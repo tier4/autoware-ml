@@ -479,7 +479,9 @@ class TestExponentialMovingAverage(unittest.TestCase):
         Expected: the fit is refused at start, before the first update fails on the dtypes.
         Check: a MisconfigurationException naming the precisions to use.
         """
-        with self.assertRaisesRegex(MisconfigurationException, "32-true, or bf16-mixed or 16-mixed"):
+        with self.assertRaisesRegex(
+            MisconfigurationException, "32-true, or bf16-mixed or 16-mixed"
+        ):
             self._fit(_Regression(), [ExponentialMovingAverage()], precision="64-true")
 
     def test_rejects_a_sharded_strategy(self) -> None:
