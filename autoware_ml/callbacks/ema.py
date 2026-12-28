@@ -21,7 +21,6 @@ the average follows the model closely early in training and smooths it more late
 from __future__ import annotations
 
 from collections.abc import Sequence
-import itertools
 import math
 from typing import Any
 
@@ -32,7 +31,7 @@ from lightning.pytorch.utilities.exceptions import MisconfigurationException
 import torch
 from torch import Tensor
 
-from autoware_ml.callbacks.grad_norm_monitor import _SHARDED_STRATEGIES
+from autoware_ml.callbacks.utils import SHARDED_STRATEGIES, callbacks_before
 from autoware_ml.resume.periodic_checkpoint import PeriodicCheckpoint
 
 
@@ -94,7 +93,7 @@ class ExponentialMovingAverage(WeightAveraging):
             ValueError: If a ``PeriodicCheckpoint`` comes before this callback.
         """
         if stage == "fit":
-            earlier = itertools.takewhile(lambda callback: callback is not self, trainer.callbacks)
+            earlier = callbacks_before(trainer, self)
             if any(isinstance(callback, PeriodicCheckpoint) for callback in earlier):
                 raise ValueError(
                     f"A PeriodicCheckpoint before {type(self).__name__} saves the average "
@@ -120,7 +119,7 @@ class ExponentialMovingAverage(WeightAveraging):
                 float32.
             ValueError: If a persistent floating-point buffer is not finite.
         """
-        if isinstance(trainer.strategy, _SHARDED_STRATEGIES):
+        if isinstance(trainer.strategy, SHARDED_STRATEGIES):
             raise MisconfigurationException(
                 f"{type(self).__name__} keeps a full copy of the model, which "
                 f"{type(trainer.strategy).__name__} shards. Use a non-sharded strategy such as "
