@@ -609,9 +609,9 @@ class TransFusionHead(nn.Module):
         flatten_bev_features: Float32[torch.Tensor, "batch_size channels height*width"],
         batch_size: int,
     ) -> tuple[
-        Float32[torch.Tensor, "batch_size num_classes height*width"],
-        Int32[torch.Tensor, "batch_size num_proposals"],
-        Int32[torch.Tensor, "batch_size num_proposals"],
+        Float32[torch.Tensor, "batch_size channels num_proposals"],
+        Int64[torch.Tensor, "batch_size num_proposals"],
+        Int64[torch.Tensor, "batch_size num_proposals"],
     ]:
         """Select top proposals from the dense heatmap.
 
@@ -622,6 +622,8 @@ class TransFusionHead(nn.Module):
 
         Returns:
             query_feat: Selected query features.
+            top_classes: Class indices of the selected proposals.
+            top_positions: Spatial positions of the selected proposals.
         """
         proposal_count = min(
             self.num_proposals, flatten_dense_heatmaps.shape[1] * flatten_dense_heatmaps.shape[2]
@@ -686,8 +688,8 @@ class TransFusionHead(nn.Module):
         predictions: Sequence[TransFusionSeparateHeadOutputs],
         dense_heatmaps: Float32[torch.Tensor, "batch_size num_classes height width"],
         flatten_dense_heatmaps: Float32[torch.Tensor, "batch_size num_classes height*width"],
-        top_classes: Int32[torch.Tensor, "batch_size num_proposals"],
-        top_positions: Int32[torch.Tensor, "batch_size num_proposals"],
+        top_classes: Int64[torch.Tensor, "batch_size num_proposals"],
+        top_positions: Int64[torch.Tensor, "batch_size num_proposals"],
     ) -> TransFusionHeadOutputs:
         """Combine decoder predictions with dense heatmap and proposal info.
 
