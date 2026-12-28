@@ -92,7 +92,7 @@ class TestInt8ExportSettings(unittest.TestCase):
         """Test that every graph needs the TorchScript exporter, and opset 19 where it is fp16.
 
         Input: settings that fit, in fp16 and in fp32; the same with one graph that sets another
-            exporter or opset; settings that leave the exporter at its default.
+            exporter, opset or precision; settings that leave the exporter at its default.
         Expected: the first two pass; each of the others is refused with the graph and the value.
         Check: the error messages.
         """
@@ -103,6 +103,11 @@ class TestInt8ExportSettings(unittest.TestCase):
         for settings, override, message in (
             (fp16, {"dynamo": True}, "'dynamo: false', .* of 'head' give true"),
             (fp16, {"opset_version": 18}, "opset_version 19 .* of 'head' give 18"),
+            (
+                {"dynamo": False, "opset_version": 17},
+                {"precision": "fp16"},
+                "opset_version 19 .* of 'head' give 17",
+            ),
             ({}, {}, "'dynamo: false', .* of 'head' give true"),
         ):
             modules = {"backbone": {"dynamo": False}, "head": override}
