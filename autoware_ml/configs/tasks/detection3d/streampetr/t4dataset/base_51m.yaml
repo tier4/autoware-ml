@@ -83,13 +83,9 @@ datasets:
         - _target_: autoware_ml.transforms.camera.loading.LoadImagesFromFile
           _convert_: all
 
-        # The reference T4 recipe shuffles the camera order of every training frame.
-        - _target_: autoware_ml.transforms.camera.permutation.ShuffleCameraOrder
-          _convert_: all
-
-        # The polygons are drawn on the raw images, so both run before the image augmentation;
-        # they match the cameras by name, so the shuffle above does not matter. The boxes are
-        # dropped before the 2D projection, so the 2D head does not learn them either.
+        # The polygons are drawn on the raw images, so both run before the image augmentation.
+        # The boxes are dropped before the 2D projection, so the 2D head does not learn them
+        # either.
         - _target_: autoware_ml.transforms.camera.masking.MaskEgoVehicle
           _convert_: all
 
@@ -109,6 +105,12 @@ datasets:
           bottom_crop_ratio_range: [0.0, 0.0]
           random_horizontal_flip: true
           training: true
+
+        # The reference T4 recipe shuffles the camera order of every training frame. After the
+        # image augmentation, which draws per position in the camera order, so every camera
+        # keeps one draw over its scene.
+        - _target_: autoware_ml.transforms.camera.permutation.ShuffleCameraOrder
+          _convert_: all
 
         # The frame pose folds the augmentation, so the temporal memory sees one world.
         - _target_: autoware_ml.transforms.camera_lidar.geometry.GlobalRotScaleTrans
@@ -191,6 +193,8 @@ datasets:
 datamodule:
   train_dataloader:
     shuffle: false
+    # Every frame of a scene takes the same augmentation, so the temporal memory sees one scene.
+    stream_consistent_augmentation: true
   validation_dataloader:
     batch_size: 1
   test_dataloader:
