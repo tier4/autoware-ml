@@ -129,6 +129,8 @@ class T4RecordsGenerator:
         self.is_v1_scene = (self.scene_root_path / "manifest.json").is_file()
         # Boxes whose annotation has no lidar point count, which were counted here
         self.num_counted_boxes = 0
+        # Camera frames marked invalid, which are left out of the records
+        self.invalid_image_frame_ids: set[str] = set()
         self.t4_devkit_dataset = T4Devkit(data_root=self.scene_root_path, verbose=False)
         self.lidarseg_by_sample_data = self._index_lidarseg()
         self.box_annotation_dir = box_annotation_dir
@@ -261,6 +263,11 @@ class T4RecordsGenerator:
             logger.info(
                 f"Scenario {self.scenario_data.scenario_id}: counted the lidar points of "
                 f"{self.num_counted_boxes} boxes whose annotation has no count."
+            )
+        if self.invalid_image_frame_ids:
+            logger.info(
+                f"Scenario {self.scenario_data.scenario_id}: left out "
+                f"{len(self.invalid_image_frame_ids)} camera frames marked invalid."
             )
         return records
 
@@ -1027,7 +1034,10 @@ class T4RecordsGenerator:
 
     def _extract_camera_channel_names(self, sample: Sample) -> Sequence[str]:
         """
-        Extract camera channel names present in a T4 sample.
+        Extract the names of the camera channels with a valid frame in a T4 sample.
+
+        A sample holds the frame of every channel, also one marked invalid for a sensor drop
+        or a synchronization failure. Such a camera frame is left out and counted.
 
         Args:
           sample: T4 Sample.
@@ -1044,8 +1054,12 @@ class T4RecordsGenerator:
             sensor_record = self._sensor_record(sd_record)
             modality = getattr(sensor_record, self.__MODALITY_STRING, None)
             modality_value = getattr(modality, self.__VALUE_STRING, None)
-            if modality_value == Modality.CAMERA:
-                camera_channel_names.append(channel_name)
+            if modality_value != Modality.CAMERA:
+                continue
+            if not sd_record.is_valid:
+                self.invalid_image_frame_ids.add(sample_data_token)
+                continue
+            camera_channel_names.append(channel_name)
 
         return camera_channel_names
 

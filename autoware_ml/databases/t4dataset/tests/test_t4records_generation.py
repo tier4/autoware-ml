@@ -342,6 +342,44 @@ class TestT4RecordsGeneration(unittest.TestCase):
             [True, False, True, False, True],
         )
 
+    def test_a_camera_frame_marked_invalid_is_left_out(self) -> None:
+        """
+        Input: a 0.x scene whose camera frame of sample 2 is marked invalid and is no key
+          frame, as a camera that was not synchronized is recorded.
+        Expected: the record of sample 2 has no image, the record of sample 4 has none in the
+          sweep of sample 2, the other images are kept, and the frame left out is logged.
+        Check: the image frame ids of the records of samples 2 and 4, and the log line.
+        """
+        copy = tempfile.TemporaryDirectory()
+        self.addCleanup(copy.cleanup)
+        scene_root = Path(copy.name) / _V0 / _SCENE
+        write_v0_scene(scene_root)
+        table_path = scene_root / "annotation" / "sample_data.json"
+        sample_data = json.loads(table_path.read_text())
+        for record in sample_data:
+            if record["token"] == "cam2":
+                record.update(is_key_frame=False, is_valid=False)
+        table_path.write_text(json.dumps(sample_data))
+
+        generator = self._generator(_V0, root=Path(copy.name))
+        with self.assertLogs(
+            "autoware_ml.databases.t4dataset.t4records_generator", level="INFO"
+        ) as logs:
+            rows = self._rows(generator)
+
+        image_ids = {
+            row["sample_id"]: [
+                [image["image_frame_id"] for image in frame] for frame in row["image_frames"]
+            ]
+            for row in rows
+        }
+        self.assertEqual(image_ids["sample2"], [[], ["cam0"]])
+        self.assertEqual(image_ids["sample4"], [["cam4"], [], ["cam0"]])
+        self.assertTrue(
+            any("left out 1 camera frames marked invalid" in line for line in logs.output),
+            logs.output,
+        )
+
     def test_a_lidar_channel_the_scene_does_not_record_is_rejected(self) -> None:
         """
         Input: the 0.x scene, which records LIDAR_TOP, read as a database of LIDAR_CONCAT.
