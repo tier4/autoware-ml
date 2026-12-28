@@ -290,8 +290,15 @@ and resuming continues from the model. A `ModelCheckpoint` with `save_weights_on
 the callbacks and saves the model weights instead. The average holds a second copy of the model
 on its device.
 
-Fitting fails at start under a sharded strategy, in a precision other than `32-true` and
-`bf16-mixed`, and when a `PeriodicCheckpoint` comes before `ema` in the callbacks. Adding `ema` in the base config,
+Two cases differ, both from Lightning's `WeightAveraging`:
+
+- `trainer.test(ckpt_path=...)` on the trainer that has just run `fit` tests the model weights. A
+  new trainer, as `autoware-ml test` builds, tests the average.
+- A checkpoint saved after training has ended holds the average in both entries, so resuming from
+  it continues from the average.
+
+Fitting fails at start under a sharded strategy, in a precision other than `32-true`,
+`bf16-mixed` and `16-mixed`, and when a `PeriodicCheckpoint` comes before `ema` in the callbacks. Adding `ema` in the base config,
 before `/defaults/preemption`, keeps it first.
 
 ### `logger`

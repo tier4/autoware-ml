@@ -51,9 +51,9 @@ class ExponentialMovingAverage(WeightAveraging):
     checkpoint, with the model weights as ``current_model_state`` to resume from, and copies it
     into the model when training ends.
 
-    Fitting fails at start when the model is not float32 (``32-true`` and ``bf16-mixed``
-    precision), under a sharded strategy, and when a ``PeriodicCheckpoint`` comes before this
-    callback, since it would save the average before the update of its step.
+    Fitting fails at start when the model is not float32 (``32-true``, ``bf16-mixed`` and
+    ``16-mixed`` precision), under a sharded strategy, and when a ``PeriodicCheckpoint`` comes
+    before this callback, since it would save the average before the update of its step.
     """
 
     def __init__(
@@ -117,17 +117,39 @@ class ExponentialMovingAverage(WeightAveraging):
             MisconfigurationException: Under a sharded strategy, or when the model is not
                 float32.
         """
+        self._check_strategy(trainer)
+        self._check_precision(pl_module)
+
+    def _check_strategy(self, trainer: Trainer) -> None:
+        """Reject a strategy that shards the model across ranks.
+
+        Args:
+            trainer: The trainer.
+
+        Raises:
+            MisconfigurationException: Under a sharded strategy.
+        """
         if isinstance(trainer.strategy, SHARDED_STRATEGIES):
             raise MisconfigurationException(
                 f"{type(self).__name__} keeps a full copy of the model, which "
                 f"{type(trainer.strategy).__name__} shards. Use a non-sharded strategy such as "
                 "DDP."
             )
+
+    def _check_precision(self, pl_module: LightningModule) -> None:
+        """Reject a model whose weights are not float32.
+
+        Args:
+            pl_module: The model.
+
+        Raises:
+            MisconfigurationException: When a parameter is not float32.
+        """
         dtypes = {param.dtype for param in pl_module.parameters()}
         if dtypes != {torch.float32}:
             raise MisconfigurationException(
                 f"{type(self).__name__} averages float32 weights, the model has "
-                f"{sorted(map(str, dtypes))}. Use the 32-true or bf16-mixed precision."
+                f"{sorted(map(str, dtypes))}. Use the 32-true, bf16-mixed or 16-mixed precision."
             )
 
     def on_save_checkpoint(

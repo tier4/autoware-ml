@@ -159,7 +159,10 @@ class TestExponentialMovingAverage(unittest.TestCase):
         module: LightningModule,
         callbacks: list[Callback],
         ckpt_path: str | None = None,
-        **trainer_kwargs: object,
+        limit_val_batches: int = 1,
+        enable_checkpointing: bool = False,
+        default_root_dir: str | None = None,
+        precision: str = "32-true",
     ) -> Trainer:
         """Fit 4 steps on the four batches of ``_loader``, validating after the second.
 
@@ -167,23 +170,28 @@ class TestExponentialMovingAverage(unittest.TestCase):
             module: The model.
             callbacks: Callbacks of the trainer.
             ckpt_path: Checkpoint to resume from.
-            **trainer_kwargs: Other arguments of the trainer, overriding the defaults.
+            limit_val_batches: Batches of a validation, 0 to run none.
+            enable_checkpointing: Whether the callbacks hold a ``ModelCheckpoint``.
+            default_root_dir: Output directory of the trainer.
+            precision: Precision of the trainer.
 
         Returns:
             The trainer after the fit.
         """
-        kwargs = {
-            "accelerator": "cpu",
-            "max_steps": 4,
-            "val_check_interval": 2,
-            "limit_val_batches": 1,
-            "num_sanity_val_steps": 0,
-            "logger": False,
-            "enable_checkpointing": False,
-            "enable_progress_bar": False,
-            "enable_model_summary": False,
-        }
-        trainer = Trainer(callbacks=callbacks, **(kwargs | trainer_kwargs))
+        trainer = Trainer(
+            accelerator="cpu",
+            callbacks=callbacks,
+            max_steps=4,
+            val_check_interval=2,
+            limit_val_batches=limit_val_batches,
+            num_sanity_val_steps=0,
+            precision=precision,
+            logger=False,
+            enable_checkpointing=enable_checkpointing,
+            default_root_dir=default_root_dir,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
         trainer.fit(module, cls._loader(), cls._loader(), ckpt_path=ckpt_path)
         return trainer
 
@@ -471,7 +479,7 @@ class TestExponentialMovingAverage(unittest.TestCase):
         Expected: the fit is refused at start, before the first update fails on the dtypes.
         Check: a MisconfigurationException naming the precisions to use.
         """
-        with self.assertRaisesRegex(MisconfigurationException, "32-true or bf16-mixed"):
+        with self.assertRaisesRegex(MisconfigurationException, "32-true, bf16-mixed or 16-mixed"):
             self._fit(_Regression(), [ExponentialMovingAverage()], precision="64-true")
 
     def test_rejects_a_sharded_strategy(self) -> None:
