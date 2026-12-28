@@ -33,6 +33,10 @@ from autoware_ml.transforms.base import BaseTransform
 # T4 databases are released in versions, db_j6gen2_v1, db_j6gen2_v2 and so on.
 _DATABASE_VERSION_SUFFIX = re.compile(r"_v\d+$")
 
+# The region of one camera: one polygon, a list of [x, y] vertices, or a list of such polygons,
+# one per part, see normalize_region.
+Region = Sequence[Sequence[float]] | Sequence[Sequence[Sequence[float]]]
+
 
 def database_name(scene_token: str) -> str:
     """Name of the database a scene was recorded in.
@@ -82,7 +86,7 @@ def normalize_polygon(
     """
     try:
         vertices = np.asarray(polygon, dtype=np.float32)
-    except ValueError:
+    except (TypeError, ValueError):
         vertices = None
     if vertices is None or vertices.ndim != 2 or vertices.shape[1] != 2:
         raise ValueError(f"A polygon is a list of [x, y] vertices, got {polygon!r}.")
@@ -91,6 +95,30 @@ def normalize_polygon(
     if not np.all((vertices >= 0.0) & (vertices <= 1.0)):
         raise ValueError("Polygon coordinates are normalized to the image size, within [0, 1].")
     return vertices
+
+
+def normalize_region(region: Region) -> list[Float32[np.ndarray, "num_vertices 2"]]:
+    """Validate the region of one camera, one polygon or a list of polygons.
+
+    A camera can see separate parts of the vehicle, such as the roof and two sensor housings, so
+    its region is one ``[[x0, y0], [x1, y1], ...]`` polygon or a list of them, one per part. A
+    list whose first item is itself a list of vertices is a list of parts.
+
+    Args:
+        region: One polygon or a list of polygons, see :func:`normalize_polygon`.
+
+    Returns:
+        The vertices of every part, each of shape ``(num_vertices, 2)``.
+
+    Raises:
+        ValueError: If the region or one of its parts is malformed, see
+            :func:`normalize_polygon`.
+    """
+    first = region[0] if isinstance(region, Sequence) and len(region) else None
+    has_parts = isinstance(first, Sequence) and len(first) > 0 and isinstance(first[0], Sequence)
+    return (
+        [normalize_polygon(part) for part in region] if has_parts else [normalize_polygon(region)]
+    )
 
 
 def polygon_to_pixels(
@@ -211,20 +239,20 @@ class EgoVehicleRegions:
     the same as one left out: nothing is masked and nothing is reported.
     """
 
-    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]]) -> None:
+    def __init__(self, polygons: Mapping[str, Mapping[str, Region]]) -> None:
         """Validate the polygons.
 
         Args:
-            polygons: For every database, with or without its version, the polygon of every
+            polygons: For every database, with or without its version, the region of every
                 camera, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized raw-image
-                coordinates.
+                coordinates or a list of them, see :func:`normalize_region`.
 
         Raises:
-            ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
+            ValueError: If a region is malformed, see :func:`normalize_region`.
         """
         self.polygons = {
             str(group): {
-                str(camera): normalize_polygon(polygon) for camera, polygon in cameras.items()
+                str(camera): normalize_region(region) for camera, region in cameras.items()
             }
             for group, cameras in polygons.items()
         }
@@ -289,7 +317,7 @@ class EgoVehicleRegions:
     def mask(
         self, group: str, camera: str, height: int, width: int
     ) -> Bool[torch.Tensor, "height width"]:
-        """Return the rasterized polygon of one camera of one group.
+        """Return the rasterized region of one camera of one group.
 
         Args:
             group: Key of the polygons of the frame, see :meth:`masked_cameras`.
@@ -302,14 +330,19 @@ class EgoVehicleRegions:
         """
         key = (group, camera, height, width)
         if key not in self._masks:
-            self._masks[key] = rasterize_polygon(self.polygons[group][camera], height, width)
+            # One part at a time: cv2.fillPoly leaves out where the polygons it is given overlap.
+            parts = [
+                rasterize_polygon(part, height, width) for part in self.polygons[group][camera]
+            ]
+            self._masks[key] = torch.stack(parts).any(dim=0)
         return self._masks[key]
 
     def outline(self, group: str, camera: str, height: int, width: int) -> shapely.Geometry:
-        """Return the polygon of one camera of one group on the pixel grid of its image.
+        """Return the region of one camera of one group on the pixel grid of its image.
 
-        A hand-drawn region can cross itself, as a bow tie does. ``cv2.fillPoly`` paints each of
-        its parts, so the polygon is made valid into the same parts.
+        A hand-drawn polygon can cross itself, as a bow tie does. ``cv2.fillPoly`` paints each of
+        its parts, so every polygon is made valid into the same parts, and the polygons of a
+        region in several parts are joined, as :meth:`mask` joins their masks.
 
         Args:
             group: Key of the polygons of the frame, see :meth:`masked_cameras`.
@@ -322,15 +355,19 @@ class EgoVehicleRegions:
         """
         key = (group, camera, height, width)
         if key not in self._outlines:
-            pixels = polygon_to_pixels(self.polygons[group][camera], height, width)
-            self._outlines[key] = shapely.make_valid(shapely.Polygon(pixels))
+            self._outlines[key] = shapely.union_all(
+                [
+                    shapely.make_valid(shapely.Polygon(polygon_to_pixels(part, height, width)))
+                    for part in self.polygons[group][camera]
+                ]
+            )
         return self._outlines[key]
 
 
 class MaskEgoVehicle(BaseTransform):
     """Paint over the image regions where the ego vehicle occludes the view of a camera.
 
-    Every pixel inside the polygon of a camera, see :class:`EgoVehicleRegions`, is set to
+    Every pixel inside the region of a camera, see :class:`EgoVehicleRegions`, is set to
     ``fill_value``. The polygons are drawn on the raw images, so the transform must run before
     any image-space transform, the undistortion and the padding included. It raises when a camera
     it masks already carries an image augmentation, but a padding, which leaves the augmentation
@@ -346,20 +383,20 @@ class MaskEgoVehicle(BaseTransform):
 
     def __init__(
         self,
-        polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]],
+        polygons: Mapping[str, Mapping[str, Region]],
         fill_value: float | Sequence[float] = 0.0,
     ) -> None:
         """Initialize the MaskEgoVehicle transform.
 
         Args:
-            polygons: For every database, with or without its version, the polygon of every
+            polygons: For every database, with or without its version, the region of every
                 camera to mask, a ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized
-                raw-image coordinates, see :class:`EgoVehicleRegions`.
+                raw-image coordinates or a list of them, see :class:`EgoVehicleRegions`.
             fill_value: Value of the masked pixels, one for every channel or one per channel,
                 in the range the images are loaded in. Zero, the default, paints them black.
 
         Raises:
-            ValueError: If a polygon is malformed, see :func:`normalize_polygon`, or
+            ValueError: If a region is malformed, see :func:`normalize_region`, or
                 ``fill_value`` is neither one value nor a flat, non-empty list of values.
         """
         super().__init__(probability=None)
@@ -445,16 +482,16 @@ class BBoxesEgoVehicleFilter(BaseTransform):
 
     _required_keys = ["camera_image_data", "detection3d_gt_bboxes_3d", "frame_meta"]
 
-    def __init__(self, polygons: Mapping[str, Mapping[str, Sequence[Sequence[float]]]]) -> None:
+    def __init__(self, polygons: Mapping[str, Mapping[str, Region]]) -> None:
         """Initialize the BBoxesEgoVehicleFilter transform.
 
         Args:
-            polygons: For every database group, the polygon of every camera, a
-                ``[[x0, y0], [x1, y1], ...]`` list of vertices in normalized raw-image
-                coordinates. Pass the polygons :class:`MaskEgoVehicle` paints.
+            polygons: For every database, with or without its version, the region of every
+                camera, see :class:`EgoVehicleRegions`. Pass the polygons
+                :class:`MaskEgoVehicle` paints.
 
         Raises:
-            ValueError: If a polygon is malformed, see :func:`normalize_polygon`.
+            ValueError: If a region is malformed, see :func:`normalize_region`.
         """
         super().__init__(probability=None)
         self.regions = EgoVehicleRegions(polygons)
