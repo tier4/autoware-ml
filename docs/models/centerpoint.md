@@ -34,7 +34,7 @@ The leaf name spells out its variant: the voxel size, the backbone and neck, the
 | `<dataset>/base_<voxel>_<range>.yaml` | Voxel size, BEV canvas shape, backbone strides, and head output stride                        |
 | `<dataset>/<voxel>_<variant>.yaml`    | Database selection, batch size, experiment name, epochs, and optional pretrained weights      |
 
-For T4Dataset the bundled configs stop at the bases `t4dataset/base_120m.yaml` and `t4dataset/base_voxel024_120m.yaml`. They declare the classes the model trains and require the taxonomy that folds the labels of the database onto them, so a T4Dataset experiment lives in an external config root, see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists).
+For T4Dataset the bundled configs stop at the bases `t4dataset/base_120m.yaml`, `t4dataset/base_voxel024_120m.yaml` and `t4dataset/base_voxel024_120m_int8.yaml`. They declare the classes the model trains and require the taxonomy that folds the labels of the database onto them, so a T4Dataset experiment lives in an external config root, see [Configuration](../user-guide/configuration.md#external-configs-and-scenario-lists).
 
 ## Training
 
@@ -76,6 +76,18 @@ autoware-ml deploy \
 The export produces the two ONNX modules consumed by `autoware_universe/perception/autoware_lidar_centerpoint`: `pts_voxel_encoder_centerpoint.onnx` encodes decorated pillar features into per-pillar descriptors, and `pts_backbone_neck_head_centerpoint.onnx` predicts the raw dense detection heads (`heatmap`, `reg`, `height`, `dim`, `rot`, `vel`) from the scattered BEV canvas. Voxelization, pillar decoration, BEV scatter, and box decoding all run in the runtime node.
 
 Exports land in `mlruns/<experiment_group_name>/<experiment_name>/<run_id>/artifacts/exports/` of a dedicated deploy run linked to the training run. Every module is stamped with its provenance and the `--release` version. Omit `--release` only for throwaway exports, which are stamped `unversioned`. TensorRT engine generation is disabled in the base config (`deploy.tensorrt.enabled=false`) because the runtime builds engines itself.
+
+`t4dataset/base_voxel024_120m_int8.yaml` exports `pts_backbone_neck_head_centerpoint.onnx` with [INT8 convolutions](../user-guide/deployment.md#int8-quantization) and its other layers in fp16. To deploy a trained checkpoint this way, compose this base instead of `base_voxel024_120m` in the experiment config and pass the same `--weights`. The config leaves the last block of the neck in fp16, because TensorRT 10.16 does not build the graph when all three neck blocks are INT8.
+
+The time of this graph on an RTX PRO 6000 and the mAP of its engines on 46 test scenes. The ranges come from calibrations on 50 to 285 samples:
+
+| Backbone                  | TensorRT 10.8           | TensorRT 10.16          |
+| ------------------------- | ----------------------- | ----------------------- |
+| fp16, without INT8 layers | 6.78 ms, 0.770          | 6.82 ms, 0.770          |
+| INT8, this config         | 2.87 ms, 0.752 to 0.756 | 4.24 ms, 0.751 to 0.759 |
+| INT8, first block in fp16 | 4.03 ms, 0.761 to 0.768 | 5.08 ms, 0.763 to 0.769 |
+
+The first block of the backbone costs about 1 point of mAP, most of it on pedestrians and trucks. Where this matters more than the 1.2 ms, list `pts_backbone.blocks.1` and `pts_backbone.blocks.2` instead of `pts_backbone`.
 
 ## Implementation
 

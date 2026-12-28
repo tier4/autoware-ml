@@ -218,9 +218,15 @@ does not know the quantizers. Every entry of `deploy.onnx.modules` has to meet b
 graph holds INT8 layers or not; the deploy checks this before the calibration.
 
 Which submodules keep their accuracy in INT8, and how much time they save, depends on the model.
-Score the engines with and without a submodule in the list with the
-[test command](#scoring-an-export), and time them with `trtexec`. Build the engine after every
-change of the list, because TensorRT does not build every combination.
+In CenterPoint the first block of the backbone costs the most, about 1 point of mAP. Score the
+engines with and without a submodule in the list with the [test command](#scoring-an-export),
+and time them with `trtexec`. Build the engine after every change of the list, because TensorRT
+does not build every combination.
+
+Decide by the score of an engine of the TensorRT version that runs in the vehicle, and score it
+again after every calibration. An engine can round differently than PyTorch: where fp16 layers
+compute the value of the empty cells of a BEV grid slightly off, the INT8 layer behind them can
+round it to the next INT8 value, in all of these cells at once.
 
 The deploy stops when a submodule holds no 2D convolution, when the validation split has too few
 samples, and when a convolution reads only zeros in them or a value that is not finite.
