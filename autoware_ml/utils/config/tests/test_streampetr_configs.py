@@ -209,9 +209,9 @@ class TestStreamPETRConfigs(unittest.TestCase):
         Input: the training and test pipelines of every stage.
         Expected: the ego vehicle polygons are normalized to the whole image, so in the T4
         training pipelines MaskEgoVehicle and BBoxesEgoVehicleFilter follow the loaded images,
-        which the loader only resizes as a whole, with only the camera shuffle between them: a
-        padding or an undistortion there would leave or change the augmentation matrix and paint
-        the wrong pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
+        which the loader only resamples and resizes as a whole, with only the camera shuffle
+        between them: a padding or an undistortion there would leave or change the augmentation
+        matrix and paint the wrong pixels. The filter runs before the 2D projection so the 2D head does not learn the hidden
         boxes either, and both read the polygons the experiment sets, a non-empty stand-in in the
         test config. The T4 test pipelines paint the same regions, as the deployed node does,
         and keep every box for the metrics; the nuScenes stage has no ego vehicle in view.
@@ -265,6 +265,32 @@ class TestStreamPETRConfigs(unittest.TestCase):
                         continue
                     self.assertEqual(list(loader.cover_size), list(resize.target_size))
                     self.assertIsInstance(resize.resize_range, float)
+
+    def test_t4_pipelines_serve_the_cameras_in_the_target_geometry_of_the_experiment(self) -> None:
+        """Test that the T4 loaders of both splits read the target geometry the experiment sets.
+
+        Input: the training and test pipelines of every stage.
+        Expected: the T4 loaders of both splits get ``camera_target_intrinsics`` and
+        ``camera_target_image_size``, a stand-in that is not null in the test config, so a
+        model is evaluated in the geometry it is trained in. The nuScenes pipelines load the
+        images as stored.
+        Check: the ``target_intrinsics`` and the ``target_image_size`` of the loader of every
+        pipeline.
+        """
+        for stage, cfg in self.configs.items():
+            for split in ("train", "test"):
+                with self.subTest(stage=stage, split=split):
+                    pipeline = cfg.datasets[split].transforms.pipeline
+                    steps = self._step_names(pipeline)
+                    loader = pipeline[steps.index("LoadImagesFromFile")]
+                    if "/t4dataset/" not in stage:
+                        self.assertNotIn("target_intrinsics", loader)
+                        self.assertNotIn("target_image_size", loader)
+                        continue
+                    self.assertIsNotNone(cfg.camera_target_intrinsics)
+                    self.assertIsNotNone(cfg.camera_target_image_size)
+                    self.assertEqual(loader.target_intrinsics, cfg.camera_target_intrinsics)
+                    self.assertEqual(loader.target_image_size, cfg.camera_target_image_size)
 
     def test_t4_stages_ignore_the_cones_and_barriers_of_the_scenes_without_them(self) -> None:
         """Test that the T4 stages leave out the cones and barriers where they are unannotated.

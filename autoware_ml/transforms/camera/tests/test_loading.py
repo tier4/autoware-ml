@@ -422,6 +422,8 @@ class TestLoadImagesFromFile(unittest.TestCase):
 WIDE_INTRINSIC = [[1.0, 0.0, 4.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]]
 SQUARE_INTRINSIC = [[2.0, 0.0, 4.0], [0.0, 2.0, 3.0], [0.0, 0.0, 1.0]]
 MARKER_HEIGHT, MARKER_WIDTH = 8, 12
+# The square-pixel camera at twice the resolution.
+DOUBLE_INTRINSIC = [[4.0, 0.0, 8.0], [0.0, 4.0, 6.0], [0.0, 0.0, 1.0]]
 # Column and row of the only lit pixel of the marker image.
 MARKER_PIXEL = (5, 2)
 
@@ -436,7 +438,11 @@ class TestLoadImagesFromFileTargetIntrinsics(unittest.TestCase):
         self.addCleanup(self._temporary_directory.cleanup)
 
     def build_marker_sample(
-        self, camera_name: str, intrinsic: list[list[float]], background: int = 0
+        self,
+        camera_name: str,
+        intrinsic: list[list[float]],
+        background: int = 0,
+        size: tuple[int, int] = (MARKER_HEIGHT, MARKER_WIDTH),
     ) -> ImageSample:
         """Write an image with one lit pixel and build the sample of a camera looking along z.
 
@@ -444,12 +450,13 @@ class TestLoadImagesFromFileTargetIntrinsics(unittest.TestCase):
             camera_name: Name of the camera, also the name of the image file.
             intrinsic: 3x3 intrinsics the image is stored with.
             background: Value of every pixel but the lit one.
+            size: Height and width of the image.
 
         Returns:
             ImageSample whose lidar frame is the camera frame, so its lidar2image is the
             intrinsics in homogeneous coordinates.
         """
-        pixels = torch.full((3, MARKER_HEIGHT, MARKER_WIDTH), background, dtype=torch.uint8)
+        pixels = torch.full((3, *size), background, dtype=torch.uint8)
         column, row = MARKER_PIXEL
         pixels[:, row, column] = 255
         image_path = self.image_root / f"{camera_name}.png"
@@ -473,11 +480,14 @@ class TestLoadImagesFromFileTargetIntrinsics(unittest.TestCase):
 
         Args:
             image_samples: Image metadata the loading transform reads.
-            **arguments: Arguments of LoadImagesFromFile.
+            **arguments: Arguments of LoadImagesFromFile. A target without a
+                ``target_image_size`` is written for the 8x12 marker image.
 
         Returns:
             The loaded camera image data.
         """
+        if "target_intrinsics" in arguments:
+            arguments.setdefault("target_image_size", [MARKER_HEIGHT, MARKER_WIDTH])
         sample = ModelGTSample(
             lidar_point_cloud_samples=None,
             image_samples=image_samples,
@@ -489,22 +499,6 @@ class TestLoadImagesFromFileTargetIntrinsics(unittest.TestCase):
         output = LoadImagesFromFile(normalize_to_unit=False, **arguments)(sample)
         assert output.camera_image_data is not None
         return output.camera_image_data
-
-    def test_a_camera_already_in_the_target_geometry_is_served_as_stored(self) -> None:
-        """Test that a camera whose intrinsics are the target ones is not resampled.
-
-        Input: one 8x12 image stored with the square-pixel intrinsics, loaded with those as
-        ``target_intrinsics`` and without a target.
-        Expected: both loads serve the same pixels and the same calibration.
-        """
-        image_sample = self.build_marker_sample("camera0", SQUARE_INTRINSIC, background=7)
-
-        output = self.load([image_sample], target_intrinsics=SQUARE_INTRINSIC)
-        reference = self.load([image_sample])
-
-        self.assertTrue(torch.equal(output.images, reference.images))
-        self.assertTrue(torch.equal(output.camera_intrinsics, reference.camera_intrinsics))
-        self.assertTrue(torch.equal(output.lidar2images, reference.lidar2images))
 
     def test_the_pixels_move_to_where_the_target_geometry_sees_them(self) -> None:
         """Test that a stored pixel lands on the pixel the target intrinsics project it to.
@@ -672,33 +666,130 @@ class TestLoadImagesFromFileTargetIntrinsics(unittest.TestCase):
 
         Input: one 8x12 image stored with half the horizontal focal length of the target and a
         sample carrying one 2D box in pixels of the stored image, from (5, 1) to (6, 3) with its
-        center at (5.5, 2).
+        center at (5.5, 2), loaded without and with a ``cover_size`` of 4x6.
         Expected: the box moves like the pixels, x' = 2 * (x - 4) + 4 and y' = y, to (6, 1),
-        (8, 3) with its center at (7, 2), and its label is kept.
+        (8, 3) with its center at (7, 2), then follows the downscale by a half to (3, 0.5),
+        (4, 1.5) with its center at (3.5, 1), and its label is kept.
         """
-        sample = ModelGTSample(
-            lidar_point_cloud_samples=None,
-            image_samples=[self.build_marker_sample("camera0", WIDE_INTRINSIC)],
-            point_cloud_data=None,
-            camera_image_data=None,
-            detection3d_gt_bboxes_3d=None,
-            segmentation3d_gt_sample=None,
-            detection2d_gt_sample=Detection2DGTSample(
-                gt_bboxes_2d=[torch.tensor([[5.0, 1.0, 6.0, 3.0, 5.5, 2.0]])],
-                gt_labels_2d=[torch.tensor([5], dtype=torch.int32)],
-            ),
+        cases = (
+            (None, [[6.0, 1.0, 8.0, 3.0, 7.0, 2.0]]),
+            ([MARKER_HEIGHT // 2, MARKER_WIDTH // 2], [[3.0, 0.5, 4.0, 1.5, 3.5, 1.0]]),
+        )
+        for cover_size, expected in cases:
+            with self.subTest(cover_size=cover_size):
+                sample = ModelGTSample(
+                    lidar_point_cloud_samples=None,
+                    image_samples=[self.build_marker_sample("camera0", WIDE_INTRINSIC)],
+                    point_cloud_data=None,
+                    camera_image_data=None,
+                    detection3d_gt_bboxes_3d=None,
+                    segmentation3d_gt_sample=None,
+                    detection2d_gt_sample=Detection2DGTSample(
+                        gt_bboxes_2d=[torch.tensor([[5.0, 1.0, 6.0, 3.0, 5.5, 2.0]])],
+                        gt_labels_2d=[torch.tensor([5], dtype=torch.int32)],
+                    ),
+                )
+
+                output = LoadImagesFromFile(
+                    target_intrinsics=SQUARE_INTRINSIC,
+                    target_image_size=[MARKER_HEIGHT, MARKER_WIDTH],
+                    cover_size=cover_size,
+                )(sample)
+
+                self.assertIsNotNone(output.detection2d_gt_sample)
+                self.assertTrue(
+                    torch.allclose(
+                        output.detection2d_gt_sample.gt_bboxes_2d[0], torch.tensor(expected)
+                    )
+                )
+                self.assertEqual(output.detection2d_gt_sample.gt_labels_2d[0].tolist(), [5])
+
+    def test_an_image_of_another_size_is_rendered_into_the_target_image(self) -> None:
+        """Test that the target image size decides the size a camera is served at.
+
+        Input: one black 8x12 image with column 5 of row 2 lit, stored with the square-pixel
+        intrinsics, and the same camera at twice the resolution as the target: 16x24.
+        Expected: a 16x24 image with the target intrinsics, a lidar2image made of them, and
+        the lit pixel on column 10 of row 4, x' = 2 * x and y' = 2 * y.
+        """
+        output = self.load(
+            [self.build_marker_sample("camera0", SQUARE_INTRINSIC)],
+            target_intrinsics=DOUBLE_INTRINSIC,
+            target_image_size=[2 * MARKER_HEIGHT, 2 * MARKER_WIDTH],
         )
 
-        output = LoadImagesFromFile(target_intrinsics=SQUARE_INTRINSIC)(sample)
+        target = torch.tensor(DOUBLE_INTRINSIC)
+        self.assertEqual(output.images.shape, (1, 3, 2 * MARKER_HEIGHT, 2 * MARKER_WIDTH))
+        self.assertTrue(torch.equal(output.camera_intrinsics[0], target))
+        expected_lidar2image = torch.eye(4)
+        expected_lidar2image[:3, :3] = target
+        self.assertTrue(torch.equal(output.lidar2images[0], expected_lidar2image))
+        self.assertTrue(torch.equal(output.images[0, :, 4, 10], torch.full((3,), 255.0)))
+        self.assertEqual(output.images[0, 0].argmax().item(), 4 * (2 * MARKER_WIDTH) + 10)
 
-        self.assertIsNotNone(output.detection2d_gt_sample)
-        self.assertTrue(
-            torch.allclose(
-                output.detection2d_gt_sample.gt_bboxes_2d[0],
-                torch.tensor([[6.0, 1.0, 8.0, 3.0, 7.0, 2.0]]),
-            )
+    def test_cameras_stored_at_two_sizes_are_served_in_one_image_size(self) -> None:
+        """Test that a sample mixing two stored resolutions is served at the target one.
+
+        Input: a 16x24 image stored with the target intrinsics and an 8x12 image of the same
+        camera at half the resolution, both with column 5 of row 2 lit.
+        Expected: two 16x24 images with the target intrinsics; the first is served as stored,
+        the lit pixel of the second moves to column 10 of row 4.
+        """
+        double_size = (2 * MARKER_HEIGHT, 2 * MARKER_WIDTH)
+        stored_at_target = self.build_marker_sample(
+            "camera0", DOUBLE_INTRINSIC, background=7, size=double_size
         )
-        self.assertEqual(output.detection2d_gt_sample.gt_labels_2d[0].tolist(), [5])
+
+        output = self.load(
+            [stored_at_target, self.build_marker_sample("camera1", SQUARE_INTRINSIC)],
+            target_intrinsics=DOUBLE_INTRINSIC,
+            target_image_size=list(double_size),
+        )
+        reference = self.load([stored_at_target])
+
+        target = torch.tensor(DOUBLE_INTRINSIC)
+        self.assertEqual(output.images.shape, (2, 3, *double_size))
+        self.assertTrue(torch.equal(output.camera_intrinsics, target.expand(2, 3, 3)))
+        self.assertTrue(torch.equal(output.images[0], reference.images[0]))
+        self.assertTrue(torch.equal(output.lidar2images[0], reference.lidar2images[0]))
+        self.assertTrue(torch.equal(output.images[1, :, 4, 10], torch.full((3,), 255.0)))
+
+    def test_the_target_intrinsics_alone_do_not_keep_an_image_of_another_size(self) -> None:
+        """Test that a camera with the target intrinsics and another image size is resampled.
+
+        Input: one 8x12 image of value 200 stored with the target intrinsics, and a target
+        image size of 6x14.
+        Expected: a 6x14 image holding the first 6 rows of the stored one, black on the two
+        columns the stored image does not hold, with the target intrinsics.
+        """
+        output = self.load(
+            [self.build_marker_sample("camera0", SQUARE_INTRINSIC, background=200)],
+            target_intrinsics=SQUARE_INTRINSIC,
+            target_image_size=[MARKER_HEIGHT - 2, MARKER_WIDTH + 2],
+        )
+
+        image = output.images[0]
+        self.assertEqual(image.shape, (3, MARKER_HEIGHT - 2, MARKER_WIDTH + 2))
+        self.assertTrue(bool((image[:, :, :MARKER_WIDTH] >= 200.0).all()))
+        self.assertEqual(image[:, :, MARKER_WIDTH:].abs().sum().item(), 0.0)
+        self.assertEqual(image[0, 2, 5].item(), 255.0)
+        self.assertTrue(torch.equal(output.camera_intrinsics[0], torch.tensor(SQUARE_INTRINSIC)))
+
+    def test_the_target_intrinsics_and_their_image_size_are_set_together(self) -> None:
+        """Test that a target geometry missing its intrinsics or its image size is rejected.
+
+        Input: target intrinsics without an image size, an image size without intrinsics, and
+        image sizes that are not a positive height and width.
+        Expected: each raises ValueError when the transform is built.
+        """
+        for arguments in (
+            {"target_intrinsics": SQUARE_INTRINSIC},
+            {"target_image_size": [MARKER_HEIGHT, MARKER_WIDTH]},
+            {"target_intrinsics": SQUARE_INTRINSIC, "target_image_size": [MARKER_HEIGHT]},
+            {"target_intrinsics": SQUARE_INTRINSIC, "target_image_size": [0, MARKER_WIDTH]},
+        ):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                LoadImagesFromFile(**arguments)
 
     def test_a_target_that_is_not_a_pinhole_matrix_raises(self) -> None:
         """Test that a target that is not a pinhole matrix is rejected.
@@ -714,7 +805,9 @@ class TestLoadImagesFromFileTargetIntrinsics(unittest.TestCase):
             [[2.0, 0.0, 4.0], [0.0, 2.0, 3.0]],
         ):
             with self.subTest(target=target), self.assertRaises(ValueError):
-                LoadImagesFromFile(target_intrinsics=target)
+                LoadImagesFromFile(
+                    target_intrinsics=target, target_image_size=[MARKER_HEIGHT, MARKER_WIDTH]
+                )
 
 
 if __name__ == "__main__":

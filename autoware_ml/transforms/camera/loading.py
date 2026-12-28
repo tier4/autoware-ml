@@ -25,7 +25,7 @@ from torchvision.io import ImageReadMode, decode_image
 from torchvision.transforms import v2
 
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
-from autoware_ml.geometry.cameras.base_images import BaseImages
+from autoware_ml.geometry.cameras.base_images import BaseImages, compose_lidar2images
 from autoware_ml.transforms.base import BaseTransform
 from autoware_ml.transforms.camera.resize import ImageSpaceTransform
 from autoware_ml.types.geometry import ImageChannel
@@ -42,14 +42,15 @@ class LoadImagesFromFile(BaseTransform):
     is still uint8, and its intrinsics and the 2D boxes the sample already carries follow as
     after any image-space transform.
 
-    With ``target_intrinsics`` every camera is served in that one pinhole geometry. The stored
-    images of a database can be pinhole images that do not share their intrinsics: the
-    projection matrix of the calibration file decides them when a scene is converted, and the
-    vehicles of a platform do not have to agree on it. A camera whose intrinsics differ is
-    resampled at its stored resolution, before any downscale, by the affine mapping its
-    intrinsics onto the target ones, and its intrinsics and lidar2image become those of the
-    target. The 2D boxes the sample already carries follow. The result is the raw image of the
-    pipeline, so the transforms that have to run on the raw image still can.
+    With ``target_intrinsics`` and ``target_image_size`` every camera is served in that one
+    pinhole geometry: an image of that size with those intrinsics. The stored images of a
+    database can be pinhole images that do not share their intrinsics: the projection matrix of
+    the calibration file decides them when a scene is converted, and the vehicles of a platform
+    do not have to agree on it. A camera whose intrinsics or image size differ is resampled
+    into the target image, before any downscale, by the affine mapping its intrinsics onto the
+    target ones, and its intrinsics and lidar2image become those of the target. The 2D boxes
+    the sample already carries follow. The result is the raw image of the pipeline, so the
+    transforms that have to run on the raw image still can.
 
     Required keys:
         - image_samples: one record per camera, with the image path and the calibration.
@@ -66,6 +67,7 @@ class LoadImagesFromFile(BaseTransform):
         normalize_to_unit: bool = True,
         cover_size: Sequence[int] | None = None,
         target_intrinsics: Sequence[Sequence[float]] | None = None,
+        target_image_size: Sequence[int] | None = None,
     ) -> None:
         """Initialize the LoadImagesFromFile transform.
 
@@ -80,15 +82,23 @@ class LoadImagesFromFile(BaseTransform):
                 tuned for the stored resolution would shrink the image a second time. It cannot
                 be combined with ``UndistortImage``: a distorted camera has to be undistorted
                 before any resize, and no transform runs before the loader.
-            target_intrinsics: 3x3 pinhole intrinsics, in pixels of the stored images, every
-                camera is served in, or None to serve every camera with its stored intrinsics.
-                The images keep their stored size, so the pixels the target geometry sees and
-                the stored image does not hold are black. The stored images have to be
-                undistorted already.
+            target_intrinsics: 3x3 pinhole intrinsics, in pixels of an image of
+                ``target_image_size``, every camera is served in, or None to serve every camera
+                with its stored intrinsics. The pixels the target geometry sees and the stored
+                image does not hold are black, and a box that falls there still counts as seen.
+                The warp has no anti-aliasing filter, so a target that shrinks the stored image
+                aliases. The stored images have to be undistorted already: ``UndistortImage``
+                after the loader does not raise, it replaces the target intrinsics of a camera
+                with distortion coefficients.
+            target_image_size: ``[height, width]`` of the image the target intrinsics are
+                written for, which every camera is served at before ``cover_size``. A camera
+                stored at another size is resampled into it like one with other intrinsics.
+                Set together with ``target_intrinsics``.
 
         Raises:
-            ValueError: If ``cover_size`` is not a height and a width, both positive, or
-                ``target_intrinsics`` is not a 3x3 pinhole matrix without skew.
+            ValueError: If ``cover_size`` or ``target_image_size`` is not a height and a width,
+                both positive, ``target_intrinsics`` is not a 3x3 pinhole matrix without skew,
+                or only one of ``target_intrinsics`` and ``target_image_size`` is set.
         """
         super().__init__(probability=None)
         self.color_type = color_type
@@ -98,6 +108,20 @@ class LoadImagesFromFile(BaseTransform):
                 f"cover_size must be [height, width] of positive ints, got {cover_size}."
             )
         self.cover_size = tuple(cover_size) if cover_size is not None else None
+        if (target_intrinsics is None) != (target_image_size is None):
+            raise ValueError(
+                "target_intrinsics and target_image_size describe one geometry and are set "
+                f"together, got target_intrinsics={target_intrinsics} and "
+                f"target_image_size={target_image_size}."
+            )
+        if target_image_size is not None and (
+            len(target_image_size) != 2 or min(target_image_size) <= 0
+        ):
+            raise ValueError(
+                "target_image_size must be [height, width] of positive ints, got "
+                f"{target_image_size}."
+            )
+        self.target_image_size = tuple(target_image_size) if target_image_size is not None else None
         self.target_intrinsics: Float64[torch.Tensor, "3 3"] | None = None
         if target_intrinsics is not None:
             target = torch.as_tensor(target_intrinsics, dtype=torch.float64)
@@ -117,47 +141,66 @@ class LoadImagesFromFile(BaseTransform):
             self.target_intrinsics = target
 
     def geometry_change(
-        self, camera_intrinsic: Float32[torch.Tensor, "3 3"]
+        self, camera_intrinsic: Float32[torch.Tensor, "3 3"], height: int, width: int
     ) -> Float64[torch.Tensor, "3 3"] | None:
         """Affine that maps a pixel of a stored image onto the target geometry.
 
         Args:
             camera_intrinsic: 3x3 intrinsics of the stored image.
+            height: Height of the stored image.
+            width: Width of the stored image.
 
         Returns:
             The affine, the target intrinsics applied after the inverse of the stored ones, or
-            None when no target is set or the camera has it already, to a hundredth of a pixel.
+            None when no target is set or the camera has it already: the target image size and
+            the target intrinsics to a hundredth of a pixel.
         """
         if self.target_intrinsics is None:
             return None
         source = camera_intrinsic.to(torch.float64)
-        if torch.allclose(source, self.target_intrinsics, rtol=0.0, atol=1e-2):
+        if (height, width) == self.target_image_size and torch.allclose(
+            source, self.target_intrinsics, rtol=0.0, atol=1e-2
+        ):
             return None
         return self.target_intrinsics @ torch.linalg.inv(source)
 
     def load_image(
-        self, image_path: str, geometry_change: Float64[torch.Tensor, "3 3"] | None = None
-    ) -> tuple[Float32[torch.Tensor, "num_channels height width"], Float32[torch.Tensor, "3 3"]]:
-        """Read one image from disk, downscaled to cover ``cover_size`` when it is set.
+        self, image_path: str, camera_intrinsic: Float32[torch.Tensor, "3 3"] | None = None
+    ) -> tuple[
+        Float32[torch.Tensor, "num_channels height width"],
+        Float32[torch.Tensor, "3 3"],
+        Float64[torch.Tensor, "3 3"] | None,
+    ]:
+        """Read one image from disk in the served geometry and at the served size.
+
+        The image is resampled into the target geometry when one is set and the camera does not
+        have it, then downscaled to cover ``cover_size`` when it is set.
 
         Args:
             image_path: Path of the image file.
-            geometry_change: Affine of :meth:`geometry_change` the stored image is resampled by
-                first, or None to keep it as stored.
+            camera_intrinsic: 3x3 intrinsics of the stored image, which decide whether it is
+                resampled into the target geometry, or None to keep it as stored.
 
         Returns:
             The image in channel first layout, in unit range when ``normalize_to_unit`` is set
-            and in ``[0, 255]`` otherwise, and the 3x3 affine mapping a pixel of the image in
-            the served geometry onto the returned one: the identity unless ``cover_size``
-            downscaled it.
+            and in ``[0, 255]`` otherwise; the 3x3 affine mapping a pixel of the image in the
+            served geometry onto the returned one, the identity unless ``cover_size`` downscaled
+            it; and the affine of :meth:`geometry_change` the stored image was resampled by, or
+            None when it was not.
         """
         # The channel orders are named after torchvision's read modes.
         read_mode = ImageReadMode[self.color_type.name]
         decoded_image = decode_image(image_path, mode=read_mode)
         height, width = decoded_image.shape[-2:]
+        geometry_change = (
+            self.geometry_change(camera_intrinsic, height, width)
+            if camera_intrinsic is not None
+            else None
+        )
         if geometry_change is not None:
-            # At the stored resolution, so the downscale below averages the resampled pixels
-            # like the stored ones. OpenCV reads (height, width, num_channels).
+            # Before the downscale below, so that it averages the resampled pixels like the
+            # stored ones. OpenCV reads (height, width, num_channels).
+            height, width = self.target_image_size
             resampled = cv2.warpAffine(
                 decoded_image.permute(1, 2, 0).contiguous().numpy(),
                 geometry_change[:2].numpy(),
@@ -186,7 +229,7 @@ class LoadImagesFromFile(BaseTransform):
         image = decoded_image.to(torch.float32)
         if self.normalize_to_unit:
             image /= 255.0
-        return image, image_transform
+        return image, image_transform, geometry_change
 
     def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
         """Load the images of the sample and their calibration.
@@ -206,28 +249,23 @@ class LoadImagesFromFile(BaseTransform):
         if not image_samples:
             raise ValueError("No image samples found in the ModelGTSample.")
 
-        geometry_changes = [
-            self.geometry_change(sample.camera_intrinsic) for sample in image_samples
-        ]
         loaded = [
-            self.load_image(sample.image_path, geometry_change)
-            for sample, geometry_change in zip(image_samples, geometry_changes)
+            self.load_image(sample.image_path, sample.camera_intrinsic) for sample in image_samples
         ]
-        images = torch.stack([image for image, _ in loaded])
-        image_transforms = torch.stack([image_transform for _, image_transform in loaded])
+        images = torch.stack([image for image, _, _ in loaded])
+        image_transforms = torch.stack([image_transform for _, image_transform, _ in loaded])
+        geometry_changes = [geometry_change for _, _, geometry_change in loaded]
 
         camera_intrinsics = torch.stack([sample.camera_intrinsic for sample in image_samples])
+        lidar2cams = torch.stack([sample.lidar2cam for sample in image_samples])
         lidar2images = torch.stack([sample.lidar2image for sample in image_samples])
-        for index, geometry_change in enumerate(geometry_changes):
-            if geometry_change is None:
-                continue
+        resampled = torch.tensor([change is not None for change in geometry_changes])
+        if resampled.any():
             # The resampled image is the raw image from here on: its intrinsics are the target
-            # ones, and the affine, lifted to homogeneous coordinates, follows the projection.
-            camera_intrinsics[index] = self.target_intrinsics.to(camera_intrinsics.dtype)
-            lifted = torch.eye(4, dtype=torch.float64)
-            lifted[:3, :3] = geometry_change
-            lidar2images[index] = (lifted @ lidar2images[index].to(torch.float64)).to(
-                lidar2images.dtype
+            # ones. The cameras served as stored keep their stored lidar2image.
+            camera_intrinsics[resampled] = self.target_intrinsics.to(camera_intrinsics.dtype)
+            lidar2images[resampled] = compose_lidar2images(
+                camera_intrinsics[resampled], lidar2cams[resampled]
             )
         camera_image_data = BaseImages(
             images=images,
@@ -238,7 +276,7 @@ class LoadImagesFromFile(BaseTransform):
             camera_intrinsics=camera_intrinsics,
             camera_names=[sample.camera_name for sample in image_samples],
             lidar2images=lidar2images,
-            lidar2cams=torch.stack([sample.lidar2cam for sample in image_samples]),
+            lidar2cams=lidar2cams,
             distortion_models=[sample.distortion_model for sample in image_samples],
             distortion_coefficients=[sample.distortion_coefficients for sample in image_samples],
             # No image-space transform ran yet, so the augmented intrinsics are the raw
@@ -250,15 +288,15 @@ class LoadImagesFromFile(BaseTransform):
             noises=None,  # Set once the misalignment augmentation has run
         )
         # Images served as stored keep the stored lidar2images instead of a recomposed one,
-        # which differs by float32 round-off: the loader without cover_size stays bit-identical.
+        # which differs by float32 round-off: the loader without cover_size and without a
+        # camera to resample stays bit-identical.
         downscaled = not torch.equal(image_transforms, torch.eye(3).expand_as(image_transforms))
         if downscaled:
             camera_image_data = ImageSpaceTransform._apply_image_transform_to_camera_data(
                 camera_image_data, images, image_transforms
             )
         detection2d_gt_sample = model_gt_sample.detection2d_gt_sample
-        resampled = any(geometry_change is not None for geometry_change in geometry_changes)
-        if detection2d_gt_sample is not None and (downscaled or resampled):
+        if detection2d_gt_sample is not None and (downscaled or bool(resampled.any())):
             # The 2D boxes are in pixels of the stored images: they follow the resampling and
             # then the downscale.
             bbox_transforms = torch.stack(
