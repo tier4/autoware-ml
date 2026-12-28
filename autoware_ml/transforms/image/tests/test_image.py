@@ -262,15 +262,17 @@ class TestPhotometricDistortion(unittest.TestCase):
         """Test that images that were not converted to float are rejected.
 
         Input: uint8 images and a contrast change alone, which would compute on them without an
-        error and return a nearly black image.
-        Expected: ValueError naming the transform that has to run first.
+        error and return a nearly black image, applied to every sample and to none.
+        Expected: ValueError in both cases, so a wrong pipeline fails on its first sample whatever
+        the probability draws.
         """
         images = torch.full((1, 3, 4, 5), 100, dtype=torch.uint8)
 
-        with self.assertRaisesRegex(ValueError, "after ConvertImagesToFloat, got torch.uint8"):
-            PhotometricDistortion(probability=None, contrast=0.5)(
-                self.build_multi_task_gt_sample(images)
-            )
+        for probability in (None, 0.0):
+            with self.subTest(probability=probability):
+                transform = PhotometricDistortion(probability=probability, contrast=0.5)
+                with self.assertRaisesRegex(ValueError, "must be torch.float32, got torch.uint8"):
+                    transform(self.build_multi_task_gt_sample(images))
 
     def test_missing_camera_image_data_key(self) -> None:
         """Test that missing 'camera_image_data' raises KeyError."""

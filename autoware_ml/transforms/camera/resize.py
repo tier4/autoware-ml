@@ -63,7 +63,7 @@ from autoware_ml.geometry.bbox_2d.base_bbox2d import clip_bboxes_2d_to_image
 from autoware_ml.geometry.cameras.base_images import (
     BaseImages,
     CameraImagesTensor,
-    CameraImageTensor,
+    SingleCameraImageTensor,
     compose_lidar2images,
 )
 from autoware_ml.transforms.base import BaseTransform, random_source
@@ -531,7 +531,7 @@ class PadMultiViewImage(ImageSpaceTransform):
         )
 
         images = camera_image_data.images
-        self.validate_fill_values(self.pad_value, images.dtype)
+        self._validate_fill_values(self.pad_value, images.dtype)
         height, width = images.shape[-2:]
         target_height, target_width = self.resolve_padded_size(height, width)
         if target_height < height or target_width < width:
@@ -861,9 +861,9 @@ class ResizeCropFlipRotImage(ImageSpaceTransform):
 
     def apply_augmentation(
         self,
-        image: CameraImageTensor,
+        image: SingleCameraImageTensor,
         parameters: ImageAugmentationParameters,
-    ) -> tuple[CameraImageTensor, Float32[Tensor, "3 3"]]:
+    ) -> tuple[SingleCameraImageTensor, Float32[Tensor, "3 3"]]:
         """Apply the sampled augmentation to a single camera image.
 
         Args:

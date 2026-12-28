@@ -30,7 +30,7 @@ CameraImagesTensor: TypeAlias = (
     Float32[torch.Tensor, "num_cameras num_channels height width"]
     | UInt8[torch.Tensor, "num_cameras num_channels height width"]
 )
-CameraImageTensor: TypeAlias = (
+SingleCameraImageTensor: TypeAlias = (
     Float32[torch.Tensor, "num_channels height width"]
     | UInt8[torch.Tensor, "num_channels height width"]
 )

@@ -622,7 +622,7 @@ class TestSaveFusionPreview(unittest.TestCase):
             camera_image_data=camera_image_data.model_copy(update={"images": uint8_images})
         )
 
-        with self.assertRaisesRegex(ValueError, "after ConvertImagesToFloat, got torch.uint8"):
+        with self.assertRaisesRegex(ValueError, "must be torch.float32, got torch.uint8"):
             SaveFusionPreview(probability=None, out_dir=self.out_dir)(sample)
         self.assertFalse(self.out_dir.exists())
 

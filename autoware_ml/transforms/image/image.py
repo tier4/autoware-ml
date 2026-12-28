@@ -44,6 +44,7 @@ class PhotometricDistortion(BaseTransform):
     """
 
     _required_keys = ["camera_image_data"]
+    _required_image_dtype = torch.float32
 
     def __init__(
         self,
@@ -76,19 +77,11 @@ class PhotometricDistortion(BaseTransform):
 
         Returns:
             Updated ModelGTSample instance with distorted images.
-
-        Raises:
-            ValueError: If the images are not float32.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
-        if camera_image_data.images.dtype != torch.float32:
-            raise ValueError(
-                f"{self.__class__.__name__} runs after ConvertImagesToFloat, got "
-                f"{camera_image_data.images.dtype} images."
-            )
 
         distorted = torch.stack(
             [

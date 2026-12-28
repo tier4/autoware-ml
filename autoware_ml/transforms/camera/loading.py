@@ -114,9 +114,13 @@ class ConvertImagesToFloat(BaseTransform):
 
     Required keys:
         - camera_image_data: the uint8 images of every camera.
+
+    Generated keys:
+        - camera_image_data.images: the float32 images.
     """
 
     _required_keys = ["camera_image_data"]
+    _required_image_dtype = torch.uint8  # Float images may be in unit range already
 
     def __init__(self, normalize_to_unit: bool = True) -> None:
         """Initialize the ConvertImagesToFloat transform.
@@ -136,21 +140,12 @@ class ConvertImagesToFloat(BaseTransform):
         Returns:
             Updated ModelGTSample instance whose images are float32, in unit range when
             ``normalize_to_unit`` is set and in ``[0, 255]`` otherwise.
-
-        Raises:
-            ValueError: If the images are not uint8, as they may be in unit range already.
         """
         # This is checked in the _validate_required_keys()
         camera_image_data: BaseImages = (
             model_gt_sample.camera_image_data  # type: ignore[reportOptionalMemberAccess]
         )
-        images = camera_image_data.images
-        if images.dtype != torch.uint8:
-            raise ValueError(
-                f"ConvertImagesToFloat converts uint8 images, got {images.dtype}. Run it "
-                "once per pipeline, after LoadImagesFromFile."
-            )
-        images = images.to(torch.float32)
+        images = camera_image_data.images.to(torch.float32)
         if self.normalize_to_unit:
             images.div_(255.0)
         # model_copy does not validate what it is given, so the copy is validated explicitly.

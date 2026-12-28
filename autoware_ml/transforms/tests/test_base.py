@@ -42,10 +42,10 @@ class TestValidateFillValues(unittest.TestCase):
         Expected: no error.
         """
         transform = IdentityTransform()
-        transform.validate_fill_values(0.485, torch.float32)
-        transform.validate_fill_values(torch.tensor([0.485, 0.456, 0.406]), torch.float32)
-        transform.validate_fill_values(255.0, torch.uint8)
-        transform.validate_fill_values(torch.tensor([0.0, 116.0, 255.0]), torch.uint8)
+        transform._validate_fill_values(0.485, torch.float32)
+        transform._validate_fill_values(torch.tensor([0.485, 0.456, 0.406]), torch.float32)
+        transform._validate_fill_values(255.0, torch.uint8)
+        transform._validate_fill_values(torch.tensor([0.0, 116.0, 255.0]), torch.uint8)
 
     def test_rejects_images_that_are_neither_float32_nor_uint8(self) -> None:
         """Test that an image type no transform serves is not passed unchecked.
@@ -56,7 +56,7 @@ class TestValidateFillValues(unittest.TestCase):
         for dtype in (torch.int64, torch.float64, torch.float16):
             with self.subTest(dtype=dtype):
                 with self.assertRaisesRegex(ValueError, f"IdentityTransform.*got {dtype}"):
-                    IdentityTransform().validate_fill_values(0.0, dtype)
+                    IdentityTransform()._validate_fill_values(0.0, dtype)
 
 
 if __name__ == "__main__":
