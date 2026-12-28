@@ -46,7 +46,7 @@ class _ModeRecorder(nn.Module):
         super().__init__()
         self.training_modes: list[bool] = []
 
-    def forward(self, x):
+    def forward(self, x: Shaped[torch.Tensor, " num"]) -> Shaped[torch.Tensor, " num"]:
         self.training_modes.append(self.training)
         return x
 
