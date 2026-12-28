@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from typing import NamedTuple
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import torch
 from jaxtyping import Bool
@@ -99,6 +99,11 @@ class ModelGTSample(NamedTuple):
     # Ground truth of the motion task: the agent tracks and the vector map of the
     # scenario. None when the sample carries none.
     motion_gt_sample: MotionGTSample | None = None
+
+    # Earlier frames of every served camera, nearest first, by camera name, for transforms
+    # that serve a camera late. Keyed by name so a camera reordering leaves them in place.
+    # None when the dataset serves no camera history.
+    image_history_samples: Mapping[str, Sequence[ImageSample]] | None = None
 
     def keep_points(self, keep_mask: Bool[Tensor, " num_points"]) -> ModelGTSample:
         """

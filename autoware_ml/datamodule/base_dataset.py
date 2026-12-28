@@ -195,6 +195,11 @@ class BaseDataset(Dataset):
         """Whether the samples carry camera images, which the transforms load."""
         return self.transforms is not None and self.transforms.requires("image_samples")
 
+    @property
+    def camera_history_frames(self) -> int:
+        """Number of earlier frames of every served camera each sample carries, 0 for none."""
+        return 0
+
     def record_index(self, sample_index: int) -> int:
         """Index of the record a sample is served from.
 

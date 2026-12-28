@@ -196,6 +196,26 @@ class BaseDatabase:
             for scenario in scenarios.scenario_data.get(split, ())
         )
 
+    def camera_history_frames(self, split: SplitType) -> int:
+        """
+        Number of earlier frames of every camera that every record of one split stores.
+
+        Args:
+          split: Split of the scenario lists, train, val or test.
+
+        Returns:
+          int: The smallest ``camera_history_frames`` of the datasets of the split, 0 when the
+            split has no scenario or one of its datasets stores the past key frames instead.
+        """
+        return min(
+            (
+                scenario.dataset_params.camera_history_frames
+                for scenarios in self.scenarios.values()
+                for scenario in scenarios.scenario_data.get(split, ())
+            ),
+            default=0,
+        )
+
     @property
     def scenarios(self) -> MappingProxyType[str, Scenarios]:
         """

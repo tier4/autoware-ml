@@ -128,8 +128,9 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
             batch changes the optimization. Off by default, such a resume fails.
 
         Raises:
-          ValueError: If there is no source, or if a source serves cameras from a database that
-            serves the frames between its key frames, which hold no camera frames.
+          ValueError: If there is no source, if a source serves cameras from a database that
+            serves the frames between its key frames, which hold no camera frames, or if a
+            source serves more earlier camera frames than its database stores.
         """
         super().__init__()
 
@@ -147,6 +148,14 @@ class DataModule(ResumableTrainLoaderMixin, L.LightningDataModule):
                         f"Source {name} serves cameras to split {split} from database "
                         f"{source.database.version}, whose frames between key frames hold no "
                         "camera frames."
+                    )
+                history_frames = source.database.camera_history_frames(_RECORD_SPLIT[split])
+                if dataset.camera_history_frames > history_frames:
+                    raise ValueError(
+                        f"Source {name} serves {dataset.camera_history_frames} earlier frames "
+                        f"of every camera to split {split}, but database "
+                        f"{source.database.version} stores {history_frames}: build its records "
+                        "with DatasetParams.camera_history_frames."
                     )
         self.datasets: dict[SplitType, ConcatDataset] = {}
         self.train_dataloader_config = train_dataloader

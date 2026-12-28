@@ -143,6 +143,7 @@ class DatasetParams(BaseModel):
     require_semantic_mask: bool = False
     category_aliases: CategoryAliases = CategoryAliases()
     non_key_frames: bool = False  # also serve the frames between scored key frames, unannotated
+    camera_history_frames: int = 0  # earlier frames of every camera, in place of the past key frames
 
 class ScenarioData(BaseModel):
     dataset_params: DatasetParams
@@ -202,6 +203,13 @@ the dataset and scenario named: a scene listed in a split must contribute to it,
 scenario list instead of letting the split shrink. Only the T4Dataset records generator reads
 the dataset options; the nuScenes and Argoverse 2 scenarios reject an option set away from its
 default.
+
+`camera_history_frames` stores, in place of the past key frames, the given number of earlier
+frames of every camera, key frames or not, after the frames at the sample time: one list per step
+back, nearest first, each with the cameras that have a frame that many steps back, so the lists end
+at the start of a scene. Every earlier frame is calibrated against the LiDAR frame of the record
+with the ego pose at its own capture time, so a test can serve it in place of the frame at the
+sample time, see [Framework design](../framework/design.md).
 
 The dataset options enter the database hash only when they differ from their defaults, so the
 record tables of every other database keep their hash. The label sets do not enter it: the
