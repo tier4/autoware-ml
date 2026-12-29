@@ -27,7 +27,7 @@ This page covers what every task shares. The metrics of each task have a page of
 | Detection    | [Detection](detection_3d.md)       | `Detection3DMetricSuite`                                                          |
 | Segmentation | [Segmentation](segmentation_3d.md) | `Segmentation3DConfusionMatrixMetricSuite`, `Segmentation3DPointCloudMetricSuite` |
 | Tracking     | [Tracking](tracking_3d.md)         | `TrackingMetricSuite`                                                             |
-| Prediction   | [Prediction](prediction.md)        | none yet                                                                          |
+| Prediction   | [Prediction](prediction.md)        | `MotionMetricSuite`                                                               |
 
 ## What runs in each split
 
@@ -99,6 +99,7 @@ function torchmetrics uses to combine that state across GPUs.
 | `Segmentation3DConfusionMatrixMetricSuite` | `seg3d`    | `EvalOutput.segmentation3d` frames      | one confusion tensor over (filter, range) buckets (`sum`) |
 | `Segmentation3DPointCloudMetricSuite`      | `seg3d_pt` | `EvalOutput.segmentation3d` with scores | per-frame point tensors (`None`)                          |
 | `TrackingMetricSuite`                      | `track`    | `EvalOutput.detection3d` with track ids | per-frame box and track id tensors (`None`)               |
+| `MotionMetricSuite`                        | `motion`   | `EvalOutput.motion` frames              | per-frame trajectory tensors (`None`)                     |
 
 - **Confusion counts `sum`.** A confusion matrix is a bounded sufficient statistic, so adding the
   per-rank tensors is exact.
@@ -227,6 +228,7 @@ optional capability adds a concrete requirement, checked loud at the first batch
 | detection metrics                                | `detection3d` frames                                  | none                       |
 | segmentation metrics                             | `segmentation3d` frames, point metrics their `scores` | none                       |
 | tracking metrics, `min_observed_points`          | `gt_instance_ids`, `gt_num_points`, `frame_meta`      | none                       |
+| motion metrics                                   | `motion` frames, `gt_instance_ids`, `gt_num_points`   | none                       |
 | ground-truth point filter, occlusion split       | `gt_num_points` on the detection frames               | none                       |
 | corridor filter (straight strip)                 | none                                                  | none                       |
 | region filters and collision filter              | `frame_meta` (ego pose, lanelet map path) per frame   | one lanelet2 map per scene |
