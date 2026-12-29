@@ -42,7 +42,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.sparse4d_head import Sparse4D
 from autoware_ml.models.detection3d.heads.sparse4d.sparse_query_head import SparseQueryHead
 from autoware_ml.models.detection3d.heads.sparse4d.trackers.temporal_state import (
     TEMPORAL_STATE_INPUT_NAMES,
-    Sparse4DFrameOutputs,
+    TemporalStateInputs,
 )
 from autoware_ml.models.sparsedrive.online_map_blocks import (
     PolylineInstanceBank,
@@ -273,9 +273,8 @@ ONLINE_MAP_STATE_INPUT_NAMES = (
     *(f"map_{name}" for name in TEMPORAL_STATE_INPUT_NAMES[:3]),
     *TEMPORAL_STATE_INPUT_NAMES[3:],
 )
-ONLINE_MAP_STATE_OUTPUT_NAMES = tuple(
-    f"map_{name}" for name in Sparse4DFrameOutputs._fields if name.startswith("temp_")
-)
+# The map carries no tracks, so no query index
+ONLINE_MAP_STATE_OUTPUT_NAMES = tuple(f"map_{name}_out" for name in TemporalStateInputs._fields[:3])
 # The polylines and their class logits, returned when the polylines are exported
 ONLINE_MAP_POLYLINE_OUTPUT_NAMES = ("map_classification", "map_prediction")
 

@@ -36,6 +36,7 @@ from torch.optim.lr_scheduler import LRScheduler
 from autoware_ml.deployment.graphs import DeploymentGraph, GraphTensor
 from autoware_ml.dataclasses.models.detection3d.head_outputs import (
     Detection3DHeadOutputs,
+    Sparse4DHeadOutputs,
 )
 from autoware_ml.dataclasses.models.model_batch_inputs import ModelBatchInputs
 from autoware_ml.dataclasses.models.model_outputs import ModelOutputs
@@ -63,7 +64,7 @@ from autoware_ml.models.multi.sparse4d.export import (
     SPARSE4D_EXPORT_OUTPUT_NAMES,
     Sparse4DHeadExportModule,
 )
-from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid
+from autoware_ml.models.multi.sparse4d.lidar_stages import PTv3Det3DFeaturePyramid, SparseStage
 from autoware_ml.models.segmentation3d.encoders.ptv3 import PointTransformerV3Encoder
 from autoware_ml.models.segmentation3d.encoders.voxel import VoxelFeatureEncoder
 from autoware_ml.models.segmentation3d.heads.ptv3 import (
@@ -261,7 +262,26 @@ class Sparse4DModel(PTv3BaseModel):
                 sparse4d_head_outputs=det3d_outputs,
             ),
             segmentation3d_head_outputs=Segmentation3DHeadOutputs(logits=seg3d_logits),
+            **self.attached_head_outputs(det3d_stages, det3d_outputs, multi_task_batch_inputs),
         )
+
+    def attached_head_outputs(
+        self,
+        stages: Sequence[SparseStage],
+        det3d_outputs: Sparse4DHeadOutputs,
+        multi_task_batch_inputs: ModelBatchInputs,
+    ) -> dict[str, Any]:
+        """Outputs of the heads a subclass attaches to the Sparse4D branches, none here.
+
+        Args:
+            stages: Fused stages the detection head sampled.
+            det3d_outputs: Outputs of the detection head.
+            multi_task_batch_inputs: Model inputs of the step.
+
+        Returns:
+            The model output fields of the attached heads by name.
+        """
+        return {}
 
     def compute_metrics(
         self,

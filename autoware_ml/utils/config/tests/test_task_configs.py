@@ -22,6 +22,7 @@ import hydra
 import pytest
 from omegaconf import OmegaConf
 
+from autoware_ml.models.common.anchors import Anchors
 from autoware_ml.utils.config.tests.config_roots import compose_task, task_config_names
 from autoware_ml.utils.deploy import validate_onnx_names_not_configured
 
@@ -50,6 +51,21 @@ def test_every_experiment_instantiates_its_model_and_pipelines(config_name: str)
     hydra.utils.instantiate(cfg.datasets.train.transforms)
     hydra.utils.instantiate(cfg.datasets.test.transforms)
     hydra.utils.instantiate(cfg.model, data_preprocessor=data_preprocessor)
+
+
+@pytest.mark.parametrize("config_name", EXPERIMENT_CONFIGS)
+def test_every_anchor_module_of_the_model_has_a_builder(config_name: str) -> None:
+    cfg = compose_task(config_name)
+    if OmegaConf.select(cfg, "callbacks.anchor_filling") is None:
+        pytest.skip("The model fills no anchors from the data.")
+
+    model = hydra.utils.instantiate(
+        cfg.model, data_preprocessor=hydra.utils.instantiate(cfg.data_preprocessor)
+    )
+    anchor_filling = hydra.utils.instantiate(cfg.callbacks.anchor_filling)
+
+    anchors = {name for name, module in model.named_modules() if isinstance(module, Anchors)}
+    assert set(anchor_filling.builders) == anchors
 
 
 @pytest.mark.parametrize("config_name", EXPERIMENT_CONFIGS)
