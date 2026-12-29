@@ -29,6 +29,8 @@ from jaxtyping import Float, Int
 import torch
 import torch.nn as nn
 
+from autoware_ml.geometry.utils import transform_points
+
 
 # Slack of the gap bounds in seconds. A difference of float64 epoch seconds lands a nominal gap on
 # either side of a bound by about 1e-7 s, far below this slack and far below any frame interval.
@@ -173,14 +175,8 @@ def transform_reference_points(
     reference_points: Float[torch.Tensor, "batch_size num_slots 3"],
     ego_pose: Float[torch.Tensor, "batch_size 4 4"],
 ) -> Float[torch.Tensor, "batch_size num_slots 3"]:
-    """Transform 3D reference points between ego frames.
-
-    The bank keeps its reference points in the map frame, so like :func:`compose_poses` this is a
-    sum of elementwise products rather than a matmul, which would follow the global float32 matmul
-    precision.
-    """
-    homogeneous = torch.cat([reference_points, torch.ones_like(reference_points[..., :1])], dim=-1)
-    return (ego_pose.unsqueeze(1) * homogeneous.unsqueeze(-2)).sum(-1)[..., :3]
+    """Transform 3D reference points between ego frames, one pose per sample."""
+    return transform_points(reference_points, ego_pose.unsqueeze(1))
 
 
 def compose_poses(
