@@ -14,10 +14,11 @@
 
 """Loading transforms of the motion task.
 
-A record of the motion task names the source of its scenario; these transforms read it
-into the dataset agnostic samples, the way LoadPointsFromFile reads the point cloud a record
-names. The reader of every dataset format lives under ``databases/`` and is imported when a
-sample of that format is loaded, so a format's devkit is only needed by the users of the format.
+A record of the motion task names the source of its scenario, and the motion task reads its
+agent tracks. These transforms read the rest of the scenario, its vector map, into the dataset
+agnostic samples, the way LoadPointsFromFile reads the point cloud a record names. The reader
+of every dataset format lives under ``databases/`` and is imported when a sample of that format
+is loaded, so a format's devkit is only needed by the users of the format.
 """
 
 from __future__ import annotations
@@ -25,91 +26,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from autoware_ml.databases.taxonomy import LabelTaxonomy
 from autoware_ml.dataclasses.batch.motion import (
-    AgentTracksSample,
     MapPolylinesSample,
-    MotionGTSample,
     MotionSourceSample,
 )
 from autoware_ml.dataclasses.batch.sample_batch import ModelGTSample
 from autoware_ml.transforms.base import BaseTransform
 from autoware_ml.types.dataset import DatasetFormat
 from autoware_ml.types.motion import PolylineType
-
-
-class LoadAgentTracks(BaseTransform):
-    """Load the agent tracks of the scenario a sample names into its motion ground truth."""
-
-    _required_keys = ["motion_source_sample"]
-
-    def __init__(self, taxonomy: LabelTaxonomy) -> None:
-        """
-        Initialize the loader.
-
-        Args:
-          taxonomy: Taxonomy the agent types are resolved with, the motion taxonomy of the
-            experiment over the vocabulary of the database.
-        """
-
-        if not isinstance(taxonomy, LabelTaxonomy):
-            raise TypeError(f"taxonomy must be a LabelTaxonomy, got {type(taxonomy).__name__}.")
-        super().__init__(probability=None)
-        self.taxonomy = taxonomy
-
-    def transform(self, model_gt_sample: ModelGTSample) -> ModelGTSample:
-        """
-        Read the tracks of the sample.
-
-        Args:
-          model_gt_sample: Sample naming the source of its scenario.
-
-        Returns:
-          ModelGTSample: The sample with its agent tracks set, keeping a map loaded before.
-
-        Raises:
-          ValueError: If a lidar augmentation ran before, it would not move the tracks.
-        """
-
-        if model_gt_sample.lidar_transformation_sample is not None:
-            raise ValueError(
-                f"{self.__class__.__name__} must run before the lidar augmentations, which "
-                "move only the agent tracks loaded before them."
-            )
-        source = model_gt_sample.motion_source_sample
-
-        agents = self._read(source)
-        previous = model_gt_sample.motion_gt_sample
-        motion_gt_sample = MotionGTSample(
-            agents=agents,
-            map_polylines=previous.map_polylines if previous is not None else None,
-        )
-        return model_gt_sample._replace(motion_gt_sample=motion_gt_sample)
-
-    def _read(self, source: MotionSourceSample) -> AgentTracksSample:
-        """
-        Read the tracks of a scenario with the reader of its dataset format.
-
-        Args:
-          source: Source of the scenario.
-
-        Returns:
-          AgentTracksSample: The agent tracks of the scenario.
-        """
-
-        if source.dataset_format is DatasetFormat.AV2:
-            from autoware_ml.databases.argoverse2.av2_motion_reader import (  # noqa: PLC0415
-                AV2MotionReader,
-            )
-
-            return AV2MotionReader(Path(source.tracks_path)).read_agent_tracks(
-                self.taxonomy, source.current_step_index
-            )
-        raise ValueError(f"No tracks reader for the {source.dataset_format.value} format.")
-
-    def __repr__(self) -> str:
-        """Return a string representation of the transform."""
-        return f"{self.__class__.__name__}(taxonomy={self.taxonomy})"
 
 
 def _polyline_type(value: PolylineType | int | str) -> PolylineType:

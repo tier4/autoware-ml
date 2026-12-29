@@ -23,11 +23,11 @@ import time
 from abc import abstractmethod
 from pathlib import Path
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Self
 
-
+from lightning.pytorch.utilities.rank_zero import rank_zero_only
 import polars as pl
 from torch.utils.data import Dataset
 
@@ -184,6 +184,32 @@ class BaseDataset(Dataset):
           dataset_records_dataframe: Records of the database of the source in one split.
         """
         self.dataset_records_dataframe = dataset_records_dataframe
+
+    def _build_dataset_tasks(
+        self,
+        task_builders: Mapping[TaskType, Callable[..., BaseDatasetTask]],
+        dataset_records_dataframe: pl.DataFrame,
+    ) -> None:
+        """
+        Build the task datasets reading the records, and summarise them on rank zero.
+
+        Args:
+          task_builders: Factory of every task dataset, by task.
+          dataset_records_dataframe: Records the task datasets read.
+        """
+        self.dataset_tasks = MappingProxyType(
+            {
+                task_type: build_task(
+                    database_root_path=str(self.database_root_path),
+                    dataset_records_dataframe=dataset_records_dataframe,
+                )
+                for task_type, build_task in task_builders.items()
+            }
+        )
+        # Every rank binds the records of every stage, so only rank zero summarises them.
+        if rank_zero_only.rank == 0:
+            for dataset_task in self.dataset_tasks.values():
+                dataset_task.log_dataset_info()
 
     @property
     def samples_per_record(self) -> int:

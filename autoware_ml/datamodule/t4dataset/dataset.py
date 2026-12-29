@@ -22,7 +22,6 @@ import logging
 from types import MappingProxyType
 
 from jaxtyping import Float32
-from lightning.pytorch.utilities.rank_zero import rank_zero_only
 import polars as pl
 import numpy as np
 import torch
@@ -173,19 +172,7 @@ class T4Dataset(BaseDataset):
                 dataset_records_dataframe, self.served_cameras
             )
         self.dataset_records_dataframe = dataset_records_dataframe
-        self.dataset_tasks = MappingProxyType(
-            {
-                task_type: build_task(
-                    database_root_path=str(self.database_root_path),
-                    dataset_records_dataframe=dataset_records_dataframe,
-                )
-                for task_type, build_task in self.task_builders.items()
-            }
-        )
-        # Every rank binds the records of every stage, so only rank zero summarises them.
-        if rank_zero_only.rank == 0:
-            for dataset_task in self.dataset_tasks.values():
-                dataset_task.log_dataset_info()
+        self._build_dataset_tasks(self.task_builders, dataset_records_dataframe)
 
     @property
     def serves_cameras(self) -> bool:
