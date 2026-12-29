@@ -334,6 +334,7 @@
     "softmaxed",
     "sortedness",
     "sparseconv",
+    "sparsedrive",
     "sparsify",
     "spops",
     "stackable",
