@@ -27,7 +27,7 @@ from jaxtyping import Float
 
 from autoware_ml.ops.deformable_aggregation.bev_deformable_aggregation import BEVLevel
 from autoware_ml.ops.deformable_aggregation.sparse_deformable_aggregation import SparseLevel
-from autoware_ml.models.detection3d.heads.sparse4d.keypoints import SparseBox3DKeyPointsGenerator
+from autoware_ml.models.detection3d.heads.sparse4d.keypoints import KeyPointsGenerator
 
 # Levels of one feature source, a subclass of KeypointAggregation samples exactly one type
 LevelT = TypeVar("LevelT", SparseLevel, BEVLevel)
@@ -136,7 +136,7 @@ class KeypointFeatureAggregation(nn.Module):
     def __init__(
         self,
         *,
-        kps_generator: SparseBox3DKeyPointsGenerator,
+        kps_generator: KeyPointsGenerator,
         aggregations: Sequence[KeypointAggregation],
         proj_drop: float = 0.0,
     ) -> None:

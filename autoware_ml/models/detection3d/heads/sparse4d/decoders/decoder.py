@@ -33,7 +33,7 @@ from autoware_ml.models.detection3d.heads.sparse4d.refinement import Refinement
 
 
 class Sparse4DDecoderConfig(BaseModel):
-    """Settings of the decoder blocks of a Sparse4D head.
+    """Settings of the decoder blocks of a sparse query head.
 
     Attributes:
         num_decoder: Number of decoder blocks, at least two. The temporal instances join the
@@ -43,8 +43,7 @@ class Sparse4DDecoderConfig(BaseModel):
         num_groups: Feature groups of the deformable aggregation.
         feedforward_channels: Hidden width of the FFN blocks.
         dropout: Dropout probability in the attention and FFN blocks.
-        fix_scale: Fixed keypoint offsets as fractions of the box size.
-        num_learnable_pts: Keypoints per anchor that the instance feature places.
+        num_learnable_pts: Keypoints the instance feature places per anchor point.
         attn_drop: Keypoint dropout of the aggregation in training.
     """
 
@@ -55,15 +54,6 @@ class Sparse4DDecoderConfig(BaseModel):
     num_groups: int = 8
     feedforward_channels: int = 512
     dropout: float = 0.1
-    fix_scale: tuple[tuple[float, float, float], ...] = (
-        (0.0, 0.0, 0.0),
-        (0.45, 0.0, 0.0),
-        (-0.45, 0.0, 0.0),
-        (0.0, 0.45, 0.0),
-        (0.0, -0.45, 0.0),
-        (0.0, 0.0, 0.45),
-        (0.0, 0.0, -0.45),
-    )
     num_learnable_pts: int = 6
     attn_drop: float = 0.15
 

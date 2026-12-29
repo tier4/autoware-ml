@@ -18,12 +18,39 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Protocol
 
 import torch
 import torch.nn as nn
 from jaxtyping import Float
 
 from autoware_ml.models.detection3d.task_modules.bbox_coders import NormalizedBox3DChannel
+
+
+class KeyPointsGenerator(Protocol):
+    """Keypoints a decoder block samples around the anchors of its queries."""
+
+    num_pts: int
+
+    def __call__(
+        self,
+        anchor: Float[torch.Tensor, "batch_size num_queries anchor_dim"],
+        instance_feature: Float[torch.Tensor, "batch_size num_queries embed_dims"],
+    ) -> Float[torch.Tensor, "batch_size num_queries num_points 3"]:
+        """Metric keypoints of every query."""
+        ...
+
+
+# Keypoints of a box: its center and the centers of its six faces
+BOX3D_FIX_SCALE = (
+    (0.0, 0.0, 0.0),
+    (0.45, 0.0, 0.0),
+    (-0.45, 0.0, 0.0),
+    (0.0, 0.45, 0.0),
+    (0.0, -0.45, 0.0),
+    (0.0, 0.0, 0.45),
+    (0.0, 0.0, -0.45),
+)
 
 
 class SparseBox3DKeyPointsGenerator(nn.Module):
@@ -36,15 +63,15 @@ class SparseBox3DKeyPointsGenerator(nn.Module):
         self,
         *,
         embed_dims: int,
-        fix_scale: Sequence[Sequence[float]],
         num_learnable_pts: int,
+        fix_scale: Sequence[Sequence[float]] = BOX3D_FIX_SCALE,
     ) -> None:
         """Initialize the keypoint generator.
 
         Args:
             embed_dims: Instance feature dimension driving the learnable offsets.
-            fix_scale: Fixed keypoint offsets as fractions of the box size.
             num_learnable_pts: Number of keypoints the instance feature places.
+            fix_scale: Fixed keypoint offsets as fractions of the box size.
 
         Raises:
             ValueError: If the fixed offsets are not 3D points.
