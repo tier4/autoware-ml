@@ -66,8 +66,16 @@ class LoadAgentTracks(BaseTransform):
 
         Returns:
           ModelGTSample: The sample with its agent tracks set, keeping a map loaded before.
+
+        Raises:
+          ValueError: If a lidar augmentation ran before, it would not move the tracks.
         """
 
+        if model_gt_sample.lidar_transformation_sample is not None:
+            raise ValueError(
+                f"{self.__class__.__name__} must run before the lidar augmentations, which "
+                "move only the agent tracks loaded before them."
+            )
         source = model_gt_sample.motion_source_sample
 
         agents = self._read(source)
@@ -164,9 +172,15 @@ class LoadVectorMap(BaseTransform):
           ModelGTSample: The sample with its map polylines set.
 
         Raises:
-          ValueError: If the scenario has no map.
+          ValueError: If the scenario has no map, or a lidar augmentation ran before, it would
+            not move the map.
         """
 
+        if model_gt_sample.lidar_transformation_sample is not None:
+            raise ValueError(
+                f"{self.__class__.__name__} must run before the lidar augmentations, which "
+                "move only the map loaded before them."
+            )
         source = model_gt_sample.motion_source_sample
         if source.map_path is None:
             raise ValueError(
