@@ -332,6 +332,7 @@
     "siou",
     "slurm",
     "softmaxed",
+    "sortedness",
     "sparseconv",
     "sparsify",
     "spops",

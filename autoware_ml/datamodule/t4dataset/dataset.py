@@ -118,10 +118,10 @@ class T4Dataset(BaseDataset):
                 raise ValueError(
                     f"lidar_sources must name distinct lidars, got {list(lidar_sources)}."
                 )
-            if TaskType.DETECTION3D in task_builders:
+            if TaskType.DETECTION3D in task_builders or TaskType.MOTION in task_builders:
                 raise ValueError(
-                    "Boxes are annotated in the frame of the merged cloud, so 3D detection "
-                    "cannot run on single lidar sources."
+                    "Boxes and agent tracks are annotated in the frame of the merged cloud, so "
+                    "3D detection and motion cannot run on single lidar sources."
                 )
         if camera_sources is not None and camera_names is not None:
             raise ValueError("Set camera_names or camera_sources, not both.")
@@ -234,6 +234,11 @@ class T4Dataset(BaseDataset):
             if TaskType.SEGMENTATION3D in data_samples
             else None
         )
+        motion_gt_sample = (
+            data_samples[TaskType.MOTION].motion_gt_sample
+            if TaskType.MOTION in data_samples
+            else None
+        )
         # The mask of a merged cloud labels the points of every source in file order
         if segmentation3d_gt_sample is not None and source_view is not None:
             end = source_view.point_index_begin + source_view.num_points
@@ -266,6 +271,7 @@ class T4Dataset(BaseDataset):
             detection3d_traffic_cone_barrier_bbox_status=(
                 detection3d_traffic_cone_barrier_bbox_status
             ),
+            motion_gt_sample=motion_gt_sample,
         )
 
     def get_lidar_source_view(self, idx: int, channel_name: str) -> LidarSourceView:
