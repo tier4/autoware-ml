@@ -33,6 +33,7 @@ nav = [
     { "Segmentation" = "metrics/segmentation_3d.md" },
     { "Tracking" = "metrics/tracking_3d.md" },
     { "Prediction" = "metrics/prediction.md" },
+    { "Online map" = "metrics/online_map.md" },
   ]},
   { "Databases" = [
     { "Design" = "databases/design.md" },

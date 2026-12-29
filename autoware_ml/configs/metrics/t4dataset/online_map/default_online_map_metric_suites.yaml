@@ -1,0 +1,6 @@
+# Online map suites of the models with a map head: the polylines, test only.
+- _target_: autoware_ml.metrics.online_map.suite.OnlineMapMetricSuite
+  components:
+    - _target_: autoware_ml.metrics.online_map.suite.MapVectorAP
+      stages: [test]
+  class_names: ${online_map_class_names}
