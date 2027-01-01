@@ -29,8 +29,9 @@ class UndistortImage(BaseTransform):
     """Undistort every camera image using its distortion coefficients.
 
     The distortion coefficients are expressed in the frame of the raw image, so this
-    transform must run before any other image-space transform, and it raises when a camera
-    it has to undistort already carries an image augmentation. Undistorted cameras have
+    transform must run before any other image-space transform, the downscale of
+    ``LoadImagesFromFile(cover_size=...)`` included, and it raises when a camera it has to
+    undistort already carries an image augmentation. Undistorted cameras have
     their entry in `augmented_camera_intrinsics` replaced by the optimal new camera matrix
     and their distortion coefficients zeroed, so applying the transform twice is a no-op.
     """
@@ -102,7 +103,8 @@ class UndistortImage(BaseTransform):
                     f"UndistortImage must run before any image-space transform, but camera "
                     f"{camera_image_data.camera_names[index]!r} already carries an image "
                     "augmentation. Its distortion coefficients describe the raw image, so move "
-                    "UndistortImage ahead of the resize, crop, flip or rotation in the pipeline."
+                    "UndistortImage ahead of the resize, crop, flip or rotation in the pipeline, "
+                    "and load the images without the cover_size of LoadImagesFromFile."
                 )
 
             # OpenCV expects (height, width, num_channels) contiguous arrays.

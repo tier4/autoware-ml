@@ -21,6 +21,11 @@ ego_vehicle_polygons:
   db_j6gen2:
     CAM_FRONT_LEFT: [[0.64, 1.0], [0.73, 0.65], [0.8, 0.65], [1.0, 0.73], [1.0, 1.0]]
 
+# A stand-in for the target geometry of the external configs, so the tests see it reach both
+# loaders.
+camera_target_intrinsics: [[1250.0, 0.0, 1440.0], [0.0, 1250.0, 930.0], [0.0, 0.0, 1.0]]
+camera_target_image_size: [1860, 2880]
+
 trainer:
   devices: 4
   max_epochs: 35
