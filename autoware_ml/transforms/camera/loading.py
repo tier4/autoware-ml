@@ -75,8 +75,9 @@ class LoadImagesFromFile(BaseTransform):
             color_type: Output color format, only rgb is supported now.
             normalize_to_unit: Whether to divide pixel values by ``255``.
             cover_size: ``[height, width]`` the loaded images are downscaled to just cover,
-                keeping their aspect ratio, or None to serve them at their stored resolution.
-                An image no larger than it along a side is served as stored, never upscaled.
+                keeping their aspect ratio, or None to serve them at ``target_image_size``, or at
+                their stored resolution without a target. An image that is no larger than it
+                along a side, after the resampling when a target is set, is never upscaled.
                 It pairs with a resize whose factor is relative to the covering one, the single
                 number form of ``resize_range`` in ``ResizeCropFlipRotImage``: an absolute range
                 tuned for the stored resolution would shrink the image a second time. It cannot
@@ -88,8 +89,8 @@ class LoadImagesFromFile(BaseTransform):
                 image does not hold are black, and a box that falls there still counts as seen.
                 The warp has no anti-aliasing filter, so a target that shrinks the stored image
                 aliases. The stored images have to be undistorted already: ``UndistortImage``
-                after the loader does not raise, it replaces the target intrinsics of a camera
-                with distortion coefficients.
+                after the loader does not raise for a camera that is only resampled, it
+                replaces the target intrinsics of a camera with distortion coefficients.
             target_image_size: ``[height, width]`` of the image the target intrinsics are
                 written for, which every camera is served at before ``cover_size``. A camera
                 stored at another size is resampled into it like one with other intrinsics.
@@ -165,7 +166,7 @@ class LoadImagesFromFile(BaseTransform):
         return self.target_intrinsics @ torch.linalg.inv(source)
 
     def load_image(
-        self, image_path: str, camera_intrinsic: Float32[torch.Tensor, "3 3"] | None = None
+        self, image_path: str, camera_intrinsic: Float32[torch.Tensor, "3 3"]
     ) -> tuple[
         Float32[torch.Tensor, "num_channels height width"],
         Float32[torch.Tensor, "3 3"],
@@ -179,7 +180,7 @@ class LoadImagesFromFile(BaseTransform):
         Args:
             image_path: Path of the image file.
             camera_intrinsic: 3x3 intrinsics of the stored image, which decide whether it is
-                resampled into the target geometry, or None to keep it as stored.
+                resampled into the target geometry.
 
         Returns:
             The image in channel first layout, in unit range when ``normalize_to_unit`` is set
@@ -192,11 +193,7 @@ class LoadImagesFromFile(BaseTransform):
         read_mode = ImageReadMode[self.color_type.name]
         decoded_image = decode_image(image_path, mode=read_mode)
         height, width = decoded_image.shape[-2:]
-        geometry_change = (
-            self.geometry_change(camera_intrinsic, height, width)
-            if camera_intrinsic is not None
-            else None
-        )
+        geometry_change = self.geometry_change(camera_intrinsic, height, width)
         if geometry_change is not None:
             # Before the downscale below, so that it averages the resampled pixels like the
             # stored ones. OpenCV reads (height, width, num_channels).
